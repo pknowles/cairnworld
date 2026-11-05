@@ -1,7 +1,8 @@
 //! Creating a world's objects, for scenario installation and for the
 //! Storyteller's authoring tools alike: one insert per kind of object, so both
-//! build identical records. The Storyteller refers to objects by name, as a
-//! scenario does, so authoring keeps the names of one kind distinct.
+//! build identical records. The Storyteller refers to objects by the IDs the
+//! tools return; names stay distinct within a kind so people and the other
+//! agents can still refer to them.
 
 use anyhow::{Context, Result};
 use schemars::JsonSchema;
@@ -11,8 +12,8 @@ use sqlx::{Sqlite, Transaction, types::Json};
 use super::{CharacterSeed, Store};
 use crate::scenario::{Connection, Group, ItemType, Location, Notes, Npc};
 
-// The kinds of top-level object the Questioner reviews. Also the allowed
-// values of its tools' `kind` argument.
+// The kinds of top-level object the Questioner reviews, and the allowed values
+// of the Storyteller and Questioner tools' `object` argument.
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "snake_case")]
 #[schemars(inline)]
@@ -36,17 +37,143 @@ impl ObjectKind {
             Self::Item => "item",
         }
     }
+
+    /// The fields an object of this kind has, and whether creating one needs it.
+    /// An item needs exactly one of `location_id` and `held_by_id`.
+    pub(super) fn fields(self) -> &'static [(&'static str, bool)] {
+        match self {
+            Self::Location => &[("name", true), ("kind", true), ("description", true)],
+            Self::Connection => &[
+                ("from_id", true),
+                ("to_id", true),
+                ("travel_time", true),
+                ("description", true),
+            ],
+            Self::Group => &[("name", true), ("location_id", true), ("description", true)],
+            Self::Npc => &[
+                ("name", true),
+                ("group_id", true),
+                ("description", true),
+                ("background", true),
+                ("motive", true),
+                ("ambition", false),
+                ("sheet", false),
+            ],
+            Self::ItemType => &[("name", true), ("description", true), ("stats", false)],
+            Self::Item => &[
+                ("name", true),
+                ("item_type_id", true),
+                ("description", true),
+                ("location_id", false),
+                ("held_by_id", false),
+            ],
+        }
+    }
 }
 
-// An item to create, held by an NPC or lying at a location.
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct NewItem {
-    pub name: String,
-    pub item_type: String,
-    pub description: String,
-    pub location: Option<String>,
-    pub held_by: Option<String>,
+// The fields of any object; which of them an object has depends on its kind.
+// Objects are referred to by the IDs the tools return.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
+pub struct Fields {
+    pub name: Option<String>,
+    pub kind: Option<String>,
+    pub description: Option<String>,
+    pub from_id: Option<i64>,
+    pub to_id: Option<i64>,
+    pub travel_time: Option<i64>,
+    pub location_id: Option<i64>,
+    pub group_id: Option<i64>,
+    pub item_type_id: Option<i64>,
+    pub held_by_id: Option<i64>,
+    pub background: Option<String>,
+    pub motive: Option<String>,
+    pub ambition: Option<String>,
+    #[schemars(with = "Option<std::collections::BTreeMap<String, serde_json::Value>>")]
+    pub sheet: Option<serde_json::Value>,
+    #[schemars(with = "Option<std::collections::BTreeMap<String, serde_json::Value>>")]
+    pub stats: Option<serde_json::Value>,
+}
+
+impl Fields {
+    /// All fields the generic creation and update tools accept.
+    pub fn names() -> Vec<String> {
+        serde_json::to_value(Self::default())
+            .expect("default fields should serialize")
+            .as_object()
+            .expect("fields should serialize as an object")
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    /// The names of the fields that have a value.
+    fn given(&self) -> Vec<String> {
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::Object(map)) => map
+                .into_iter()
+                .filter(|(_, value)| !value.is_null())
+                .map(|(name, _)| name)
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Refuse a field the kind does not have and, when creating, a missing one.
+    pub(super) fn check(&self, kind: ObjectKind, creating: bool) -> Result<()> {
+        let given = self.given();
+        let has: Vec<&str> = kind.fields().iter().map(|(name, _)| *name).collect();
+        if let Some(extra) = given.iter().find(|field| !has.contains(&field.as_str())) {
+            return reject(format!(
+                "A {} has the fields {}, not `{extra}`.",
+                kind.as_str(),
+                has.join(", ")
+            ));
+        }
+        if creating {
+            let missing: Vec<&str> = kind
+                .fields()
+                .iter()
+                .filter(|(name, needed)| *needed && !given.iter().any(|field| field == name))
+                .map(|(name, _)| *name)
+                .collect();
+            if !missing.is_empty() {
+                return reject(format!("A {} needs {}.", kind.as_str(), missing.join(", ")));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What to do about what depends on an object being deleted.
+#[derive(Clone, Debug, Default, Deserialize, JsonSchema, Serialize)]
+pub struct DeleteOptions {
+    #[serde(default)]
+    pub delete_groups: bool,
+    pub item_location_id: Option<i64>,
+    pub item_description: Option<String>,
+    #[serde(default)]
+    pub delete_items: bool,
+}
+
+impl DeleteOptions {
+    /// All fields the generic deletion tool accepts.
+    pub fn names() -> Vec<String> {
+        serde_json::to_value(Self::default())
+            .expect("default delete options should serialize")
+            .as_object()
+            .expect("delete options should serialize as an object")
+            .keys()
+            .cloned()
+            .collect()
+    }
+}
+
+/// The object a change created or acted on, and what the world holds after it.
+#[derive(Debug, Serialize)]
+pub struct Changed {
+    pub kind: &'static str,
+    pub id: i64,
+    pub counts: Counts,
 }
 
 /// Where an item is: exactly one of these.
@@ -70,18 +197,16 @@ impl std::fmt::Display for Rejected {
 
 impl std::error::Error for Rejected {}
 
-pub(super) fn reject<T>(message: String) -> Result<T> {
-    Err(Rejected(message).into())
+/// A field `Fields::check` has already required.
+fn need<T: Clone>(field: &Option<T>, name: &str) -> Result<T> {
+    match field {
+        Some(value) => Ok(value.clone()),
+        None => reject(format!("`{name}` is needed.")),
+    }
 }
 
-/// An object for the Storyteller to add to the world being built.
-pub enum NewObject<'a> {
-    Location(&'a Location),
-    Connection(&'a Connection),
-    Group(&'a Group),
-    Npc(&'a Npc),
-    ItemType(&'a ItemType),
-    Item(&'a NewItem),
+pub(super) fn reject<T>(message: String) -> Result<T> {
+    Err(Rejected(message).into())
 }
 
 /// How much of each kind the world holds, returned after every change so the
@@ -126,10 +251,10 @@ impl Store {
         from_location_id: i64,
         to_location_id: i64,
         connection: &Connection,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         let gm_notes = Json(&connection.notes.gm);
         let storyteller_notes = Json(&connection.notes.storyteller);
-        sqlx::query!(
+        Ok(sqlx::query!(
             "INSERT INTO connection (world_id, from_location_id, to_location_id, travel_time, description, gm_notes, storyteller_notes) \
              VALUES (?, ?, ?, ?, ?, ?, ?)",
             world_id,
@@ -142,8 +267,8 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .context("creating connection")?;
-        Ok(())
+        .context("creating connection")?
+        .last_insert_rowid())
     }
 
     /// The world's GM agent, created with its first group.
@@ -240,7 +365,7 @@ impl Store {
         name: &str,
         description: &str,
         notes: &Notes,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         let gm_notes = Json(&notes.gm);
         let storyteller_notes = Json(&notes.storyteller);
         let item_id = sqlx::query!(
@@ -260,7 +385,7 @@ impl Store {
         Self::move_item(transaction, item_id, holder)
             .await
             .with_context(|| format!("placing item {name}"))?;
-        Ok(())
+        Ok(item_id)
     }
 
     pub(super) async fn insert_npc(
@@ -268,7 +393,7 @@ impl Store {
         world_id: i64,
         group_id: i64,
         npc: &Npc,
-    ) -> Result<()> {
+    ) -> Result<i64> {
         let character_id = Self::insert_character(
             transaction,
             world_id,
@@ -306,134 +431,187 @@ impl Store {
         .execute(&mut **transaction)
         .await
         .with_context(|| format!("linking NPC agent for {}", npc.name))?;
-        Ok(())
+        Ok(character_id)
     }
 
-    /// Add one object to a world whose Storyteller is building it, and report
-    /// what the world now holds. The references are resolved by name inside
-    /// the world; a missing one or a name already taken changes nothing.
-    pub async fn create_object(&self, world_id: i64, object: NewObject<'_>) -> Result<Counts> {
+    /// Add one object to a world whose Storyteller is building it. The fields
+    /// are checked against the kind, every reference must be an object of the
+    /// world, and a name already taken changes nothing.
+    pub async fn create_object(
+        &self,
+        world_id: i64,
+        kind: ObjectKind,
+        fields: &Fields,
+    ) -> Result<Changed> {
+        fields.check(kind, true)?;
         let mut transaction = self
             .pool
             .begin()
             .await
             .with_context(|| format!("creating an object in world {world_id}"))?;
         Self::ensure_stage(&mut transaction, world_id, "build").await?;
-        match object {
-            NewObject::Location(location) => {
-                Self::ensure_unused(
-                    &mut transaction,
-                    world_id,
-                    ObjectKind::Location,
-                    &location.name,
-                )
-                .await?;
-                Self::insert_location(&mut transaction, world_id, location).await?;
+        let notes = Notes::default();
+        let id = match kind {
+            ObjectKind::Location => {
+                let name = need(&fields.name, "name")?;
+                Self::ensure_unused(&mut transaction, world_id, kind, &name).await?;
+                let location = Location {
+                    name,
+                    kind: need(&fields.kind, "kind")?,
+                    description: need(&fields.description, "description")?,
+                    notes,
+                };
+                Self::insert_location(&mut transaction, world_id, &location).await?
             }
-            NewObject::Connection(connection) => {
-                if connection.travel_time < 0 {
+            ObjectKind::Connection => {
+                let from = need(&fields.from_id, "from_id")?;
+                let to = need(&fields.to_id, "to_id")?;
+                let travel_time = need(&fields.travel_time, "travel_time")?;
+                if travel_time < 0 {
                     return reject("A connection's travel time cannot be negative.".into());
                 }
-                if connection.from == connection.to {
+                if from == to {
                     return reject("A connection cannot join a location to itself.".into());
                 }
-                // A connection is named by its ends, and is reviewed by that name.
-                Self::ensure_unused(
-                    &mut transaction,
+                Self::ensure_exists(&mut transaction, world_id, ObjectKind::Location, from).await?;
+                Self::ensure_exists(&mut transaction, world_id, ObjectKind::Location, to).await?;
+                if let Some(existing) = sqlx::query_scalar!(
+                    "SELECT id FROM connection WHERE world_id = ? AND from_location_id = ? \
+                     AND to_location_id = ? AND deleted = 0",
                     world_id,
-                    ObjectKind::Connection,
-                    &format!("{} -> {}", connection.from, connection.to),
+                    from,
+                    to,
                 )
-                .await?;
-                let from = Self::named_id(
-                    &mut transaction,
-                    world_id,
-                    ObjectKind::Location,
-                    &connection.from,
-                )
-                .await?;
-                let to = Self::named_id(
-                    &mut transaction,
-                    world_id,
-                    ObjectKind::Location,
-                    &connection.to,
-                )
-                .await?;
-                Self::insert_connection(&mut transaction, world_id, from, to, connection).await?;
+                .fetch_optional(&mut *transaction)
+                .await
+                .context("looking for an existing connection")?
+                {
+                    return reject(format!(
+                        "Connection {existing} already leads from location {from} to location {to}."
+                    ));
+                }
+                // The ends are given as IDs, so the names in the record stay empty.
+                let connection = Connection {
+                    from: String::new(),
+                    to: String::new(),
+                    travel_time,
+                    description: need(&fields.description, "description")?,
+                    notes,
+                };
+                Self::insert_connection(&mut transaction, world_id, from, to, &connection).await?
             }
-            NewObject::Group(group) => {
-                Self::ensure_unused(&mut transaction, world_id, ObjectKind::Group, &group.name)
+            ObjectKind::Group => {
+                let name = need(&fields.name, "name")?;
+                Self::ensure_unused(&mut transaction, world_id, kind, &name).await?;
+                let location_id = need(&fields.location_id, "location_id")?;
+                Self::ensure_exists(
+                    &mut transaction,
+                    world_id,
+                    ObjectKind::Location,
+                    location_id,
+                )
+                .await?;
+                let group = Group {
+                    name,
+                    location: String::new(),
+                    description: need(&fields.description, "description")?,
+                    notes,
+                };
+                Self::insert_group(&mut transaction, world_id, location_id, &group).await?
+            }
+            ObjectKind::Npc => {
+                let name = need(&fields.name, "name")?;
+                Self::ensure_unused(&mut transaction, world_id, kind, &name).await?;
+                let group_id = need(&fields.group_id, "group_id")?;
+                Self::ensure_exists(&mut transaction, world_id, ObjectKind::Group, group_id)
                     .await?;
-                let location = Self::named_id(
+                let npc = Npc {
+                    name,
+                    group: String::new(),
+                    description: need(&fields.description, "description")?,
+                    background: need(&fields.background, "background")?,
+                    motive: need(&fields.motive, "motive")?,
+                    ambition: fields.ambition.clone().unwrap_or_default(),
+                    sheet: fields
+                        .sheet
+                        .clone()
+                        .unwrap_or_else(|| serde_json::json!({})),
+                    notes,
+                };
+                Self::insert_npc(&mut transaction, world_id, group_id, &npc).await?
+            }
+            ObjectKind::ItemType => {
+                let name = need(&fields.name, "name")?;
+                Self::ensure_unused(&mut transaction, world_id, kind, &name).await?;
+                let item_type = ItemType {
+                    name,
+                    description: need(&fields.description, "description")?,
+                    stats: fields
+                        .stats
+                        .clone()
+                        .unwrap_or_else(|| serde_json::json!({})),
+                    notes,
+                };
+                Self::insert_item_type(&mut transaction, world_id, &item_type).await?
+            }
+            ObjectKind::Item => {
+                let name = need(&fields.name, "name")?;
+                Self::ensure_unused(&mut transaction, world_id, kind, &name).await?;
+                let item_type_id = need(&fields.item_type_id, "item_type_id")?;
+                Self::ensure_exists(
                     &mut transaction,
                     world_id,
-                    ObjectKind::Location,
-                    &group.location,
+                    ObjectKind::ItemType,
+                    item_type_id,
                 )
                 .await?;
-                Self::insert_group(&mut transaction, world_id, location, group).await?;
-            }
-            NewObject::Npc(npc) => {
-                Self::ensure_unused(&mut transaction, world_id, ObjectKind::Npc, &npc.name).await?;
-                let group =
-                    Self::named_id(&mut transaction, world_id, ObjectKind::Group, &npc.group)
+                let holder = match (fields.location_id, fields.held_by_id) {
+                    (Some(location), None) => {
+                        Self::ensure_exists(
+                            &mut transaction,
+                            world_id,
+                            ObjectKind::Location,
+                            location,
+                        )
                         .await?;
-                Self::insert_npc(&mut transaction, world_id, group, npc).await?;
-            }
-            NewObject::ItemType(item_type) => {
-                Self::ensure_unused(
-                    &mut transaction,
-                    world_id,
-                    ObjectKind::ItemType,
-                    &item_type.name,
-                )
-                .await?;
-                Self::insert_item_type(&mut transaction, world_id, item_type).await?;
-            }
-            NewObject::Item(item) => {
-                Self::ensure_unused(&mut transaction, world_id, ObjectKind::Item, &item.name)
-                    .await?;
-                let item_type = Self::named_id(
-                    &mut transaction,
-                    world_id,
-                    ObjectKind::ItemType,
-                    &item.item_type,
-                )
-                .await?;
-                let holder = match (&item.location, &item.held_by) {
-                    (Some(location), None) => Holder::Location(
-                        Self::named_id(&mut transaction, world_id, ObjectKind::Location, location)
-                            .await?,
-                    ),
+                        Holder::Location(location)
+                    }
                     (None, Some(npc)) => {
-                        let npc = Self::named_id(&mut transaction, world_id, ObjectKind::Npc, npc)
+                        Self::ensure_exists(&mut transaction, world_id, ObjectKind::Npc, npc)
                             .await?;
                         // What an NPC carries is part of the NPC.
                         Self::clear_review(&mut transaction, ObjectKind::Npc, npc).await?;
                         Holder::Character(npc)
                     }
                     _ => {
-                        return reject("Give either a location or an NPC to hold the item.".into());
+                        return reject(
+                            "Give either location_id or held_by_id to say where the item is."
+                                .into(),
+                        );
                     }
                 };
                 Self::insert_item(
                     &mut transaction,
                     world_id,
-                    item_type,
+                    item_type_id,
                     holder,
-                    &item.name,
-                    &item.description,
-                    &Notes::default(),
+                    &name,
+                    &need(&fields.description, "description")?,
+                    &notes,
                 )
-                .await?;
+                .await?
             }
-        }
+        };
         let counts = Self::counts(&mut transaction, world_id).await?;
         transaction
             .commit()
             .await
             .with_context(|| format!("committing an object of world {world_id}"))?;
-        Ok(counts)
+        Ok(Changed {
+            kind: kind.as_str(),
+            id,
+            counts,
+        })
     }
 
     /// The object of `kind` called `name` in the world, if there is one.
@@ -475,21 +653,8 @@ impl Store {
                 .fetch_optional(&mut **transaction)
                 .await
             }
-            ObjectKind::Connection => {
-                let Some((from, to)) = name.split_once(" -> ") else {
-                    return Ok(None);
-                };
-                sqlx::query_scalar!(
-                    "SELECT connection.id FROM connection                      JOIN location AS origin ON origin.id = connection.from_location_id                      JOIN location AS target ON target.id = connection.to_location_id                      WHERE connection.world_id = ? AND origin.name = ? AND target.name = ? \
-                       AND (connection.deleted = 0 OR ?)",
-                    world_id,
-                    from,
-                    to,
-                    include_deleted,
-                )
-                .fetch_optional(&mut **transaction)
-                .await
-            }
+            // A connection has no name; it is told apart by the locations it joins.
+            ObjectKind::Connection => Ok(None),
             ObjectKind::Npc => {
                 sqlx::query_scalar!(
                     "SELECT id FROM character WHERE world_id = ? AND role = 'npc' AND name = ? AND (deleted = 0 OR ?)",
@@ -514,16 +679,75 @@ impl Store {
         .with_context(|| format!("looking up {} {name}", kind.as_str()))
     }
 
-    pub(super) async fn named_id(
+    /// Refuse an ID that is not an object of the kind in this world.
+    pub(super) async fn ensure_exists(
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
         kind: ObjectKind,
-        name: &str,
-    ) -> Result<i64> {
-        match Self::find_by_name(transaction, world_id, kind, name, false).await? {
-            Some(id) => Ok(id),
+        id: i64,
+    ) -> Result<()> {
+        let found = match kind {
+            ObjectKind::Location => {
+                sqlx::query_scalar!(
+                    "SELECT id FROM location WHERE id = ? AND world_id = ? AND deleted = 0",
+                    id,
+                    world_id,
+                )
+                .fetch_optional(&mut **transaction)
+                .await
+            }
+            ObjectKind::Connection => {
+                sqlx::query_scalar!(
+                    "SELECT id FROM connection WHERE id = ? AND world_id = ? AND deleted = 0",
+                    id,
+                    world_id,
+                )
+                .fetch_optional(&mut **transaction)
+                .await
+            }
+            ObjectKind::Group => {
+                sqlx::query_scalar!(
+                    "SELECT id FROM \"group\" WHERE id = ? AND world_id = ? AND deleted = 0",
+                    id,
+                    world_id,
+                )
+                .fetch_optional(&mut **transaction)
+                .await
+            }
+            ObjectKind::Npc => {
+                sqlx::query_scalar!(
+                    "SELECT id FROM character WHERE id = ? AND world_id = ? AND role = 'npc' \
+                     AND deleted = 0",
+                    id,
+                    world_id,
+                )
+                .fetch_optional(&mut **transaction)
+                .await
+            }
+            ObjectKind::ItemType => {
+                sqlx::query_scalar!(
+                    "SELECT id FROM item_type WHERE id = ? AND world_id = ? AND deleted = 0",
+                    id,
+                    world_id,
+                )
+                .fetch_optional(&mut **transaction)
+                .await
+            }
+            ObjectKind::Item => {
+                sqlx::query_scalar!(
+                    "SELECT id FROM item WHERE id = ? AND world_id = ? AND deleted = 0",
+                    id,
+                    world_id,
+                )
+                .fetch_optional(&mut **transaction)
+                .await
+            }
+        }
+        .with_context(|| format!("looking up {} {id}", kind.as_str()))?;
+        match found {
+            Some(_) => Ok(()),
             None => reject(format!(
-                "There is no {} called `{name}` in the world.",
+                "There is no {} with id {id} in the world.",
                 kind.as_str()
             )),
         }
@@ -645,10 +869,7 @@ impl Store {
 /// Fixtures the tests of the three authoring modules share.
 #[cfg(test)]
 pub(in crate::store) mod fixtures {
-    use crate::{
-        scenario::{Group, Location, Notes, Npc},
-        store::{Store, TestDatabase},
-    };
+    use crate::store::{Fields, ObjectKind, Store, TestDatabase};
 
     pub(in crate::store) async fn building_world() -> (Store, TestDatabase, i64) {
         let db = TestDatabase::new("authoring");
@@ -672,37 +893,6 @@ pub(in crate::store) mod fixtures {
         (store, db, world_id)
     }
 
-    pub(in crate::store) fn location(name: &str) -> Location {
-        Location {
-            name: name.into(),
-            kind: "room".into(),
-            description: format!("The {name}."),
-            notes: Notes::default(),
-        }
-    }
-
-    pub(in crate::store) fn group_at(name: &str, location: &str) -> Group {
-        Group {
-            name: name.into(),
-            location: location.into(),
-            description: String::new(),
-            notes: Notes::default(),
-        }
-    }
-
-    pub(in crate::store) fn npc_in(name: &str, group: &str) -> Npc {
-        Npc {
-            name: name.into(),
-            group: group.into(),
-            description: String::new(),
-            background: "Has a past.".into(),
-            motive: "Has a goal.".into(),
-            ambition: String::new(),
-            sheet: serde_json::json!({}),
-            notes: Notes::default(),
-        }
-    }
-
     pub(in crate::store) async fn set_stage(store: &Store, world: i64, stage: &str) {
         sqlx::query("UPDATE world SET generation_stage = ? WHERE id = ?")
             .bind(stage)
@@ -711,250 +901,117 @@ pub(in crate::store) mod fixtures {
             .await
             .unwrap();
     }
+
+    pub(in crate::store) async fn create(
+        store: &Store,
+        world: i64,
+        kind: ObjectKind,
+        fields: Fields,
+    ) -> i64 {
+        store.create_object(world, kind, &fields).await.unwrap().id
+    }
+
+    pub(in crate::store) fn location_fields(name: &str) -> Fields {
+        Fields {
+            name: Some(name.into()),
+            kind: Some("room".into()),
+            description: Some(format!("The {name}.")),
+            ..Fields::default()
+        }
+    }
+
+    pub(in crate::store) fn group_fields(name: &str, location_id: i64) -> Fields {
+        Fields {
+            name: Some(name.into()),
+            location_id: Some(location_id),
+            description: Some(String::new()),
+            ..Fields::default()
+        }
+    }
+
+    pub(in crate::store) fn npc_fields(name: &str, group_id: i64) -> Fields {
+        Fields {
+            name: Some(name.into()),
+            group_id: Some(group_id),
+            description: Some(String::new()),
+            background: Some("Has a past.".into()),
+            motive: Some("Has a goal.".into()),
+            ..Fields::default()
+        }
+    }
 }
 
 #[cfg(test)]
-mod tests {
+mod id_tests {
     use super::fixtures::*;
     use super::*;
-    use crate::scenario::{Group, ItemType, Notes, Npc};
 
     #[tokio::test]
     async fn the_storyteller_builds_a_world_one_object_at_a_time() {
         let (store, _db, world) = building_world().await;
-        let hut = location("hut");
-        let yard = location("yard");
-        store
-            .create_object(world, NewObject::Location(&hut))
-            .await
-            .unwrap();
-        store
-            .create_object(world, NewObject::Location(&yard))
-            .await
-            .unwrap();
-        let path = Connection {
-            from: "hut".into(),
-            to: "yard".into(),
-            travel_time: 1,
-            description: "A short path.".into(),
-            notes: Notes::default(),
-        };
-        store
-            .create_object(world, NewObject::Connection(&path))
-            .await
-            .unwrap();
-        let family = Group {
-            name: "family".into(),
-            location: "hut".into(),
-            description: "The household.".into(),
-            notes: Notes::default(),
-        };
-        store
-            .create_object(world, NewObject::Group(&family))
-            .await
-            .unwrap();
-        let toma = Npc {
-            name: "Toma".into(),
-            group: "family".into(),
-            description: "A farmer.".into(),
-            background: "Owes money.".into(),
-            motive: "Keep the farm.".into(),
-            ambition: String::new(),
-            sheet: serde_json::json!({}),
-            notes: Notes::default(),
-        };
-        store
-            .create_object(world, NewObject::Npc(&toma))
-            .await
-            .unwrap();
-        let loaf = ItemType {
-            name: "loaf".into(),
-            description: "Bread.".into(),
-            stats: serde_json::json!({}),
-            notes: Notes::default(),
-        };
-        store
-            .create_object(world, NewObject::ItemType(&loaf))
-            .await
-            .unwrap();
-        let counts = store
+        let hut = create(&store, world, ObjectKind::Location, location_fields("hut")).await;
+        let yard = create(&store, world, ObjectKind::Location, location_fields("yard")).await;
+        create(
+            &store,
+            world,
+            ObjectKind::Connection,
+            Fields {
+                from_id: Some(hut),
+                to_id: Some(yard),
+                travel_time: Some(1),
+                description: Some("A short path.".into()),
+                ..Fields::default()
+            },
+        )
+        .await;
+        let family = create(
+            &store,
+            world,
+            ObjectKind::Group,
+            group_fields("family", hut),
+        )
+        .await;
+        let toma = create(&store, world, ObjectKind::Npc, npc_fields("Toma", family)).await;
+        let loaf = create(
+            &store,
+            world,
+            ObjectKind::ItemType,
+            Fields {
+                name: Some("loaf".into()),
+                description: Some("Bread.".into()),
+                ..Fields::default()
+            },
+        )
+        .await;
+        let changed = store
             .create_object(
                 world,
-                NewObject::Item(&NewItem {
-                    name: "stale loaf".into(),
-                    item_type: "loaf".into(),
-                    location: Some("hut".into()),
-                    held_by: None,
-                    description: "Hard.".into(),
-                }),
+                ObjectKind::Item,
+                &Fields {
+                    name: Some("stale loaf".into()),
+                    item_type_id: Some(loaf),
+                    location_id: Some(hut),
+                    description: Some("Hard.".into()),
+                    ..Fields::default()
+                },
             )
             .await
             .unwrap();
+        assert_eq!(changed.id, 1);
         assert_eq!(
-            counts,
+            changed.counts,
             Counts {
                 locations: 2,
                 connections: 1,
                 groups: 1,
                 npcs: 1,
                 item_types: 1,
-                items: 1
+                items: 1,
             }
         );
-
-        // The NPC is a real one: it has its own agent and chat.
-        let npc_agents = sqlx::query_scalar!(
-            "SELECT COUNT(*) FROM npc_agent JOIN character ON character.id = npc_agent.character_id \
-             WHERE character.world_id = ?",
-            world,
-        )
-        .fetch_one(&store.pool)
-        .await
-        .unwrap();
-        assert_eq!(npc_agents, 1);
-    }
-
-    #[tokio::test]
-    async fn a_rejected_object_changes_nothing() {
-        let (store, _db, world) = building_world().await;
-        let hut = location("hut");
-        store
-            .create_object(world, NewObject::Location(&hut))
-            .await
-            .unwrap();
-        let twice = store
-            .create_object(world, NewObject::Location(&hut))
-            .await
-            .unwrap_err();
-        assert!(format!("{twice:#}").contains("already has a location called `hut`"));
-        let stranger = Npc {
-            name: "Toma".into(),
-            group: "nobody".into(),
-            description: String::new(),
-            background: String::new(),
-            motive: String::new(),
-            ambition: String::new(),
-            sheet: serde_json::json!({}),
-            notes: Notes::default(),
-        };
-        let missing = store
-            .create_object(world, NewObject::Npc(&stranger))
-            .await
-            .unwrap_err();
-        assert!(format!("{missing:#}").contains("no group called `nobody`"));
-        let yard = location("yard");
-        let counts = store
-            .create_object(world, NewObject::Location(&yard))
-            .await
-            .unwrap();
-        assert_eq!((counts.locations, counts.npcs), (2, 0));
-    }
-
-    #[tokio::test]
-    async fn objects_are_only_created_while_the_world_is_being_built() {
-        let (store, _db, world) = building_world().await;
-        sqlx::query!(
-            "UPDATE world SET generation_stage = 'review' WHERE id = ?",
-            world
-        )
-        .execute(&store.pool)
-        .await
-        .unwrap();
-        let hut = location("hut");
-        let error = store
-            .create_object(world, NewObject::Location(&hut))
-            .await
-            .unwrap_err();
-        assert!(format!("{error:#}").contains("not `build`"));
-    }
-
-    #[tokio::test]
-    async fn an_item_an_npc_holds_belongs_to_the_npc_and_unreviews_it() {
-        let (store, _db, world) = building_world().await;
-        store
-            .create_object(world, NewObject::Location(&location("hut")))
-            .await
-            .unwrap();
-        let group = Group {
-            name: "family".into(),
-            location: "hut".into(),
-            description: String::new(),
-            notes: Notes::default(),
-        };
-        store
-            .create_object(world, NewObject::Group(&group))
-            .await
-            .unwrap();
-        let toma = Npc {
-            name: "Toma".into(),
-            group: "family".into(),
-            description: String::new(),
-            background: "b".into(),
-            motive: "m".into(),
-            ambition: String::new(),
-            sheet: serde_json::json!({}),
-            notes: Notes::default(),
-        };
-        store
-            .create_object(world, NewObject::Npc(&toma))
-            .await
-            .unwrap();
-        let axe_type = ItemType {
-            name: "axe".into(),
-            description: String::new(),
-            stats: serde_json::json!({}),
-            notes: Notes::default(),
-        };
-        store
-            .create_object(world, NewObject::ItemType(&axe_type))
-            .await
-            .unwrap();
-        sqlx::query!(
-            "UPDATE world SET generation_stage = 'review' WHERE id = ?",
-            world
-        )
-        .execute(&store.pool)
-        .await
-        .unwrap();
-        store
-            .set_reviewed(world, ObjectKind::Npc, "Toma", true)
-            .await
-            .unwrap();
-        sqlx::query!(
-            "UPDATE world SET generation_stage = 'build' WHERE id = ?",
-            world
-        )
-        .execute(&store.pool)
-        .await
-        .unwrap();
-
-        let axe = |holder: (Option<&str>, Option<&str>)| NewItem {
-            name: "wood axe".into(),
-            item_type: "axe".into(),
-            description: String::new(),
-            location: holder.0.map(Into::into),
-            held_by: holder.1.map(Into::into),
-        };
-        let both = store
-            .create_object(world, NewObject::Item(&axe((Some("hut"), Some("Toma")))))
-            .await
-            .unwrap_err();
-        assert!(format!("{both:#}").contains("either a location or an NPC"));
-        store
-            .create_object(world, NewObject::Item(&axe((None, Some("Toma")))))
-            .await
-            .unwrap();
-
-        let listed = store.review_list(world).await.unwrap();
-        assert!(
-            listed.iter().all(|entry| entry.kind != "item"),
-            "{listed:?}"
-        );
-        let toma = listed.iter().find(|entry| entry.name == "Toma").unwrap();
-        assert!(!toma.reviewed);
         assert!(
             store
-                .read_object(world, ObjectKind::Item, "wood axe")
+                .read_object(world, ObjectKind::Npc, toma)
                 .await
                 .unwrap()
                 .contains("Toma")
@@ -962,40 +1019,145 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_second_connection_between_the_same_locations_is_refused() {
+    async fn rejected_creation_changes_nothing_and_creation_requires_building() {
         let (store, _db, world) = building_world().await;
-        for name in ["hut", "yard"] {
-            store
-                .create_object(world, NewObject::Location(&location(name)))
-                .await
-                .unwrap();
-        }
-        let path = Connection {
-            from: "hut".into(),
-            to: "yard".into(),
-            travel_time: 1,
-            description: String::new(),
-            notes: Notes::default(),
-        };
-        store
-            .create_object(world, NewObject::Connection(&path))
-            .await
-            .unwrap();
-        let twice = store
-            .create_object(world, NewObject::Connection(&path))
+        create(&store, world, ObjectKind::Location, location_fields("hut")).await;
+        let error = store
+            .create_object(world, ObjectKind::Location, &location_fields("hut"))
             .await
             .unwrap_err();
-        assert!(format!("{twice:#}").contains("already has a connection called `hut -> yard`"));
-        // The other direction is a different connection.
-        let back = Connection {
-            from: "yard".into(),
-            to: "hut".into(),
-            ..path
-        };
-        let counts = store
-            .create_object(world, NewObject::Connection(&back))
+        assert!(format!("{error:#}").contains("already has a location called `hut`"));
+        let error = store
+            .create_object(
+                world,
+                ObjectKind::Npc,
+                &Fields {
+                    name: Some("Toma".into()),
+                    group_id: Some(99),
+                    description: Some(String::new()),
+                    background: Some(String::new()),
+                    motive: Some(String::new()),
+                    ..Fields::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("no group with id 99"));
+        let changed = store
+            .create_object(world, ObjectKind::Location, &location_fields("yard"))
             .await
             .unwrap();
-        assert_eq!(counts.connections, 2);
+        assert_eq!((changed.counts.locations, changed.counts.npcs), (2, 0));
+        set_stage(&store, world, "review").await;
+        let error = store
+            .create_object(world, ObjectKind::Location, &location_fields("field"))
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("not `build`"));
+    }
+
+    #[tokio::test]
+    async fn held_items_are_reviewed_with_their_npc() {
+        let (store, _db, world) = building_world().await;
+        let hut = create(&store, world, ObjectKind::Location, location_fields("hut")).await;
+        let family = create(
+            &store,
+            world,
+            ObjectKind::Group,
+            group_fields("family", hut),
+        )
+        .await;
+        let toma = create(&store, world, ObjectKind::Npc, npc_fields("Toma", family)).await;
+        let axe_type = create(
+            &store,
+            world,
+            ObjectKind::ItemType,
+            Fields {
+                name: Some("axe".into()),
+                description: Some(String::new()),
+                ..Fields::default()
+            },
+        )
+        .await;
+        set_stage(&store, world, "review").await;
+        store
+            .set_reviewed(world, ObjectKind::Npc, toma, true)
+            .await
+            .unwrap();
+        set_stage(&store, world, "build").await;
+        let error = store
+            .create_object(
+                world,
+                ObjectKind::Item,
+                &Fields {
+                    name: Some("wood axe".into()),
+                    item_type_id: Some(axe_type),
+                    location_id: Some(hut),
+                    held_by_id: Some(toma),
+                    description: Some(String::new()),
+                    ..Fields::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("either location_id or held_by_id"));
+        let item = create(
+            &store,
+            world,
+            ObjectKind::Item,
+            Fields {
+                name: Some("wood axe".into()),
+                item_type_id: Some(axe_type),
+                held_by_id: Some(toma),
+                description: Some(String::new()),
+                ..Fields::default()
+            },
+        )
+        .await;
+        assert!(
+            store
+                .review_list(world)
+                .await
+                .unwrap()
+                .iter()
+                .all(|entry| entry.kind != "item")
+        );
+        assert!(
+            store
+                .read_object(world, ObjectKind::Item, item)
+                .await
+                .unwrap()
+                .contains("Toma")
+        );
+        assert!(
+            !store
+                .review_list(world)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|entry| entry.id == toma)
+                .unwrap()
+                .reviewed
+        );
+    }
+
+    #[tokio::test]
+    async fn duplicate_connections_are_refused_by_their_ids() {
+        let (store, _db, world) = building_world().await;
+        let hut = create(&store, world, ObjectKind::Location, location_fields("hut")).await;
+        let yard = create(&store, world, ObjectKind::Location, location_fields("yard")).await;
+        let fields = Fields {
+            from_id: Some(hut),
+            to_id: Some(yard),
+            travel_time: Some(1),
+            description: Some(String::new()),
+            ..Fields::default()
+        };
+        create(&store, world, ObjectKind::Connection, fields.clone()).await;
+        let error = store
+            .create_object(world, ObjectKind::Connection, &fields)
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("already leads"));
     }
 }

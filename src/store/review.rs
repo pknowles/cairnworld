@@ -11,6 +11,7 @@ use super::{Store, authoring::ObjectKind};
 #[derive(Debug, PartialEq)]
 pub struct ReviewEntry {
     pub kind: String,
+    pub id: i64,
     pub name: String,
     pub reviewed: bool,
 }
@@ -33,30 +34,30 @@ impl Store {
     ) -> Result<Vec<ReviewEntry>> {
         sqlx::query_as!(
             ReviewEntry,
-            "SELECT 'location' AS \"kind!: String\", name AS \"name!: String\", \
+            "SELECT 'location' AS \"kind!: String\", id AS \"id!: i64\", name AS \"name!: String\", \
                     EXISTS(SELECT 1 FROM object_reviewed WHERE kind = 'location' AND object_id = location.id) AS \"reviewed!: bool\" \
                FROM location WHERE world_id = ?1 AND deleted = 0 \
              UNION ALL \
-             SELECT 'connection', origin.name || ' -> ' || target.name, \
+             SELECT 'connection', connection.id, origin.name || ' -> ' || target.name, \
                     EXISTS(SELECT 1 FROM object_reviewed WHERE kind = 'connection' AND object_id = connection.id) \
                FROM connection \
                JOIN location AS origin ON origin.id = connection.from_location_id \
                JOIN location AS target ON target.id = connection.to_location_id \
               WHERE connection.world_id = ?1 AND connection.deleted = 0 \
              UNION ALL \
-             SELECT 'group', name, \
+             SELECT 'group', id, name, \
                     EXISTS(SELECT 1 FROM object_reviewed WHERE kind = 'group' AND object_id = \"group\".id) \
                FROM \"group\" WHERE world_id = ?1 AND deleted = 0 \
              UNION ALL \
-             SELECT 'npc', name, \
+             SELECT 'npc', id, name, \
                     EXISTS(SELECT 1 FROM object_reviewed WHERE kind = 'npc' AND object_id = character.id) \
                FROM character WHERE world_id = ?1 AND role = 'npc' AND deleted = 0 \
              UNION ALL \
-             SELECT 'item_type', name, \
+             SELECT 'item_type', id, name, \
                     EXISTS(SELECT 1 FROM object_reviewed WHERE kind = 'item_type' AND object_id = item_type.id) \
                FROM item_type WHERE world_id = ?1 AND deleted = 0 \
              UNION ALL \
-             SELECT 'item', name, \
+             SELECT 'item', id, name, \
                     EXISTS(SELECT 1 FROM object_reviewed WHERE kind = 'item' AND object_id = item.id) \
                FROM item JOIN item_location ON item_location.item_id = item.id WHERE world_id = ?1 AND item.deleted = 0",
             world_id,
@@ -86,7 +87,7 @@ impl Store {
         &self,
         world_id: i64,
         kind: ObjectKind,
-        name: &str,
+        id: i64,
         reviewed: bool,
     ) -> Result<()> {
         let mut transaction = self
@@ -95,7 +96,7 @@ impl Store {
             .await
             .with_context(|| format!("reviewing an object of world {world_id}"))?;
         Self::ensure_stage(&mut transaction, world_id, "review").await?;
-        let id = Self::named_id(&mut transaction, world_id, kind, name).await?;
+        Self::ensure_exists(&mut transaction, world_id, kind, id).await?;
         let kind = kind.as_str();
         if reviewed {
             sqlx::query!(
@@ -123,13 +124,13 @@ impl Store {
     }
 
     /// Everything the Questioner may read about one object, as JSON text.
-    pub async fn read_object(&self, world_id: i64, kind: ObjectKind, name: &str) -> Result<String> {
+    pub async fn read_object(&self, world_id: i64, kind: ObjectKind, id: i64) -> Result<String> {
         let mut transaction = self
             .pool
             .begin()
             .await
             .with_context(|| format!("reading an object of world {world_id}"))?;
-        let id = Self::named_id(&mut transaction, world_id, kind, name).await?;
+        Self::ensure_exists(&mut transaction, world_id, kind, id).await?;
         let mut object = match kind {
             ObjectKind::Location => {
                 let row = sqlx::query!(
@@ -360,8 +361,9 @@ impl Store {
         Ok(problems)
     }
 
-    /// Put the Adventurers that joined while the world was being created into
-    /// its first group.
+    /// TEMPORARY: put Adventurers that joined while the world was being created
+    /// into its first group. Entry placement belongs to the Storyteller after
+    /// character creation; replace this when that gameplay flow exists.
     pub(super) async fn place_waiting_adventurers(
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
@@ -388,46 +390,36 @@ impl Store {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::scenario::{Group, Notes, Npc};
-    use crate::store::NewObject;
+mod id_tests {
     use crate::store::authoring::fixtures::*;
+    use crate::store::{Fields, ObjectKind};
 
     #[tokio::test]
     async fn core_objects_are_not_whole_until_connected_complete_and_reviewed() {
         let (store, _db, world) = building_world().await;
-        for name in ["hut", "yard"] {
-            store
-                .create_object(world, NewObject::Location(&location(name)))
-                .await
-                .unwrap();
-        }
-        let group = Group {
-            name: "family".into(),
-            location: "hut".into(),
-            description: String::new(),
-            notes: Notes::default(),
-        };
-        store
-            .create_object(world, NewObject::Group(&group))
-            .await
-            .unwrap();
-        let toma = Npc {
-            name: "Toma".into(),
-            group: "family".into(),
-            description: String::new(),
-            background: String::new(),
-            motive: String::new(),
-            ambition: String::new(),
-            sheet: serde_json::json!({}),
-            notes: Notes::default(),
-        };
-        store
-            .create_object(world, NewObject::Npc(&toma))
-            .await
-            .unwrap();
-
+        let hut = create(&store, world, ObjectKind::Location, location_fields("hut")).await;
+        let yard = create(&store, world, ObjectKind::Location, location_fields("yard")).await;
+        let family = create(
+            &store,
+            world,
+            ObjectKind::Group,
+            group_fields("family", hut),
+        )
+        .await;
+        let toma = create(
+            &store,
+            world,
+            ObjectKind::Npc,
+            Fields {
+                name: Some("Toma".into()),
+                group_id: Some(family),
+                description: Some(String::new()),
+                background: Some(String::new()),
+                motive: Some(String::new()),
+                ..Fields::default()
+            },
+        )
+        .await;
         let problems = store.core_object_problems(world).await.unwrap().join(" ");
         assert!(problems.contains("cannot be reached"), "{problems}");
         assert!(
@@ -436,28 +428,46 @@ mod tests {
         );
         assert!(problems.contains("Not yet reviewed"), "{problems}");
 
-        // Reviewing needs the review stage and clears the review problem only.
-        sqlx::query!(
-            "UPDATE world SET generation_stage = 'review' WHERE id = ?",
-            world
+        create(
+            &store,
+            world,
+            ObjectKind::Connection,
+            Fields {
+                from_id: Some(hut),
+                to_id: Some(yard),
+                travel_time: Some(1),
+                description: Some(String::new()),
+                ..Fields::default()
+            },
         )
-        .execute(&store.pool)
-        .await
-        .unwrap();
+        .await;
+        set_stage(&store, world, "review").await;
         for entry in store.review_list(world).await.unwrap() {
             let kind = match entry.kind.as_str() {
                 "location" => ObjectKind::Location,
+                "connection" => ObjectKind::Connection,
                 "group" => ObjectKind::Group,
                 "npc" => ObjectKind::Npc,
                 other => panic!("unexpected {other}"),
             };
             store
-                .set_reviewed(world, kind, &entry.name, true)
+                .set_reviewed(world, kind, entry.id, true)
                 .await
                 .unwrap();
         }
         let problems = store.core_object_problems(world).await.unwrap().join(" ");
         assert!(!problems.contains("Not yet reviewed"), "{problems}");
-        assert!(problems.contains("cannot be reached"), "{problems}");
+        assert!(!problems.contains("cannot be reached"), "{problems}");
+        assert!(
+            problems.contains("NPC Toma needs a background and a motive"),
+            "{problems}"
+        );
+        assert!(
+            store
+                .read_object(world, ObjectKind::Npc, toma)
+                .await
+                .unwrap()
+                .contains("Toma")
+        );
     }
 }
