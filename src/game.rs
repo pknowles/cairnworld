@@ -2862,6 +2862,15 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
+        let reasons: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT inference_id, COALESCE(error, '') FROM tool_execution WHERE status = 'rejected'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        for (inference, reason) in reasons {
+            println!("REJECTED in inference {inference}: {reason}");
+        }
         let world = store.world(member.world_id).await.unwrap().unwrap();
         let objects = store.review_list(member.world_id).await.unwrap();
         let count = |kind: &str| objects.iter().filter(|entry| entry.kind == kind).count();
