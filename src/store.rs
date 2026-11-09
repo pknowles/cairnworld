@@ -17,7 +17,7 @@ use history::EntryKind;
 pub use history::{AgentBranch, PositionRange, RawCursor};
 pub use npc::{Decision, NpcStep, ResponseCollection, with_eagerness};
 pub use prompt::PromptEvidence;
-pub use reply::AFK_AFTER_MISSES;
+pub use reply::{AFK_AFTER_MISSES, ReplyDeadline};
 pub use review::ReviewEntry;
 pub use speech::{Hearing, InvalidHearing, MAX_PREFIX_CHARS, SpeakAction};
 

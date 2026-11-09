@@ -19,7 +19,7 @@ Developer Mode implements recording, reconstruction and inspection with bounded
 history ranges ([design](design.md#persistence-and-recording)). The following
 constraints are enforced by the implementation:
 
-- **Fixed:** `game.rs::arbitrate` no longer mirrors durable resolution in a
+- **Fixed:** `game/arbitration.rs`'s `Game::arbitrate` no longer mirrors durable resolution in a
   per-turn `Arc<Mutex<bool>>`. `Store::resolve_pending_action` is the sole
   authority: it returns a `ResolvedAction { id, approved, result_content_id }`
   whether newly applied or already resolved, never erroring on a conflicting
@@ -421,7 +421,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   inference output (design.md: "Its model call ID/name/arguments resolve from
   the original output") and `result_content_id`. `action.approved` records
   whether this resolution actually ran the state mutation.
-- GM arbitration (`src/game.rs::arbitrate`) resolves through
+- GM arbitration (`src/game/arbitration.rs`, `Game::arbitrate`) resolves through
   `resolve_pending_action`'s transaction as the sole authority (design.md:
   "They cannot be approved twice"); no in-memory flag mirrors that state. Its
   approve/reject tool closures compare the decision they requested against
@@ -436,8 +436,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   read helpers walk these links for Developer Mode inspection.
 - Execution ancestry (design.md's Durable execution relationships).
   `sequence(started_at, finished_at, error)` finishes on the root,
-  player-triggered invocation's return - `game.rs`'s `resolve_player_message`/
-  `resolve_enter` capture their entire body (not only
+  player-triggered invocation's return - `game/root_turn.rs`'s `RootTurn` (used by
+  `resolve_player_message`, `resolve_enter`, the reply and presence deadlines) captures the entire body (not only
   `agent::complete_with_call_context`'s own result) as one `Result` so a
   setup failure before the agent ever runs still finishes the sequence,
   rather than leaving `finished_at` permanently NULL. `invocation(sequence_id,
@@ -455,7 +455,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   status is unexecuted (not begun)/running/completed/rejected/failed. Every write that
   finishes one of these lifecycle rows treats a failure to finish as
   secondary to whatever error it was recording - `InvocationGuard::finish`,
-  `game.rs`'s two `finish_sequence` call sites, `compaction.rs`'s
+  `RootTurn::finish`, `compaction.rs`'s
   `finish_invocation` call, and `main.rs`'s replay path all log and continue
   rather than let a finish-time error (e.g. an unexpected double-finish race)
   replace the real cause of the turn's own failure.
@@ -624,7 +624,11 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
 
 ## Web play (design.md: Web server and UI; Auth)
 
-- `src/game.rs` - the membership-scoped game service used by browser events.
+- `src/game.rs` - the membership-scoped game service used by browser events; its
+  parts are `game/worker.rs` (a world's worker loop), `game/root_turn.rs` (a
+  foreground turn's lifecycle), `game/arbitration.rs` (the location GM's tools and
+  turn), `game/narration.rs` (narrate tools and `Game::narration_turn`),
+  `game/npc.rs`, `game/authoring.rs` and `game/generation.rs`.
   It serializes each world's events, opens a blank Adventurer's player agent
   proactively. Each GM opening, presence, or arbitration trigger is appended
   to its validated group branch before inference, carrying the sequence that
@@ -884,7 +888,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   Compaction obligations also
   arise from a lone terminal call (`CompactionPolicy::ending_tools`).
 - Tentative and committed actions, InterventionCheck (`arbitrate` in
-  `src/game.rs`). `take` carries `committed` (default false), which the GM reads in
+  `src/game/arbitration.rs`). `take` carries `committed` (default false), which the GM reads in
   the recorded request; Rust does not act on it. The GM's `intervention_check`
   names the presented action and characters in the actor's group. Every character but the
   actor is asked at once; the result says that the actor was not asked. Each player gets a

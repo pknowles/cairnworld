@@ -1,0 +1,916 @@
+//! The location GM's judgement of a presented action. The GM's turn on the
+//! acting character's group approves or rejects the actions it was presented,
+//! may ask other characters whether they intervene, may regroup characters, and
+//! ends by narrating what happened.
+
+use std::{
+    future::Future,
+    sync::{Arc, Mutex},
+};
+
+use anyhow::{Context, Result, ensure};
+use schemars::{JsonSchema, schema_for};
+use serde::{Deserialize, de::DeserializeOwned};
+
+use super::{Game, NarrationScope, NarrationTools, PresentedActions, asked_question, npc};
+use crate::{
+    agent::{self, Budget, CallContext},
+    inspection::DevEvent,
+    llm::{Backend, Message, Role, ToolDefinition},
+    prompts::{self, Prompts},
+    store::{
+        ActionOutcome, AgentBranch, Decision, Hearing, InvalidHearing, MAX_PREFIX_CHARS, Narration,
+        PendingAction, ResolvedAction,
+    },
+    tools::{self, Tool, ToolOutcome, TopologyChange, reject, rejection},
+    world::ChatChange,
+};
+
+/// What starts the GM's turn on a presented action.
+#[derive(Clone, Copy)]
+pub(super) enum ArbitrationRequest<'a> {
+    /// The action itself, as its actor submitted it.
+    Action { note: Option<&'a str> },
+    /// The answers of the players it asked whether they intervene, completing a
+    /// turn that waited for them.
+    Answers { answers: &'a str },
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct InterventionCheck {
+    // The visible action id they may intervene in.
+    action_id: i64,
+    // The NPCs to ask.
+    character_ids: Vec<i64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ApproveAction {
+    // The visible action id to approve.
+    action_id: i64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ApproveSpeech {
+    // The visible action id to approve.
+    action_id: i64,
+    // Characters who also hear it, by name.
+    #[serde(default)]
+    include: Vec<String>,
+    // Characters who must not hear it, by name.
+    #[serde(default)]
+    exclude: Vec<String>,
+    // A short phrase every hearer is shown before the words, such
+    // as how or why only some of them can hear.
+    #[serde(default)]
+    #[schemars(length(max = MAX_PREFIX_CHARS))]
+    prefix: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RejectAction {
+    // The visible action id to reject.
+    action_id: i64,
+    // Why the action cannot happen as requested.
+    reason: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SplitGroup {
+    // The characters leaving this group.
+    character_ids: Vec<i64>,
+    // A short phrase for the group left behind: who and where, such as "Mara and Iris outside the hut".
+    current_group_name: String,
+    // A short phrase for the new group: who and where.
+    new_group_name: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MoveToGroup {
+    // The characters moving.
+    character_ids: Vec<i64>,
+    // The other group at this location they join.
+    group_id: i64,
+    // A short phrase for the group left behind: who and where.
+    current_group_name: String,
+    // A short phrase for the group they join, with them in it: who and where.
+    joined_group_name: String,
+}
+
+impl<B> Game<B>
+where
+    B: Backend + Send + Sync + 'static,
+{
+    /// `note` adds circumstances the GM should weigh, such as replies composed
+    /// at the same moment. `None` when the GM asked players whether they intervene
+    /// and is waiting for them: it decides once they have answered
+    /// (`decide_after_replies`).
+    pub(super) async fn arbitrate(
+        self: &Arc<Self>,
+        pending: PendingAction,
+        budget: Budget,
+        call: CallContext,
+        note: Option<&str>,
+    ) -> Result<Option<Narration>> {
+        self.arbitrate_request(pending, budget, call, ArbitrationRequest::Action { note })
+            .await
+    }
+
+    pub(super) async fn arbitrate_request(
+        self: &Arc<Self>,
+        pending: PendingAction,
+        budget: Budget,
+        call: CallContext,
+        request: ArbitrationRequest<'_>,
+    ) -> Result<Option<Narration>> {
+        Arbitration::begin(self, pending, budget, request)
+            .await?
+            .run(request, &call)
+            .await
+    }
+}
+
+/// One GM turn judging a presented action, holding what its tools share.
+struct Arbitration<B> {
+    game: Arc<Game<B>>,
+    pending: PendingAction,
+    /// The actions the GM was presented this turn: the one it is judging and any
+    /// reactions it asked for.
+    presented: PresentedActions,
+    budget: Budget,
+    branch: AgentBranch,
+    /// The question, when the action is an `ask` of the GM: it is answered to
+    /// the asker or rejected, nothing else.
+    question: Option<String>,
+    narrate: NarrationTools,
+    /// Records a rejection's reason as the answer to an ask.
+    rejection_notice: Option<super::narration::RejectionNotice>,
+    /// The acting character's name.
+    actor: String,
+}
+
+/// A character who proposed an action in answer to an intervention check.
+struct Reaction {
+    character_id: i64,
+    name: String,
+    execution_id: i64,
+    tool: String,
+    arguments: String,
+    eagerness: u8,
+}
+
+/// Who an intervention check will ask, and whom it leaves out.
+struct Asked {
+    npcs: Vec<i64>,
+    players: Vec<i64>,
+    /// A sentence naming the characters not asked, or nothing.
+    skipped: String,
+}
+
+impl<B> Arbitration<B>
+where
+    B: Backend + Send + Sync + 'static,
+{
+    async fn begin(
+        game: &Arc<Game<B>>,
+        pending: PendingAction,
+        budget: Budget,
+        request: ArbitrationRequest<'_>,
+    ) -> Result<Arc<Self>> {
+        let store = &game.store;
+        let group_id = store
+            .character_group_id(pending.character_id)
+            .await
+            .context("resolving acting character's group for arbitration")?;
+        let branch = store.group_branch(group_id).await?;
+        ensure!(
+            branch.branch_id() == pending.gm_branch_id && branch.agent_id() == pending.gm_agent_id,
+            "pending action {} names GM branch {} for agent {}, but its group now uses branch {} for agent {}",
+            pending.id,
+            pending.gm_branch_id,
+            pending.gm_agent_id,
+            branch.branch_id(),
+            branch.agent_id(),
+        );
+        let mut first = vec![pending.clone()];
+        if matches!(request, ArbitrationRequest::Answers { .. }) {
+            first.extend(store.reactions_to(pending.world_id, pending.id).await?);
+        }
+        let presented: PresentedActions = Arc::new(Mutex::new(first));
+        let question = match request {
+            ArbitrationRequest::Action { .. } => asked_question(&pending),
+            ArbitrationRequest::Answers { .. } => None,
+        };
+        let scope = NarrationScope {
+            world_id: pending.world_id,
+            in_group: pending.character_id,
+            actor: Some(pending.character_id),
+            presented: Arc::clone(&presented),
+        };
+        let narrate = if question.is_some() {
+            NarrationTools::asking(game, scope)?
+        } else {
+            NarrationTools::new(game, scope)?
+        };
+        let rejection_notice = question
+            .is_some()
+            .then(|| narrate.rejection_notice(pending.character_id));
+        let actor = store.character_name(pending.character_id).await?;
+        Ok(Arc::new(Self {
+            game: Arc::clone(game),
+            pending,
+            presented,
+            budget,
+            branch,
+            question,
+            narrate,
+            rejection_notice,
+            actor,
+        }))
+    }
+
+    fn asking(&self) -> bool {
+        self.question.is_some()
+    }
+
+    /// Run the GM's turn. `None` when the GM asked players whether they
+    /// intervene and is waiting for them.
+    async fn run(
+        self: &Arc<Self>,
+        request: ArbitrationRequest<'_>,
+        call: &CallContext,
+    ) -> Result<Option<Narration>> {
+        let (pending, store) = (&self.pending, &self.game.store);
+        let (tools, reminder) = self.tools()?;
+        let scene = store
+            .gm_scene(pending.world_id, pending.gm_branch_id)
+            .await
+            .context("loading group GM scene for prompt")?;
+        let scene_packet = Game::<B>::gm_packet(&scene)?;
+        let prompts = prompts::current()?;
+        let role = Message::text(
+            Role::System,
+            if self.asking() {
+                &prompts.gm.ask_role
+            } else {
+                &prompts.gm.role
+            },
+        );
+        store
+            .append_instruction(
+                self.branch,
+                &self.request_message(&prompts, request)?,
+                pending.sequence_id,
+            )
+            .await
+            .with_context(|| format!("storing arbitration event for action {}", pending.id))?;
+        let settled = self
+            .game
+            .complete_turn(
+                &self.budget,
+                &call.child(pending.requesting_tool_execution_id),
+                agent::Turn {
+                    events: self.game.world(pending.world_id)?.events.clone(),
+                    branch: self.branch,
+                    static_messages: &[role],
+                    dynamic_context: agent::DynamicContext::Fixed(&[scene_packet.as_str()]),
+                    tools: &tools,
+                    terminal_reminder: reminder.as_deref(),
+                    sampling: self.game.sampling.clone(),
+                    model: &self.game.model,
+                    // An answer tells the asker only what they perceived.
+                    perceiver: self.asking().then_some(self.actor.as_str()),
+                },
+            )
+            .await
+            .with_context(|| format!("arbitrating action {}", pending.id))?;
+        // The check asked players: the GM decides when they have answered.
+        if store.has_open_replies(pending.world_id, pending.id).await? {
+            return Ok(None);
+        }
+        self.narration(settled.inference_id).await.map(Some)
+    }
+
+    fn request_message(
+        &self,
+        prompts: &Prompts,
+        request: ArbitrationRequest<'_>,
+    ) -> Result<Message> {
+        let action_id = self.pending.id.to_string();
+        let text = match (&self.question, request) {
+            (_, ArbitrationRequest::Answers { answers }) => prompts::fill(
+                &prompts.gm.answers_request,
+                &[("action_id", &action_id), ("answers", answers)],
+            )?,
+            (Some(question), _) => prompts::fill(
+                &prompts.gm.ask_request,
+                &[
+                    ("actor", &self.actor),
+                    ("action_id", &action_id),
+                    ("question", &serde_json::to_string(question)?),
+                ],
+            )?,
+            (None, ArbitrationRequest::Action { note }) => prompts::fill(
+                &prompts.gm.action_request,
+                &[
+                    ("actor", &self.actor),
+                    ("action_id", &action_id),
+                    ("tool", &self.pending.tool),
+                    ("arguments", &self.pending.args),
+                    (
+                        "note",
+                        &note.map(|note| format!(" {note}")).unwrap_or_default(),
+                    ),
+                ],
+            )?,
+        };
+        Ok(Message::text(Role::User, text))
+    }
+
+    /// What the GM's narrate call said, delivered to those who perceived it.
+    async fn narration(&self, inference_id: i64) -> Result<Narration> {
+        let (pending, store) = (&self.pending, &self.game.store);
+        // A split or merge in this turn may have moved the actor, and the
+        // narration describes where they now are.
+        let mut narration = self.narrate.finish(
+            (
+                store.character_group_id(pending.character_id).await?,
+                pending.sequence_id,
+            ),
+            inference_id,
+            Some(pending.character_id),
+        )?;
+        // The GM saw what was said; only those who heard it are told how the
+        // GM describes it. Speech that was not delivered was heard by no one,
+        // so only its speaker is told what became of it.
+        match store
+            .speech_audience(pending.requesting_tool_execution_id)
+            .await?
+        {
+            None if pending.tool == "speak" => {
+                narration.restrict_to(vec![pending.character_id]);
+            }
+            Some(audience) => narration.restrict_to(audience),
+            None => {}
+        }
+        Ok(narration)
+    }
+
+    /// The GM's tools for this turn and, when it must end with a narrate call,
+    /// the reminder to do so.
+    fn tools(self: &Arc<Self>) -> Result<(Vec<Tool>, Option<String>)> {
+        let prompts = prompts::current()?;
+        let reject = self.tool(
+            &prompts,
+            "reject_action",
+            |this, rejection: RejectAction, id| async move { this.reject(rejection, id).await },
+        )?;
+        if self.asking() {
+            // Rejecting an ask is all the GM has to do with it.
+            return Ok((
+                vec![self.narrate.tools[0].clone(), reject.into_ending()],
+                None,
+            ));
+        }
+        // Approving speech is a tool of its own, so approving anything else offers no
+        // speech options to fill in (experiments/0008-attempt-misuse.md).
+        let tools = [
+            self.tool(
+                &prompts,
+                "approve_action",
+                |this, approval: ApproveAction, id| async move {
+                    this.approve(approval.action_id, Hearing::default(), false, id)
+                        .await
+                },
+            )?,
+            self.tool(
+                &prompts,
+                "approve_speech",
+                |this, approval: ApproveSpeech, id| async move {
+                    let hearing = Hearing {
+                        include: approval.include,
+                        exclude: approval.exclude,
+                        prefix: approval.prefix,
+                    };
+                    this.approve(approval.action_id, hearing, true, id).await
+                },
+            )?,
+            reject,
+            self.tool(
+                &prompts,
+                "split_group",
+                |this, split: SplitGroup, _| async move { this.split(split).await },
+            )?,
+            self.tool(
+                &prompts,
+                "move_to_group",
+                |this, moving: MoveToGroup, _| async move { this.move_to_group(moving).await },
+            )?,
+            self.tool(
+                &prompts,
+                "intervention_check",
+                |this, check: InterventionCheck, id| async move {
+                    this.intervention_check(check, id).await
+                },
+            )?,
+        ]
+        .into_iter()
+        .chain(self.narrate.tools.iter().cloned())
+        .collect();
+        Ok((tools, Some(self.narrate.reminder()?)))
+    }
+
+    /// One of the GM's tools, running `run` on this turn with its parsed
+    /// arguments and the call's tool_execution id.
+    fn tool<A, Fut>(
+        self: &Arc<Self>,
+        prompts: &Prompts,
+        name: &str,
+        run: impl Fn(Arc<Self>, A, i64) -> Fut + Send + Sync + 'static,
+    ) -> Result<Tool>
+    where
+        A: DeserializeOwned + JsonSchema,
+        Fut: Future<Output = Result<ToolOutcome>> + Send + 'static,
+    {
+        let schema = serde_json::to_value(schema_for!(A)).expect("a tool's schema serializes");
+        let definition: ToolDefinition = prompts.gm.tools.tool(name, schema)?;
+        let this = Arc::clone(self);
+        Ok(Tool::typed(definition, move |arguments, execution_id| {
+            run(Arc::clone(&this), arguments, execution_id)
+        }))
+    }
+
+    /// The action with this id among those presented to the GM this turn.
+    fn presented_action(&self, id: i64, verb: &str) -> Result<PendingAction> {
+        let presented = self
+            .presented
+            .lock()
+            .expect("presented actions lock poisoned");
+        match presented.iter().find(|action| action.id == id) {
+            Some(action) => Ok(action.clone()),
+            None => {
+                let ids: Vec<String> = presented
+                    .iter()
+                    .map(|action| action.id.to_string())
+                    .collect();
+                reject(format!(
+                    "GM {verb} action {id} but was presented action {}",
+                    ids.join(", ")
+                ))
+            }
+        }
+    }
+
+    /// What the GM reads last in a decision's result: the presented actions
+    /// still waiting for its decision, or that it can narrate once none are.
+    async fn next_step(&self) -> Result<String> {
+        let ids: Vec<i64> = self
+            .presented
+            .lock()
+            .expect("presented actions lock poisoned")
+            .iter()
+            .map(|action| action.id)
+            .collect();
+        let mut undecided = Vec::new();
+        for id in ids {
+            if self
+                .game
+                .store
+                .has_pending_action(self.pending.world_id, id)
+                .await?
+            {
+                undecided.push(id.to_string());
+            }
+        }
+        let prompts = prompts::current()?;
+        if undecided.is_empty() {
+            Ok(prompts.gm.narrate_next.clone())
+        } else {
+            prompts::fill(
+                &prompts.gm.decide_next,
+                &[("actions", &format!("action {}", undecided.join(", ")))],
+            )
+        }
+    }
+
+    /// Approving and rejecting both resolve the same pending action.
+    /// resolve_pending_action's transaction is the sole authority (design.md:
+    /// "They cannot be approved twice") - no caller-side flag mirrors that
+    /// durable state. Each tool compares the decision it requested against the
+    /// decision resolve_pending_action actually returns (freshly applied or
+    /// already resolved by an earlier call in this same turn): a match reports
+    /// that recorded outcome, a mismatch is an ordinary tool rejection
+    /// describing the existing resolution, not an error - a later rejection
+    /// reason can never replace an earlier approval's result, or vice versa.
+    async fn approve(
+        &self,
+        action_id: i64,
+        hearing: Hearing,
+        speech_only: bool,
+        tool_execution_id: i64,
+    ) -> Result<ToolOutcome> {
+        let pending = self.presented_action(action_id, "approved")?;
+        if speech_only && pending.tool != "speak" {
+            return reject(format!(
+                "approve_speech is for speech, and action {action_id} is not speech"
+            ));
+        }
+        let resolved = self
+            .game
+            .store
+            .resolve_pending_action(
+                pending.gm_agent_id,
+                pending.world_id,
+                action_id,
+                tool_execution_id,
+                "approved",
+                &hearing,
+            )
+            .await
+            // Nothing was resolved for an invalid hearing, so the GM may try again.
+            .map_err(|error| match error.downcast::<InvalidHearing>() {
+                Ok(invalid) => rejection(invalid.to_string()),
+                Err(error) => error.context(format!("approving action {action_id}")),
+            })?;
+        let world = self.game.world(pending.world_id)?;
+        if !resolved.heard_by.is_empty() {
+            let _no_live_viewers = world.broadcasts.send(ChatChange::Entries);
+        }
+        world.publish(DevEvent::Changed {
+            sequence_id: Some(pending.sequence_id),
+            inference_id: None,
+        });
+        // The result is a report for the GM's later judgements; the acting
+        // player's own call receives its own result.
+        approval_result(action_id, resolved, self.next_step().await?)
+    }
+
+    async fn reject(&self, rejection: RejectAction, tool_execution_id: i64) -> Result<ToolOutcome> {
+        let pending = self.presented_action(rejection.action_id, "rejected")?;
+        let action_id = pending.id;
+        if rejection.reason.trim().is_empty() {
+            return reject("GM rejection reason is empty");
+        }
+        let resolved = self
+            .game
+            .store
+            .resolve_pending_action(
+                pending.gm_agent_id,
+                pending.world_id,
+                action_id,
+                tool_execution_id,
+                &format!("rejected: {}", rejection.reason),
+                &Hearing::default(),
+            )
+            .await
+            .with_context(|| format!("rejecting action {action_id}"))?;
+        self.game
+            .world(pending.world_id)?
+            .publish(DevEvent::Changed {
+                sequence_id: Some(pending.sequence_id),
+                inference_id: None,
+            });
+        match resolved.outcome {
+            ActionOutcome::Rejected(_) => {
+                if let Some(notice) = &self.rejection_notice {
+                    notice(&rejection.reason);
+                }
+                let next = if self.asking() {
+                    String::new()
+                } else {
+                    format!(" {}", self.next_step().await?)
+                };
+                Ok(ToolOutcome::Completed(format!(
+                    "Action {action_id} rejected: {}{next}",
+                    rejection.reason
+                )))
+            }
+            ActionOutcome::Applied(_) | ActionOutcome::Failed(_) => reject(format!(
+                "action {action_id} was already approved, it cannot now be rejected"
+            )),
+        }
+    }
+
+    /// A split or merge replaces groups, so a later call in the same turn must act on the
+    /// acting character's group as it is by then, not the group the turn began with.
+    async fn split(&self, split: SplitGroup) -> Result<ToolOutcome> {
+        let group_id = self
+            .game
+            .store
+            .character_group_id(self.pending.character_id)
+            .await?;
+        Ok(ToolOutcome::PendingTopologyChange(TopologyChange::Split {
+            group_id,
+            target_group_id: None,
+            split: tools::SplitGroup {
+                character_ids: split.character_ids,
+                current_name: split.current_group_name,
+                target_name: split.new_group_name,
+                continue_with_character_id: None,
+            },
+        }))
+    }
+
+    async fn move_to_group(&self, moving: MoveToGroup) -> Result<ToolOutcome> {
+        let store = &self.game.store;
+        let group_id = store.character_group_id(self.pending.character_id).await?;
+        // Moving every character of the group is the groups merging.
+        let mut moving_ids = moving.character_ids.clone();
+        moving_ids.sort_unstable();
+        if moving_ids == store.group_character_ids(group_id).await? {
+            return Ok(ToolOutcome::PendingTopologyChange(TopologyChange::Merge {
+                group_ids: vec![group_id, moving.group_id],
+                name: moving.joined_group_name,
+            }));
+        }
+        Ok(ToolOutcome::PendingTopologyChange(TopologyChange::Split {
+            group_id,
+            target_group_id: Some(moving.group_id),
+            split: tools::SplitGroup {
+                character_ids: moving.character_ids,
+                current_name: moving.current_group_name,
+                target_name: moving.joined_group_name,
+                continue_with_character_id: None,
+            },
+        }))
+    }
+
+    /// Ask the named characters whether they intervene in the action: players
+    /// are asked and awaited, NPCs decide now, and the strongest proposal is
+    /// presented to the GM as a reaction to approve or reject.
+    async fn intervention_check(
+        &self,
+        check: InterventionCheck,
+        tool_execution_id: i64,
+    ) -> Result<ToolOutcome> {
+        let pending = &self.pending;
+        let prompts = prompts::current()?;
+        let asked = self.who_to_ask(&check).await?;
+        // Every player is asked, and their deadlines start, before any
+        // inference runs, so they think while the NPCs decide.
+        let question = prompts::fill(
+            &prompts.gm.intervention_request,
+            &[
+                ("actor", &self.actor),
+                ("tool", &pending.tool),
+                ("arguments", &pending.args),
+            ],
+        )?;
+        let waiting_for = self.ask_players(&asked.players, &question).await?;
+        let proposals = self
+            .ask_npcs(asked.npcs, &question, tool_execution_id)
+            .await?;
+        let reports = self.present_reactions(proposals).await?;
+        let skipped = asked.skipped;
+        if !waiting_for.is_empty() {
+            // The GM's turn ends here; it decides once they have answered.
+            let waiting = prompts::fill(
+                &prompts.gm.waiting_for,
+                &[("names", &waiting_for.join(", "))],
+            )?;
+            return Ok(ToolOutcome::Waiting(
+                format!("{} {waiting}{skipped}", reports.join(" "))
+                    .trim_start()
+                    .to_string(),
+            ));
+        }
+        Ok(ToolOutcome::Completed(if reports.is_empty() {
+            format!("Nobody intervenes in action {}.{skipped}", pending.id)
+        } else {
+            format!(
+                "{} Approve or reject each, then decide action {}; a reaction does not stop it by itself.{skipped}",
+                reports.join(" "),
+                pending.id
+            )
+        }))
+    }
+
+    /// The characters of the check, sorted by how they are asked: NPCs decide
+    /// now, players are asked and awaited, and the acting character is not asked.
+    async fn who_to_ask(&self, check: &InterventionCheck) -> Result<Asked> {
+        let (pending, store) = (&self.pending, &self.game.store);
+        if check.action_id != pending.id {
+            return reject(format!(
+                "characters can only be asked about the presented action {}, not {}",
+                pending.id, check.action_id
+            ));
+        }
+        let group_id = store.character_group_id(pending.character_id).await?;
+        let all_npcs = store.group_npc_ids(group_id).await?;
+        let present = store.group_character_ids(group_id).await?;
+        if check.character_ids.is_empty() {
+            return reject("name at least one character to ask");
+        }
+        let (mut npcs, mut players, mut not_asked) = (Vec::new(), Vec::new(), Vec::new());
+        for &character_id in &check.character_ids {
+            if !present.contains(&character_id) {
+                return reject(format!("character {character_id} is not in this group"));
+            }
+            if npcs.contains(&character_id) || players.contains(&character_id) {
+                continue;
+            }
+            if character_id == pending.character_id {
+                not_asked.push((character_id, "taking the action"));
+            } else if all_npcs.contains(&character_id) {
+                npcs.push(character_id);
+            } else {
+                players.push(character_id);
+            }
+        }
+        let mut skipped = Vec::new();
+        for (character_id, why) in not_asked {
+            let name = store.character_name(character_id).await?;
+            skipped.push(format!("{name} ({why})"));
+        }
+        let skipped = if skipped.is_empty() {
+            String::new()
+        } else {
+            format!(" Not asked: {}.", skipped.join(", "))
+        };
+        Ok(Asked {
+            npcs,
+            players,
+            skipped,
+        })
+    }
+
+    /// Ask each player; their names, whom the GM now waits for.
+    async fn ask_players(&self, players: &[i64], question: &str) -> Result<Vec<String>> {
+        let (pending, store) = (&self.pending, &self.game.store);
+        let mut waiting_for = Vec::new();
+        for &character_id in players {
+            store
+                .ask_player(
+                    pending.world_id,
+                    pending.id,
+                    character_id,
+                    question,
+                    self.game.rules.player_response_timeout,
+                )
+                .await?;
+            waiting_for.push(store.character_name(character_id).await?);
+        }
+        if !players.is_empty() {
+            let _no_live_viewers = self
+                .game
+                .world(pending.world_id)?
+                .broadcasts
+                .send(ChatChange::Entries);
+        }
+        Ok(waiting_for)
+    }
+
+    /// Ask each NPC for its decision from its own history, recording each
+    /// answer as a reaction; those that propose an action are returned.
+    async fn ask_npcs(
+        &self,
+        npcs: Vec<i64>,
+        question: &str,
+        tool_execution_id: i64,
+    ) -> Result<Vec<Reaction>> {
+        let (game, pending) = (&self.game, &self.pending);
+        let world = game.world(pending.world_id)?;
+        let mut proposals = Vec::new();
+        for character_id in npcs {
+            self.budget
+                .spend(0)
+                .context("asking a character about an intervention")?;
+            let branch = game.store.npc_branch(character_id).await?;
+            let name = game.store.character_name(character_id).await?;
+            game.store
+                .append_instruction(
+                    branch,
+                    &Message::text(Role::User, question),
+                    pending.sequence_id,
+                )
+                .await?;
+            let invocation_id = game
+                .store
+                .start_invocation(
+                    Some(pending.sequence_id),
+                    branch,
+                    Some(tool_execution_id),
+                    None,
+                )
+                .await?;
+            let mut inference_id = None;
+            let (inference, call, decision) = match game
+                .ask_npc(
+                    &world,
+                    branch,
+                    pending.sequence_id,
+                    invocation_id,
+                    character_id,
+                    &mut inference_id,
+                )
+                .await
+            {
+                Ok(answer) => answer,
+                Err(error) => {
+                    game.store
+                        .fail_reaction(invocation_id, inference_id, &format!("{error:#}"))
+                        .await?;
+                    return Err(error.context(format!("asking {name} whether to intervene")));
+                }
+            };
+            let execution_id = game
+                .store
+                .record_reaction(
+                    branch,
+                    invocation_id,
+                    inference,
+                    &call,
+                    npc::decision_result(&decision),
+                )
+                .await?;
+            if let Decision::Propose(proposal) = decision {
+                proposals.push(Reaction {
+                    character_id,
+                    name,
+                    execution_id,
+                    tool: proposal.tool,
+                    arguments: proposal.arguments,
+                    eagerness: proposal.eagerness,
+                });
+            }
+        }
+        Ok(proposals)
+    }
+
+    /// Present the strongest proposals to the GM as actions to decide; as for
+    /// any replies composed together, ties all stand. What the GM is told of each.
+    async fn present_reactions(&self, proposals: Vec<Reaction>) -> Result<Vec<String>> {
+        let pending = &self.pending;
+        let top = proposals.iter().map(|reaction| reaction.eagerness).max();
+        let mut reports = Vec::new();
+        for reaction in proposals
+            .into_iter()
+            .filter(|reaction| Some(reaction.eagerness) == top)
+        {
+            let action = self
+                .game
+                .store
+                .create_reaction_action(
+                    pending.world_id,
+                    reaction.character_id,
+                    pending.sequence_id,
+                    reaction.execution_id,
+                    (&reaction.tool, &reaction.arguments),
+                    Some(pending.id),
+                )
+                .await?;
+            reports.push(format!(
+                "{} proposes action {}: a `{}` request with arguments {}.",
+                reaction.name, action.id, reaction.tool, reaction.arguments
+            ));
+            self.presented
+                .lock()
+                .expect("presented actions lock poisoned")
+                .push(action);
+        }
+        Ok(reports)
+    }
+}
+
+/// What the GM is told of an approval, followed by what it does next.
+fn approval_result(action_id: i64, resolved: ResolvedAction, next: String) -> Result<ToolOutcome> {
+    match resolved.outcome {
+        // The GM saw the words in the request; it needs who heard them.
+        ActionOutcome::Applied(_) if !resolved.heard_by.is_empty() => {
+            Ok(ToolOutcome::Completed(format!(
+                "Action {action_id} approved. Delivered as spoken to {}. {} {next}",
+                resolved.heard_by.join(", "),
+                prompts::current()?.gm.speech_conveyed
+            )))
+        }
+        ActionOutcome::Applied(result) => {
+            // What the action did, if it says: "approved: flour sack transferred".
+            let done = result
+                .strip_prefix("approved")
+                .unwrap_or(&result)
+                .trim_start_matches(':')
+                .trim();
+            let done = if done.is_empty() {
+                String::new()
+            } else {
+                format!(" {done}.")
+            };
+            Ok(ToolOutcome::Completed(format!(
+                "Action {action_id} approved.{done} {} {next}",
+                prompts::current()?.gm.outcome_untold
+            )))
+        }
+        ActionOutcome::Failed(reason) => Ok(ToolOutcome::Completed(format!(
+            "Action {action_id} approved, but it could not be applied: {reason} {next}"
+        ))),
+        ActionOutcome::Rejected(_) => reject(format!(
+            "action {action_id} was already rejected, it cannot now be approved"
+        )),
+    }
+}

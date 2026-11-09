@@ -23,6 +23,40 @@ not flagged); the plants were removed.
 
 Remaining: correct the duplication and complexity findings, then record the final results.
 
+## Corrections made, by root cause
+
+Each finding is corrected where the structure was wrong, not where the number was. For each
+rule: the intent, how the code departed from it, and the design it should have had.
+
+Rules. Complexity at most 15: a function does one job; accumulating branches mean a
+structure is missing (data read once, an object owning state, a loop that is a method).
+Duplication at most 5%: one definition per idea, so nothing must be kept in sync.
+
+- Agent turn (`agent.rs`): one 350-line function ran the turn's setup, inference loop,
+  each response's tool calls, failure cleanup and group changes, and `complete_aside`
+  repeated its start/finish. Now `TurnRun` (the validated turn) and `Batch` (one
+  response's calls and what they produced), and one `InvocationGuard::settle`.
+- Foreground turns (`game/root_turn.rs`): reply deadline, presence transition, player
+  message and entering the world each hand-wrote the same ~30 lines (begin a sequence,
+  capture the body's result, finish it, tell the tabs) and had drifted: entering finished
+  with `finish_sequence` and left opened NPC collections unfinished, and only player turns
+  reported success. Now one `RootTurn` with a single `finish`.
+- GM narration turns (`Game::narration_turn`): the presence narration and the opening
+  each loaded the scene, built the prompt and narrate tools, ran the turn and collected
+  the narration. Now one function; `PlayerInterface` replaces two `if` chains that read the
+  same facts, and `Game::complete_turn` hides the game's own store, backend and callbacks.
+- Arbitration (`game/arbitration.rs`): `arbitrate_request` was 700 lines building six GM
+  tools as inline closures that each cloned the game, store, budget and presented set.
+  Arbitration had no module although narration did. Now an `Arbitration` that owns what
+  the tools share, one method per tool, and `intervention_check` split into who is asked,
+  asking players, asking NPCs and presenting reactions. `Tool::typed` owns "parse the
+  arguments or reject the call" and `reject` the model's-mistake error, which most tools
+  had hand-written. Model-facing change: a malformed-argument rejection for
+  `approve_action`, `approve_speech` and `reject_action` now says `parsing <tool> arguments`
+  instead of `parsing action approval/rejection`.
+- Test setup: 18 tests repeated "database, owner, install the hut scenario". Now
+  `TestWorld::hut` (real store operations) and `Scenario::hut`.
+
 ## Goal and authority
 
 Measure and check application module boundaries, function complexity and code
