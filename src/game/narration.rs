@@ -12,7 +12,8 @@ use serde::Deserialize;
 
 use super::Game;
 use crate::{
-    llm::{Backend, ToolDefinition},
+    agent::{self, Budget, CallContext},
+    llm::{Backend, Message, Role, ToolDefinition},
     prompts,
     store::{ActionOutcome, Hearing, Narration, NarrationText, PendingAction},
     tools::{Tool, ToolFuture, ToolOutcome},
@@ -425,6 +426,55 @@ impl<B> Game<B>
 where
     B: Backend + Send + Sync + 'static,
 {
+    /// One GM turn on a group, ended by a narrate tool: the GM is shown the
+    /// group's scene, told `request`, and the narration its narrate call chose
+    /// comes back for the caller to deliver.
+    pub(super) async fn narration_turn(
+        self: &Arc<Self>,
+        group_id: i64,
+        scope: NarrationScope,
+        request: String,
+        sequence_id: i64,
+        budget: &Budget,
+        call: &CallContext,
+    ) -> Result<Narration> {
+        let world = self.world(scope.world_id)?;
+        let branch = self.store.group_branch(group_id).await?;
+        let scene = self
+            .store
+            .gm_scene(scope.world_id, branch.branch_id())
+            .await
+            .context("loading the group GM's scene")?;
+        let scene_packet = Self::gm_packet(&scene)?;
+        let role = Message::text(Role::System, &prompts::current()?.gm.role);
+        let actor = scope.actor;
+        let narrate = NarrationTools::new(self, scope)?;
+        let reminder = narrate.reminder()?;
+        self.store
+            .append_instruction(branch, &Message::text(Role::User, request), sequence_id)
+            .await
+            .context("storing the GM's narration request")?;
+        let settled = self
+            .complete_turn(
+                budget,
+                call,
+                agent::Turn {
+                    events: world.events.clone(),
+                    branch,
+                    static_messages: &[role],
+                    dynamic_context: agent::DynamicContext::Fixed(&[scene_packet.as_str()]),
+                    tools: &narrate.tools,
+                    terminal_reminder: Some(&reminder),
+                    sampling: self.sampling.clone(),
+                    model: &self.model,
+                    perceiver: None,
+                },
+            )
+            .await
+            .context("asking the group GM to narrate")?;
+        narrate.finish((group_id, sequence_id), settled.inference_id, actor)
+    }
+
     pub(super) async fn deliver_narration(
         &self,
         world_id: i64,

@@ -10,8 +10,10 @@ mod authoring;
 mod generation;
 mod narration;
 mod npc;
+mod root_turn;
 
 use narration::{NarrationScope, NarrationTools, PresentedActions};
+use root_turn::RootTurn;
 
 use anyhow::{Context, Result, ensure};
 use schemars::{JsonSchema, schema_for};
@@ -59,6 +61,17 @@ pub struct Game<B> {
     /// Process-local, never restored after restart (design.md's Membership
     /// and presence: "Live connection IDs are process-local").
     next_connection_id: AtomicI64,
+}
+
+/// What a player's character can do on their next turn.
+#[derive(Clone, Copy, PartialEq)]
+enum PlayerInterface {
+    Creating,
+    Acting,
+    /// The GM asked whether they intervene in this action and awaits their answer.
+    Replying {
+        action_id: i64,
+    },
 }
 
 /// A turn failed and its sequence recorded the error, which player chat
@@ -728,42 +741,17 @@ where
         if self.store.has_open_replies(world_id, action_id).await? {
             return Ok(());
         }
-        let world = self.world(world_id)?;
-        let sequence = self
-            .store
-            .begin_sequence(world_id, "reply deadline")
-            .await
-            .context("starting reply deadline sequence")?;
-        let budget = Budget::new(self.limits);
-        let call = CallContext::root(Some(sequence.id));
+        let turn = self.begin_root_turn(world_id, "reply deadline").await?;
         let result = self
-            .decide_after_replies(world_id, action_id, sequence.id, &budget, &call)
-            .await;
-        if let Err(finish_error) = self
-            .store
-            .finish_root_turn(
-                sequence.id,
-                result
-                    .as_ref()
-                    .err()
-                    .map(|error| format!("{error:#}"))
-                    .as_deref(),
-                budget.spent(),
+            .decide_after_replies(
+                world_id,
+                action_id,
+                turn.sequence.id,
+                &turn.budget,
+                &turn.call,
             )
-            .await
-        {
-            tracing::error!(
-                sequence_id = sequence.id,
-                error = %format!("{finish_error:#}"),
-                "finishing reply deadline sequence"
-            );
-        }
-        if result.is_err() {
-            let _no_live_viewers = world.broadcasts.send(ChatChange::Failed {
-                sequence_id: sequence.id,
-            });
-        }
-        result
+            .await;
+        turn.finish(result).await
     }
 
     /// Once every character asked about an action has answered or timed out, the
@@ -905,6 +893,30 @@ where
             .await
     }
 
+    /// Who arrived and who left between the last announced set and the online set.
+    async fn presence_change(&self, announced: &[i64], online: &[i64]) -> Result<String> {
+        let arrived_ids: Vec<i64> = online
+            .iter()
+            .copied()
+            .filter(|id| !announced.contains(id))
+            .collect();
+        let left_ids: Vec<i64> = announced
+            .iter()
+            .copied()
+            .filter(|id| !online.contains(id))
+            .collect();
+        let arrived = self.store.character_names(&arrived_ids).await?;
+        let left = self.store.character_names(&left_ids).await?;
+        let mut change = String::new();
+        if !arrived.is_empty() {
+            change.push_str(&format!("{} arrived. ", arrived.join(", ")));
+        }
+        if !left.is_empty() {
+            change.push_str(&format!("{} left.", left.join(", ")));
+        }
+        Ok(change)
+    }
+
     /// Ask the group's world_gm to narrate the difference between the last
     /// announced set and the current online set, deliver it to the group,
     /// and persist the new announced set with that narration (design.md:
@@ -922,119 +934,40 @@ where
             return Ok(());
         }
         let world_id = self.store.world_id_for_group(group_id).await?;
-        let world = self.world(world_id)?;
-        let gm_history = self.store.group_gm_history(group_id).await?;
-        let arrived_ids: Vec<i64> = online
-            .iter()
-            .copied()
-            .filter(|id| !narration.last_announced_character_ids.contains(id))
-            .collect();
-        let left_ids: Vec<i64> = narration
-            .last_announced_character_ids
-            .iter()
-            .copied()
-            .filter(|id| !online.contains(id))
-            .collect();
-        let arrived = self.store.character_names(&arrived_ids).await?;
-        let left = self.store.character_names(&left_ids).await?;
-        let mut change = String::new();
-        if !arrived.is_empty() {
-            change.push_str(&format!("{} arrived. ", arrived.join(", ")));
-        }
-        if !left.is_empty() {
-            change.push_str(&format!("{} left.", left.join(", ")));
-        }
-        let scene = self
-            .store
-            .gm_scene(world_id, gm_history.branch_id)
-            .await
-            .context("loading group GM scene for presence narration")?;
-        let scene_packet = Self::gm_packet(&scene)?;
-        let prompts = prompts::current()?;
-        let role = Message::text(Role::System, &prompts.gm.role);
-        let request = Message::text(
-            Role::User,
-            prompts::fill(&prompts.gm.presence_request, &[("change", &change)])?,
-        );
-        let narrate = NarrationTools::new(
-            self,
-            NarrationScope {
-                world_id,
-                in_group: online[0],
-                actor: None,
-                presented: PresentedActions::default(),
-            },
+        let change = self
+            .presence_change(&narration.last_announced_character_ids, online)
+            .await?;
+        let request = prompts::fill(
+            &prompts::current()?.gm.presence_request,
+            &[("change", &change)],
         )?;
-        let reminder = narrate.reminder()?;
-        let sequence = self
-            .store
-            .begin_sequence(world_id, "presence transition")
-            .await
-            .context("starting presence narration sequence")?;
-        let budget = Budget::new(self.limits);
+        let turn = self
+            .begin_root_turn(world_id, "presence transition")
+            .await?;
         let result: Result<()> = async {
-            let call = CallContext::root(Some(sequence.id));
-            let branch = self.store.group_branch(group_id).await?;
-            self.store
-                .append_instruction(branch, &request, sequence.id)
-                .await
-                .context("storing presence transition event")?;
-            let settled = agent::complete_with_call_context(
-                &self.store,
-                &self.backend,
-                &budget,
-                agent::Turn {
-                    events: world.events.clone(),
-                    branch,
-                    static_messages: &[role],
-                    dynamic_context: agent::DynamicContext::Fixed(&[scene_packet.as_str()]),
-                    tools: &narrate.tools,
-                    terminal_reminder: Some(&reminder),
-                    sampling: self.sampling.clone(),
-                    model: &self.model,
-                    perceiver: None,
-                },
-                &call,
-                |_| {},
-                |_| {},
-            )
-            .await
-            .context("asking group GM for presence narration")?;
-            let spoken = narrate.finish((group_id, sequence.id), settled.inference_id, None)?;
+            let spoken = self
+                .narration_turn(
+                    group_id,
+                    NarrationScope {
+                        world_id,
+                        in_group: online[0],
+                        actor: None,
+                        presented: PresentedActions::default(),
+                    },
+                    request,
+                    turn.sequence.id,
+                    &turn.budget,
+                    &turn.call,
+                )
+                .await?;
             self.store
                 .append_presence_narration(world_id, narration, online, &spoken)
                 .await
-                .context("storing presence narration")?;
-            let _no_live_viewers = world.broadcasts.send(ChatChange::Entries);
-            Ok(())
+                .context("storing presence narration")
         }
         .await;
         // Like a player's turn, it may have given NPCs something to respond to.
-        if let Err(finish_error) = self
-            .store
-            .finish_root_turn(
-                sequence.id,
-                result
-                    .as_ref()
-                    .err()
-                    .map(|error| format!("{error:#}"))
-                    .as_deref(),
-                budget.spent(),
-            )
-            .await
-        {
-            tracing::error!(
-                sequence_id = sequence.id,
-                error = %format!("{finish_error:#}"),
-                "finishing presence narration sequence"
-            );
-        }
-        if result.is_err() {
-            let _no_live_viewers = world.broadcasts.send(ChatChange::Failed {
-                sequence_id: sequence.id,
-            });
-        }
-        result
+        turn.finish(result).await
     }
 
     /// Resolve one player message through its membership-owned player agent.
@@ -1043,13 +976,10 @@ where
         member: PlayerAgent,
         text: &str,
     ) -> Result<Response> {
-        let world = self.world(member.world_id)?;
-        let sequence = self
-            .store
-            .begin_sequence(member.world_id, "player message")
-            .await
-            .context("starting player message sequence")?;
-        let budget = Budget::new(self.limits);
+        let turn = self
+            .begin_root_turn(member.world_id, "player message")
+            .await?;
+        let sequence_id = turn.sequence.id;
         // Everything from here on must finish the sequence on every exit,
         // including a failure in setup before the agent ever runs - not only
         // agent::complete_with_call_context's own result - so the whole body
@@ -1059,98 +989,54 @@ where
                 .append_message_with_sequence(
                     member.agent_id,
                     &Message::text(Role::User, text),
-                    sequence.id,
+                    sequence_id,
                 )
                 .await
                 .context("storing player message")?;
             // Show the player their own message now, with its inspection
             // link, not when the whole reply is ready.
-            let _no_live_viewers = world.broadcasts.send(ChatChange::Entries);
-            let ready = self
-                .store
-                .is_ready_to_begin(&member)
-                .await
-                .context("checking character creation state")?;
-            let call = CallContext::root(Some(sequence.id));
-            // A character the GM asked whether they intervene answers with this input.
-            let reply_action = if ready {
-                self.store.open_reply_action(member.character_id).await?
-            } else {
-                None
-            };
-            let tools = if let Some(action_id) = reply_action {
-                self.reply_tools(member.clone(), action_id, sequence.id)?
-            } else if ready {
-                self.action_tools(member.clone(), sequence.id, budget.clone(), call.clone())?
-            } else {
-                self.creation_tools(member.clone(), sequence.id, budget.clone(), call.clone())?
-            };
+            let _no_live_viewers = turn.world.broadcasts.send(ChatChange::Entries);
+            let interface = self.player_interface(&member).await?;
+            let tools = self.player_tools(&member, interface, &turn)?;
             let prompt = self
-                .player_prompt(&member, ready)
+                .player_prompt(&member, interface != PlayerInterface::Creating)
                 .await
                 .context("building player prompt")?;
-            let settled = agent::complete_with_call_context(
-                &self.store,
-                &self.backend,
-                &budget,
-                agent::Turn {
-                    events: world.events.clone(),
-                    branch: self.store.agent_branch(member.agent_id).await?,
-                    static_messages: &[prompt],
-                    dynamic_context: agent::DynamicContext::Fixed(&[]),
-                    tools: &tools,
-                    terminal_reminder: None,
-                    sampling: self.sampling.clone(),
-                    model: &self.model,
-                    perceiver: None,
-                },
-                &call,
-                |_| {},
-                |_| {},
-            )
-            .await
-            .context("resolving player agent")?;
-            self.warn_unexpected_silent_player_completion(&member, sequence.id, &settled);
-            if let Some(action_id) = reply_action {
-                self.decide_after_replies(member.world_id, action_id, sequence.id, &budget, &call)
-                    .await?;
+            let settled = self
+                .complete_turn(
+                    &turn.budget,
+                    &turn.call,
+                    agent::Turn {
+                        events: turn.world.events.clone(),
+                        branch: self.store.agent_branch(member.agent_id).await?,
+                        static_messages: &[prompt],
+                        dynamic_context: agent::DynamicContext::Fixed(&[]),
+                        tools: &tools,
+                        terminal_reminder: None,
+                        sampling: self.sampling.clone(),
+                        model: &self.model,
+                        perceiver: None,
+                    },
+                )
+                .await
+                .context("resolving player agent")?;
+            self.warn_unexpected_silent_player_completion(&member, sequence_id, &settled);
+            if let PlayerInterface::Replying { action_id } = interface {
+                self.decide_after_replies(
+                    member.world_id,
+                    action_id,
+                    sequence_id,
+                    &turn.budget,
+                    &turn.call,
+                )
+                .await?;
             }
             Ok(settled.response)
         }
         .await;
-        // This is the root, player-triggered invocation: its return finishes
-        // the whole sequence's wall time (design.md: "Finish sequence on
-        // foreground invocation return"). Nested/deferred invocations finish
-        // only their own row. A failure to finish the sequence itself is a
-        // secondary bookkeeping problem, logged rather than allowed to
-        // replace `result`'s own error as the reason this call failed.
-        if let Err(finish_error) = self
-            .store
-            .finish_root_turn(
-                sequence.id,
-                result
-                    .as_ref()
-                    .err()
-                    .map(|error| format!("{error:#}"))
-                    .as_deref(),
-                budget.spent(),
-            )
+        turn.finish(result)
             .await
-        {
-            tracing::error!(
-                sequence_id = sequence.id,
-                error = %format!("{finish_error:#}"),
-                "failed to finish player message sequence"
-            );
-        }
-        let _no_live_viewers = world
-            .broadcasts
-            .send(Self::turn_change(&result, sequence.id));
-        result.map_err(|error| {
-            error.context(FailedTurn {
-                sequence_id: sequence.id,
-            })
-        })
+            .map_err(|error| error.context(FailedTurn { sequence_id }))
     }
 
     /// The player agent starts the character-creation conversation when the
@@ -1159,7 +1045,6 @@ where
     /// the agent uses the conversation to wait for the player's choice to
     /// roll.
     async fn resolve_enter(self: &Arc<Self>, member: PlayerAgent) -> Result<Option<Response>> {
-        let world = self.world(member.world_id)?;
         let ready = self
             .store
             .is_ready_to_begin(&member)
@@ -1171,18 +1056,20 @@ where
         if self.opening_complete(&member).await? {
             return Ok(None);
         }
-        let sequence = self
-            .store
-            .begin_sequence(member.world_id, "player entered world")
+        let turn = self
+            .begin_root_turn(member.world_id, "player entered world")
             .await?;
-        let budget = Budget::new(self.limits);
-        let call = CallContext::root(Some(sequence.id));
+        let sequence_id = turn.sequence.id;
         // Everything from here on must finish the sequence on every exit,
         // including a failure building the tools or prompt before the agent
         // ever runs - not only agent::complete_with_call_context's own result.
         let result: Result<Response> = async {
-            let tools =
-                self.creation_tools(member.clone(), sequence.id, budget.clone(), call.clone())?;
+            let tools = self.creation_tools(
+                member.clone(),
+                sequence_id,
+                turn.budget.clone(),
+                turn.call.clone(),
+            )?;
             let branch = self.store.agent_branch(member.agent_id).await?;
             let prompt = self
                 .player_prompt(&member, false)
@@ -1193,75 +1080,37 @@ where
             // compaction summary need the same ordinary history event, while
             // inspection must distinguish it from human input.
             self.store
-                .append_instruction(branch, &entered, sequence.id)
+                .append_instruction(branch, &entered, sequence_id)
                 .await
                 .context("storing opening player instruction")?;
-            let settled = agent::complete_with_call_context(
-                &self.store,
-                &self.backend,
-                &budget,
-                agent::Turn {
-                    events: world.events.clone(),
-                    branch,
-                    static_messages: &[prompt],
-                    dynamic_context: agent::DynamicContext::Fixed(&[]),
-                    tools: &tools,
-                    terminal_reminder: None,
-                    sampling: self.sampling.clone(),
-                    model: &self.model,
-                    perceiver: None,
-                },
-                &call,
-                |_| {},
-                |_| {},
-            )
-            .await
-            .context("opening player-agent conversation")?;
-            self.warn_unexpected_silent_player_completion(&member, sequence.id, &settled);
+            let settled = self
+                .complete_turn(
+                    &turn.budget,
+                    &turn.call,
+                    agent::Turn {
+                        events: turn.world.events.clone(),
+                        branch,
+                        static_messages: &[prompt],
+                        dynamic_context: agent::DynamicContext::Fixed(&[]),
+                        tools: &tools,
+                        terminal_reminder: None,
+                        sampling: self.sampling.clone(),
+                        model: &self.model,
+                        perceiver: None,
+                    },
+                )
+                .await
+                .context("opening player-agent conversation")?;
+            self.warn_unexpected_silent_player_completion(&member, sequence_id, &settled);
             Ok(settled.response)
         }
         .await;
-        // A failure to finish the sequence itself is a secondary bookkeeping
-        // problem, logged rather than allowed to replace `result`'s own
-        // error as the reason this call failed.
-        if let Err(finish_error) = self
-            .store
-            .finish_sequence(
-                sequence.id,
-                result
-                    .as_ref()
-                    .err()
-                    .map(|error| format!("{error:#}"))
-                    .as_deref(),
-            )
-            .await
-        {
-            tracing::error!(
-                sequence_id = sequence.id,
-                error = %format!("{finish_error:#}"),
-                "failed to finish player entered sequence"
-            );
-        }
-        let _no_live_viewers = world
-            .broadcasts
-            .send(Self::turn_change(&result, sequence.id));
-        let response = result?;
+        let response = turn.finish(result).await?;
         ensure!(
             matches!(response.content, Content::Text(_)),
             "player agent did not settle while opening the conversation"
         );
         Ok(Some(response))
-    }
-
-    /// What every connected tab is told when a turn ends: new entries, or - so a
-    /// tab whose cursor is already past the turn's trigger still learns of it -
-    /// the failure, which also carries the entries.
-    fn turn_change<T>(result: &Result<T>, sequence_id: i64) -> ChatChange {
-        if result.is_ok() {
-            ChatChange::Entries
-        } else {
-            ChatChange::Failed { sequence_id }
-        }
     }
 
     /// Whether the player agent has already produced its stored opening reply.
@@ -1280,6 +1129,61 @@ where
         after_message_id: Option<i64>,
     ) -> Result<Vec<crate::store::PlayerChatEntry>> {
         self.store.player_chat_after(member, after_message_id).await
+    }
+
+    /// What a player's character can do on their next turn: still creating,
+    /// acting, or answering the GM's question about an action.
+    async fn player_interface(&self, member: &PlayerAgent) -> Result<PlayerInterface> {
+        let ready = self
+            .store
+            .is_ready_to_begin(member)
+            .await
+            .context("checking character creation state")?;
+        if !ready {
+            return Ok(PlayerInterface::Creating);
+        }
+        Ok(
+            match self.store.open_reply_action(member.character_id).await? {
+                Some(action_id) => PlayerInterface::Replying { action_id },
+                None => PlayerInterface::Acting,
+            },
+        )
+    }
+
+    fn player_tools(
+        self: &Arc<Self>,
+        member: &PlayerAgent,
+        interface: PlayerInterface,
+        turn: &RootTurn,
+    ) -> Result<Vec<Tool>> {
+        let (member, sequence_id) = (member.clone(), turn.sequence.id);
+        let (budget, call) = (turn.budget.clone(), turn.call.clone());
+        match interface {
+            PlayerInterface::Creating => self.creation_tools(member, sequence_id, budget, call),
+            PlayerInterface::Acting => self.action_tools(member, sequence_id, budget, call),
+            PlayerInterface::Replying { action_id } => {
+                self.reply_tools(member, action_id, sequence_id)
+            }
+        }
+    }
+
+    /// One agent turn with this game's store and backend, its live output unused.
+    async fn complete_turn(
+        &self,
+        budget: &Budget,
+        call: &CallContext,
+        turn: agent::Turn<'_>,
+    ) -> Result<agent::Settled> {
+        agent::complete_with_call_context(
+            &self.store,
+            &self.backend,
+            budget,
+            turn,
+            call,
+            |_| {},
+            |_| {},
+        )
+        .await
     }
 
     async fn player_prompt(&self, member: &PlayerAgent, ready: bool) -> Result<Message> {
@@ -1735,54 +1639,14 @@ where
         entering: bool,
     ) -> Result<Narration> {
         let group_id = self.store.character_group_id(member.character_id).await?;
-        let gm_history = self.store.player_group_history(member).await?;
-        let branch = self.store.group_branch(group_id).await?;
-        let scene = self
-            .store
-            .gm_scene(member.world_id, gm_history.branch_id)
+        let scope = NarrationScope {
+            world_id: member.world_id,
+            in_group: member.character_id,
+            actor: entering.then_some(member.character_id),
+            presented: PresentedActions::default(),
+        };
+        self.narration_turn(group_id, scope, request, sequence_id, budget, call)
             .await
-            .context("loading group GM scene for the opening")?;
-        let scene_packet = Self::gm_packet(&scene)?;
-        let prompts = prompts::current()?;
-        let role = Message::text(Role::System, &prompts.gm.role);
-        let request = Message::text(Role::User, request);
-        let actor = entering.then_some(member.character_id);
-        let narrate = NarrationTools::new(
-            self,
-            NarrationScope {
-                world_id: member.world_id,
-                in_group: member.character_id,
-                actor,
-                presented: PresentedActions::default(),
-            },
-        )?;
-        let reminder = narrate.reminder()?;
-        self.store
-            .append_instruction(branch, &request, sequence_id)
-            .await
-            .context("storing opening narration event")?;
-        let settled = agent::complete_with_call_context(
-            &self.store,
-            &self.backend,
-            budget,
-            agent::Turn {
-                events: self.world(member.world_id)?.events.clone(),
-                branch,
-                static_messages: &[role],
-                dynamic_context: agent::DynamicContext::Fixed(&[scene_packet.as_str()]),
-                tools: &narrate.tools,
-                terminal_reminder: Some(&reminder),
-                sampling: self.sampling.clone(),
-                model: &self.model,
-                perceiver: None,
-            },
-            call,
-            |_| {},
-            |_| {},
-        )
-        .await
-        .context("asking group GM for opening narration")?;
-        narrate.finish((group_id, sequence_id), settled.inference_id, actor)
     }
 
     /// `note` adds circumstances the GM should weigh, such as replies composed
