@@ -77,7 +77,7 @@ impl ToolOutcome {
 /// A mistake in the model's call, reported back to it as the call's result so it
 /// can correct itself, rather than failing the turn.
 #[derive(Debug)]
-struct Rejection(String);
+pub struct Rejection(pub String);
 
 impl std::fmt::Display for Rejection {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
