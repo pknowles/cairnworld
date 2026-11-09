@@ -2057,11 +2057,7 @@ mod tests {
             .find_or_create_user("browser@example.test", "Browser owner")
             .await
             .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
+        let scenario = Scenario::hut();
         let installed = store.install_scenario(&owner, &scenario).await.unwrap();
         let world_id = installed.world_id;
         crate::world::World::install(&game_load.worlds, world_id);
@@ -2742,11 +2738,7 @@ mod tests {
             .find_or_create_user("real-browser@example.test", "Real browser")
             .await
             .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
+        let scenario = Scenario::hut();
         let installed = store.install_scenario(&owner, &scenario).await.unwrap();
         crate::world::World::install(&game_load.worlds, installed.world_id);
         store

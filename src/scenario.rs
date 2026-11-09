@@ -123,6 +123,16 @@ pub struct Item {
 }
 
 impl Scenario {
+    /// The checked-in hut scenario (`testdata/hut_scenario.json`) most tests install.
+    #[cfg(test)]
+    pub(crate) fn hut() -> Self {
+        Self::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/testdata/hut_scenario.json"
+        ))
+        .unwrap()
+    }
+
     pub fn read(path: impl AsRef<FilePath>) -> Result<Self> {
         let path = path.as_ref();
         let source = fs::read_to_string(path)

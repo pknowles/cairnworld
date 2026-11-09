@@ -931,6 +931,7 @@ mod tests {
     use super::*;
     use crate::llm::{MessageContent, Role, ToolCall, ToolDefinition, Usage};
     use crate::settings::Limits;
+    use crate::store::TestWorld;
 
     struct ScriptedBackend {
         responses: Mutex<VecDeque<Response>>,
@@ -1891,18 +1892,12 @@ mod tests {
     /// its raw-message count exceeds merge_branch_messages").
     #[tokio::test]
     async fn compact_merge_sources_compacts_only_branches_over_the_threshold() {
-        let db = crate::store::TestDatabase::new("agent-test");
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("warden@example.test", "Warden")
-            .await
-            .unwrap();
-        let scenario = crate::scenario::Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
-        let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        let TestWorld {
+            db: _db,
+            store,
+            installed,
+            ..
+        } = TestWorld::hut("agent-test", "warden@example.test", "Warden").await;
         let original_group_id = store
             .character_group_id(installed.member.character_id)
             .await
