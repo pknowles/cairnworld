@@ -1,0 +1,22 @@
+[package]
+name = "xtask"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Detached from the application: the application's vendored mistral.rs path
+# dependency inherits from its own workspace, which a shared workspace would
+# break, and this crate must not build the application or share its lockfile.
+[workspace]
+
+[lints.rust]
+warnings = "deny"
+unsafe_code = "forbid"
+
+# The quality tools are libraries declared here, so `cargo xtask quality` needs
+# nothing installed and does not build the application.
+[dependencies]
+anyhow = "1.0.104"
+archaven = "1.1.0"
+big-code-analysis = { version = "2.5.1", default-features = false, features = ["rust", "javascript", "bash"] }
+jscpd-rs = "0.1.12"
