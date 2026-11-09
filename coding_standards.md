@@ -118,6 +118,12 @@ itself apparent.
 - The project comes first. Don't sacrifice good code to make testing easier,
   although this may be a sign to improve modularity.
 
+## Compile Warnings and Automated Code Quality Checks
+
+The intent is always good quality code, addressing the intent behind the checks
+and not just satisfying the tools. Verify you fix issues holistically with one
+final clean solution, even if it needs more restructuring.
+
 ## Telemetry
 
 If you ever find you needed to re-run anything becuase you lost the output on
