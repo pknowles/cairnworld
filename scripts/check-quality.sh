@@ -8,5 +8,5 @@ cargo sqlx prepare --check -- --all-targets
 cargo clippy --all-targets -- -D warnings
 cargo clippy --lib --no-default-features --features hydrate --target wasm32-unknown-unknown -- -D warnings
 cargo fmt --manifest-path xtask/Cargo.toml --check
-cargo clippy --manifest-path xtask/Cargo.toml --target-dir target/xtask -- -D warnings
+cargo clippy --manifest-path xtask/Cargo.toml --target-dir target -- -D warnings
 cargo xtask quality

@@ -11,4 +11,4 @@ NVCC_PREPEND_FLAGS = "-Xcompiler=/Zc:preprocessor -Xcompiler=/MD"
 
 [alias]
 # Project automation lives in the detached `xtask` crate: `cargo xtask quality`.
-xtask = "run --manifest-path xtask/Cargo.toml --target-dir target/xtask --"
+xtask = "run --manifest-path xtask/Cargo.toml --target-dir target --"
