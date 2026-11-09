@@ -332,7 +332,7 @@ impl NarrationTools {
     /// The narration the GM's call captured, to deliver in `group_id` from
     /// `sequence_id`. A turn that ended through a narrate tool always has one.
     pub fn finish(
-        self,
+        &self,
         (group_id, sequence_id): (i64, i64),
         inference_id: i64,
         actor: Option<i64>,

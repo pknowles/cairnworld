@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use schemars::{JsonSchema, schema_for};
 #[cfg(test)]
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 
 use crate::llm::{ToolCall, ToolDefinition};
 
@@ -73,6 +74,29 @@ impl ToolOutcome {
     }
 }
 
+/// A mistake in the model's call, reported back to it as the call's result so it
+/// can correct itself, rather than failing the turn.
+#[derive(Debug)]
+struct Rejection(String);
+
+impl std::fmt::Display for Rejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Rejection {}
+
+/// The error that rejects a call with `reason`; see `Tool::typed`.
+pub fn rejection(reason: impl Into<String>) -> anyhow::Error {
+    Rejection(reason.into()).into()
+}
+
+/// Reject the call with `reason`.
+pub fn reject<T>(reason: impl Into<String>) -> Result<T> {
+    Err(rejection(reason))
+}
+
 #[derive(Clone)]
 pub struct Tool {
     definition: ToolDefinition,
@@ -116,6 +140,38 @@ impl Tool {
             ends_turn: false,
             terminal: false,
         }
+    }
+
+    /// A tool whose arguments are the JSON object `A`. Arguments that do not
+    /// parse reject the call, and so does `run` failing with `rejection`; any
+    /// other failure fails the turn. `run` receives the call's tool_execution id.
+    pub fn typed<A, Fut>(
+        definition: ToolDefinition,
+        run: impl Fn(A, i64) -> Fut + Send + Sync + 'static,
+    ) -> Self
+    where
+        A: DeserializeOwned,
+        Fut: Future<Output = Result<ToolOutcome>> + Send + 'static,
+    {
+        let name = definition.name.clone();
+        Self::new(definition, move |context| {
+            let arguments = serde_json::from_str::<A>(context.arguments)
+                .with_context(|| format!("parsing {name} arguments"));
+            match arguments {
+                Ok(arguments) => {
+                    let call = run(arguments, context.tool_execution_id);
+                    Box::pin(async move {
+                        match call.await {
+                            Err(error) if error.is::<Rejection>() => {
+                                Ok(ToolOutcome::rejected(error))
+                            }
+                            result => result,
+                        }
+                    })
+                }
+                Err(error) => Box::pin(async move { Ok(ToolOutcome::rejected(error)) }),
+            }
+        })
     }
 
     /// A tool whose completed call ends the turn, after any other calls in the
@@ -302,5 +358,51 @@ mod tests {
                 .to_string()
                 .contains("tool `invalid` object schema must explicitly declare `properties`")
         );
+    }
+
+    #[derive(Deserialize)]
+    struct Count {
+        n: i64,
+    }
+
+    /// Mistakes by the model go back to it as the call's result; a failure of
+    /// ours fails the turn.
+    #[tokio::test]
+    async fn a_typed_tool_rejects_the_models_mistakes_and_fails_on_other_errors() {
+        let tool = Tool::typed(
+            ToolDefinition {
+                name: "count".into(),
+                description: "Count fixture.".into(),
+                schema: serde_json::json!({"type": "object", "properties": {}}),
+            },
+            |count: Count, _| async move {
+                match count.n {
+                    0 => reject("n must not be zero"),
+                    1 => anyhow::bail!("the store is unavailable"),
+                    n => Ok(ToolOutcome::Completed(n.to_string())),
+                }
+            },
+        );
+        let call = |arguments| {
+            tool.execute(ToolCallContext {
+                arguments,
+                tool_execution_id: 1,
+            })
+        };
+
+        assert!(matches!(
+            call(r#"{"n": 7}"#).await,
+            Ok(ToolOutcome::Completed(text)) if text == "7"
+        ));
+        assert!(matches!(
+            call(r#"{"n": 0}"#).await,
+            Ok(ToolOutcome::Rejected(text)) if text == "Tool arguments were rejected: n must not be zero"
+        ));
+        assert!(matches!(
+            call("{}").await,
+            Ok(ToolOutcome::Rejected(text))
+                if text.starts_with("Tool arguments were rejected: parsing count arguments")
+        ));
+        assert!(call(r#"{"n": 1}"#).await.is_err());
     }
 }
