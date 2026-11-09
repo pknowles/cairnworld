@@ -52,7 +52,6 @@ use crate::scenario::{
     Connection as ScenarioConnection, Group as ScenarioGroup, Item, ItemType, Location, Notes, Npc,
     Scenario,
 };
-use crate::tools;
 
 /// The result of `Store::access_for`, the one indexed query every inspection
 /// authorization decision is based on.
@@ -229,15 +228,6 @@ pub struct PlayerAgent {
     pub user_id: i64,
     pub character_id: i64,
     pub agent_id: i64,
-}
-
-/// A GM agent's identity plus the exact branch to use, passed explicitly to
-/// context assembly since agent_id alone cannot select a GM history once a
-/// world_gm plays several groups (design.md's "Groups and shared GM history").
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GroupHistory {
-    pub agent_id: i64,
-    pub branch_id: i64,
 }
 
 /// One character in `party_presence()`'s result: identity, display name and
@@ -1934,23 +1924,6 @@ impl Store {
             .with_context(|| format!("group {group_id} does not exist"))
     }
 
-    /// A group's world_gm identity and its own branch (design.md's
-    /// `GroupHistory { agent_id, branch_id }` - agent_id alone cannot select
-    /// a GM history once a world_gm plays several groups).
-    pub async fn group_gm_history(&self, group_id: i64) -> Result<GroupHistory> {
-        sqlx::query_as!(
-            GroupHistory,
-            "SELECT world_gm.agent_id, \"group\".branch_id FROM \"group\" \
-             JOIN world_gm ON world_gm.world_id = \"group\".world_id \
-             WHERE \"group\".id = ?",
-            group_id,
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .with_context(|| format!("looking up GM for group {group_id}"))?
-        .with_context(|| format!("group {group_id} does not exist"))
-    }
-
     /// Every branch this agent owns, with its ordered bounded parents and
     /// (when a non-retired group currently uses it as its writable head)
     /// that group's identity - the whole DAG a world_gm agent's history can
@@ -2349,30 +2322,6 @@ impl Store {
             .await
             .context("loading character name")?
             .with_context(|| format!("character {character_id} does not exist"))
-    }
-
-    /// Resolve the world GM from the authenticated player character's current
-    /// group. The player agent never chooses which GM receives the opening
-    /// request. `agent_id` alone cannot select a GM history once a world_gm
-    /// plays several groups (design.md's `GroupHistory { agent_id, branch_id
-    /// }`), so this also returns the group's own branch.
-    pub async fn player_group_history(&self, member: &PlayerAgent) -> Result<GroupHistory> {
-        sqlx::query_as!(GroupHistory,
-            "SELECT world_gm.agent_id, \"group\".branch_id FROM world_member AS member \
-             JOIN player_character ON player_character.member_id = member.id \
-             JOIN character_group ON character_group.character_id = player_character.character_id \
-             JOIN \"group\" ON \"group\".id = character_group.group_id \
-             JOIN world_gm ON world_gm.world_id = \"group\".world_id \
-             WHERE member.id = ? AND member.world_id = ? AND member.user_id = ? AND player_character.character_id = ? AND member.access = 'active'",
-            member.member_id,
-            member.world_id,
-            member.user_id,
-            member.character_id,
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .context("loading member group GM")?
-        .with_context(|| format!("member {} has no active group GM", member.member_id))
     }
 
     /// Load the text-only portion of one active membership's player-agent
@@ -5943,6 +5892,7 @@ mod tests {
     use super::topology::WorldGroup;
     use super::*;
     use crate::llm::{Content, ToolCall};
+    use crate::tools;
 
     async fn record_inference(
         store: &Store,
@@ -6613,9 +6563,17 @@ mod tests {
         let members = store.world_members(installed.world_id).await.unwrap();
         assert_eq!(members.len(), 1);
         assert_eq!(members[0].characters.len(), 2);
-        let gm_history = store.player_group_history(&installed.member).await.unwrap();
+        let gm_history = store
+            .group_branch(
+                store
+                    .character_group_id(installed.member.character_id)
+                    .await
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         let gm_scene = store
-            .gm_scene(installed.world_id, gm_history.branch_id)
+            .gm_scene(installed.world_id, gm_history.branch_id())
             .await
             .unwrap();
         assert_eq!(
@@ -8731,12 +8689,12 @@ mod tests {
             .character_group_id(installed.member.character_id)
             .await
             .unwrap();
-        let gm_history = store.group_gm_history(group_id).await.unwrap();
+        let gm_history = store.group_branch(group_id).await.unwrap();
 
-        assert!(store.agent_branch(gm_history.agent_id).await.is_err());
+        assert!(store.agent_branch(gm_history.agent_id()).await.is_err());
         assert!(
             store
-                .pending_compaction_for_branch(gm_history.branch_id)
+                .pending_compaction_for_branch(gm_history.branch_id())
                 .await
                 .unwrap()
                 .is_none(),
@@ -8750,7 +8708,7 @@ mod tests {
         let reply_invocation = store
             .start_invocation(
                 Some(trigger.id),
-                store.history_branch(gm_history.branch_id).await.unwrap(),
+                store.history_branch(gm_history.branch_id()).await.unwrap(),
                 None,
                 None,
             )
@@ -8758,7 +8716,7 @@ mod tests {
             .unwrap();
         let reply_inference = store
             .start_inference(InferenceInput {
-                agent_id: gm_history.agent_id,
+                agent_id: gm_history.agent_id(),
                 sequence_id: Some(trigger.id),
                 invocation_id: reply_invocation,
                 segments: &[],
@@ -8774,7 +8732,7 @@ mod tests {
         store
             .finish_chat_inference(
                 reply_inference,
-                gm_history.agent_id,
+                gm_history.agent_id(),
                 InferenceOutcome::Response(Response {
                     content: Content::Text("A shadow crosses the doorway.".into()),
                     ..response()
@@ -8792,7 +8750,7 @@ mod tests {
             .unwrap();
 
         let job = store
-            .pending_compaction_for_branch(gm_history.branch_id)
+            .pending_compaction_for_branch(gm_history.branch_id())
             .await
             .unwrap()
             .expect("the over-threshold GM reply queued compaction on its own branch");
@@ -8803,7 +8761,7 @@ mod tests {
                 .await
                 .unwrap()
                 .iter()
-                .any(|job| job.branch.branch_id() == gm_history.branch_id),
+                .any(|job| job.branch.branch_id() == gm_history.branch_id()),
             "the unfiltered listing (used at startup recovery) must also see a world_gm's job, \
              not silently exclude it the way a bare agent_history JOIN would"
         );
@@ -8815,7 +8773,7 @@ mod tests {
         let second_invocation = store
             .start_invocation(
                 Some(trigger.id),
-                store.history_branch(gm_history.branch_id).await.unwrap(),
+                store.history_branch(gm_history.branch_id()).await.unwrap(),
                 None,
                 None,
             )
@@ -8823,7 +8781,7 @@ mod tests {
             .unwrap();
         let second_inference = store
             .start_inference(InferenceInput {
-                agent_id: gm_history.agent_id,
+                agent_id: gm_history.agent_id(),
                 sequence_id: Some(trigger.id),
                 invocation_id: second_invocation,
                 segments: &[],
@@ -8839,7 +8797,7 @@ mod tests {
         store
             .finish_chat_inference(
                 second_inference,
-                gm_history.agent_id,
+                gm_history.agent_id(),
                 InferenceOutcome::Response(Response {
                     content: Content::Text("The floorboards creak.".into()),
                     ..response()
@@ -8857,7 +8815,7 @@ mod tests {
             .expect("a second over-threshold reply must not collide with the still-pending job");
         assert_eq!(
             store
-                .pending_compaction_for_branch(gm_history.branch_id)
+                .pending_compaction_for_branch(gm_history.branch_id())
                 .await
                 .unwrap()
                 .unwrap()
@@ -8909,7 +8867,7 @@ mod tests {
 
         assert!(
             store
-                .pending_compaction_for_branch(gm_history.branch_id)
+                .pending_compaction_for_branch(gm_history.branch_id())
                 .await
                 .unwrap()
                 .is_none(),
@@ -8917,7 +8875,7 @@ mod tests {
         );
         assert_eq!(
             store
-                .latest_summary_for_branch(gm_history.branch_id)
+                .latest_summary_for_branch(gm_history.branch_id())
                 .await
                 .unwrap()
                 .unwrap()
@@ -8949,7 +8907,7 @@ mod tests {
             .await
             .unwrap();
         let world_gm_agent_id = store
-            .group_gm_history(starting_group_id)
+            .group_branch(starting_group_id)
             .await
             .unwrap()
             .agent_id;
@@ -9220,7 +9178,7 @@ mod tests {
             .fetch_one(&store.pool())
             .await
             .unwrap();
-        let gm_history = store.group_gm_history(original_group_id).await.unwrap();
+        let gm_history = store.group_branch(original_group_id).await.unwrap();
         store
             .set_developer_mode(owner.id, installed.world_id, true)
             .await
@@ -9233,7 +9191,7 @@ mod tests {
         let invocation = store
             .start_invocation(
                 Some(trigger.id),
-                store.history_branch(gm_history.branch_id).await.unwrap(),
+                store.history_branch(gm_history.branch_id()).await.unwrap(),
                 None,
                 None,
             )
@@ -9241,7 +9199,7 @@ mod tests {
             .unwrap();
         let inference = store
             .start_inference(InferenceInput {
-                agent_id: gm_history.agent_id,
+                agent_id: gm_history.agent_id(),
                 sequence_id: Some(trigger.id),
                 invocation_id: invocation,
                 segments: &[],
@@ -9257,7 +9215,7 @@ mod tests {
         let executions = store.create_tool_executions(inference, 1).await.unwrap();
         let source_through_position: i64 =
             sqlx::query_scalar("SELECT next_position - 1 FROM history_branch WHERE id = ?")
-                .bind(gm_history.branch_id)
+                .bind(gm_history.branch_id())
                 .fetch_one(&store.pool())
                 .await
                 .unwrap();
@@ -9289,19 +9247,11 @@ mod tests {
             .await
             .unwrap();
         let toma_group_id = store.character_group_id(toma_id).await.unwrap();
-        let player_branch_id = store
-            .group_gm_history(player_group_id)
-            .await
-            .unwrap()
-            .branch_id;
-        let toma_branch_id = store
-            .group_gm_history(toma_group_id)
-            .await
-            .unwrap()
-            .branch_id;
+        let player_branch_id = store.group_branch(player_group_id).await.unwrap().branch_id;
+        let toma_branch_id = store.group_branch(toma_group_id).await.unwrap().branch_id;
 
         let nodes = store
-            .gm_branch_graph(owner.id, installed.world_id, gm_history.agent_id)
+            .gm_branch_graph(owner.id, installed.world_id, gm_history.agent_id())
             .await
             .unwrap();
         assert_eq!(
@@ -9312,7 +9262,7 @@ mod tests {
 
         let source_node = nodes
             .iter()
-            .find(|node| node.branch_id == gm_history.branch_id)
+            .find(|node| node.branch_id == gm_history.branch_id())
             .expect("the source branch must still appear in the graph");
         assert!(
             source_node.parents.is_empty(),
@@ -9334,7 +9284,7 @@ mod tests {
             assert_eq!(
                 node.parents,
                 vec![BranchParent {
-                    branch_id: gm_history.branch_id,
+                    branch_id: gm_history.branch_id(),
                     through_position: source_through_position
                 }],
                 "each split child's one parent is the exact source cut"

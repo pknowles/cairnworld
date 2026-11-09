@@ -34,7 +34,7 @@ use crate::{
         PresenceNarration, SpeakAction, Store,
     },
     tools::{Tool, ToolFuture, ToolOutcome},
-    world::{self, ChatChange, OpeningState, World, WorldEvent, Worlds},
+    world::{ChatChange, OpeningState, World, WorldEvent, Worlds},
 };
 
 /// The one game service that a browser event will invoke. It derives the player
@@ -1559,6 +1559,7 @@ mod tests {
         scenario::Scenario,
         settings::Settings,
         store::TestWorld,
+        world,
     };
 
     struct ScriptedBackend {
@@ -3524,13 +3525,21 @@ mod tests {
             .set_developer_mode(owner.id, installed.world_id, true)
             .await
             .unwrap();
-        let gm_history = store.player_group_history(&installed.member).await.unwrap();
+        let gm_history = store
+            .group_branch(
+                store
+                    .character_group_id(installed.member.character_id)
+                    .await
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
         let gm_cursor = store
             .first_raw_history_cursor(
                 owner.id,
                 installed.world_id,
-                gm_history.agent_id,
-                Some(gm_history.branch_id),
+                gm_history.agent_id(),
+                Some(gm_history.branch_id()),
             )
             .await
             .unwrap();
@@ -3848,10 +3857,10 @@ mod tests {
             .gm_scene(
                 installed.world_id,
                 store
-                    .group_gm_history(adventurer_group)
+                    .group_branch(adventurer_group)
                     .await
                     .unwrap()
-                    .branch_id,
+                    .branch_id(),
             )
             .await
             .unwrap();
@@ -3866,7 +3875,7 @@ mod tests {
         let seen_by_toma = store
             .gm_scene(
                 installed.world_id,
-                store.group_gm_history(toma_group).await.unwrap().branch_id,
+                store.group_branch(toma_group).await.unwrap().branch_id(),
             )
             .await
             .unwrap();
@@ -6930,7 +6939,13 @@ mod tests {
             .unwrap();
         let gm_history = scene
             .store
-            .player_group_history(&scene.first)
+            .group_branch(
+                scene
+                    .store
+                    .character_group_id(scene.first.character_id)
+                    .await
+                    .unwrap(),
+            )
             .await
             .unwrap();
         let cursor = scene
@@ -6938,8 +6953,8 @@ mod tests {
             .first_raw_history_cursor(
                 owner.id,
                 scene.first.world_id,
-                gm_history.agent_id,
-                Some(gm_history.branch_id),
+                gm_history.agent_id(),
+                Some(gm_history.branch_id()),
             )
             .await
             .unwrap();

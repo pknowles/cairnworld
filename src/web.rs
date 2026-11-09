@@ -2107,7 +2107,7 @@ mod tests {
             .fetch_one(&store.pool())
             .await
             .unwrap();
-        let gm_history = store.group_gm_history(original_group_id).await.unwrap();
+        let gm_history = store.group_branch(original_group_id).await.unwrap();
         let split_trigger = store
             .begin_sequence(world_id, "browser inspection split fixture")
             .await
@@ -2115,7 +2115,7 @@ mod tests {
         let split_invocation = store
             .start_invocation(
                 Some(split_trigger.id),
-                store.history_branch(gm_history.branch_id).await.unwrap(),
+                store.history_branch(gm_history.branch_id()).await.unwrap(),
                 None,
                 None,
             )
@@ -2123,7 +2123,7 @@ mod tests {
             .unwrap();
         let split_inference = store
             .start_inference(InferenceInput {
-                agent_id: gm_history.agent_id,
+                agent_id: gm_history.agent_id(),
                 sequence_id: Some(split_trigger.id),
                 invocation_id: split_invocation,
                 segments: &[],
@@ -2649,7 +2649,7 @@ mod tests {
             "making_world_id": making_world_id,
             "live_agent_id": live_agent_id, "live_sequence_id": live_sequence.id,
             "live_message_id": live_message_id,
-            "gm_agent_id": gm_history.agent_id,
+            "gm_agent_id": gm_history.agent_id(),
             "chat_characters": chat_viewers.iter().map(|member| member.character_id).collect::<Vec<_>>(),
         })
         .to_string();

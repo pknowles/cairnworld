@@ -1914,11 +1914,11 @@ mod tests {
             .begin_sequence(installed.world_id, "split")
             .await
             .unwrap();
-        let gm_history = store.group_gm_history(original_group_id).await.unwrap();
+        let gm_history = store.group_branch(original_group_id).await.unwrap();
         let split_invocation = store
             .start_invocation(
                 Some(split_trigger.id),
-                store.history_branch(gm_history.branch_id).await.unwrap(),
+                store.history_branch(gm_history.branch_id()).await.unwrap(),
                 None,
                 None,
             )
@@ -1926,7 +1926,7 @@ mod tests {
             .unwrap();
         let split_inference = store
             .start_inference(crate::store::InferenceInput {
-                agent_id: gm_history.agent_id,
+                agent_id: gm_history.agent_id(),
                 sequence_id: Some(split_trigger.id),
                 invocation_id: split_invocation,
                 segments: &[],
@@ -1974,8 +1974,8 @@ mod tests {
             .await
             .unwrap();
         let under_group_id = store.character_group_id(toma_id).await.unwrap();
-        let over_history = store.group_gm_history(over_group_id).await.unwrap();
-        let under_history = store.group_gm_history(under_group_id).await.unwrap();
+        let over_history = store.group_branch(over_group_id).await.unwrap();
+        let under_history = store.group_branch(under_group_id).await.unwrap();
 
         // Seed the player's side with two raw messages - over a
         // merge_branch_messages threshold of 1; Toma's side stays empty.
@@ -1987,7 +1987,10 @@ mod tests {
             let invocation = store
                 .start_invocation(
                     Some(trigger.id),
-                    store.history_branch(over_history.branch_id).await.unwrap(),
+                    store
+                        .history_branch(over_history.branch_id())
+                        .await
+                        .unwrap(),
                     None,
                     None,
                 )
@@ -1995,7 +1998,7 @@ mod tests {
                 .unwrap();
             let inference = store
                 .start_inference(crate::store::InferenceInput {
-                    agent_id: over_history.agent_id,
+                    agent_id: over_history.agent_id(),
                     sequence_id: Some(trigger.id),
                     invocation_id: invocation,
                     segments: &[],
@@ -2011,7 +2014,7 @@ mod tests {
             store
                 .finish_chat_inference(
                     inference,
-                    over_history.agent_id,
+                    over_history.agent_id(),
                     crate::store::InferenceOutcome::Response(response(
                         Content::Text(text.into()),
                         "",
@@ -2072,7 +2075,7 @@ mod tests {
 
         assert!(
             store
-                .latest_summary_for_branch(over_history.branch_id)
+                .latest_summary_for_branch(over_history.branch_id())
                 .await
                 .unwrap()
                 .is_some(),
@@ -2080,7 +2083,7 @@ mod tests {
         );
         assert!(
             store
-                .latest_summary_for_branch(under_history.branch_id)
+                .latest_summary_for_branch(under_history.branch_id())
                 .await
                 .unwrap()
                 .is_none(),
