@@ -200,12 +200,14 @@ fn duplication() -> Result<Outcome> {
 
     let total = &result.statistics.total;
     let mut details = String::new();
+    // Only start lines are reported: the detector's end line of a fragment that
+    // matches many others is taken from one of those matches, so it is wrong.
     for clone in &result.clones {
         let (a, b) = (&clone.duplication_a, &clone.duplication_b);
         writeln!(
             details,
-            "{}:{}-{} = {}:{}-{}",
-            a.source_id, a.start.line, a.end.line, b.source_id, b.start.line, b.end.line
+            "{}:{} = {}:{} ({} tokens)",
+            a.source_id, a.start.line, b.source_id, b.start.line, clone.tokens
         )?;
     }
     Ok(Outcome {
