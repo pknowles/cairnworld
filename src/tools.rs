@@ -70,8 +70,13 @@ pub enum ToolOutcome {
 
 impl ToolOutcome {
     pub fn rejected(error: anyhow::Error) -> Self {
-        Self::Rejected(format!("Tool arguments were rejected: {error:#}"))
+        Self::Rejected(rejection_text(&error))
     }
+}
+
+/// What the model reads when its call is rejected for `error`.
+pub fn rejection_text(error: &anyhow::Error) -> String {
+    format!("Tool arguments were rejected: {error:#}")
 }
 
 /// A mistake in the model's call, reported back to it as the call's result so it
