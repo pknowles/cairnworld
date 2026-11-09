@@ -18,8 +18,8 @@ use crate::{
     inspection::DevEvent,
     llm::ToolDefinition,
     prompts,
-    store::{Change, Fields, ObjectKind, Rejected, Store},
-    tools::{Tool, ToolOutcome},
+    store::{Change, Fields, ObjectKind, Store},
+    tools::{Rejection, Tool, ToolOutcome},
     world::World,
 };
 
@@ -416,7 +416,7 @@ struct MarkReviewed {
 /// A refusal of the world's rules goes back to the model; anything else is a
 /// failure of the game.
 fn rejection_or_failure(error: anyhow::Error) -> Result<ToolOutcome> {
-    match error.downcast_ref::<Rejected>() {
+    match error.downcast_ref::<Rejection>() {
         Some(rejected) => Ok(ToolOutcome::Rejected(rejected.0.clone())),
         None => Err(error),
     }

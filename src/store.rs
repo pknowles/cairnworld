@@ -10,7 +10,7 @@ mod reply;
 mod review;
 mod speech;
 use authoring::Holder;
-pub use authoring::{Fields, ObjectKind, Rejected};
+pub use authoring::{Fields, ObjectKind};
 pub use editing::Change;
 pub use generation::{Advance, Generation, GenerationStage};
 use history::EntryKind;

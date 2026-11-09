@@ -11,6 +11,7 @@ use sqlx::{Sqlite, Transaction, types::Json};
 
 use super::{CharacterSeed, Store};
 use crate::scenario::{Connection, Group, ItemType, Location, Notes, Npc};
+use crate::tools::reject;
 
 // The kinds of top-level object the Questioner reviews, and the allowed values
 // of the Storyteller and Questioner tools' `object` argument.
@@ -198,30 +199,12 @@ pub(super) enum Holder {
     Character(i64),
 }
 
-/// A request the world's rules refuse, to be shown to the agent that made it
-/// as a rejected tool result so it can correct itself. Anything else that goes
-/// wrong is a failure of the game.
-#[derive(Debug)]
-pub struct Rejected(pub String);
-
-impl std::fmt::Display for Rejected {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Rejected {}
-
 /// A field `Fields::check` has already required.
 fn need<T: Clone>(field: &Option<T>, name: &str) -> Result<T> {
     match field {
         Some(value) => Ok(value.clone()),
         None => reject(format!("`{name}` is needed.")),
     }
-}
-
-pub(super) fn reject<T>(message: String) -> Result<T> {
-    Err(Rejected(message).into())
 }
 
 impl Store {
@@ -258,7 +241,7 @@ impl Store {
         except: Option<i64>,
     ) -> Result<()> {
         if from == to {
-            return reject("A connection cannot join a location to itself.".into());
+            return reject("A connection cannot join a location to itself.");
         }
         Self::ensure_exists(transaction, world_id, ObjectKind::Location, from).await?;
         Self::ensure_exists(transaction, world_id, ObjectKind::Location, to).await?;
@@ -482,8 +465,7 @@ impl Store {
     ) -> Result<Changed> {
         if kind == ObjectKind::Group {
             return reject(
-                "A group is made with an NPC: create the NPC at a location, and put NPCs together with group_npcs."
-                    .into(),
+                "A group is made with an NPC: create the NPC at a location, and put NPCs together with group_npcs.",
             );
         }
         fields.check(kind, true)?;
@@ -513,7 +495,7 @@ impl Store {
                 let to = need(&fields.to_id, "to_id")?;
                 let travel_time = need(&fields.travel_time, "travel_time")?;
                 if travel_time < 0 {
-                    return reject("A connection's travel time cannot be negative.".into());
+                    return reject("A connection's travel time cannot be negative.");
                 }
                 Self::ensure_ends(&mut transaction, world_id, from, to, None).await?;
                 Self::ensure_unused(&mut transaction, world_id, kind, &name).await?;

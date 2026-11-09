@@ -6,10 +6,11 @@ use anyhow::{Context, Result};
 use sqlx::{Sqlite, Transaction};
 
 use crate::scenario::{Group, Notes};
+use crate::tools::reject;
 
 use super::{
     Store,
-    authoring::{Changed, Fields, Holder, ObjectKind, reject},
+    authoring::{Changed, Fields, Holder, ObjectKind},
 };
 
 /// One change to the world being built.
@@ -61,7 +62,7 @@ impl Store {
         fields: &Fields,
     ) -> Result<Changed> {
         if kind == ObjectKind::Group {
-            return reject("A group cannot be changed; put NPCs together with group_npcs.".into());
+            return reject("A group cannot be changed; put NPCs together with group_npcs.");
         }
         fields.check(kind, false)?;
         let mut transaction = self
@@ -90,7 +91,7 @@ impl Store {
             }
             ObjectKind::Connection => {
                 if fields.travel_time.is_some_and(|time| time < 0) {
-                    return reject("A connection's travel time cannot be negative.".into());
+                    return reject("A connection's travel time cannot be negative.");
                 }
                 let ends = sqlx::query!(
                     "SELECT from_location_id, to_location_id FROM connection WHERE id = ?",
@@ -218,7 +219,7 @@ impl Store {
         description: &str,
     ) -> Result<i64> {
         if npc_ids.is_empty() {
-            return reject("Name at least one NPC.".into());
+            return reject("Name at least one NPC.");
         }
         let mut transaction = self
             .pool
@@ -393,7 +394,7 @@ impl Store {
             }
             ObjectKind::Group => {
                 return reject(
-                    "A group is deleted along with its last character; delete or move them.".into(),
+                    "A group is deleted along with its last character; delete or move them.",
                 );
             }
             ObjectKind::Npc => {
