@@ -180,6 +180,39 @@ impl TestDatabase {
     }
 }
 
+/// A scratch database in which one owner has installed the hut scenario
+/// (`testdata/hut_scenario.json`), built with the real store operations. Tests
+/// destructure it and keep `db` bound so the database file lasts the test.
+#[cfg(test)]
+pub(crate) struct TestWorld {
+    pub(crate) db: TestDatabase,
+    pub(crate) store: Store,
+    pub(crate) owner: User,
+    pub(crate) scenario: crate::scenario::Scenario,
+    pub(crate) installed: InstalledWorld,
+}
+
+#[cfg(test)]
+impl TestWorld {
+    pub(crate) async fn hut(prefix: &str, owner_email: &str, owner_name: &str) -> Self {
+        let db = TestDatabase::new(prefix);
+        let store = Store::open(db.path()).await.unwrap();
+        let owner = store
+            .find_or_create_user(owner_email, owner_name)
+            .await
+            .unwrap();
+        let scenario = crate::scenario::Scenario::hut();
+        let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        Self {
+            db,
+            store,
+            owner,
+            scenario,
+            installed,
+        }
+    }
+}
+
 #[derive(Clone, Debug, FromRow, PartialEq)]
 pub struct User {
     pub id: i64,
@@ -7415,18 +7448,12 @@ mod tests {
 
     #[tokio::test]
     async fn characters_split_off_to_a_new_group_or_an_existing_one() {
-        let db = database();
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("warden@example.test", "Warden")
-            .await
-            .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
-        let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        let TestWorld {
+            db: _db,
+            store,
+            installed,
+            ..
+        } = TestWorld::hut("store-test", "warden@example.test", "Warden").await;
         let character = |name: &'static str| {
             let pool = store.pool();
             async move {
@@ -7860,18 +7887,13 @@ mod tests {
 
     #[tokio::test]
     async fn installs_bread_thief_as_a_complete_playable_relationship_graph() {
-        let db = database();
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("warden@example.test", "Warden")
-            .await
-            .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
-        let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        let TestWorld {
+            db: _db,
+            store,
+            installed,
+            scenario,
+            ..
+        } = TestWorld::hut("store-test", "warden@example.test", "Warden").await;
 
         assert!(installed.character_handle.starts_with("char"));
         assert_eq!(installed.character_handle.len(), 6);
@@ -7979,18 +8001,12 @@ mod tests {
 
     #[tokio::test]
     async fn pending_actions_keep_the_validated_call_for_its_group_gm() {
-        let db = database();
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("warden@example.test", "Warden")
-            .await
-            .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
-        let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        let TestWorld {
+            db: _db,
+            store,
+            installed,
+            ..
+        } = TestWorld::hut("store-test", "warden@example.test", "Warden").await;
         let sequence = store
             .begin_sequence(installed.world_id, "player message")
             .await
@@ -8135,18 +8151,12 @@ mod tests {
 
     #[tokio::test]
     async fn an_approved_take_of_a_missing_item_is_a_recorded_failure_that_repeats_faithfully() {
-        let db = database();
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("taker@example.test", "Taker")
-            .await
-            .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
-        let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        let TestWorld {
+            db: _db,
+            store,
+            installed,
+            ..
+        } = TestWorld::hut("store-test", "taker@example.test", "Taker").await;
         let sequence = store
             .begin_sequence(installed.world_id, "player message")
             .await
@@ -8221,18 +8231,12 @@ mod tests {
     #[tokio::test]
     async fn speech_naming_someone_no_longer_present_is_a_recorded_failure() {
         for (tool, args) in [("speak", r#"{"words":"Hi","private":true,"to":["Nobody"]}"#)] {
-            let db = database();
-            let store = Store::open(db.path()).await.unwrap();
-            let owner = store
-                .find_or_create_user("speaker@example.test", "Speaker")
-                .await
-                .unwrap();
-            let scenario = Scenario::read(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/testdata/hut_scenario.json"
-            ))
-            .unwrap();
-            let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+            let TestWorld {
+                db: _db,
+                store,
+                installed,
+                ..
+            } = TestWorld::hut("store-test", "speaker@example.test", "Speaker").await;
             let sequence = store
                 .begin_sequence(installed.world_id, "player message")
                 .await
@@ -8287,18 +8291,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_removed_members_character_cannot_submit_or_execute_actions() {
-        let db = database();
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("owner@example.test", "Owner")
-            .await
-            .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
-        let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        let TestWorld {
+            db: _db,
+            store,
+            owner,
+            installed,
+            ..
+        } = TestWorld::hut("store-test", "owner@example.test", "Owner").await;
         let guest = store
             .find_or_create_user("guest@example.test", "Guest")
             .await
@@ -8371,18 +8370,12 @@ mod tests {
 
     #[tokio::test]
     async fn approved_take_transfers_one_available_item_exactly_once() {
-        let db = database();
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("taker@example.test", "Taker")
-            .await
-            .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
-        let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        let TestWorld {
+            db: _db,
+            store,
+            installed,
+            ..
+        } = TestWorld::hut("store-test", "taker@example.test", "Taker").await;
         let sequence = store
             .begin_sequence(installed.world_id, "player message")
             .await
@@ -8495,18 +8488,12 @@ mod tests {
     /// request itself rather than the store raising a generic error.
     #[tokio::test]
     async fn resolving_an_action_with_a_conflicting_outcome_returns_the_original_decision() {
-        let db = database();
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("taker@example.test", "Taker")
-            .await
-            .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
-        let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        let TestWorld {
+            db: _db,
+            store,
+            installed,
+            ..
+        } = TestWorld::hut("store-test", "taker@example.test", "Taker").await;
         let sequence = store
             .begin_sequence(installed.world_id, "player message")
             .await
@@ -9907,18 +9894,13 @@ mod tests {
     /// multiple heads - one per Group".
     #[tokio::test]
     async fn gm_branch_graph_shows_a_split_as_a_retired_source_and_two_new_heads() {
-        let db = database();
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("warden@example.test", "Warden")
-            .await
-            .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
-        let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        let TestWorld {
+            db: _db,
+            store,
+            owner,
+            installed,
+            ..
+        } = TestWorld::hut("store-test", "warden@example.test", "Warden").await;
         let original_group_id = store
             .character_group_id(installed.member.character_id)
             .await
@@ -10273,18 +10255,13 @@ mod tests {
     /// An installed Bread Thief world with the owner and one other active
     /// member, plus their user records.
     async fn inspectable_world() -> (Store, super::TestDatabase, i64, User, User) {
-        let db = database();
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("owner@example.test", "Owner")
-            .await
-            .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
-        let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        let TestWorld {
+            db,
+            store,
+            owner,
+            installed,
+            ..
+        } = TestWorld::hut("store-test", "owner@example.test", "Owner").await;
         let player = store
             .find_or_create_user("player@example.test", "Player")
             .await

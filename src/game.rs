@@ -2729,6 +2729,7 @@ mod tests {
         mistralrs_backend::MistralRsBackend,
         scenario::Scenario,
         settings::Settings,
+        store::TestWorld,
     };
 
     struct ScriptedBackend {
@@ -4443,18 +4444,12 @@ mod tests {
     where
         B: Backend + Send + Sync + 'static,
     {
-        let db = crate::store::TestDatabase::new("opening-test");
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("opening@example.test", "Opening")
-            .await
-            .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
-        let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        let TestWorld {
+            db,
+            store,
+            installed,
+            ..
+        } = TestWorld::hut("opening-test", "opening@example.test", "Opening").await;
         let scheduler = InferenceScheduler::new(backend, limits).unwrap();
         let game = Game::new(
             store.clone(),
@@ -4469,18 +4464,13 @@ mod tests {
 
     #[tokio::test]
     async fn player_take_is_approved_by_its_location_gm_and_transferred_by_rust() {
-        let db = crate::store::TestDatabase::new("game-test");
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("warden@example.test", "Warden")
-            .await
-            .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
-        let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        let TestWorld {
+            db: _db,
+            store,
+            owner,
+            installed,
+            ..
+        } = TestWorld::hut("game-test", "warden@example.test", "Warden").await;
         // Narration recipients are connected PCs (design.md's Membership and
         // presence); the player must be online to receive the GM's reply.
         store
@@ -4802,18 +4792,12 @@ mod tests {
     /// first call's approval (and its state mutation) stands.
     #[tokio::test]
     async fn a_gm_turn_cannot_both_approve_and_reject_the_same_action() {
-        let db = crate::store::TestDatabase::new("game-test");
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("warden@example.test", "Warden")
-            .await
-            .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
-        let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        let TestWorld {
+            db: _db,
+            store,
+            installed,
+            ..
+        } = TestWorld::hut("game-test", "warden@example.test", "Warden").await;
         // Narration recipients are connected PCs (design.md's Membership and
         // presence); the player must be online to receive the GM's reply.
         store
@@ -4917,18 +4901,12 @@ mod tests {
 
     #[tokio::test]
     async fn split_group_applies_after_its_batch_and_sibling_calls_see_the_pre_split_group() {
-        let db = crate::store::TestDatabase::new("game-test");
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("warden@example.test", "Warden")
-            .await
-            .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
-        let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        let TestWorld {
+            db: _db,
+            store,
+            installed,
+            ..
+        } = TestWorld::hut("game-test", "warden@example.test", "Warden").await;
         store
             .mark_character_present(installed.member.character_id)
             .await
@@ -5149,18 +5127,13 @@ mod tests {
         i64,
         i64,
     ) {
-        let db = crate::store::TestDatabase::new("game-test");
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("warden@example.test", "Warden")
-            .await
-            .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
-        let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        let TestWorld {
+            db,
+            store,
+            installed,
+            scenario,
+            ..
+        } = TestWorld::hut("game-test", "warden@example.test", "Warden").await;
         store
             .mark_character_present(installed.member.character_id)
             .await
@@ -6505,11 +6478,7 @@ mod tests {
         PlayerAgent,
         PlayerAgent,
     ) {
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
+        let scenario = Scenario::hut();
         named_two_player_game_in(scenario, backend, limits, sampling).await
     }
 
@@ -6597,11 +6566,7 @@ mod tests {
                     ..model.sampling.clone()
                 };
                 // Eight villagers stand with the others, so listing the group is long.
-                let mut scenario = Scenario::read(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/testdata/hut_scenario.json"
-                ))
-                .unwrap();
+                let mut scenario = Scenario::hut();
                 let crowd = if case == "a crowd joins Toma" { 8 } else { 0 };
                 for number in 1..=crowd {
                     scenario.npcs.push(crate::scenario::Npc {
@@ -6755,18 +6720,12 @@ mod tests {
 
     #[tokio::test]
     async fn an_invalid_split_is_rejected_and_changes_nothing() {
-        let db = crate::store::TestDatabase::new("game-test");
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("warden@example.test", "Warden")
-            .await
-            .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
-        let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        let TestWorld {
+            db: _db,
+            store,
+            installed,
+            ..
+        } = TestWorld::hut("game-test", "warden@example.test", "Warden").await;
         store
             .mark_character_present(installed.member.character_id)
             .await
@@ -6873,18 +6832,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_second_topology_proposal_in_one_batch_against_an_already_split_group_is_rejected() {
-        let db = crate::store::TestDatabase::new("game-test");
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("warden@example.test", "Warden")
-            .await
-            .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
-        let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        let TestWorld {
+            db: _db,
+            store,
+            installed,
+            ..
+        } = TestWorld::hut("game-test", "warden@example.test", "Warden").await;
         store
             .mark_character_present(installed.member.character_id)
             .await
@@ -7366,11 +7319,7 @@ mod tests {
             .find_or_create_user("other@example.test", "Other")
             .await
             .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
+        let scenario = Scenario::hut();
         let other = store.install_scenario(&owner, &scenario).await.unwrap();
         game.start_world(World::install(&game.worlds, other.world_id));
 
@@ -7545,11 +7494,7 @@ mod tests {
             .find_or_create_user("other@example.test", "Other")
             .await
             .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
+        let scenario = Scenario::hut();
         let other = store.install_scenario(&owner, &scenario).await.unwrap();
         game.start_world(World::install(&game.worlds, other.world_id));
         for world_id in [first_world_member.world_id, other.world_id] {
@@ -12104,11 +12049,7 @@ mod tests {
     where
         B: Backend + Send + Sync + 'static,
     {
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
+        let scenario = Scenario::hut();
         two_player_game_in(scenario, backend, limits, rules, sampling).await
     }
 
@@ -12608,11 +12549,7 @@ mod tests {
                 .find_or_create_user("other@example.test", "Other")
                 .await
                 .unwrap();
-            let mut scenario = Scenario::read(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/testdata/hut_scenario.json"
-            ))
-            .unwrap();
+            let mut scenario = Scenario::hut();
             let mut second_group = scenario.groups[0].clone();
             second_group.name = "other group".into();
             scenario.npcs[0].group = second_group.name.clone();

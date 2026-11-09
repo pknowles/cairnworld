@@ -460,11 +460,7 @@ mod tests {
             .find_or_create_user("maker@example.test", "Maker")
             .await
             .unwrap();
-        let scenario = Scenario::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/hut_scenario.json"
-        ))
-        .unwrap();
+        let scenario = Scenario::hut();
         let installed = store.install_scenario(&owner, &scenario).await.unwrap();
 
         assert!(!store.world_is_ready(generated).await.unwrap());
