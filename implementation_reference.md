@@ -7,6 +7,12 @@ Cargo's package lint table denies warnings and forbids unsafe code for every
 application target, including build.rs and tests. `scripts/check-quality.sh` and `scripts/run-tests.sh` (the whole suite, keeping its databases and logs)
 checks formatting and server/WASM Clippy; dependency lints remain upstream-owned.
 
+`cargo xtask quality` (the detached `xtask/` crate, run by `scripts/check-quality.sh`)
+checks module boundaries (archaven rules in `xtask/src/main.rs`), duplicated lines (jscpd-rs, at
+most 5%) and function complexity (big-code-analysis, at most 15) over `src` and `scripts`, with
+reports in `target/quality`
+([design](design.md#code-quality-boundaries)).
+
 ## Current alignment boundary
 
 Developer Mode implements recording, reconstruction and inspection with bounded

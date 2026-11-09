@@ -184,8 +184,8 @@ scripts/check-quality.sh
 ```
 
 It checks formatting and treats warnings as errors for both the server and the
-hydrated WASM library, and checks SQL against migrations using the matching
-SQLx Cargo tool:
+hydrated WASM library, checks SQL against migrations using the matching
+SQLx Cargo tool, and runs `cargo xtask quality` (below):
 
 ```sh
 cargo install sqlx-cli --version 0.8.6 --locked --no-default-features --features sqlite --target-dir target
@@ -200,6 +200,23 @@ export DATABASE_URL=sqlite://target/sqlx-schema.sqlite
 cargo sqlx database setup --source migrations
 cargo sqlx prepare -- --all-targets
 ```
+
+`cargo xtask quality` runs the structural checks over `src` and `scripts`
+(tests included) and takes a few seconds. It is the `xtask` crate, a separate
+Cargo package that does not build the application. Its tools are ordinary
+dependencies in `xtask/Cargo.toml`, so nothing needs installing. It fails on:
+
+- a forbidden module dependency: shared wire data (`ui`, `inspection`) must not
+  use the server runtime; model, content and wire data must not use `web`/MCP;
+  `store` must not use `web`, MCP or `game`; `game` must not use `web`/MCP
+  (archaven; the rules are in `xtask/src/main.rs`);
+- more than 5% duplicated lines, counting fragments of at least 5 lines and 50
+  tokens (jscpd-rs);
+- any function with cyclomatic or cognitive complexity above 15
+  (big-code-analysis).
+
+Full reports, with every location, are written to `target/quality`. The limits
+are not to be raised and there is no way to suppress a finding.
 
 Cargo's package lint settings also deny warnings and forbid unsafe code in
 every application target, including the build script and tests. Do not suppress

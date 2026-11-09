@@ -2,6 +2,27 @@
 
 Pending implementation and verification.
 
+## Measurements so far (2026-11-09, commit 791332e)
+
+`cargo xtask quality` (the detached `xtask` crate, tools declared as its dependencies:
+archaven 1.1.0, jscpd-rs 0.1.12, big-code-analysis 2.5.1) runs all three checks in about 10
+seconds and writes full reports to `target/quality`. It is called from `scripts/check-quality.sh`.
+Detection was proven by temporarily planting a forbidden dependency per architecture rule, a
+copied 14-line block, and functions over each complexity limit (plus a 14-branch control that was
+not flagged); the plants were removed.
+
+- Architecture: passes, 0 forbidden dependencies. ArchTest was rejected: it supports only the
+  `foo/mod.rs` layout (upstream issue tdymel/arch_test#30, unfixed since 2022), so it never read
+  `store.rs` or `game.rs`. cargo-pup was rejected: it needs a pinned nightly toolchain.
+  archaven reads the real layout; a bare identifier equal to a module name (a variable called
+  `agent`) is counted as a use of that module, so targets are written `module::**` only.
+- Duplication: 47 files, 50,826 lines, 2,817 duplicated lines = 5.54% (limit 5%), 250 clones.
+- Complexity: all 47 files analysed (no unsupported files); 48 production and 5 test functions
+  over 15. Worst: `complete_with_call_context` (cyclomatic 50, cognitive 56), `process_world`
+  (45, 53), `arbitrate_request` (45, 13) and its closures, `main`, `Store::apply_split`.
+
+Remaining: correct the duplication and complexity findings, then record the final results.
+
 ## Goal and authority
 
 Measure and check application module boundaries, function complexity and code
@@ -40,10 +61,13 @@ unresolved until a decision, not silently complete.
 
 ## Approach and trade-offs
 
-Use the named tools from the original requirement:
-[ArchTest](https://github.com/tdymel/arch_test),
-[jscpd-rs](https://github.com/vv-bogdanov/jscpd-rs), and
-[big-code-analysis](https://github.com/dekobon/big-code-analysis) (`bca`).
+Use [archaven](https://github.com/mtanasiewicz/rust-archaven) (architecture),
+[jscpd-rs](https://github.com/vv-bogdanov/jscpd-rs) (duplication) and
+[big-code-analysis](https://github.com/dekobon/big-code-analysis) (complexity), declared as
+dependencies of the detached `xtask` crate and run as `cargo xtask quality`. The original
+requirement named ArchTest, which cannot read this repository's module layout (see
+Measurements); the user chose to try archaven and cargo-pup, and archaven was selected
+because cargo-pup needs a pinned nightly toolchain.
 Verify their actual CLI/configuration and parser support before writing commands;
 configuration filenames do not prove a tool read them or covered this code.
 
@@ -53,10 +77,8 @@ configuration filenames do not prove a tool read them or covered this code.
 | Named static tools with project configuration | Reuses existing analyzers; produces locations and repeatable results without model inference | Parser/module resolution and metric semantics need verification | Selected. Prove coverage and failure detection before trusting results. |
 | Custom analyzer or production-wide module relocation first | Could accommodate tool limitations | Adds maintained code or unrelated restructuring before any evidence | Avoid; report a concrete compatibility blocker before proposing an alternative. |
 
-For architecture, prefer ArchTest's library API with explicit module trees for
-both roots if its Cargo command cannot cover both. This is an ordinary small
-architecture test, not a new analysis framework. It avoids moving runtime modules
-into the library solely to accommodate a tool. Check aliases, re-exports and
+For architecture, archaven scans the whole `src` tree, so both roots are covered by one
+set of rules, with no module moves to accommodate the tool. Check aliases, re-exports and
 qualified paths against the tool's actual analysis; record unsupported forms.
 Do not add blanket cycle/parent-access rules without tracing them to a required
 boundary. Current bidirectional implementation dependencies are not automatically
