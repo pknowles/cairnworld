@@ -3,10 +3,13 @@
 //! then applied together in one transaction after the tool batch.
 
 use anyhow::{Context, Result, ensure};
-use sqlx::{Sqlite, Transaction, types::Json};
+use sqlx::{Sqlite, SqliteConnection, Transaction, types::Json};
 
 use super::{AgentBranch, MessageOrigin, PresenceNarration, PresenceNarrationRow, Store};
-use crate::{llm::Message, tools};
+use crate::{
+    llm::Message,
+    tools::{self, Rejection, reject, rejection_text},
+};
 
 /// Immutable group ownership, resolved inside the invoking GM's world.
 pub(super) struct WorldGroup {
@@ -18,11 +21,7 @@ pub(super) struct WorldGroup {
 pub struct TopologyChanges {
     pub(super) inference_id: i64,
     pub(super) branch: AgentBranch,
-    pub(super) changes: Vec<(
-        String,
-        i64,
-        Result<tools::TopologyChange<WorldGroup>, String>,
-    )>,
+    pub(super) changes: Vec<(String, i64, Result<tools::TopologyChange<WorldGroup>>)>,
 }
 
 impl TopologyChanges {
@@ -81,52 +80,13 @@ impl Store {
                 } => std::iter::once(*group_id).chain(*target_group_id).collect(),
                 tools::TopologyChange::Merge { group_ids, .. } => group_ids.clone(),
             };
-            let mut groups = Vec::with_capacity(ids.len());
-            let resolution = async {
-                for &id in &ids {
-                    let branch_id: Option<i64> = sqlx::query_scalar!(
-                        "SELECT \"group\".branch_id FROM \"group\" \
-                         JOIN history_branch ON history_branch.id = \"group\".branch_id \
-                         WHERE \"group\".id = ? AND \"group\".world_id = ? \
-                         AND history_branch.agent_id = ? AND retired_at IS NULL",
-                        id,
-                        world_id,
-                        agent_id,
-                    )
-                    .fetch_optional(&mut *connection)
-                    .await
-                    .with_context(|| format!("resolving group {id} in world {world_id}"))?;
-                    let Some(branch_id) = branch_id else {
-                        return Ok::<_, anyhow::Error>(Err(format!(
-                            "Tool arguments were rejected: group {id} is unavailable in this world"
-                        )));
-                    };
-                    groups.push(WorldGroup {
-                        id,
-                        branch: AgentBranch {
-                            world_id,
-                            agent_id,
-                            branch_id,
-                        },
-                    });
-                }
-                Ok(Ok(()))
-            }
-            .await?;
-            let scoped = resolution.map(|()| match change {
-                tools::TopologyChange::Split { split, .. } => {
-                    let mut groups = groups.into_iter();
-                    tools::TopologyChange::Split {
-                        group_id: groups.next().expect("split resolves its own group"),
-                        target_group_id: groups.next(),
-                        split,
-                    }
-                }
-                tools::TopologyChange::Merge { name, .. } => tools::TopologyChange::Merge {
-                    group_ids: groups,
-                    name,
-                },
-            });
+            let groups = Self::resolve_groups(&mut connection, world_id, agent_id, &ids).await;
+            let scoped = match groups {
+                Ok(groups) => Ok(scope_change(change, groups)),
+                // The proposal named a group the GM cannot use; the GM is told.
+                Err(error) if error.is::<Rejection>() => Err(error),
+                Err(error) => return Err(error),
+            };
             resolved.push((call_id, execution_id, scoped));
         }
         Ok(TopologyChanges {
@@ -138,6 +98,43 @@ impl Store {
             },
             changes: resolved,
         })
+    }
+
+    /// The groups with these ids as the GM's world has them; one that is
+    /// retired, or belongs to another world or GM, is a mistake in the proposal.
+    async fn resolve_groups(
+        connection: &mut SqliteConnection,
+        world_id: i64,
+        agent_id: i64,
+        ids: &[i64],
+    ) -> Result<Vec<WorldGroup>> {
+        let mut groups = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let branch_id: Option<i64> = sqlx::query_scalar!(
+                "SELECT \"group\".branch_id FROM \"group\" \
+                 JOIN history_branch ON history_branch.id = \"group\".branch_id \
+                 WHERE \"group\".id = ? AND \"group\".world_id = ? \
+                 AND history_branch.agent_id = ? AND retired_at IS NULL",
+                id,
+                world_id,
+                agent_id,
+            )
+            .fetch_optional(&mut *connection)
+            .await
+            .with_context(|| format!("resolving group {id} in world {world_id}"))?;
+            let Some(branch_id) = branch_id else {
+                return reject(format!("group {id} is unavailable in this world"));
+            };
+            groups.push(WorldGroup {
+                id,
+                branch: AgentBranch {
+                    world_id,
+                    agent_id,
+                    branch_id,
+                },
+            });
+        }
+        Ok(groups)
     }
 
     /// Validate and apply every grouping proposal collected from one tool
@@ -165,61 +162,93 @@ impl Store {
         // Tool results stay on the recorded branch, even after a split retires it.
         let branch_id = branch.branch_id();
         for (tool_call_id, tool_execution_id, change) in changes {
-            let result = match change {
-                Ok(tools::TopologyChange::Split {
-                    group_id,
-                    target_group_id,
-                    split,
-                }) => {
-                    Self::apply_split(
-                        &mut transaction,
-                        group_id,
-                        target_group_id,
-                        split,
-                        presence_seconds,
-                    )
-                    .await?
-                }
-                Ok(tools::TopologyChange::Merge { group_ids, name }) => {
-                    Self::apply_merge(&mut transaction, group_ids, name, presence_seconds).await?
-                }
+            let applied = match change {
+                Ok(change) => Self::apply_change(&mut transaction, change, presence_seconds).await,
                 Err(rejection) => Err(rejection),
             };
-            let status = if result.is_ok() {
-                "completed"
-            } else {
-                "rejected"
+            let (status, content) = match applied {
+                Ok(text) => ("completed", text),
+                Err(error) if error.is::<Rejection>() => ("rejected", rejection_text(&error)),
+                Err(error) => return Err(error),
             };
-            let content = result.unwrap_or_else(|rejection| rejection);
-            let (_message_id, content_id) = Self::insert_message(
+            Self::finish_topology_call(
                 &mut transaction,
-                branch_id,
-                &Message::tool_result(tool_call_id.clone(), content),
-                Some(inference_id),
-                Some(tool_execution_id),
-                None,
-                MessageOrigin::Conversation,
+                (branch_id, inference_id),
+                (&tool_call_id, tool_execution_id),
+                status,
+                content,
             )
             .await?;
-            let updated = sqlx::query!(
-                "UPDATE tool_execution SET status = ?, result_content_id = ?, finished_at = CURRENT_TIMESTAMP \
-                 WHERE id = ? AND finished_at IS NULL",
-                status,
-                content_id,
-                tool_execution_id,
-            )
-            .execute(&mut *transaction)
-            .await
-            .with_context(|| format!("completing topology change tool_execution {tool_execution_id}"))?;
-            ensure!(
-                updated.rows_affected() == 1,
-                "tool_execution {tool_execution_id} is missing or already finished"
-            );
         }
         transaction
             .commit()
             .await
             .context("committing topology changes")?;
+        Ok(())
+    }
+
+    /// Apply one proposal; a mistake in it is a `Rejection` and nothing is written.
+    async fn apply_change(
+        transaction: &mut Transaction<'_, Sqlite>,
+        change: tools::TopologyChange<WorldGroup>,
+        presence_seconds: u64,
+    ) -> Result<String> {
+        match change {
+            tools::TopologyChange::Split {
+                group_id,
+                target_group_id,
+                split,
+            } => {
+                Self::apply_split(
+                    transaction,
+                    group_id,
+                    target_group_id,
+                    split,
+                    presence_seconds,
+                )
+                .await
+            }
+            tools::TopologyChange::Merge { group_ids, name } => {
+                MergePlan::check(transaction, group_ids, name)
+                    .await?
+                    .apply(transaction, presence_seconds)
+                    .await
+            }
+        }
+    }
+
+    /// Record a proposal's outcome as its call's result on the recorded branch.
+    async fn finish_topology_call(
+        transaction: &mut Transaction<'_, Sqlite>,
+        (branch_id, inference_id): (i64, i64),
+        (tool_call_id, tool_execution_id): (&str, i64),
+        status: &str,
+        content: String,
+    ) -> Result<()> {
+        let (_message_id, content_id) = Self::insert_message(
+            transaction,
+            branch_id,
+            &Message::tool_result(tool_call_id.to_string(), content),
+            Some(inference_id),
+            Some(tool_execution_id),
+            None,
+            MessageOrigin::Conversation,
+        )
+        .await?;
+        let updated = sqlx::query!(
+            "UPDATE tool_execution SET status = ?, result_content_id = ?, finished_at = CURRENT_TIMESTAMP \
+             WHERE id = ? AND finished_at IS NULL",
+            status,
+            content_id,
+            tool_execution_id,
+        )
+        .execute(&mut **transaction)
+        .await
+        .with_context(|| format!("completing topology change tool_execution {tool_execution_id}"))?;
+        ensure!(
+            updated.rows_affected() == 1,
+            "tool_execution {tool_execution_id} is missing or already finished"
+        );
         Ok(())
     }
 
@@ -304,8 +333,12 @@ impl Store {
             },
             60,
         )
-        .await
-        .unwrap();
+        .await;
+        let result = match result {
+            Ok(text) => Ok(text),
+            Err(error) if error.is::<Rejection>() => Err(rejection_text(&error)),
+            Err(error) => panic!("applying a split failed: {error:#}"),
+        };
         transaction.commit().await.unwrap();
         result
     }
@@ -314,19 +347,27 @@ impl Store {
     /// or for the target group (which is merged with them). Groups are fungible
     /// (design.md's "Split"), so the group they leave and the group they reach
     /// are each a new branch parented on the settled positions of the groups
-    /// they come from, and those groups retire. Returns the tool result text -
-    /// `Ok` for the model-visible success text, `Err` for an ordinary rejection
-    /// (never an infrastructure error, which still propagates via `?`).
+    /// they come from, and those groups retire. Returns the tool result text; a
+    /// mistake in the proposal is a `Rejection`, found before anything is written.
     pub(super) async fn apply_split(
         transaction: &mut Transaction<'_, Sqlite>,
         group: WorldGroup,
         target: Option<WorldGroup>,
         split: tools::SplitGroup,
         presence_seconds: u64,
-    ) -> Result<Result<String, String>> {
-        let group_id = group.id;
-        let world_id = group.branch.world_id();
-        let branch_id = group.branch.branch_id();
+    ) -> Result<String> {
+        SplitPlan::check(transaction, group, target, split)
+            .await?
+            .apply(transaction, presence_seconds)
+            .await
+    }
+
+    /// The location of a group that has not been retired.
+    async fn active_group_location(
+        transaction: &mut Transaction<'_, Sqlite>,
+        group_id: i64,
+        action: &str,
+    ) -> Result<i64> {
         let (location_id, retired_at): (i64, Option<String>) = sqlx::query!(
             "SELECT location_id, retired_at FROM \"group\" WHERE id = ?",
             group_id,
@@ -334,144 +375,36 @@ impl Store {
         .map(|row| (row.location_id, row.retired_at))
         .fetch_one(&mut **transaction)
         .await
-        .with_context(|| format!("loading group {group_id} for split"))?;
+        .with_context(|| format!("loading group {group_id} for {action}"))?;
         if retired_at.is_some() {
-            return Ok(Err(format!(
-                "Tool arguments were rejected: group {group_id} is already retired"
-            )));
+            return reject(format!("group {group_id} is already retired"));
         }
-        let current: Vec<i64> = sqlx::query_scalar!(
-            "SELECT character_id FROM character_group WHERE group_id = ? ORDER BY character_id",
-            group_id,
-        )
-        .fetch_all(&mut **transaction)
-        .await
-        .with_context(|| format!("loading group {group_id}'s current membership"))?;
-        let mut leaving = split.character_ids.clone();
-        leaving.sort_unstable();
-        let distinct = leaving.windows(2).all(|pair| pair[0] != pair[1]);
-        if leaving.is_empty() || !distinct || leaving.iter().any(|id| !current.contains(id)) {
-            return Ok(Err(format!(
-                "Tool arguments were rejected: character_ids must be a nonempty list of distinct characters in group {group_id}"
-            )));
-        }
-        let remaining: Vec<i64> = current
-            .iter()
-            .copied()
-            .filter(|id| !leaving.contains(id))
-            .collect();
-        if let Some(continue_with) = split.continue_with_character_id
-            && !current.contains(&continue_with)
-        {
-            return Ok(Err(format!(
-                "Tool arguments were rejected: continue_with_character_id {continue_with} is not a member of group {group_id}"
-            )));
-        }
-        let mut sources = vec![group_id];
-        if let Some(target) = &target {
-            let target_location: i64 =
-                sqlx::query_scalar!("SELECT location_id FROM \"group\" WHERE id = ?", target.id,)
-                    .fetch_one(&mut **transaction)
-                    .await
-                    .with_context(|| format!("loading target group {}", target.id))?;
-            if target.id == group_id || target_location != location_id {
-                return Ok(Err(format!(
-                    "Tool arguments were rejected: target_group_id must be another group at this location, not {}",
-                    target.id
-                )));
-            }
-            sources.push(target.id);
-        }
-        if split.target_name.trim().is_empty()
-            || (!remaining.is_empty() && split.current_name.trim().is_empty())
-        {
-            return Ok(Err(
-                "Tool arguments were rejected: group names must not be empty".to_string(),
-            ));
-        }
-        let through_position: i64 = sqlx::query_scalar!(
+        Ok(location_id)
+    }
+
+    /// The last position of a branch's history that has settled.
+    async fn settled_position(
+        transaction: &mut Transaction<'_, Sqlite>,
+        branch_id: i64,
+    ) -> Result<i64> {
+        sqlx::query_scalar!(
             "SELECT next_position - 1 FROM history_branch WHERE id = ?",
             branch_id,
         )
         .fetch_one(&mut **transaction)
         .await
-        .context("loading source branch's settled position")?;
-        let mut leaving_parents = vec![(group_id, branch_id, through_position)];
-        if let Some(target) = &target {
-            let target_branch_id = target.branch.branch_id();
-            let target_through: i64 = sqlx::query_scalar!(
-                "SELECT next_position - 1 FROM history_branch WHERE id = ?",
-                target_branch_id,
-            )
-            .fetch_one(&mut **transaction)
-            .await
-            .context("loading target branch's settled position")?;
-            leaving_parents.push((target.id, target.branch.branch_id(), target_through));
+        .with_context(|| format!("loading branch {branch_id}'s settled position"))
+    }
+
+    async fn move_characters(
+        transaction: &mut Transaction<'_, Sqlite>,
+        character_ids: &[i64],
+        group_id: i64,
+    ) -> Result<()> {
+        for character_id in character_ids {
+            Self::move_character_to_group(transaction, *character_id, group_id).await?;
         }
-        // Parents in ascending group order, as a merge does.
-        leaving_parents.sort_unstable_by_key(|(id, ..)| *id);
-        let leaving_parents: Vec<(i64, i64)> = leaving_parents
-            .into_iter()
-            .map(|(_, branch, through)| (branch, through))
-            .collect();
-        // Retiring first frees the names, so a group can keep the name it had.
-        for source in &sources {
-            Self::retire_group(transaction, *source).await?;
-        }
-        let world_gm_agent_id = group.branch.agent_id();
-        let mut result_group_ids = Vec::new();
-        if !remaining.is_empty() {
-            let stay_name =
-                Self::unique_group_name(transaction, world_id, &split.current_name).await?;
-            let (stay_group_id, _) = Self::spawn_group_branch(
-                transaction,
-                world_id,
-                world_gm_agent_id,
-                location_id,
-                &stay_name,
-                &[(branch_id, through_position)],
-            )
-            .await?;
-            for character_id in &remaining {
-                Self::move_character_to_group(transaction, *character_id, stay_group_id).await?;
-            }
-            result_group_ids.push(stay_group_id);
-        }
-        let leave_name = Self::unique_group_name(transaction, world_id, &split.target_name).await?;
-        let (leave_group_id, _) = Self::spawn_group_branch(
-            transaction,
-            world_id,
-            world_gm_agent_id,
-            location_id,
-            &leave_name,
-            &leaving_parents,
-        )
-        .await?;
-        for character_id in &leaving {
-            Self::move_character_to_group(transaction, *character_id, leave_group_id).await?;
-        }
-        if let Some(target) = &target {
-            sqlx::query!(
-                "UPDATE character_group SET group_id = ? WHERE group_id = ?",
-                leave_group_id,
-                target.id,
-            )
-            .execute(&mut **transaction)
-            .await
-            .with_context(|| format!("moving target group {}'s characters", target.id))?;
-        }
-        result_group_ids.push(leave_group_id);
-        Self::transfer_presence(transaction, &sources, &result_group_ids, presence_seconds).await?;
-        for source in &sources {
-            Self::supersede_group_collections(transaction, *source).await?;
-        }
-        let stayed = result_group_ids
-            .first()
-            .filter(|id| **id != leave_group_id)
-            .map_or_else(String::new, |id| format!(" The others stay in group {id}."));
-        Ok(Ok(format!(
-            "Group {group_id} split: the characters are now in group {leave_group_id}.{stayed}"
-        )))
+        Ok(())
     }
 
     async fn move_character_to_group(
@@ -532,109 +465,6 @@ impl Store {
             number += 1;
             candidate = format!("{} {number}", name.trim());
         }
-    }
-
-    /// `merge_groups`: union distinct, active, co-located groups in one world
-    /// into a new group whose branch bounds all of their settled positions,
-    /// sorted ascending for parent order, then retire the sources (design.md's
-    /// "Merge").
-    async fn apply_merge(
-        transaction: &mut Transaction<'_, Sqlite>,
-        mut groups: Vec<WorldGroup>,
-        name: String,
-        presence_seconds: u64,
-    ) -> Result<Result<String, String>> {
-        groups.sort_unstable_by_key(|group| group.id);
-        groups.dedup_by_key(|group| group.id);
-        if groups.len() < 2 {
-            return Ok(Err(
-                "Tool arguments were rejected: merge_group needs another group, not this one"
-                    .to_string(),
-            ));
-        }
-        let authority = groups[0].branch;
-        let mut location_id = None;
-        let mut parents = Vec::new();
-        for group in &groups {
-            let group_id = group.id;
-            let branch_id = group.branch.branch_id();
-            let (group_location_id, retired_at): (i64, Option<String>) = sqlx::query!(
-                "SELECT location_id, retired_at FROM \"group\" WHERE id = ?",
-                group_id,
-            )
-            .map(|row| (row.location_id, row.retired_at))
-            .fetch_one(&mut **transaction)
-            .await
-            .with_context(|| format!("loading group {group_id} for merge"))?;
-            if retired_at.is_some() {
-                return Ok(Err(format!(
-                    "Tool arguments were rejected: group {group_id} is already retired"
-                )));
-            }
-            if *location_id.get_or_insert(group_location_id) != group_location_id {
-                return Ok(Err(
-                    "Tool arguments were rejected: merge_group needs a group at this location"
-                        .to_string(),
-                ));
-            }
-            let through_position: i64 = sqlx::query_scalar!(
-                "SELECT next_position - 1 FROM history_branch WHERE id = ?",
-                branch_id,
-            )
-            .fetch_one(&mut **transaction)
-            .await
-            .context("loading source branch's settled position")?;
-            parents.push((branch_id, through_position));
-        }
-        let location_id = location_id.expect("at least two group ids were validated above");
-        let source_ids: Vec<i64> = groups.iter().map(|group| group.id).collect();
-        if name.trim().is_empty() {
-            return Ok(Err(
-                "Tool arguments were rejected: the group name must not be empty".to_string(),
-            ));
-        }
-        for group_id in &source_ids {
-            Self::retire_group(transaction, *group_id).await?;
-        }
-        let name = Self::unique_group_name(transaction, authority.world_id(), &name).await?;
-        let (new_group_id, _new_branch_id) = Self::spawn_group_branch(
-            transaction,
-            authority.world_id(),
-            authority.agent_id(),
-            location_id,
-            &name,
-            &parents,
-        )
-        .await?;
-        for group in &groups {
-            let group_id = group.id;
-            sqlx::query!(
-                "UPDATE character_group SET group_id = ? WHERE group_id = ?",
-                new_group_id,
-                group_id,
-            )
-            .execute(&mut **transaction)
-            .await
-            .with_context(|| {
-                format!("moving group {group_id}'s characters into merged group {new_group_id}")
-            })?;
-            Self::supersede_group_collections(transaction, group_id).await?;
-        }
-        Self::transfer_presence(
-            transaction,
-            &groups.iter().map(|group| group.id).collect::<Vec<_>>(),
-            &[new_group_id],
-            presence_seconds,
-        )
-        .await?;
-        Ok(Ok(format!(
-            "Groups {} merged into group {new_group_id}.",
-            groups
-                .iter()
-                .map(|group| group.id.to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )))
     }
 
     /// Narrated membership follows characters; the earliest shared window
@@ -698,5 +528,335 @@ impl Store {
             sources,
         ).execute(&mut **transaction).await.context("invalidating retired presence deadlines")?;
         Ok(())
+    }
+}
+
+/// Where the groups a proposal creates live.
+#[derive(Clone, Copy)]
+struct GroupSite {
+    world_id: i64,
+    agent_id: i64,
+    location_id: i64,
+}
+
+impl GroupSite {
+    /// A new group named `name` (made unique among the world's active groups)
+    /// whose history continues the given `(branch, position)` parents.
+    async fn spawn_named(
+        &self,
+        transaction: &mut Transaction<'_, Sqlite>,
+        name: &str,
+        parents: &[(i64, i64)],
+    ) -> Result<i64> {
+        let name = Store::unique_group_name(transaction, self.world_id, name).await?;
+        let (group_id, _) = Store::spawn_group_branch(
+            transaction,
+            self.world_id,
+            self.agent_id,
+            self.location_id,
+            &name,
+            parents,
+        )
+        .await?;
+        Ok(group_id)
+    }
+}
+
+/// A split that passed every check, ready to write.
+struct SplitPlan {
+    site: GroupSite,
+    group_id: i64,
+    /// The group the characters join, when they do not form a new one.
+    target_id: Option<i64>,
+    leaving: Vec<i64>,
+    remaining: Vec<i64>,
+    /// The `(branch, position)` the group left behind continues.
+    stay_parent: (i64, i64),
+    /// What the new group continues: both groups when it absorbs a target, in
+    /// ascending group order as a merge does.
+    leaving_parents: Vec<(i64, i64)>,
+    stay_name: String,
+    leave_name: String,
+}
+
+impl SplitPlan {
+    async fn check(
+        transaction: &mut Transaction<'_, Sqlite>,
+        group: WorldGroup,
+        target: Option<WorldGroup>,
+        split: tools::SplitGroup,
+    ) -> Result<Self> {
+        let group_id = group.id;
+        let location_id = Store::active_group_location(transaction, group_id, "split").await?;
+        let current: Vec<i64> = sqlx::query_scalar!(
+            "SELECT character_id FROM character_group WHERE group_id = ? ORDER BY character_id",
+            group_id,
+        )
+        .fetch_all(&mut **transaction)
+        .await
+        .with_context(|| format!("loading group {group_id}'s current membership"))?;
+        let (leaving, remaining) = split_members(
+            group_id,
+            &current,
+            &split.character_ids,
+            split.continue_with_character_id,
+        )?;
+        if let Some(target) = &target {
+            Self::check_target(transaction, group_id, location_id, target.id).await?;
+        }
+        check_split_names(&split, !remaining.is_empty())?;
+        let branch_id = group.branch.branch_id();
+        let through = Store::settled_position(transaction, branch_id).await?;
+        let mut leaving_parents = vec![(group_id, branch_id, through)];
+        if let Some(target) = &target {
+            let target_branch = target.branch.branch_id();
+            let through = Store::settled_position(transaction, target_branch).await?;
+            leaving_parents.push((target.id, target_branch, through));
+        }
+        leaving_parents.sort_unstable_by_key(|(id, ..)| *id);
+        Ok(Self {
+            site: GroupSite {
+                world_id: group.branch.world_id(),
+                agent_id: group.branch.agent_id(),
+                location_id,
+            },
+            group_id,
+            target_id: target.map(|target| target.id),
+            leaving,
+            remaining,
+            stay_parent: (branch_id, through),
+            leaving_parents: leaving_parents
+                .into_iter()
+                .map(|(_, branch, through)| (branch, through))
+                .collect(),
+            stay_name: split.current_name,
+            leave_name: split.target_name,
+        })
+    }
+
+    async fn check_target(
+        transaction: &mut Transaction<'_, Sqlite>,
+        group_id: i64,
+        location_id: i64,
+        target_id: i64,
+    ) -> Result<()> {
+        let target_location: i64 =
+            sqlx::query_scalar!("SELECT location_id FROM \"group\" WHERE id = ?", target_id)
+                .fetch_one(&mut **transaction)
+                .await
+                .with_context(|| format!("loading target group {target_id}"))?;
+        if target_id == group_id || target_location != location_id {
+            return reject(format!(
+                "target_group_id must be another group at this location, not {target_id}"
+            ));
+        }
+        Ok(())
+    }
+
+    async fn apply(
+        self,
+        transaction: &mut Transaction<'_, Sqlite>,
+        presence_seconds: u64,
+    ) -> Result<String> {
+        let sources: Vec<i64> = std::iter::once(self.group_id)
+            .chain(self.target_id)
+            .collect();
+        // Retiring first frees the names, so a group can keep the name it had.
+        for source in &sources {
+            Store::retire_group(transaction, *source).await?;
+        }
+        let mut result_group_ids = Vec::new();
+        if !self.remaining.is_empty() {
+            let stay = self
+                .site
+                .spawn_named(transaction, &self.stay_name, &[self.stay_parent])
+                .await?;
+            Store::move_characters(transaction, &self.remaining, stay).await?;
+            result_group_ids.push(stay);
+        }
+        let leave = self
+            .site
+            .spawn_named(transaction, &self.leave_name, &self.leaving_parents)
+            .await?;
+        Store::move_characters(transaction, &self.leaving, leave).await?;
+        if let Some(target_id) = self.target_id {
+            sqlx::query!(
+                "UPDATE character_group SET group_id = ? WHERE group_id = ?",
+                leave,
+                target_id,
+            )
+            .execute(&mut **transaction)
+            .await
+            .with_context(|| format!("moving target group {target_id}'s characters"))?;
+        }
+        result_group_ids.push(leave);
+        Store::transfer_presence(transaction, &sources, &result_group_ids, presence_seconds)
+            .await?;
+        for source in &sources {
+            Store::supersede_group_collections(transaction, *source).await?;
+        }
+        let stayed = result_group_ids
+            .first()
+            .filter(|id| **id != leave)
+            .map_or_else(String::new, |id| format!(" The others stay in group {id}."));
+        Ok(format!(
+            "Group {} split: the characters are now in group {leave}.{stayed}",
+            self.group_id
+        ))
+    }
+}
+
+/// Who leaves a group and who stays, given who is in it and who was named.
+fn split_members(
+    group_id: i64,
+    current: &[i64],
+    named: &[i64],
+    continue_with: Option<i64>,
+) -> Result<(Vec<i64>, Vec<i64>)> {
+    let mut leaving = named.to_vec();
+    leaving.sort_unstable();
+    let distinct = leaving.windows(2).all(|pair| pair[0] != pair[1]);
+    if leaving.is_empty() || !distinct || leaving.iter().any(|id| !current.contains(id)) {
+        return reject(format!(
+            "character_ids must be a nonempty list of distinct characters in group {group_id}"
+        ));
+    }
+    if let Some(continue_with) = continue_with
+        && !current.contains(&continue_with)
+    {
+        return reject(format!(
+            "continue_with_character_id {continue_with} is not a member of group {group_id}"
+        ));
+    }
+    let remaining = current
+        .iter()
+        .copied()
+        .filter(|id| !leaving.contains(id))
+        .collect();
+    Ok((leaving, remaining))
+}
+
+/// The new group needs a name, and so does the one left behind if anyone stays.
+fn check_split_names(split: &tools::SplitGroup, someone_stays: bool) -> Result<()> {
+    if split.target_name.trim().is_empty()
+        || (someone_stays && split.current_name.trim().is_empty())
+    {
+        return reject("group names must not be empty");
+    }
+    Ok(())
+}
+
+/// A merge that passed every check, ready to write.
+struct MergePlan {
+    site: GroupSite,
+    /// The groups merged, in ascending order.
+    group_ids: Vec<i64>,
+    /// The `(branch, position)` of each, which the new group continues.
+    parents: Vec<(i64, i64)>,
+    name: String,
+}
+
+impl MergePlan {
+    /// `merge_groups`: union distinct, active, co-located groups in one world
+    /// into a new group whose branch bounds all of their settled positions,
+    /// sorted ascending for parent order (design.md's "Merge").
+    async fn check(
+        transaction: &mut Transaction<'_, Sqlite>,
+        mut groups: Vec<WorldGroup>,
+        name: String,
+    ) -> Result<Self> {
+        groups.sort_unstable_by_key(|group| group.id);
+        groups.dedup_by_key(|group| group.id);
+        if groups.len() < 2 {
+            return reject("merge_group needs another group, not this one");
+        }
+        let authority = groups[0].branch;
+        let mut location_id = None;
+        let mut parents = Vec::new();
+        for group in &groups {
+            let group_location =
+                Store::active_group_location(transaction, group.id, "merge").await?;
+            if *location_id.get_or_insert(group_location) != group_location {
+                return reject("merge_group needs a group at this location");
+            }
+            let branch_id = group.branch.branch_id();
+            parents.push((
+                branch_id,
+                Store::settled_position(transaction, branch_id).await?,
+            ));
+        }
+        if name.trim().is_empty() {
+            return reject("the group name must not be empty");
+        }
+        Ok(Self {
+            site: GroupSite {
+                world_id: authority.world_id(),
+                agent_id: authority.agent_id(),
+                location_id: location_id.expect("at least two group ids were validated above"),
+            },
+            group_ids: groups.iter().map(|group| group.id).collect(),
+            parents,
+            name,
+        })
+    }
+
+    async fn apply(
+        self,
+        transaction: &mut Transaction<'_, Sqlite>,
+        presence_seconds: u64,
+    ) -> Result<String> {
+        for group_id in &self.group_ids {
+            Store::retire_group(transaction, *group_id).await?;
+        }
+        let new_group_id = self
+            .site
+            .spawn_named(transaction, &self.name, &self.parents)
+            .await?;
+        for &group_id in &self.group_ids {
+            sqlx::query!(
+                "UPDATE character_group SET group_id = ? WHERE group_id = ?",
+                new_group_id,
+                group_id,
+            )
+            .execute(&mut **transaction)
+            .await
+            .with_context(|| {
+                format!("moving group {group_id}'s characters into merged group {new_group_id}")
+            })?;
+            Store::supersede_group_collections(transaction, group_id).await?;
+        }
+        Store::transfer_presence(
+            transaction,
+            &self.group_ids,
+            &[new_group_id],
+            presence_seconds,
+        )
+        .await?;
+        let merged: Vec<String> = self.group_ids.iter().map(i64::to_string).collect();
+        Ok(format!(
+            "Groups {} merged into group {new_group_id}.",
+            merged.join(", ")
+        ))
+    }
+}
+
+/// A proposal scoped to the groups it names, in the order it named them.
+fn scope_change(
+    change: tools::TopologyChange,
+    groups: Vec<WorldGroup>,
+) -> tools::TopologyChange<WorldGroup> {
+    match change {
+        tools::TopologyChange::Split { split, .. } => {
+            let mut groups = groups.into_iter();
+            tools::TopologyChange::Split {
+                group_id: groups.next().expect("split resolves its own group"),
+                target_group_id: groups.next(),
+                split,
+            }
+        }
+        tools::TopologyChange::Merge { name, .. } => tools::TopologyChange::Merge {
+            group_ids: groups,
+            name,
+        },
     }
 }

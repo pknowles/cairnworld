@@ -6953,7 +6953,6 @@ mod tests {
             60,
         )
         .await
-        .unwrap()
         .unwrap();
         let selected = Store::owner_starting_group(&mut transaction, installed.world_id)
             .await
