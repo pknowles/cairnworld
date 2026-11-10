@@ -123,7 +123,9 @@ The user's idea (user_declarations.md, same place): greedily summarise and/or fi
 history of characters joining a group, to reduce the context load on the new GM. Not part
 of the first version; compaction of the sources before a join already exists.
 
-The user chose option A (user_exerpts.md, 2026-11-09). It also removes the reason for a
+The user chose option A (user_exerpts.md, 2026-11-09), then on 2026-11-10 called how a join is
+stored an implementation detail: build a composable Group Chat (chats, links between them, and
+their composition) and keep the code able to summarise tails from separate histories. It also removes the reason for a
 separate chat identifier distinct from the group's GM agent (every agent then has one
 chat), which folds into step 2. The user noted that option B could be done without an
 explicit group table, with only an id that combines chats; groups and chats stay one-to-one
