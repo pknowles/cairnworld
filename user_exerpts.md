@@ -1379,3 +1379,52 @@ option A):
 > B is interesting and could be implemented without an explicit group table; merely an ID to
 > combine chats might work. Still, until we need to separate groups and chats, it'll be simpler to
 > keep it 1:1.
+
+## 2026-11-10: The initial GM Group Chat implementation
+
+Updates the 2026-11-09 choice of a join entry in the group's own chat (option A in
+plans/gm-per-group.md): the user then called how a join is stored an implementation detail. What
+matters is a Group Chat for a GM that is built from several earlier histories, from composable
+pieces.
+
+> this is an implementation detail and not a major design issue. somehow we need a Group Chat for a
+> GM that can hold messages from multiple previous chats. there is no avoiding this that I can see.
+> when a player joins a group you can model it however you want but the result is nearly identical.
+> if you make a new chat object and delete the old one, that's really similar to just modifying the
+> same object.
+
+The non-linear history, and what compaction must be able to do with it:
+
+> at the core of the issue is how you build chat history to show to the GM when the chat history is
+> fundamentally non-linear. the GM needs to differentiate separate histories and compaction must be
+> able to operate on individual tails before or after the join depending on how much needs
+> compacting.
+
+How histories combine, and game time:
+
+> is it possible for the GM to see group IDs on messages that did not come from the current group?
+> if we form group chats as characters join, we just stack their message histories, provided they
+> are not already in the history (e.g. multiple characters from the same group join). Groups may
+> have operated at different game times but i'm hoping this won't have any meaningful impact and we
+> can simply ignore it.
+
+How to build it (coding_standards.md already says objects are built for what they do):
+
+> coding standards say we build objects based on what they do. make objects that are composable and
+> fit them to how we use them. don't force an existing object to do something new. build the
+> pieces and compose what you need from them.
+
+Summarising across histories is required of the code, not only an idea. Of the idea to greedily
+summarise or filter the history of characters joining a group (user_declarations.md), the user
+said:
+
+> this is an idea though. I want the code to be able to support summarising tails from separate
+> histories too.
+
+Agent notes, not said by the user: a chat stays one linear run of messages; a link names another
+chat and the position it is included through; the Group Chat is the composition of links and its
+own newest tail. The GM is shown each included history under a label naming its group and
+participants (not an id on every message), and a source already in the history is not stacked
+again. Links may point only at messages that existed when the link was made, so histories cannot
+loop. Compacting or summarising a tail, or a summary across tails that keeps their details
+separate, works on those pieces. Game time is ignored until unified game time exists.
