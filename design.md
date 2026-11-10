@@ -526,8 +526,9 @@ characters come from (below). The tools return the ids of the groups involved.
 
 **Joining brings history.** A GM must be able to resolve interaction between the characters who
 arrive and those already in the group, so when characters join a group its GM chat gains the chat
-of the group they come from, through its settled position and from its last compaction summary,
-as a merge has always meant (user_declarations.md, Groups). Each such source is compacted first
+of the group they come from, through its settled position, as a merge has always meant
+(user_declarations.md, Groups). That history typically holds a compaction summary and the
+messages since, which is simply what the chat contains. Each such source is compacted first
 when it is large, as a merge prepares (`TopologyChanges::merge_branches`). The inherited history
 is labelled with the group it came from. TODO (plans/gm-per-group.md): the stored source
 relationships are fixed when a chat is created, so they do not yet express a join into a chat

@@ -1362,3 +1362,20 @@ On the stored chat:
 linking an ordinary agent to its one chat). It is not in user_declarations.md except as a
 comparison for the group graph ("just like a git graph with branches and merges"). Its separate
 id exists only because one world GM agent currently has a chat per group (plans/gm-per-group.md).
+
+Leavers may join an existing group, and a joining group's GM gets the arriving characters' history
+whatever it holds, not only the part since a compaction summary:
+
+> yes, this is the point of a merge. a GM must have access to the chain of all characters' messages
+> (up to the last compaction summary). otherwise how would it have context to resolve interaction
+> between characters arriving from other groups
+
+> unrelated to compaction summary. just gets the history, which in turn typically includes a
+> summary and messages since
+
+On how a join is stored, the user chose a join entry in the group's own chat (plans/gm-per-group.md,
+option A):
+
+> B is interesting and could be implemented without an explicit group table; merely an ID to
+> combine chats might work. Still, until we need to separate groups and chats, it'll be simpler to
+> keep it 1:1.
