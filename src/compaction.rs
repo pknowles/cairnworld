@@ -708,7 +708,7 @@ mod tests {
             .await
             .unwrap();
         // The summary replaces the history it covers, as the leading user turn;
-        // the retained tail follows unchanged.
+        // the retained recent messages follow unchanged.
         assert!(
             matches!(&request.messages[0].content, MessageContent::Text(text)
                 if text.contains("lasting fact and decision"))

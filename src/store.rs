@@ -4264,7 +4264,7 @@ impl Store {
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading raw tail for branch {branch_id}"))?;
+        .with_context(|| format!("loading the recent raw messages of branch {branch_id}"))?;
         let split = rows.last().map_or(covered, |position| position - 1);
         if split <= covered {
             return Ok(split);
@@ -4954,7 +4954,7 @@ impl Store {
     }
 
     /// Retire a compaction obligation with no history outside its retained
-    /// tail. No compaction occurred, so it creates no history event.
+    /// recent messages. No compaction occurred, so it creates no history event.
     pub async fn abandon_pending_compaction(&self, job: &PendingCompaction) -> Result<()> {
         let branch_id = job.branch.branch_id();
         let mut transaction = self.pool.begin().await.with_context(|| {

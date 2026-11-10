@@ -327,7 +327,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `history_live_segments(AgentBranch)` instead selects each reached branch's
   newest summary within its cut, then only messages outside that summary's
   covered range on that branch. Each merged parent contributes its own summary
-  and uncovered tail; summary activation positions do not stand in for coverage.
+  and uncovered messages; summary activation positions do not stand in for coverage.
   `Store::live_segments(AgentBranch)` delegates to this shared selector.
   `raw_split_for_branch` and the compaction operations use the same branch
   position space. Pending compaction is keyed by branch, including each GM head.
