@@ -2362,107 +2362,28 @@ pub fn PlayerChat(
     let dev_error = inspector.error;
 
     #[cfg(feature = "hydrate")]
-    let socket = connect_player_chat(
-        world_id,
-        character_id,
-        after_message_id,
-        ChatSignals {
-            entries,
-            can_act,
-            activity,
-            hand_raised,
-            disconnected,
-        },
-    );
+    let signals = ChatSignals {
+        entries,
+        can_act,
+        activity,
+        hand_raised,
+        disconnected,
+    };
+    #[cfg(feature = "hydrate")]
+    let socket = connect_player_chat(world_id, character_id, after_message_id, signals);
 
     #[cfg(feature = "hydrate")]
     let interrupt_socket = socket.clone();
     #[cfg(feature = "hydrate")]
     let never_mind_socket = socket.clone();
 
-    // New entries scroll the chat down only while the reader is already at the
-    // bottom; someone reading earlier messages is not pulled away. Sending a
-    // message brings the reader back to the bottom.
     #[cfg(feature = "hydrate")]
-    let at_bottom = std::rc::Rc::new(std::cell::Cell::new(true));
-    #[cfg(feature = "hydrate")]
-    {
-        let at_bottom = at_bottom.clone();
-        let listening = std::rc::Rc::new(std::cell::Cell::new(false));
-        Effect::new(move |_| {
-            entries.track();
-            activity.track();
-            let Some(chat) = chat.get() else {
-                return;
-            };
-            let chat: HtmlElement = chat.unchecked_into();
-            if !listening.replace(true) {
-                let at_bottom = at_bottom.clone();
-                let element = chat.clone();
-                let on_scroll = Closure::<dyn FnMut(Event)>::new(move |_| {
-                    at_bottom.set(
-                        element.scroll_height() - element.scroll_top() - element.client_height()
-                            <= 24,
-                    );
-                });
-                let _ = chat
-                    .add_event_listener_with_callback("scroll", on_scroll.as_ref().unchecked_ref());
-                on_scroll.forget();
-            }
-            if at_bottom.get() {
-                chat.set_scroll_top(chat.scroll_height());
-            }
-        });
-    }
+    let at_bottom = follow_chat_bottom(chat, entries, activity);
 
     let on_submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
         #[cfg(feature = "hydrate")]
-        {
-            if !can_act.get() || disconnected.get() {
-                return;
-            }
-            let Some(input_element) = input.get() else {
-                return;
-            };
-            let text = input_element.value();
-            if text.trim().is_empty() {
-                return;
-            }
-            let socket = socket.borrow();
-            let Some(socket) = socket.as_ref() else {
-                return;
-            };
-            if socket.ready_state() != WebSocket::OPEN {
-                return;
-            }
-            let event = ClientEvent::Message { text: text.clone() };
-            match serde_json::to_string(&event).and_then(|event| {
-                socket.send_with_str(&event).map_err(|error| {
-                    serde_json::Error::io(std::io::Error::other(format!(
-                        "sending browser chat message: {error:?}"
-                    )))
-                })
-            }) {
-                Ok(()) => {
-                    at_bottom.set(true);
-                    entries.update(|entries| {
-                        entries.push(ChatEntry {
-                            role: ChatRole::User,
-                            text,
-                            speaker: None,
-                            mine: false,
-                            whispered: false,
-                            id: None,
-                            sequence_id: None,
-                        })
-                    });
-                    input_element.set_value("");
-                    can_act.set(false);
-                }
-                Err(error) => add_notice(entries, format!("Could not send message: {error}")),
-            }
-        }
+        submit_chat_message(signals, input, &socket, &at_bottom);
     };
 
     // Interrupt and Never mind are control messages with no model work; the
@@ -2482,28 +2403,14 @@ pub fn PlayerChat(
     let body = view! {
         <div class="flex min-h-0 flex-1 gap-3">
             <div class=move || if developer_mode.get() && narrow_inspect.get() { "hidden min-h-0 flex-1 flex-col sm:flex" } else { "flex min-h-0 flex-1 flex-col" }>
-                <ol id="chat" class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1 py-4" node_ref=chat aria-live="polite">
-                    {children()}
-                    {move || {
-                        let developer_mode = developer_mode.get();
-                        entries.get().into_iter().map(move |entry| {
-                            view! { <ChatEntryView entry developer_mode/> }
-                        }).collect_view()
-                    }}
-                </ol>
+                <ChatLog chat entries developer_mode>{children()}</ChatLog>
                 {chat_status_line(activity, hand_raised, disconnected)}
-                <form id="message" class="join w-full" on:submit=on_submit>
-                    <input class="input join-item min-w-0 flex-1" node_ref=input name="text" autocomplete="off" placeholder="Write a message…" disabled=move || disconnected.get()/>
-                    // Interrupt turns into Never mind while this player's hand is up,
-                    // and Never mind is not shown at all otherwise.
-                    <button id="interrupt" class="btn join-item" type="button"
-                        hidden=move || hand_raised.get() disabled=move || disconnected.get()
-                        on:click=on_interrupt>"Interrupt"</button>
-                    <button id="never-mind" class="btn join-item" type="button"
-                        hidden=move || !hand_raised.get() disabled=move || disconnected.get()
-                        on:click=on_never_mind>"Never mind"</button>
-                    <button class="btn btn-primary join-item" type="submit" disabled=move || !can_act.get() || disconnected.get()>"Send"</button>
-                </form>
+                <ChatForm
+                    input can_act hand_raised disconnected
+                    on_submit
+                    on_interrupt
+                    on_never_mind
+                />
             </div>
             {inspector.panel()}
         </div>
@@ -2522,24 +2429,172 @@ pub fn PlayerChat(
                     {move || developer_mode.get().then(|| view! { <span class="badge badge-error ml-2">"Developer Mode"</span> })}
                 </header>
                 {move || developer_mode.get().then(|| view! {
-                    <div class="join mx-3 mt-3 sm:hidden" role="tablist" aria-label="Game panes">
-                        <button id="chat-tab" class="btn join-item flex-1" class:btn-primary=move || !narrow_inspect.get() on:click=move |_| narrow_inspect.set(false) role="tab" aria-selected=move || !narrow_inspect.get()>"Chat"</button>
-                        <button id="inspect-tab" class="btn join-item flex-1" class:btn-primary=move || narrow_inspect.get() on:click=move |_| {
-                            narrow_inspect.set(true);
-                            if !inspect_open.get_untracked() {
-                                inspect_open.set(true);
-                                if inspecting.get_untracked().is_none() {
-                                    inspecting.set(last_inspecting.get_untracked().or(Some(InspectSelection::Agents)));
-                                }
-                            }
-                        } role="tab" aria-selected=move || narrow_inspect.get()>"Inspect"</button>
-                    </div>
+                    <NarrowPaneTabs narrow_inspect inspect_open inspecting last_inspecting/>
                 })}
                 <div class="flex min-h-0 flex-1 p-3 sm:p-5">{body}</div>
             </section>
         </main>
     }
     .into_any()
+}
+
+/// New entries scroll the chat down only while the reader is already at the
+/// bottom; someone reading earlier messages is not pulled away. Returns whether
+/// the reader is at the bottom; sending a message brings them back to it.
+#[cfg(feature = "hydrate")]
+fn follow_chat_bottom(
+    chat: NodeRef<leptos::html::Ol>,
+    entries: RwSignal<Vec<ChatEntry>>,
+    activity: RwSignal<Option<ChatActivity>>,
+) -> std::rc::Rc<std::cell::Cell<bool>> {
+    let at_bottom = std::rc::Rc::new(std::cell::Cell::new(true));
+    let listening = std::rc::Rc::new(std::cell::Cell::new(false));
+    let tracked = at_bottom.clone();
+    Effect::new(move |_| {
+        entries.track();
+        activity.track();
+        let Some(chat) = chat.get() else {
+            return;
+        };
+        let chat: HtmlElement = chat.unchecked_into();
+        if !listening.replace(true) {
+            let at_bottom = tracked.clone();
+            let element = chat.clone();
+            let on_scroll = Closure::<dyn FnMut(Event)>::new(move |_| {
+                at_bottom.set(
+                    element.scroll_height() - element.scroll_top() - element.client_height() <= 24,
+                );
+            });
+            let _ =
+                chat.add_event_listener_with_callback("scroll", on_scroll.as_ref().unchecked_ref());
+            on_scroll.forget();
+        }
+        if tracked.get() {
+            chat.set_scroll_top(chat.scroll_height());
+        }
+    });
+    at_bottom
+}
+
+/// The conversation so far: the server-rendered history, then the live entries.
+#[component]
+fn ChatLog(
+    chat: NodeRef<leptos::html::Ol>,
+    entries: RwSignal<Vec<ChatEntry>>,
+    developer_mode: RwSignal<bool>,
+    children: Children,
+) -> impl IntoView {
+    view! {
+        <ol id="chat" class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-1 py-4" node_ref=chat aria-live="polite">
+            {children()}
+            {move || {
+                let developer_mode = developer_mode.get();
+                entries.get().into_iter().map(move |entry| {
+                    view! { <ChatEntryView entry developer_mode/> }
+                }).collect_view()
+            }}
+        </ol>
+    }
+}
+
+/// The message box and its buttons.
+#[component]
+fn ChatForm(
+    input: NodeRef<leptos::html::Input>,
+    can_act: RwSignal<bool>,
+    hand_raised: RwSignal<bool>,
+    disconnected: RwSignal<bool>,
+    on_submit: impl Fn(leptos::ev::SubmitEvent) + 'static,
+    on_interrupt: impl Fn(leptos::ev::MouseEvent) + 'static,
+    on_never_mind: impl Fn(leptos::ev::MouseEvent) + 'static,
+) -> impl IntoView {
+    view! {
+        <form id="message" class="join w-full" on:submit=on_submit>
+            <input class="input join-item min-w-0 flex-1" node_ref=input name="text" autocomplete="off" placeholder="Write a message…" disabled=move || disconnected.get()/>
+            // Interrupt turns into Never mind while this player's hand is up,
+            // and Never mind is not shown at all otherwise.
+            <button id="interrupt" class="btn join-item" type="button"
+                hidden=move || hand_raised.get() disabled=move || disconnected.get()
+                on:click=on_interrupt>"Interrupt"</button>
+            <button id="never-mind" class="btn join-item" type="button"
+                hidden=move || !hand_raised.get() disabled=move || disconnected.get()
+                on:click=on_never_mind>"Never mind"</button>
+            <button class="btn btn-primary join-item" type="submit" disabled=move || !can_act.get() || disconnected.get()>"Send"</button>
+        </form>
+    }
+}
+
+/// Send the typed message, show it at once as the player's own entry, and wait
+/// for the reply; nothing happens while the player cannot act or the input is
+/// empty.
+#[cfg(feature = "hydrate")]
+fn submit_chat_message(
+    signals: ChatSignals,
+    input: NodeRef<leptos::html::Input>,
+    socket: &Rc<RefCell<Option<WebSocket>>>,
+    at_bottom: &std::cell::Cell<bool>,
+) {
+    let ChatSignals {
+        entries,
+        can_act,
+        disconnected,
+        ..
+    } = signals;
+    if !can_act.get() || disconnected.get() {
+        return;
+    }
+    let Some(input_element) = input.get() else {
+        return;
+    };
+    let text = input_element.value();
+    if text.trim().is_empty() {
+        return;
+    }
+    match send_client_event(socket, &ClientEvent::Message { text: text.clone() }) {
+        None => {}
+        Some(Ok(())) => {
+            at_bottom.set(true);
+            entries.update(|entries| {
+                entries.push(ChatEntry {
+                    role: ChatRole::User,
+                    text,
+                    speaker: None,
+                    mine: false,
+                    whispered: false,
+                    id: None,
+                    sequence_id: None,
+                })
+            });
+            input_element.set_value("");
+            can_act.set(false);
+        }
+        Some(Err(error)) => add_notice(entries, format!("Could not send message: {error}")),
+    }
+}
+
+/// The Chat and Inspect tabs that choose between the two panes on a narrow
+/// screen, where Developer Mode cannot show them side by side.
+#[component]
+fn NarrowPaneTabs(
+    narrow_inspect: RwSignal<bool>,
+    inspect_open: RwSignal<bool>,
+    inspecting: RwSignal<Option<InspectSelection>>,
+    last_inspecting: RwSignal<Option<InspectSelection>>,
+) -> impl IntoView {
+    view! {
+        <div class="join mx-3 mt-3 sm:hidden" role="tablist" aria-label="Game panes">
+            <button id="chat-tab" class="btn join-item flex-1" class:btn-primary=move || !narrow_inspect.get() on:click=move |_| narrow_inspect.set(false) role="tab" aria-selected=move || !narrow_inspect.get()>"Chat"</button>
+            <button id="inspect-tab" class="btn join-item flex-1" class:btn-primary=move || narrow_inspect.get() on:click=move |_| {
+                narrow_inspect.set(true);
+                if !inspect_open.get_untracked() {
+                    inspect_open.set(true);
+                    if inspecting.get_untracked().is_none() {
+                        inspecting.set(last_inspecting.get_untracked().or(Some(InspectSelection::Agents)));
+                    }
+                }
+            } role="tab" aria-selected=move || narrow_inspect.get()>"Inspect"</button>
+        </div>
+    }
 }
 
 /// A single delegated click listener on the chat container: `#chat`'s live
@@ -2899,6 +2954,63 @@ struct ChatSignals {
 }
 
 #[cfg(feature = "hydrate")]
+impl ChatSignals {
+    /// Show what the server sent.
+    fn apply(self, world_id: i64, event: ServerEvent) {
+        match event {
+            ServerEvent::Entry {
+                role,
+                text,
+                speaker,
+                mine,
+                whispered,
+                id,
+                sequence_id,
+            } => upsert_chat_entry(
+                self.entries,
+                ChatEntry {
+                    role,
+                    text,
+                    speaker,
+                    mine,
+                    whispered,
+                    id,
+                    sequence_id,
+                },
+            ),
+            ServerEvent::Activity { activity } => self.activity.set(Some(activity)),
+            ServerEvent::CanAct { value } => {
+                self.can_act.set(value);
+                if value {
+                    self.activity.set(None);
+                }
+            }
+            ServerEvent::Control { hand_raised } => self.hand_raised.set(hand_raised),
+            ServerEvent::Error { message } => add_notice(self.entries, message),
+            // Only the world page's progress socket sends this.
+            ServerEvent::Progress(_) => {}
+            ServerEvent::Away => {
+                // The world page explains why the player was disconnected.
+                if let Some(window) = web_sys::window()
+                    && let Err(error) = window.location().set_href(&format!("/world/{world_id}"))
+                {
+                    add_notice(
+                        self.entries,
+                        format!(
+                            "You were disconnected for being AFK, but the world page could not open: {error:?}"
+                        ),
+                    );
+                }
+            }
+            ServerEvent::Stopping => add_notice(
+                self.entries,
+                "The server is stopping. Reload this page once it is running again.".into(),
+            ),
+        }
+    }
+}
+
+#[cfg(feature = "hydrate")]
 fn connect_player_chat(
     world_id: i64,
     character_id: i64,
@@ -2942,78 +3054,18 @@ fn connect_player_chat(
         }
     };
 
-    let on_message_entries = entries;
-    let on_message_can_act = can_act;
-    let on_message_activity = activity;
     let on_message = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
         let Some(message) = event.dyn_ref::<MessageEvent>() else {
             return;
         };
-        let text: String = match message.data().as_string() {
-            Some(text) => text,
-            None => {
-                add_notice(
-                    on_message_entries,
-                    "Chat server sent a non-text message.".into(),
-                );
-                return;
-            }
+        let Some(text) = message.data().as_string() else {
+            add_notice(entries, "Chat server sent a non-text message.".into());
+            return;
         };
         match serde_json::from_str::<ServerEvent>(&text) {
-            Ok(ServerEvent::Entry {
-                role,
-                text,
-                speaker,
-                mine,
-                whispered,
-                id,
-                sequence_id,
-            }) => upsert_chat_entry(
-                on_message_entries,
-                ChatEntry {
-                    role,
-                    text,
-                    speaker,
-                    mine,
-                    whispered,
-                    id,
-                    sequence_id,
-                },
-            ),
-            Ok(ServerEvent::Activity { activity }) => {
-                on_message_activity.set(Some(activity));
-            }
-            Ok(ServerEvent::CanAct { value }) => {
-                on_message_can_act.set(value);
-                if value {
-                    on_message_activity.set(None);
-                }
-            }
-            Ok(ServerEvent::Control {
-                hand_raised: raised,
-            }) => hand_raised.set(raised),
-            Ok(ServerEvent::Error { message }) => add_notice(on_message_entries, message),
-            // Only the world page's progress socket sends this.
-            Ok(ServerEvent::Progress(_)) => {}
-            Ok(ServerEvent::Away) => {
-                // The world page explains why the player was disconnected.
-                if let Some(window) = web_sys::window()
-                    && let Err(error) = window.location().set_href(&format!("/world/{world_id}"))
-                {
-                    add_notice(
-                        on_message_entries,
-                        format!(
-                            "You were disconnected for being AFK, but the world page could not open: {error:?}"
-                        ),
-                    );
-                }
-            }
-            Ok(ServerEvent::Stopping) => add_notice(
-                on_message_entries,
-                "The server is stopping. Reload this page once it is running again.".into(),
-            ),
+            Ok(event) => signals.apply(world_id, event),
             Err(error) => add_notice(
-                on_message_entries,
+                entries,
                 format!("Chat server sent an invalid message: {error}"),
             ),
         }
@@ -3046,23 +3098,32 @@ fn send_control(
     entries: RwSignal<Vec<ChatEntry>>,
     event: &ClientEvent,
 ) {
-    let socket = socket.borrow();
-    let Some(socket) = socket.as_ref() else {
-        return;
-    };
-    if socket.ready_state() != WebSocket::OPEN {
-        return;
-    }
-    let sent = serde_json::to_string(event)
-        .map_err(|error| error.to_string())
-        .and_then(|event| {
-            socket
-                .send_with_str(&event)
-                .map_err(|error| format!("{error:?}"))
-        });
-    if let Err(error) = sent {
+    if let Some(Err(error)) = send_client_event(socket, event) {
         add_notice(entries, format!("Could not send the control: {error}"));
     }
+}
+
+/// Send an event to the server. None when there is no open connection to send
+/// it on.
+#[cfg(feature = "hydrate")]
+fn send_client_event(
+    socket: &Rc<RefCell<Option<WebSocket>>>,
+    event: &ClientEvent,
+) -> Option<Result<(), String>> {
+    let socket = socket.borrow();
+    let socket = socket.as_ref()?;
+    if socket.ready_state() != WebSocket::OPEN {
+        return None;
+    }
+    Some(
+        serde_json::to_string(event)
+            .map_err(|error| error.to_string())
+            .and_then(|event| {
+                socket
+                    .send_with_str(&event)
+                    .map_err(|error| format!("{error:?}"))
+            }),
+    )
 }
 
 /// A submitted player message is shown immediately, then the server sends the
