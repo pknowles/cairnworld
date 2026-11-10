@@ -54,6 +54,14 @@ Duplication at most 5%: one definition per idea, so nothing must be kept in sync
   had hand-written. Model-facing change: a malformed-argument rejection for
   `approve_action`, `approve_speech` and `reject_action` now says `parsing <tool> arguments`
   instead of `parsing action approval/rejection`.
+- Group splitting and merging (`store/topology.rs`, moved out of the 11,000-line store.rs):
+  `apply_split` (35/20) and `apply_merge` interleaved checks, planning and writes and
+  repeated the same two queries, with rejections as strings in nested results. Now a
+  `SplitPlan`/`MergePlan` is validated before anything is written and then applied. The
+  group model itself is a separate feature change: the user's 2026-11-09 clarification is that a
+  group keeps its identity when characters join, which the old design and this code
+  contradict; it is recorded in user_exerpts.md and planned in plans/gm-per-group.md,
+  which will rework this code.
 - Test setup: 18 tests repeated "database, owner, install the hut scenario". Now
   `TestWorld::hut` (real store operations) and `Scenario::hut`.
 

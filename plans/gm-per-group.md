@@ -6,8 +6,9 @@ Pending implementation and verification.
 
 The declarations ([GM interaction](../user_declarations.md#gm-interaction)) ask
 for multiple GMs, each with context for one group of characters: a group's GM has
-one chat. Membership changes produce successor groups through splits or merges;
-the resulting GMs inherit the appropriate earlier context. A group's own chat
+one chat. A group keeps its identity while it has characters; characters who leave
+form a new group or join another existing one, and a group whose characters join gains
+the earlier context of the group they come from ([group identity](#group-identity)). A group's own chat
 contains only messages produced for that group. Developer Mode displays the
 relationships between groups in a git-style graph and opens the selected group's
 GM chat. Authority also includes the graph and history navigation requirements
@@ -28,12 +29,12 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
 - `group` owns its GM agent (`group.gm_agent_id`), created with the group.
   `world_gm` goes. A GM is an ordinary agent with an `agent_history` chat; nothing
   but a group's GM is called a GM.
-- Split: each resulting group gets a new GM agent/chat with a reference to the
-  source chat through its settled split point. Merge: the new group's GM chat
-  references all source chats through their settled merge points. Source groups
-  are deleted; their GM agents/chats retain the participant IDs, labels and
-  source relationships needed for inspection. Moving a character out of an
-  established group is a split. Only GMs attached to existing groups take
+- A group that characters leave keeps its GM agent and chat with those who remain.
+  Leavers form a new group, whose GM agent/chat continues the old chat through its
+  settled position, or join another group, whose chat gains the old chat (the history
+  they bring) through its settled position. A group is deleted when its last
+  character leaves; its GM agent/chat retains the participant IDs, labels and source
+  relationships needed for inspection. Only GMs attached to existing groups take
   gameplay turns; recorded inferences and compaction belong to durable chats.
 - Preserve each chat's own messages separately from its inherited context.
   Inference assembly follows bounded source references, includes shared ancestry
@@ -86,6 +87,42 @@ Existing development saves are not a compatibility requirement for this change
 SQLx migrations, and leave existing database files untouched. Do not reconstruct
 missing historical membership or rewrite recorded inference authorship.
 
+## Group identity
+
+user_declarations.md (Groups): characters who join "become part of the group, share
+chat history and compaction"; characters who leave "form a new group" which "takes a
+copy of the history of the previous group so far". The user's 2026-11-09 clarification
+(user_exerpts.md) adds: a group's identity does not change when a character joins, a
+group is deleted only when its last character leaves, the grouping calls of one GM
+reply are worked out as a whole (so two characters moved into one group by two calls
+both join it, and a group emptied then refilled in one reply continues), and a GM
+needs the chain of all arriving characters' messages up to the last compaction summary
+to resolve their interaction with the group.
+
+The existing implementation and the earlier design did the opposite: every split,
+move and merge created new groups and deleted the old ones. The split/move code
+(`store/topology.rs`) validates each call against the database before applying it and
+applies calls one after another; it becomes one validation of the whole reply's calls
+followed by one application.
+
+Alternatives for what a join adds to the destination group's stored chat:
+
+| Option | Benefits | Costs | Decision |
+| --- | --- | --- | --- |
+| A. A join entry in the group's chat: a new kind of history entry names the arriving group's chat and the position it is included through; a group keeps one chat for its whole life | Group, GM agent and chat stay one-to-one as declared; the graph is a literal git graph, with join entries as merge points; group id and chat are stable; no new chat per join | A new entry kind; context assembly expands join entries in order; the acyclicity rule changes from "a parent has a smaller id" to "a join names only earlier entries" | Proposed |
+| B. The group keeps its id but each join starts a new chat for it, with source references (immutable chats; the group points at its current one) | Keeps the stored rule that a chat's sources are fixed when it is created | A group has a chain of chats, so graph nodes and groups are no longer one-to-one; more chats and rows per join | Alternative |
+| C. A new group and chat for every split, move and merge (the previous design) | No change to the stored model | The user rejected it: a group's identity should not change when a character joins | Rejected |
+
+Who observed what (user_declarations.md: "a message implies a group of characters",
+"this needs some thought"): under option A a join entry records who was in the group
+before it and who arrives, so the characters who observed any message follow from the
+nearest join (or split) entry before it, with no metadata on each message. The user has
+not yet settled this; it is a reason to prefer A, not a decision.
+
+Option A needs the user's sign-off before step 2; it also removes the reason for a
+separate chat identifier distinct from the group's GM agent (every agent then has one
+chat), which can be folded into step 2.
+
 ## Build order
 
 The NPC gameplay and Storyteller branches are merged. Coordinate changes to
@@ -103,7 +140,9 @@ Storyteller plan's later steps depend on this ownership correction.
    Remove `world_gm` and the special selectors for choosing among several
    chats of one GM. Keep recorded inference provenance and exact reconstruction;
    do not rewrite old inputs to pretend another agent produced them.
-3. Game: split and merge create GM agents with parent references; GM turns select
+3. Game: the grouping calls of a reply are worked out together; a split creates a
+   new group with its own GM agent/chat, a join adds the arriving history to the
+   destination's chat, and a group is deleted when its last character leaves; GM turns select
    the group's GM agent. Successor work uses its actual agent's invocation under
    the same trigger/budget, not a source invocation reassigned to another agent.
    Shutdown, replay and admission retain their existing behaviour.
@@ -124,6 +163,8 @@ Storyteller plan's later steps depend on this ownership correction.
 | Case | Required outcome |
 | --- | --- |
 | Group deletion and durable history | Each resulting group has one GM agent/chat; replaced group rows and live presence are gone, while their chats, participant IDs, recorded responses and inference evidence remain inspectable. |
+| Calls in one reply | Two characters moved into one group by two calls both join it, and the group keeps its id. A group whose last character is moved out and into which another character is moved in the same reply continues with that character. A call that cannot be satisfied is refused with a reason while the others apply. |
+| Joining brings history | After characters join, the destination GM's captured input contains the arriving group's history from its last compaction summary, labelled with that group, and the shared ancestor once. |
 | Split then merge | New own messages appear only in their group's chat; captured GM input contains the required source context, with the shared ancestor once. Expandable compaction and old inference reconstruction remain valid. |
 | Graph and selection | Browser displays groups connected by split/merge edges. Selecting either group opens that group's own entries, not all ancestors' messages. |
 | Navigation | Scrolling across both kinds of boundary chooses by PC count, then total count, allowing either final tie. Named boundary links reach every other source/result. No messages are lost or duplicated across paged navigation. |

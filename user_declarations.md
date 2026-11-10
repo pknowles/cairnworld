@@ -423,19 +423,28 @@ to have GM inferences use a dynamic context/chat for all characters in a local
 group. This is like a shared experience history for all those involved and the
 GM can focus on just those interactions. As a bonus, GM narrations would only be
 sent to characters within a group and can generally be shared. Any characters
-joining become part of the group, share chat history and compaction. If a
-character or characters leave they form a new group, which takes a copy of the
-history of the previous group so far. Groups are fungible so there is no
-difference between a split being one new group or two new groups with the old
-one being deleted. This design allows separation between groups of characters at
-the same location that may not be interacting. When they need to interact their
-groups must be merged. This means both chat histories get given to the GM. When
-compacting merged histories we should prefer to compact individual group
+joining become part of the group, share chat history and compaction. If
+characters leave they form a new group (or immediately join a nother), which
+takes a copy of the history of the previous group so far (possibly merging with
+a new group). Groups are fungible so there is no difference between a split
+being one new group or two new groups with the old one being deleted. This
+design allows separation between groups of characters at the same location that
+may not be interacting. When they need to interact their groups must be merged.
+This means both chat histories get given to the GM.
+
+GMs must be able to distinguish which characters observed which events from
+before a merge, but we can't afford large metadata with each message. Ideally a
+message implies a group of characters. This needs some thought.
+
+When compacting merged histories we should prefer to compact individual group
 histories first, before making a compaction summary for the merged group's
 histories - we should have customizable threshold to tweak. I.e. if all
-pre-merged histories are small, there's no point compacting just them. The text
-in this document will refer to one GM, but it's implicit that it only has
-context for the group of players interacting.
+pre-merged histories are small, there's no point compacting just them. At some
+point we need a summary that combines multiple histories but still keeps details
+that must be separate separate.
+
+The text in this document will refer to one GM, but it's implicit that it only
+has context for the group of players interacting.
 
 The GM must be aware of other groups at the same location and can issue calls to
 merge or split them as their players make actions that would cause direct

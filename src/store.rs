@@ -2674,7 +2674,7 @@ impl Store {
     /// Load the context a group's GM may use to judge one action. This is
     /// addressed through the group's own branch, never a model-provided
     /// location id - a world_gm plays several groups, so agent_id alone
-    /// cannot select which one (design.md's `GroupHistory`).
+    /// cannot select which one.
     pub async fn gm_scene(&self, world_id: i64, branch_id: i64) -> Result<GmScene> {
         let (group_id, location_id, location_name, location_description, gm_notes, group_gm_notes): (
             i64,
@@ -4091,7 +4091,7 @@ impl Store {
 
     /// As `latest_summary`, for an already-known branch - the only lookup
     /// that works for a world_gm agent, which may own several branches at
-    /// once (design.md's `GroupHistory`).
+    /// once.
     pub async fn latest_summary_for_branch(&self, branch_id: i64) -> Result<Option<Summary>> {
         let row = sqlx::query_as!(
             SummaryRow,
@@ -4159,7 +4159,7 @@ impl Store {
     /// the branch position just before that suffix starts (the new covered
     /// cut), or the already-covered position when there is nothing to split.
     /// Every caller already has an explicit branch_id (a world_gm agent has
-    /// no single branch to resolve here - design.md's `GroupHistory`).
+    /// no single branch to resolve here).
     pub async fn raw_split_for_branch(
         &self,
         branch_id: i64,
@@ -4234,7 +4234,7 @@ impl Store {
     /// Every `Segment::Messages` range's branch must belong to `agent_id` - a
     /// world_gm agent plays several groups, each its own branch, so this
     /// checks each range's actual branch rather than comparing against one
-    /// fixed `agent_history` branch (design.md's `GroupHistory`). One query
+    /// fixed `agent_history` branch. One query
     /// over every distinct branch a merge's segments reference, rather than
     /// one `branch_owner` lookup per `Segment::Messages` entry.
     async fn check_message_range_ownership(
@@ -8661,7 +8661,7 @@ mod tests {
     }
 
     /// A world_gm agent has no `agent_history` row - it has one branch per
-    /// group instead (design.md's `GroupHistory`) - so every function this
+    /// group instead - so every function this
     /// exercises must resolve compaction state through the group's own
     /// branch, never a plain `agent_id` lookup. Drives two real over-
     /// threshold replies on the same group branch and confirms: the job is
