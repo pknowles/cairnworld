@@ -119,6 +119,10 @@ before it and who arrives, so the characters who observed any message follow fro
 nearest join (or split) entry before it, with no metadata on each message. The user has
 not yet settled this; it is a reason to prefer A, not a decision.
 
+The user's idea (user_declarations.md, same place): greedily summarise and/or filter the
+history of characters joining a group, to reduce the context load on the new GM. Not part
+of the first version; compaction of the sources before a join already exists.
+
 The user chose option A (user_exerpts.md, 2026-11-09). It also removes the reason for a
 separate chat identifier distinct from the group's GM agent (every agent then has one
 chat), which folds into step 2. The user noted that option B could be done without an

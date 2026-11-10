@@ -8,6 +8,13 @@ there yet". Remove and archive only verified completions.
 
 - [Code quality checks](code-quality-checks.md): measure and enforce module
   boundaries, function complexity and duplication; correct the reported problems. DO NOT SKIP THIS - secodnd attempt after the first was "verified complete" spuriously.
+  Code that a later item here will rewrite is cleared by that item, which must pass
+  `cargo xtask quality` when it lands; this item closes after the last of them, once the
+  whole gate passes.
+- [One GM agent per group](gm-per-group.md): fixes a design mistake (one GM
+  agent holding a chat per group); each group owns its GM agent/chat, with
+  inherited split/merge context, a group graph and history navigation. Moved
+  up because it rewrites the history and inspector code the quality gate flags.
 - [Unified game time](unified-game-time.md): resolve the explicit timing design
   questions, then implement character activities, short-resource ready-times,
   EndTurn, individual initiative, player deadlines and timed effects. Supplies
@@ -17,9 +24,6 @@ there yet". Remove and archive only verified completions.
   (also in scenario import/export), hierarchical reads/search
   and bounded tool/context sizes. Incidental detail stays in text; significant
   item creation retains its Storyteller responsibility.
-- [One GM agent per group](gm-per-group.md): fixes a design mistake (one GM
-  agent holding a chat per group); each group owns its GM agent/chat, with
-  inherited split/merge context, a group graph and history navigation.
 - [Storyteller world initialization](storyteller-worlds.md): core objects
   (create/edit/delete tools, Questioner review that ends with CoreObjectsCreated),
   then the extended summary and detail objects ending with DetailObjectsCreated.

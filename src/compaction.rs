@@ -1,7 +1,8 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 
 use crate::{
     context,
+    inspection::DevEvent,
     llm::{Backend, Content, ContextCapacityExceeded, Role},
     settings::Limits,
     store::{PendingCompaction, PositionRange, Segment, Store},
@@ -17,7 +18,7 @@ pub async fn run<B: Backend>(
     backend: &B,
     job: &PendingCompaction,
     limits: Limits,
-    events: tokio::sync::broadcast::Sender<crate::inspection::DevEvent>,
+    events: tokio::sync::broadcast::Sender<DevEvent>,
 ) -> Result<()> {
     ensure!(
         limits.keep_raw_messages > 0,
@@ -34,7 +35,16 @@ pub async fn run<B: Backend>(
         .start_invocation(job.sequence_id, job.branch, None, job.cause_inference_id)
         .await
         .context("starting deferred compaction invocation")?;
-    let result = run_invocation(store, backend, job, limits, invocation_id, events).await;
+    let result = Compaction {
+        store,
+        backend,
+        job,
+        limits,
+        invocation_id,
+        events,
+    }
+    .run()
+    .await;
     // A failure to finish the invocation itself is a secondary bookkeeping
     // problem, logged rather than allowed to replace `result`'s own error as
     // the reason this compaction job failed.
@@ -54,29 +64,87 @@ pub async fn run<B: Backend>(
     result
 }
 
-async fn run_invocation<B: Backend>(
-    store: &Store,
-    backend: &B,
-    job: &PendingCompaction,
+/// One compaction job being run, with what every attempt at summarizing shares.
+struct Compaction<'a, B> {
+    store: &'a Store,
+    backend: &'a B,
+    job: &'a PendingCompaction,
     limits: Limits,
     invocation_id: i64,
-    events: tokio::sync::broadcast::Sender<crate::inspection::DevEvent>,
-) -> Result<()> {
-    let mut keep = limits.keep_raw_messages;
-    let capacity_job = job.capacity_recovery;
-    let mut recovering_capacity = capacity_job;
-    // Set once a summary request has been too big, after which only a smaller
-    // range may be compacted, never a larger one.
-    let mut summary_overflowed = false;
-    if capacity_job {
+    events: tokio::sync::broadcast::Sender<DevEvent>,
+}
+
+/// How many of the newest messages stay raw while the older ones are
+/// summarized, and the recovery state that changes it.
+struct RawToKeep {
+    keep: usize,
+    /// The job exists because a request overflowed the context.
+    capacity_job: bool,
+    /// The summary recovers from an overflow: the job's, or the summary
+    /// request's own.
+    recovering_capacity: bool,
+    /// A summary request has been too big, after which only a smaller range
+    /// may be compacted, never a larger one.
+    summary_overflowed: bool,
+}
+
+/// What a summary is made from: the segments to show the agent and the
+/// positions already covered and to be covered.
+struct SummaryInput {
+    segments: Vec<Segment>,
+    covered: i64,
+    split: i64,
+}
+
+enum Summarized {
+    Done,
+    /// The summary request did not fit the context.
+    ContextOverflowed,
+}
+
+impl<B: Backend> Compaction<'_, B> {
+    async fn run(&self) -> Result<()> {
+        let mut raw = self.initial_raw().await?;
+        loop {
+            let input = summary_input(self.store, self.job.branch.branch_id(), raw.keep).await?;
+            if input.nothing_to_summarize() {
+                if raw.halve_to_fit(self.job, self.limits.keep_raw_messages) {
+                    continue;
+                }
+                if raw.recovering_capacity {
+                    bail!(
+                        "compaction cannot reduce this context: retaining {} newest messages leaves no older history to summarize",
+                        raw.keep
+                    );
+                }
+                return self.store.abandon_pending_compaction(self.job).await;
+            }
+            match self.summarize(&input, &raw).await? {
+                Summarized::Done => return Ok(()),
+                Summarized::ContextOverflowed => raw.summary_overflowed(),
+            }
+        }
+    }
+
+    async fn initial_raw(&self) -> Result<RawToKeep> {
+        let (job, store) = (self.job, self.store);
+        let mut raw = RawToKeep {
+            keep: self.limits.keep_raw_messages,
+            capacity_job: job.capacity_recovery,
+            recovering_capacity: job.capacity_recovery,
+            summary_overflowed: false,
+        };
+        if !raw.capacity_job {
+            return Ok(raw);
+        }
         // The raw messages are what overflowed, so no more than they can be kept.
-        let raw = usize::try_from(
+        let uncovered = usize::try_from(
             store
                 .uncovered_message_count(job.branch.branch_id())
                 .await?,
         )
         .context("raw message count exceeds usize")?;
-        keep = keep.min(raw);
+        raw.keep = raw.keep.min(uncovered);
         // A request that still did not fit after an earlier recovery means the
         // messages that one kept were too big: keep half as many (the
         // declared halving on failure).
@@ -87,105 +155,116 @@ async fn run_invocation<B: Backend>(
         {
             let halved = usize::try_from(previous.retained_messages / 2)
                 .context("retained message count exceeds usize")?;
-            if halved < keep {
+            if halved < raw.keep {
                 tracing::warn!(
                     agent_id = job.branch.agent_id(),
                     branch_id = job.branch.branch_id(),
                     requested_tokens = job.next_input_tokens,
-                    was = keep,
+                    was = raw.keep,
                     now = halved,
                     "the request still overflowed after compaction; keeping fewer raw messages"
                 );
-                keep = halved;
+                raw.keep = halved;
             }
         }
+        Ok(raw)
     }
-    loop {
-        let (segments, branch_id, split, covered) =
-            summary_segments(store, job.branch.branch_id(), keep).await?;
-        if split <= covered {
-            // Keeping this many raw messages did not fit, so keep half as many,
-            // down to none. The message count is a configured preference; the
-            // fixed context is not.
-            if capacity_job && !summary_overflowed && keep > 0 {
-                let halved = keep / 2;
-                tracing::warn!(
-                    agent_id = job.branch.agent_id(),
-                    branch_id = job.branch.branch_id(),
-                    requested_tokens = job.next_input_tokens,
-                    configured = limits.keep_raw_messages,
-                    was = keep,
-                    now = halved,
-                    "the raw messages alone overflowed the context; keeping fewer"
-                );
-                keep = halved;
-                continue;
-            }
-            if recovering_capacity {
-                anyhow::bail!(
-                    "compaction cannot reduce this context: retaining {keep} newest messages leaves no older history to summarize"
-                );
-            }
-            return store.abandon_pending_compaction(job).await;
-        }
 
+    async fn summarize(&self, input: &SummaryInput, raw: &RawToKeep) -> Result<Summarized> {
         let covered_ranges = [PositionRange {
-            branch_id,
-            first_position: covered + 1,
-            last_position: split,
+            branch_id: self.job.branch.branch_id(),
+            first_position: input.covered + 1,
+            last_position: input.split,
         }];
-        let reason = if recovering_capacity {
-            "capacity_recovery"
-        } else {
-            "threshold"
-        };
         let completion = context::complete_summary_recipe(
-            store,
-            backend,
+            self.store,
+            self.backend,
             context::RecipeCompletion {
-                events: events.clone(),
-                agent_id: job.branch.agent_id(),
+                events: self.events.clone(),
+                agent_id: self.job.branch.agent_id(),
                 // Ties the summary's inference to the event that queued this job.
-                sequence_id: job.sequence_id,
-                invocation_id,
-                segments: &segments,
-                sampling: job.sampling.clone(),
-                model: &job.model,
+                sequence_id: self.job.sequence_id,
+                invocation_id: self.invocation_id,
+                segments: &input.segments,
+                sampling: self.job.sampling.clone(),
+                model: &self.job.model,
             },
-            job,
+            self.job,
             Some(&covered_ranges),
             (
-                reason,
-                i64::try_from(keep).context("retained message count exceeds SQLite range")?,
+                raw.reason(),
+                i64::try_from(raw.keep).context("retained message count exceeds SQLite range")?,
             ),
             |_| {},
         )
         .await;
-        return match completion {
+        match completion {
             Ok(completion) => {
                 let Content::Text(_) = completion.response.content else {
-                    anyhow::bail!(
-                        "compaction inference returned tool calls instead of summary text"
-                    );
+                    bail!("compaction inference returned tool calls instead of summary text");
                 };
-                Ok(())
+                Ok(Summarized::Done)
             }
             Err(error) if error.downcast_ref::<ContextCapacityExceeded>().is_some() => {
-                recovering_capacity = true;
-                summary_overflowed = true;
-                keep += 1;
-                continue;
+                Ok(Summarized::ContextOverflowed)
             }
             Err(error) => Err(error).context("running recorded compaction inference"),
-        };
+        }
     }
 }
 
-async fn summary_segments(
+impl RawToKeep {
+    fn reason(&self) -> &'static str {
+        if self.recovering_capacity {
+            "capacity_recovery"
+        } else {
+            "threshold"
+        }
+    }
+
+    /// Keeping this many raw messages left nothing older to summarize. When
+    /// the job exists because the raw messages overflowed the context, keep
+    /// half as many, down to none, and try again: the message count is a
+    /// configured preference; the fixed context is not. False when that does
+    /// not apply.
+    fn halve_to_fit(&mut self, job: &PendingCompaction, configured: usize) -> bool {
+        if !self.capacity_job || self.summary_overflowed || self.keep == 0 {
+            return false;
+        }
+        let halved = self.keep / 2;
+        tracing::warn!(
+            agent_id = job.branch.agent_id(),
+            branch_id = job.branch.branch_id(),
+            requested_tokens = job.next_input_tokens,
+            configured,
+            was = self.keep,
+            now = halved,
+            "the raw messages alone overflowed the context; keeping fewer"
+        );
+        self.keep = halved;
+        true
+    }
+
+    /// The summary request itself did not fit: recover from the overflow, and
+    /// keep one more raw message so the range to summarize is smaller.
+    fn summary_overflowed(&mut self) {
+        self.recovering_capacity = true;
+        self.summary_overflowed = true;
+        self.keep += 1;
+    }
+}
+
+impl SummaryInput {
+    fn nothing_to_summarize(&self) -> bool {
+        self.split <= self.covered
+    }
+}
+
+async fn summary_input(
     store: &Store,
     branch_id: i64,
     keep_raw_messages: usize,
-) -> Result<(Vec<Segment>, i64, i64, i64)> {
+) -> Result<SummaryInput> {
     let previous = store.latest_summary_for_branch(branch_id).await?;
     let covered = previous.as_ref().map_or(-1, |summary| {
         summary
@@ -228,7 +307,11 @@ async fn summary_segments(
         text: prompt,
         role: Role::User,
     });
-    Ok((segments, branch_id, split, covered))
+    Ok(SummaryInput {
+        segments,
+        covered,
+        split,
+    })
 }
 
 #[cfg(test)]

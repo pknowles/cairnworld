@@ -434,7 +434,9 @@ This means both chat histories get given to the GM.
 
 GMs must be able to distinguish which characters observed which events from
 before a merge, but we can't afford large metadata with each message. Ideally a
-message implies a group of characters. This needs some thought.
+message implies a group of characters. This needs some thought. An interesting
+idea could be to greedily summarise and/or filter chat history for all
+characters joining a group to reduce the context load on the new GM. 
 
 When compacting merged histories we should prefer to compact individual group
 histories first, before making a compaction summary for the merged group's
