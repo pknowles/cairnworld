@@ -237,16 +237,23 @@ be, how it should work and any implementation requirements.
 It is forbidden for any agent to edit it, even if it's implied it's ok.
 
 Coding agents can absolutely draw the user's attention to it, suggest additions,
-updates, corrections or point out contradictions or issues. Notify the user
-about contradictions immediately. If the agent has reason to divert, this MUST
-be brought to the user's attention to fix otherwise future agents will clobber
-the change in decision since user_declarations is the highest level ground
-truth.
+updates, corrections or point out contradictions, ambiguities or other issues.
+Notify the user about contradictions immediately. If the agent has reason to
+divert, this MUST be brought to the user's attention to fix otherwise future
+agents will clobber the change in decision since user_declarations is the
+highest level ground truth.
 
 Coding agents may need to make decisions that aren't implied by
 user_declarations.md. In this case agents should suggest updates and
 clarification be made to that document so that project design declarations
 always flow from the top down.
+
+Coding agents may request a round of questioning before significant design or
+planning work. Before the request, the agent must internally list their
+questions that intend to resolve ambiguities before giving their final user
+facing text, then attempt to answer each of them in turn based on existing user
+statements, then evaluate their own answers and keep only the good questions
+that still need asking. 
 
 ## user_exerpts.md
 

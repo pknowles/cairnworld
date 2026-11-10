@@ -460,6 +460,26 @@ async fn finish_login(
     session: Session,
     Query(callback): Query<Callback>,
 ) -> Result<Redirect, WebError> {
+    let pending = take_pending_login(&session, &headers, &callback.state).await?;
+    let (email, display_name) = verified_google_account(&app, callback.code, pending).await?;
+    let user = app.store.find_or_create_user(&email, &display_name).await?;
+    session.insert(USER_ID, user.id).await?;
+    Ok(Redirect::to("/"))
+}
+
+/// What the browser stored when the login began.
+struct PendingLogin {
+    nonce: Nonce,
+    verifier: PkceCodeVerifier,
+}
+
+/// Take the stored login, so a callback can be used only once, and check the
+/// callback is the answer to it.
+async fn take_pending_login(
+    session: &Session,
+    headers: &HeaderMap,
+    callback_state: &str,
+) -> Result<PendingLogin, WebError> {
     let callback_host = headers
         .get(HOST)
         .and_then(|value| value.to_str().ok())
@@ -483,7 +503,7 @@ async fn finish_login(
                 }
             )
         })?;
-    if callback.state != expected_state {
+    if callback_state != expected_state {
         return Err(WebError::bad_request(
             "Google callback state does not match login state",
         ));
@@ -500,19 +520,29 @@ async fn finish_login(
             .await?
             .context("Google callback has no PKCE verifier")?,
     );
+    Ok(PendingLogin { nonce, verifier })
+}
+
+/// The email and display name of the verified Google account that approved the
+/// login.
+async fn verified_google_account(
+    app: &App,
+    code: String,
+    pending: PendingLogin,
+) -> Result<(String, String), WebError> {
     let tokens = app
         .google
         .client
-        .exchange_code(AuthorizationCode::new(callback.code))
+        .exchange_code(AuthorizationCode::new(code))
         .context("preparing Google authorization-code exchange")?
-        .set_pkce_verifier(verifier)
+        .set_pkce_verifier(pending.verifier)
         .request_async(&app.google.http)
         .await
         .context("exchanging Google authorization code")?;
     let claims = tokens
         .id_token()
         .context("Google did not return an ID token")?
-        .claims(&app.google.client.id_token_verifier(), &nonce)
+        .claims(&app.google.client.id_token_verifier(), &pending.nonce)
         .context("verifying Google ID token")?;
     if claims.email_verified() != Some(true) {
         return Err(WebError::bad_request(
@@ -528,9 +558,7 @@ async fn finish_login(
         .and_then(|name| name.get(None))
         .map(|name| name.as_str().to_string())
         .unwrap_or_else(|| email.to_string());
-    let user = app.store.find_or_create_user(email, &display_name).await?;
-    session.insert(USER_ID, user.id).await?;
-    Ok(Redirect::to("/"))
+    Ok((email.to_string(), display_name))
 }
 
 async fn logout(session: Session) -> Result<Redirect, WebError> {
@@ -1318,26 +1346,43 @@ async fn play_connection<B: Backend + Send + Sync + 'static>(
 async fn play_connected<B: Backend + Send + Sync + 'static>(
     socket: &mut WebSocket,
     game: &Arc<Game<B>>,
-    mut stream: OpenStream,
+    stream: OpenStream,
     member: &PlayerAgent,
     after_message_id: Option<i64>,
 ) -> Result<()> {
-    let mut broadcasts = match game.subscribe(member).await {
-        Ok(broadcasts) => broadcasts,
-        Err(error) => {
-            send_event(
-                socket,
-                &ServerEvent::Error {
-                    message: format!("{error:#}"),
-                },
-            )
-            .await?;
-            return Ok(());
-        }
-    };
-    // Players can enter a world that is still being created; nothing starts
-    // until it is ready.
-    while !game.world_is_ready(member.world_id).await? {
+    match PlaySession::open(socket, game, stream, member, after_message_id).await? {
+        Some(session) => session.run().await,
+        None => Ok(()),
+    }
+}
+
+/// One browser's live view of a player's chat: the socket, what it has been
+/// shown, and the turn it submitted, if one is running.
+struct PlaySession<'a, B> {
+    socket: &'a mut WebSocket,
+    game: &'a Arc<Game<B>>,
+    member: &'a PlayerAgent,
+    stream: OpenStream,
+    broadcasts: tokio::sync::broadcast::Receiver<crate::world::ChatChange>,
+    hands_changed: watch::Receiver<u64>,
+    /// The newest chat entry already sent.
+    cursor: Option<i64>,
+    /// Where the result of the turn this connection submitted will arrive,
+    /// awaited alongside the socket so a control event (Interrupt) is read while
+    /// the turn runs. The world's worker owns the turn: closing this connection
+    /// drops only the wait.
+    turn: Option<tokio::sync::oneshot::Receiver<Result<crate::llm::Response>>>,
+    shown_hand: bool,
+}
+
+/// Players can enter a world that is still being created; nothing starts until
+/// it is ready.
+async fn wait_for_world<B: Backend + Send + Sync + 'static>(
+    socket: &mut WebSocket,
+    game: &Arc<Game<B>>,
+    world_id: i64,
+) -> Result<()> {
+    while !game.world_is_ready(world_id).await? {
         send_event(
             socket,
             &ServerEvent::Activity {
@@ -1347,173 +1392,286 @@ async fn play_connected<B: Backend + Send + Sync + 'static>(
         .await?;
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
-    match game.opening_complete(member).await {
-        Ok(true) => {}
-        Ok(false) => {
-            send_event(
-                socket,
-                &ServerEvent::Activity {
-                    activity: ChatActivity::PreparingOpening,
-                },
-            )
-            .await?
+    Ok(())
+}
+
+/// What woke a session.
+enum Wake {
+    Stopped,
+    Browser(Option<Result<WebSocketMessage, axum::Error>>),
+    TurnFinished(Result<Result<crate::llm::Response>, tokio::sync::oneshot::error::RecvError>),
+    HandsChanged(Result<(), watch::error::RecvError>),
+    Broadcast(Result<crate::world::ChatChange, tokio::sync::broadcast::error::RecvError>),
+}
+
+impl<'a, B: Backend + Send + Sync + 'static> PlaySession<'a, B> {
+    /// Bring the browser up to date and ready for input. A failure the player
+    /// should read ends the connection after the browser is told, not as an
+    /// error of the connection itself.
+    async fn open(
+        socket: &'a mut WebSocket,
+        game: &'a Arc<Game<B>>,
+        stream: OpenStream,
+        member: &'a PlayerAgent,
+        after_message_id: Option<i64>,
+    ) -> Result<Option<Self>> {
+        let broadcasts = match game.subscribe(member).await {
+            Ok(broadcasts) => broadcasts,
+            Err(error) => return Self::refuse(socket, error).await,
+        };
+        wait_for_world(socket, game, member.world_id).await?;
+        match game.opening_complete(member).await {
+            Ok(true) => {}
+            Ok(false) => {
+                send_event(
+                    socket,
+                    &ServerEvent::Activity {
+                        activity: ChatActivity::PreparingOpening,
+                    },
+                )
+                .await?
+            }
+            Err(error) => return Self::refuse(socket, error).await,
         }
-        Err(error) => {
-            send_event(
-                socket,
-                &ServerEvent::Error {
-                    message: format!("{error:#}"),
-                },
-            )
-            .await?;
-            return Ok(());
+        if let Err(error) = ensure_opening(game, member.clone()).await {
+            return Self::refuse(socket, error).await;
+        }
+        Self::start(socket, game, stream, member, broadcasts, after_message_id)
+            .await
+            .map(Some)
+    }
+
+    /// Send the stored chat the browser has not seen, and tell it the player
+    /// may act.
+    async fn start(
+        socket: &'a mut WebSocket,
+        game: &'a Arc<Game<B>>,
+        stream: OpenStream,
+        member: &'a PlayerAgent,
+        broadcasts: tokio::sync::broadcast::Receiver<crate::world::ChatChange>,
+        after_message_id: Option<i64>,
+    ) -> Result<Self> {
+        let cursor = send_new_entries(socket, game, member, after_message_id).await?;
+        send_event(socket, &ServerEvent::CanAct { value: true }).await?;
+        tracing::info!(
+            world_id = member.world_id,
+            user_id = member.user_id,
+            "player chat is ready for input"
+        );
+        let shown_hand = game.hand_raised(member).await?;
+        send_event(
+            socket,
+            &ServerEvent::Control {
+                hand_raised: shown_hand,
+            },
+        )
+        .await?;
+        Ok(Self {
+            hands_changed: game.hands_changed(member)?,
+            socket,
+            game,
+            member,
+            stream,
+            broadcasts,
+            cursor,
+            turn: None,
+            shown_hand,
+        })
+    }
+
+    async fn refuse(socket: &mut WebSocket, error: anyhow::Error) -> Result<Option<Self>> {
+        send_event(
+            socket,
+            &ServerEvent::Error {
+                message: format!("{error:#}"),
+            },
+        )
+        .await?;
+        Ok(None)
+    }
+
+    async fn run(mut self) -> Result<()> {
+        loop {
+            match self.next_wake().await {
+                Wake::Stopped => return self.send(ServerEvent::Stopping).await,
+                Wake::Browser(None) => return Ok(()),
+                Wake::Browser(Some(message)) => {
+                    let message = message.context("receiving browser websocket message")?;
+                    self.on_browser_message(message).await?;
+                }
+                Wake::TurnFinished(result) => self.on_turn_finished(result).await?,
+                Wake::HandsChanged(Err(_)) => return Ok(()),
+                Wake::HandsChanged(Ok(())) => self.on_hands_changed().await?,
+                Wake::Broadcast(change) => {
+                    if self.on_broadcast(change).await?.is_break() {
+                        return Ok(());
+                    }
+                }
+            }
         }
     }
-    match ensure_opening(game, member.clone()).await {
-        Ok(()) => {}
-        Err(error) => {
-            send_event(
-                socket,
-                &ServerEvent::Error {
-                    message: format!("{error:#}"),
-                },
-            )
-            .await?;
-            return Ok(());
-        }
-    }
-    let mut cursor = after_message_id;
-    cursor = send_new_entries(socket, game, member, cursor).await?;
-    send_event(socket, &ServerEvent::CanAct { value: true }).await?;
-    tracing::info!(
-        world_id = member.world_id,
-        user_id = member.user_id,
-        "player chat is ready for input"
-    );
-    // Where the result of the turn this connection submitted will arrive,
-    // awaited alongside the socket so a control event (Interrupt) is read while
-    // the turn runs. The world's worker owns the turn: closing this connection
-    // drops only the wait.
-    let mut turn: Option<tokio::sync::oneshot::Receiver<Result<crate::llm::Response>>> = None;
-    let mut hands_changed = game.hands_changed(member)?;
-    let mut shown_hand = game.hand_raised(member).await?;
-    send_event(
-        socket,
-        &ServerEvent::Control {
-            hand_raised: shown_hand,
-        },
-    )
-    .await?;
-    loop {
+
+    async fn next_wake(&mut self) -> Wake {
         tokio::select! {
             // Checked between messages: a turn this connection already
             // submitted finishes and is sent before the stop is noticed. An
             // accepted turn never depends on this connection staying open.
-            _ = stream.stopped() => {
-                send_event(socket, &ServerEvent::Stopping).await?;
-                return Ok(());
+            _ = self.stream.stopped() => Wake::Stopped,
+            incoming = self.socket.recv() => Wake::Browser(incoming),
+            result = async { self.turn.as_mut().expect("guarded by the branch condition").await }, if self.turn.is_some() => {
+                Wake::TurnFinished(result)
             }
-            incoming = socket.recv() => {
-                let Some(incoming) = incoming else {
-                    return Ok(());
-                };
-                let WebSocketMessage::Text(text) = incoming.context("receiving browser websocket message")? else {
-                    continue;
-                };
-                let event = match serde_json::from_str(&text) {
-                    Ok(event) => event,
-                    Err(error) => {
-                        send_event(socket, &ServerEvent::Error {
-                            message: format!("invalid browser chat message: {error}"),
-                        }).await?;
-                        continue;
-                    }
-                };
-                let text = match event {
-                    ClientEvent::Interrupt => {
-                        if let Err(error) = game.interrupt(member).await {
-                            send_event(socket, &ServerEvent::Error { message: format!("{error:#}") }).await?;
-                        }
-                        continue;
-                    }
-                    ClientEvent::NeverMind => {
-                        if let Err(error) = game.never_mind(member) {
-                            send_event(socket, &ServerEvent::Error { message: format!("{error:#}") }).await?;
-                        }
-                        continue;
-                    }
-                    ClientEvent::Message { text } => text,
-                };
-                if turn.is_some() {
-                    send_event(socket, &ServerEvent::Error {
-                        message: "wait for the current reply before sending another message".into(),
-                    }).await?;
-                    continue;
-                }
-                if text.trim().is_empty() {
-                    send_event(socket, &ServerEvent::Error {
-                        message: "browser chat message cannot be empty".into(),
-                    }).await?;
-                    continue;
-                }
-                match game.queue_player_message(member.clone(), &text).await {
-                    Ok(receiver) => {
-                        turn = Some(receiver);
-                        send_event(socket, &ServerEvent::Activity {
-                            activity: ChatActivity::Responding,
-                        }).await?;
-                        send_event(socket, &ServerEvent::CanAct { value: false }).await?;
-                    }
-                    Err(error) => {
-                        send_event(socket, &ServerEvent::Error { message: format!("{error:#}") }).await?;
-                        send_event(socket, &ServerEvent::CanAct { value: true }).await?;
-                    }
-                }
+            changed = self.hands_changed.changed() => Wake::HandsChanged(changed),
+            change = self.broadcasts.recv() => Wake::Broadcast(change),
+        }
+    }
+
+    async fn send(&mut self, event: ServerEvent) -> Result<()> {
+        send_event(self.socket, &event).await
+    }
+
+    async fn send_error(&mut self, message: impl Into<String>) -> Result<()> {
+        self.send(ServerEvent::Error {
+            message: message.into(),
+        })
+        .await
+    }
+
+    async fn on_browser_message(&mut self, message: WebSocketMessage) -> Result<()> {
+        let WebSocketMessage::Text(text) = message else {
+            return Ok(());
+        };
+        let event = match serde_json::from_str(&text) {
+            Ok(event) => event,
+            Err(error) => {
+                return self
+                    .send_error(format!("invalid browser chat message: {error}"))
+                    .await;
             }
-            result = async { turn.as_mut().expect("guarded by the branch condition").await }, if turn.is_some() => {
-                turn = None;
-                let result = result.context("world stopped processing player message")?;
-                cursor = send_ready_broadcasts(socket, game, member, &mut broadcasts, cursor).await?;
-                if let Err(error) = result {
-                    // A recorded failure was just delivered from storage with the
-                    // turn's entries; anything else (a refused request) was not.
-                    let delivered = match error.downcast_ref::<crate::game::FailedTurn>() {
-                        Some(failed) => game.player_chat_error(member, failed.sequence_id).await?.is_some(),
-                        None => false,
-                    };
-                    if !delivered {
-                        send_event(socket, &ServerEvent::Error { message: format!("{error:#}") }).await?;
-                    }
-                }
-                send_event(socket, &ServerEvent::CanAct { value: true }).await?;
+        };
+        match event {
+            ClientEvent::Interrupt => match self.game.interrupt(self.member).await {
+                Ok(()) => Ok(()),
+                Err(error) => self.send_error(format!("{error:#}")).await,
+            },
+            ClientEvent::NeverMind => match self.game.never_mind(self.member) {
+                Ok(()) => Ok(()),
+                Err(error) => self.send_error(format!("{error:#}")).await,
+            },
+            ClientEvent::Message { text } => self.submit_message(&text).await,
+        }
+    }
+
+    async fn submit_message(&mut self, text: &str) -> Result<()> {
+        if self.turn.is_some() {
+            return self
+                .send_error("wait for the current reply before sending another message")
+                .await;
+        }
+        if text.trim().is_empty() {
+            return self
+                .send_error("browser chat message cannot be empty")
+                .await;
+        }
+        match self
+            .game
+            .queue_player_message(self.member.clone(), text)
+            .await
+        {
+            Ok(receiver) => {
+                self.turn = Some(receiver);
+                self.send(ServerEvent::Activity {
+                    activity: ChatActivity::Responding,
+                })
+                .await?;
+                self.send(ServerEvent::CanAct { value: false }).await
             }
-            changed = hands_changed.changed() => {
-                if changed.is_err() {
-                    return Ok(());
-                }
-                let raised = game.hand_raised(member).await?;
-                if raised != shown_hand {
-                    shown_hand = raised;
-                    send_event(socket, &ServerEvent::Control { hand_raised: raised }).await?;
-                }
+            Err(error) => {
+                self.send_error(format!("{error:#}")).await?;
+                self.send(ServerEvent::CanAct { value: true }).await
             }
-            narration = broadcasts.recv() => match narration {
-                Ok(crate::world::ChatChange::Away { character_id }) if character_id == member.character_id => {
-                    send_event(socket, &ServerEvent::Away).await?;
-                    return Err(AwayDisconnect.into());
-                }
-                Ok(change) => {
-                    send_chat_failure(socket, game, member, change, cursor).await?;
-                    cursor = send_ready_broadcasts(socket, game, member, &mut broadcasts, cursor).await?;
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                    cursor = send_new_entries(socket, game, member, cursor).await?;
-                    send_event(socket, &ServerEvent::Error {
-                        message: format!("{skipped} live notifications were missed; stored chat has been recovered, but error notifications may have been missed."),
-                    }).await?;
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return Ok(()),
+        }
+    }
+
+    async fn on_turn_finished(
+        &mut self,
+        result: Result<Result<crate::llm::Response>, tokio::sync::oneshot::error::RecvError>,
+    ) -> Result<()> {
+        self.turn = None;
+        let result = result.context("world stopped processing player message")?;
+        self.cursor = send_ready_broadcasts(
+            self.socket,
+            self.game,
+            self.member,
+            &mut self.broadcasts,
+            self.cursor,
+        )
+        .await?;
+        if let Err(error) = result {
+            // A recorded failure was just delivered from storage with the
+            // turn's entries; anything else (a refused request) was not.
+            let delivered = match error.downcast_ref::<crate::game::FailedTurn>() {
+                Some(failed) => self
+                    .game
+                    .player_chat_error(self.member, failed.sequence_id)
+                    .await?
+                    .is_some(),
+                None => false,
+            };
+            if !delivered {
+                self.send_error(format!("{error:#}")).await?;
             }
+        }
+        self.send(ServerEvent::CanAct { value: true }).await
+    }
+
+    async fn on_hands_changed(&mut self) -> Result<()> {
+        let raised = self.game.hand_raised(self.member).await?;
+        if raised != self.shown_hand {
+            self.shown_hand = raised;
+            self.send(ServerEvent::Control {
+                hand_raised: raised,
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Break when the connection is over.
+    async fn on_broadcast(
+        &mut self,
+        change: Result<crate::world::ChatChange, tokio::sync::broadcast::error::RecvError>,
+    ) -> Result<std::ops::ControlFlow<()>> {
+        use tokio::sync::broadcast::error::RecvError;
+        match change {
+            Ok(crate::world::ChatChange::Away { character_id })
+                if character_id == self.member.character_id =>
+            {
+                self.send(ServerEvent::Away).await?;
+                Err(AwayDisconnect.into())
+            }
+            Ok(change) => {
+                send_chat_failure(self.socket, self.game, self.member, change, self.cursor).await?;
+                self.cursor = send_ready_broadcasts(
+                    self.socket,
+                    self.game,
+                    self.member,
+                    &mut self.broadcasts,
+                    self.cursor,
+                )
+                .await?;
+                Ok(std::ops::ControlFlow::Continue(()))
+            }
+            Err(RecvError::Lagged(skipped)) => {
+                self.cursor =
+                    send_new_entries(self.socket, self.game, self.member, self.cursor).await?;
+                self.send_error(format!(
+                    "{skipped} live notifications were missed; stored chat has been recovered, but error notifications may have been missed."
+                ))
+                .await?;
+                Ok(std::ops::ControlFlow::Continue(()))
+            }
+            Err(RecvError::Closed) => Ok(std::ops::ControlFlow::Break(())),
         }
     }
 }
@@ -1734,7 +1892,6 @@ fn WorldDetail(
     let ready = world.ready;
     let developer_mode = world.developer_mode;
     let world_path = format!("/world/{world_id}");
-    let member_path = format!("{world_path}/members");
     let invitation_path = format!("{world_path}/invitations");
     let developer_mode_path = format!("{world_path}/developer-mode");
     view! {
@@ -1752,63 +1909,12 @@ fn WorldDetail(
             {world.developer_mode.then(|| view! {
                 <div class="alert alert-error">"Developer Mode is on: every player can see complete internal game state."</div>
             })}
-            {is_owner.then(|| view! {
-                <div>{if world.developer_mode {
-                    view! {
-                        <form action=developer_mode_path.clone() method="post">
-                            <input type="hidden" name="enabled" value="false"/>
-                            <button class="btn btn-sm" type="submit">"Disable Developer Mode"</button>
-                        </form>
-                    }.into_any()
-                } else {
-                    view! { <DeveloperModeEnableButton world_id/> }.into_any()
-                }}</div>
-            })}
+            {is_owner.then(|| view! { <DeveloperModeControl world_id enabled=developer_mode path=developer_mode_path/> })}
             <section><h2 class="mb-3 text-xl font-semibold">"Players"</h2>
-            <ul class="space-y-2">{members.into_iter().map(move |member| {
-                let is_active = member.access == "active";
-                let remove = is_owner && member.user_id != viewer_id && is_active;
-                let enter = member.user_id == viewer_id && is_active;
-                let create = create_character && member.user_id == viewer_id && is_active && ready;
-                let player = format!("{} ({})", member.display_name, member.access);
-                let away = enter && member.away;
-                let remove_path = format!("{member_path}/{}", member.user_id);
-                view! { <li class=WORLD_DETAIL_ROW_CLASSES>
-                    <div class="w-full flex flex-wrap items-center justify-between gap-3">
-                        <span>{player}</span>
-                        {away.then(|| view! { <span class="alert alert-warning">"You were disconnected for being AFK: you did not respond in time. Enter the world to continue."</span> })}
-                        {create.then(|| view! { <form action=format!("{world_path}/characters") method="post"><button class="btn btn-sm" type="submit">"Create character"</button></form> })}
-                        {remove.then(|| view! { <form action=remove_path method="post"><button class="btn btn-error btn-sm" type="submit">"Remove"</button></form> })}
-                    </div>
-                    <ul class="w-full space-y-2 pl-6">{member.characters.into_iter().map({
-                        let world_path = world_path.clone();
-                        move |character| {
-                        let enter_path = format!("{world_path}/characters/{}/play", character.id);
-                        view! { <li class="flex flex-wrap items-center justify-between gap-3">
-                            <span>{character.name}</span>
-                            {enter.then(|| view! { <a class="btn btn-primary btn-sm" href=enter_path>"Enter world"</a> })}
-                        </li> }}
-                    }).collect_view()}</ul>
-                </li> }
+            <ul class="space-y-2">{members.into_iter().map(|member| view! {
+                <PlayerRow member world_path=world_path.clone() viewer_id is_owner create_character ready/>
             }).collect_view()}</ul></section>
-            {is_owner.then(|| view! {
-                <section class="border-t border-base-300 pt-6">
-                    <h2 class="mb-3 text-xl font-semibold">"Invitation links"</h2>
-                    <form class="join mb-4" action=invitation_path.clone() method="post">
-                        <input class="input join-item w-full" name="max_uses" type="number" min="1" placeholder="Maximum uses (optional)"/>
-                        <button class="btn join-item" type="submit">"Create link"</button>
-                    </form>
-                    <ul class="space-y-2">{invitations.into_iter().map(move |invitation| {
-                        let public_invitation_path = format!("/invite/{}", invitation.token);
-                        let public_invitation_href = public_invitation_path.clone();
-                        let revoke_path = format!("{invitation_path}/{}/revoke", invitation.token);
-                        view! {
-                        <li class=WORLD_DETAIL_ROW_CLASSES><a class="link link-primary break-all" href=public_invitation_href>{public_invitation_path}</a>
-                        <span class="badge badge-ghost">{invitation.max_uses.map(|max| (max - invitation.uses).to_string()).unwrap_or_else(|| "unlimited".to_string())}</span>
-                        <form action=revoke_path method="post"><button class="btn btn-error btn-sm" type="submit">"Revoke"</button></form></li>
-                    }}).collect_view()}</ul>
-                </section>
-            })}
+            {is_owner.then(|| view! { <InvitationLinks invitations invitation_path/> })}
             </div></section>
             // Beside the page on wide screens, below it on narrow ones; the
             // island element itself takes no box so the panel is the flex item.
@@ -1818,6 +1924,84 @@ fn WorldDetail(
                 </div>
             })}
         </main>
+    }
+}
+
+/// The owner's switch for Developer Mode: off when it is on, and the other way.
+#[component]
+fn DeveloperModeControl(world_id: i64, enabled: bool, path: String) -> impl IntoView {
+    view! {
+        <div>{if enabled {
+            view! {
+                <form action=path method="post">
+                    <input type="hidden" name="enabled" value="false"/>
+                    <button class="btn btn-sm" type="submit">"Disable Developer Mode"</button>
+                </form>
+            }.into_any()
+        } else {
+            view! { <DeveloperModeEnableButton world_id/> }.into_any()
+        }}</div>
+    }
+}
+
+/// One player of the world: who they are, what the viewer may do about them,
+/// and their characters.
+#[component]
+fn PlayerRow(
+    member: WorldMember,
+    world_path: String,
+    viewer_id: i64,
+    is_owner: bool,
+    create_character: bool,
+    ready: bool,
+) -> impl IntoView {
+    let is_active = member.access == "active";
+    let remove = is_owner && member.user_id != viewer_id && is_active;
+    let enter = member.user_id == viewer_id && is_active;
+    let create = create_character && member.user_id == viewer_id && is_active && ready;
+    let player = format!("{} ({})", member.display_name, member.access);
+    let away = enter && member.away;
+    let remove_path = format!("{world_path}/members/{}", member.user_id);
+    view! { <li class=WORLD_DETAIL_ROW_CLASSES>
+        <div class="w-full flex flex-wrap items-center justify-between gap-3">
+            <span>{player}</span>
+            {away.then(|| view! { <span class="alert alert-warning">"You were disconnected for being AFK: you did not respond in time. Enter the world to continue."</span> })}
+            {create.then(|| view! { <form action=format!("{world_path}/characters") method="post"><button class="btn btn-sm" type="submit">"Create character"</button></form> })}
+            {remove.then(|| view! { <form action=remove_path method="post"><button class="btn btn-error btn-sm" type="submit">"Remove"</button></form> })}
+        </div>
+        <ul class="w-full space-y-2 pl-6">{member.characters.into_iter().map(move |character| {
+            let enter_path = format!("{world_path}/characters/{}/play", character.id);
+            view! { <li class="flex flex-wrap items-center justify-between gap-3">
+                <span>{character.name}</span>
+                {enter.then(|| view! { <a class="btn btn-primary btn-sm" href=enter_path>"Enter world"</a> })}
+            </li> }
+        }).collect_view()}</ul>
+    </li> }
+}
+
+/// The owner's invitation links to the world, and the form to make another.
+#[component]
+fn InvitationLinks(
+    invitations: Vec<crate::store::Invitation>,
+    invitation_path: String,
+) -> impl IntoView {
+    view! {
+        <section class="border-t border-base-300 pt-6">
+            <h2 class="mb-3 text-xl font-semibold">"Invitation links"</h2>
+            <form class="join mb-4" action=invitation_path.clone() method="post">
+                <input class="input join-item w-full" name="max_uses" type="number" min="1" placeholder="Maximum uses (optional)"/>
+                <button class="btn join-item" type="submit">"Create link"</button>
+            </form>
+            <ul class="space-y-2">{invitations.into_iter().map(move |invitation| {
+                let public_invitation_path = format!("/invite/{}", invitation.token);
+                let public_invitation_href = public_invitation_path.clone();
+                let revoke_path = format!("{invitation_path}/{}/revoke", invitation.token);
+                view! {
+                <li class=WORLD_DETAIL_ROW_CLASSES><a class="link link-primary break-all" href=public_invitation_href>{public_invitation_path}</a>
+                <span class="badge badge-ghost">{invitation.max_uses.map(|max| (max - invitation.uses).to_string()).unwrap_or_else(|| "unlimited".to_string())}</span>
+                <form action=revoke_path method="post"><button class="btn btn-error btn-sm" type="submit">"Revoke"</button></form></li>
+            }}).collect_view()}</ul>
+        </section>
     }
 }
 
