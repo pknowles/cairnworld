@@ -61,85 +61,130 @@ impl Store {
             return Ok(());
         };
         for (ordinal, call) in calls.iter().enumerate() {
-            let ordinal =
-                i64::try_from(ordinal).context("tool call ordinal exceeds SQLite range")?;
-            let existing = sqlx::query!(
-                "SELECT id, status FROM tool_execution WHERE inference_id = ? AND ordinal = ?",
-                inference_id,
-                ordinal,
-            )
-            .fetch_optional(&mut **transaction)
-            .await
-            .context("loading tool execution to close")?;
-            let (execution_id, began) = match existing {
-                Some(row) => (row.id, row.status == "running"),
-                None => (
-                    sqlx::query!(
-                        "INSERT INTO tool_execution (inference_id, ordinal, status) VALUES (?, ?, 'unexecuted')",
-                        inference_id,
-                        ordinal,
-                    )
-                    .execute(&mut **transaction)
-                    .await
-                    .context("creating tool execution to close")?
-                    .last_insert_rowid(),
-                    false,
-                ),
-            };
-            let answered = sqlx::query_scalar!(
-                "SELECT 1 FROM message WHERE source_tool_execution_id = ?",
-                execution_id,
-            )
-            .fetch_optional(&mut **transaction)
-            .await
-            .context("checking for an existing tool result")?;
-            if answered.is_some() {
+            let (execution_id, began) =
+                Self::execution_to_close(transaction, inference_id, ordinal).await?;
+            if Self::has_result(transaction, execution_id).await? {
                 continue;
             }
-            let (status, text) = match closure {
-                CallClosure::Failed {
-                    failing_execution_id,
-                    error,
-                } if failing_execution_id.is_none_or(|id| id == execution_id) => {
-                    ("failed", format!("Tool failed: {error}"))
-                }
-                CallClosure::NotRun(reason) => ("unexecuted", format!("Not run: {reason}")),
-                CallClosure::Failed { .. } => (
-                    "unexecuted",
-                    "Not executed: an earlier call in this batch failed.".to_string(),
-                ),
-                CallClosure::Interrupted if began => (
-                    "failed",
-                    Self::interrupted_text(transaction, execution_id).await?,
-                ),
-                CallClosure::Interrupted => (
-                    "unexecuted",
-                    "Not executed: the server stopped before this call ran.".to_string(),
-                ),
-            };
-            let error = (status == "failed").then_some(text.as_str());
-            let (_, result_content_id) = Self::insert_message(
+            let (status, text) =
+                Self::closing_result(transaction, closure, execution_id, began).await?;
+            Self::record_closing_result(
                 transaction,
-                inference.branch_id,
-                &Message::tool_result(call.id.clone(), text.clone()),
-                Some(inference_id),
-                Some(execution_id),
-                None,
-                MessageOrigin::Conversation,
+                (inference.branch_id, inference_id),
+                (&call.id, execution_id),
+                status,
+                &text,
             )
             .await?;
-            sqlx::query!(
-                "UPDATE tool_execution SET status = ?, result_content_id = ?, error = ?, \
-                 finished_at = COALESCE(finished_at, CURRENT_TIMESTAMP) WHERE id = ?",
-                status,
-                result_content_id,
-                error,
-                execution_id,
-            )
-            .execute(&mut **transaction)
-            .await
-            .with_context(|| format!("closing tool execution {execution_id}"))?;
         }
+        Ok(())
+    }
+
+    /// A call's execution row, created as unexecuted if the call never began,
+    /// and whether the call had begun.
+    async fn execution_to_close(
+        transaction: &mut Transaction<'_, Sqlite>,
+        inference_id: i64,
+        ordinal: usize,
+    ) -> Result<(i64, bool)> {
+        let ordinal = i64::try_from(ordinal).context("tool call ordinal exceeds SQLite range")?;
+        let existing = sqlx::query!(
+            "SELECT id, status FROM tool_execution WHERE inference_id = ? AND ordinal = ?",
+            inference_id,
+            ordinal,
+        )
+        .fetch_optional(&mut **transaction)
+        .await
+        .context("loading tool execution to close")?;
+        if let Some(row) = existing {
+            return Ok((row.id, row.status == "running"));
+        }
+        let created = sqlx::query!(
+            "INSERT INTO tool_execution (inference_id, ordinal, status) VALUES (?, ?, 'unexecuted')",
+            inference_id,
+            ordinal,
+        )
+        .execute(&mut **transaction)
+        .await
+        .context("creating tool execution to close")?;
+        Ok((created.last_insert_rowid(), false))
+    }
+
+    async fn has_result(
+        transaction: &mut Transaction<'_, Sqlite>,
+        execution_id: i64,
+    ) -> Result<bool> {
+        Ok(sqlx::query_scalar!(
+            "SELECT 1 FROM message WHERE source_tool_execution_id = ?",
+            execution_id,
+        )
+        .fetch_optional(&mut **transaction)
+        .await
+        .context("checking for an existing tool result")?
+        .is_some())
+    }
+
+    /// The status and result text that close a call, by why the batch is being
+    /// closed and whether the call had begun.
+    async fn closing_result(
+        transaction: &mut Transaction<'_, Sqlite>,
+        closure: &CallClosure<'_>,
+        execution_id: i64,
+        began: bool,
+    ) -> Result<(&'static str, String)> {
+        Ok(match closure {
+            CallClosure::Failed {
+                failing_execution_id,
+                error,
+            } if failing_execution_id.is_none_or(|id| id == execution_id) => {
+                ("failed", format!("Tool failed: {error}"))
+            }
+            CallClosure::NotRun(reason) => ("unexecuted", format!("Not run: {reason}")),
+            CallClosure::Failed { .. } => (
+                "unexecuted",
+                "Not executed: an earlier call in this batch failed.".to_string(),
+            ),
+            CallClosure::Interrupted if began => (
+                "failed",
+                Self::interrupted_text(transaction, execution_id).await?,
+            ),
+            CallClosure::Interrupted => (
+                "unexecuted",
+                "Not executed: the server stopped before this call ran.".to_string(),
+            ),
+        })
+    }
+
+    /// Give a call its result message and finish its execution row to match.
+    async fn record_closing_result(
+        transaction: &mut Transaction<'_, Sqlite>,
+        (branch_id, inference_id): (i64, i64),
+        (call_id, execution_id): (&str, i64),
+        status: &str,
+        text: &str,
+    ) -> Result<()> {
+        let error = (status == "failed").then_some(text);
+        let (_, result_content_id) = Self::insert_message(
+            transaction,
+            branch_id,
+            &Message::tool_result(call_id.to_string(), text.to_string()),
+            Some(inference_id),
+            Some(execution_id),
+            None,
+            MessageOrigin::Conversation,
+        )
+        .await?;
+        sqlx::query!(
+            "UPDATE tool_execution SET status = ?, result_content_id = ?, error = ?, \
+             finished_at = COALESCE(finished_at, CURRENT_TIMESTAMP) WHERE id = ?",
+            status,
+            result_content_id,
+            error,
+            execution_id,
+        )
+        .execute(&mut **transaction)
+        .await
+        .with_context(|| format!("closing tool execution {execution_id}"))?;
         Ok(())
     }
 

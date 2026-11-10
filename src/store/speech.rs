@@ -65,6 +65,66 @@ struct Member {
     is_npc: bool,
 }
 
+/// Everyone in the group hears a public speech; a private one is heard by the
+/// characters it names.
+fn default_hearers(
+    kind: &str,
+    members: &[Member],
+    targets: &[String],
+) -> std::result::Result<Vec<i64>, String> {
+    if kind == "say" {
+        return Ok(members.iter().map(|member| member.id).collect());
+    }
+    targets
+        .iter()
+        .map(|target| find(members, target).map(|member| member.id))
+        .collect()
+}
+
+/// The characters the GM adds to and removes from the hearers, checked against
+/// the group: a mistake is an `InvalidHearing` the GM can correct.
+fn hearing_overrides(
+    members: &[Member],
+    speaker_id: i64,
+    hearing: &Hearing,
+) -> std::result::Result<(Vec<i64>, Vec<i64>), InvalidHearing> {
+    let named = |names: &[String]| -> std::result::Result<Vec<i64>, InvalidHearing> {
+        names
+            .iter()
+            .map(|name| {
+                find(members, name)
+                    .map(|member| member.id)
+                    .map_err(InvalidHearing)
+            })
+            .collect()
+    };
+    if let Some(prefix) = &hearing.prefix
+        && prefix.trim().chars().count() > MAX_PREFIX_CHARS
+    {
+        return Err(InvalidHearing(format!(
+            "the prefix is longer than {MAX_PREFIX_CHARS} characters; give a short phrase"
+        )));
+    }
+    let included = named(&hearing.include)?;
+    let excluded = named(&hearing.exclude)?;
+    if let Some(id) = included.iter().find(|id| excluded.contains(id)) {
+        let name = &members
+            .iter()
+            .find(|member| member.id == *id)
+            .expect("named")
+            .name;
+        return Err(InvalidHearing(format!(
+            "`{name}` is both included and excluded"
+        )));
+    }
+    if excluded.contains(&speaker_id) {
+        return Err(InvalidHearing(
+            "the speaker always hears their own words".into(),
+        ));
+    }
+    Ok((included, excluded))
+}
+
 /// An approved utterance and its snapshot of hearers, ready to commit.
 pub(super) struct SpeechPlan {
     kind: &'static str,
@@ -308,49 +368,11 @@ impl Store {
         else {
             return Ok(Err("the speaker is no longer here".to_string()));
         };
-        let mut hearer_ids: Vec<i64> = if kind == "say" {
-            members.iter().map(|member| member.id).collect()
-        } else {
-            let mut ids = Vec::new();
-            for target in &targets {
-                match find(&members, target) {
-                    Ok(member) => ids.push(member.id),
-                    Err(reason) => return Ok(Err(reason)),
-                }
-            }
-            ids
+        let mut hearer_ids = match default_hearers(kind, &members, &targets) {
+            Ok(ids) => ids,
+            Err(reason) => return Ok(Err(reason)),
         };
-        let named = |names: &[String]| -> std::result::Result<Vec<i64>, InvalidHearing> {
-            names
-                .iter()
-                .map(|name| {
-                    find(&members, name)
-                        .map(|member| member.id)
-                        .map_err(InvalidHearing)
-                })
-                .collect()
-        };
-        if let Some(prefix) = &hearing.prefix
-            && prefix.trim().chars().count() > MAX_PREFIX_CHARS
-        {
-            return Err(InvalidHearing(format!(
-                "the prefix is longer than {MAX_PREFIX_CHARS} characters; give a short phrase"
-            ))
-            .into());
-        }
-        let included = named(&hearing.include)?;
-        let excluded = named(&hearing.exclude)?;
-        if let Some(id) = included.iter().find(|id| excluded.contains(id)) {
-            let name = &members
-                .iter()
-                .find(|member| member.id == *id)
-                .expect("named")
-                .name;
-            return Err(InvalidHearing(format!("`{name}` is both included and excluded")).into());
-        }
-        if excluded.contains(&speaker.id) {
-            return Err(InvalidHearing("the speaker always hears their own words".into()).into());
-        }
+        let (included, excluded) = hearing_overrides(&members, speaker.id, hearing)?;
         hearer_ids.extend(included);
         hearer_ids.retain(|id| *id != speaker.id && !excluded.contains(id));
         hearer_ids.sort_unstable();

@@ -378,6 +378,60 @@ struct PlayerChatRow {
     inference_sequence_id: Option<i64>,
 }
 
+/// A character who may be told a narration: a connected player or an NPC in
+/// the narrated group.
+struct Hearer {
+    agent_id: i64,
+    character_id: i64,
+    is_npc: bool,
+}
+
+/// Who receives each text of a narration. Each text names who may receive it,
+/// so narration of private speech cannot describe the speech to anyone else.
+fn who_hears_each_text<'a>(narration: &Narration, hearers: &'a [Hearer]) -> Vec<Vec<&'a Hearer>> {
+    let mut receiving: Vec<Vec<&Hearer>> = narration
+        .texts
+        .iter()
+        .map(|text| {
+            hearers
+                .iter()
+                .filter(|hearer| {
+                    text.only
+                        .as_ref()
+                        .is_none_or(|only| only.contains(&hearer.character_id))
+                        && !text.except.contains(&hearer.character_id)
+                })
+                .collect()
+        })
+        .collect();
+    if narration.players_share {
+        share_first_player_account(&mut receiving);
+    }
+    receiving
+}
+
+/// Every player character who perceives the event is shown the first account
+/// a player was given; characters keep their own.
+fn share_first_player_account(receiving: &mut [Vec<&Hearer>]) {
+    let Some(shown) = receiving
+        .iter()
+        .position(|each| each.iter().any(|hearer| !hearer.is_npc))
+    else {
+        return;
+    };
+    let mut players = Vec::new();
+    for each in receiving.iter_mut() {
+        for hearer in std::mem::take(each) {
+            if hearer.is_npc {
+                each.push(hearer);
+            } else {
+                players.push(hearer);
+            }
+        }
+    }
+    receiving[shown].extend(players);
+}
+
 /// A text entry safe to render in the player-facing chat. Tool calls and tool
 /// results remain in the stored agent history but never cross this boundary.
 /// `Role::System` is a system error, not a message.
@@ -2351,15 +2405,7 @@ impl Store {
         Ok(reply.is_some())
     }
 
-    /// Load player-visible chat entries newer than a stored message cursor.
-    /// A browser renders a snapshot, then asks the websocket for this delta so
-    /// work completed between rendering and connection is neither lost nor
-    /// duplicated.
-    pub async fn player_chat_after(
-        &self,
-        member: &PlayerAgent,
-        after_message_id: Option<i64>,
-    ) -> Result<Vec<PlayerChatEntry>> {
+    async fn ensure_active_player_chat(&self, member: &PlayerAgent) -> Result<()> {
         let active: Option<i64> = sqlx::query_scalar!(
             "SELECT 1 FROM world_member AS member \
              JOIN player_character ON player_character.member_id = member.id \
@@ -2380,6 +2426,61 @@ impl Store {
             member.member_id,
             member.world_id
         );
+        Ok(())
+    }
+
+    /// What a player reads for one stored message, if it is meant for the
+    /// player-facing chat at all.
+    async fn player_chat_entry(
+        &self,
+        member: &PlayerAgent,
+        row: PlayerChatRow,
+    ) -> Result<Option<PlayerChatEntry>> {
+        let mut role = serde_json::from_str(&row.role).context("decoding player chat role")?;
+        // Heard speech, and the player's own, whose tool result is tied to it.
+        let spoken = row.action_id.is_some() && matches!(role, Role::Speech | Role::Tool);
+        if spoken {
+            role = Role::Speech;
+        }
+        let (mut speaker, mut mine, mut whispered) = (None, false, false);
+        let text = if spoken {
+            let (text, speech) = self.speech_chat(row.id).await?;
+            if let Some(speech) = speech {
+                mine = speech.speaker_id == member.character_id;
+                whispered = speech.kind == "whisper";
+                speaker = Some(speech.speaker);
+            }
+            text
+        } else if let (MessageContent::Text(text), _) = self.recorded_content(row.content).await? {
+            text
+        } else {
+            return Ok(None);
+        };
+        let shown = matches!(
+            role,
+            Role::User | Role::Assistant | Role::Narration | Role::Speech
+        ) && !(role == Role::Assistant && text.is_empty());
+        Ok(shown.then(|| PlayerChatEntry {
+            id: row.id,
+            role,
+            text,
+            speaker,
+            mine,
+            whispered,
+            sequence_id: row.trigger_sequence_id.or(row.inference_sequence_id),
+        }))
+    }
+
+    /// Load player-visible chat entries newer than a stored message cursor.
+    /// A browser renders a snapshot, then asks the websocket for this delta so
+    /// work completed between rendering and connection is neither lost nor
+    /// duplicated.
+    pub async fn player_chat_after(
+        &self,
+        member: &PlayerAgent,
+        after_message_id: Option<i64>,
+    ) -> Result<Vec<PlayerChatEntry>> {
+        self.ensure_active_player_chat(member).await?;
         let after_message_id = after_message_id.unwrap_or_default();
         let rows = sqlx::query_as!(
             PlayerChatRow,
@@ -2406,43 +2507,7 @@ impl Store {
         .context("loading player chat history")?;
         let mut entries = Vec::new();
         for row in rows {
-            let mut role = serde_json::from_str(&row.role).context("decoding player chat role")?;
-            // Heard speech, and the player's own, whose tool result is tied to it.
-            let spoken = row.action_id.is_some() && matches!(role, Role::Speech | Role::Tool);
-            if spoken {
-                role = Role::Speech;
-            }
-            let (mut speaker, mut mine, mut whispered) = (None, false, false);
-            let text = if spoken {
-                let (text, speech) = self.speech_chat(row.id).await?;
-                if let Some(speech) = speech {
-                    mine = speech.speaker_id == member.character_id;
-                    whispered = speech.kind == "whisper";
-                    speaker = Some(speech.speaker);
-                }
-                text
-            } else if let (MessageContent::Text(text), _) =
-                self.recorded_content(row.content).await?
-            {
-                text
-            } else {
-                continue;
-            };
-            if matches!(
-                role,
-                Role::User | Role::Assistant | Role::Narration | Role::Speech
-            ) && !(role == Role::Assistant && text.is_empty())
-            {
-                entries.push(PlayerChatEntry {
-                    id: row.id,
-                    role,
-                    text,
-                    speaker,
-                    mine,
-                    whispered,
-                    sequence_id: row.trigger_sequence_id.or(row.inference_sequence_id),
-                });
-            }
+            entries.extend(self.player_chat_entry(member, row).await?);
         }
         entries.extend(
             self.player_chat_errors(member, after_message_id, None)
@@ -2504,41 +2569,7 @@ impl Store {
         world_id: i64,
         narration: &Narration,
     ) -> Result<()> {
-        // Recipients are the NPCs and connected PCs in the interacting group
-        // (design.md's Membership and presence: offline PCs do not receive
-        // it). Each text names who may receive it, so narration of private
-        // speech cannot describe the speech to anyone else.
-        let mut recipients: Vec<(i64, i64, bool)> = sqlx::query!(
-            "SELECT player_character.agent_id, player_character.character_id FROM world_member \
-             JOIN player_character ON player_character.member_id = world_member.id \
-             JOIN character_group ON character_group.character_id = player_character.character_id \
-             JOIN \"group\" ON \"group\".id = character_group.group_id \
-             JOIN character_presence ON character_presence.character_id = player_character.character_id \
-             WHERE world_member.world_id = ? AND world_member.access = 'active' \
-             AND \"group\".id = ? AND character_presence.absent_since IS NULL \
-             ORDER BY player_character.agent_id",
-            world_id,
-            narration.group_id,
-        )
-        .fetch_all(&mut **transaction)
-        .await
-        .context("finding connected player agents in narrated group")?
-        .into_iter()
-        .map(|row| (row.agent_id, row.character_id, false))
-        .collect();
-        recipients.extend(
-            sqlx::query!(
-                "SELECT npc_agent.agent_id, npc_agent.character_id FROM character_group \
-                 JOIN npc_agent ON npc_agent.character_id = character_group.character_id \
-                 WHERE character_group.group_id = ? ORDER BY npc_agent.agent_id",
-                narration.group_id,
-            )
-            .fetch_all(&mut **transaction)
-            .await
-            .context("finding the NPCs in the narrated group")?
-            .into_iter()
-            .map(|row| (row.agent_id, row.character_id, true)),
-        );
+        let hearers = Self::narration_hearers(transaction, world_id, narration.group_id).await?;
         if narration.opens_scene {
             sqlx::query!(
                 "UPDATE \"group\" SET scene_narrated = 1 WHERE id = ?",
@@ -2548,67 +2579,12 @@ impl Store {
             .await
             .context("recording that the group's scene was narrated")?;
         }
-        let mut receiving: Vec<Vec<&(i64, i64, bool)>> = narration
-            .texts
-            .iter()
-            .map(|text| {
-                recipients
-                    .iter()
-                    .filter(|(_, character_id, _)| {
-                        text.only
-                            .as_ref()
-                            .is_none_or(|only| only.contains(character_id))
-                            && !text.except.contains(character_id)
-                    })
-                    .collect()
-            })
-            .collect();
-        if narration.players_share
-            && let Some(shown) = receiving
-                .iter()
-                .position(|each| each.iter().any(|(_, _, is_npc)| !is_npc))
-        {
-            // Every player character who perceives the event is shown the
-            // first account a player was given; characters keep their own.
-            let mut players: Vec<&(i64, i64, bool)> = Vec::new();
-            for each in &mut receiving {
-                for recipient in std::mem::take(each) {
-                    if recipient.2 {
-                        each.push(recipient);
-                    } else {
-                        players.push(recipient);
-                    }
-                }
-            }
-            receiving[shown].extend(players);
-        }
-        let mut heard_by_npcs = Vec::new();
-        for (text, receiving) in narration.texts.iter().zip(receiving) {
-            if receiving.is_empty() {
-                continue;
-            }
-            let content_id =
-                Self::content_in(transaction, &MessageContent::Text(text.text.clone()), "").await?;
-            for &(agent_id, character_id, is_npc) in receiving {
-                let branch_id = history::branch_for_agent(transaction, agent_id).await?;
-                let message_id = Self::insert_message_with_content(
-                    transaction,
-                    branch_id,
-                    (Role::Narration, MessageOrigin::Conversation),
-                    content_id,
-                    Some(narration.inference_id),
-                    None,
-                    None,
-                )
-                .await
-                .with_context(|| format!("storing group narration for agent {agent_id}"))?;
-                // The character whose action this describes does not respond to
-                // it, as with their own speech.
-                if is_npc && Some(character_id) != narration.actor {
-                    heard_by_npcs.push(message_id);
-                }
-            }
-        }
+        let heard_by_npcs = Self::store_narration_texts(
+            transaction,
+            narration,
+            &who_hears_each_text(narration, &hearers),
+        )
+        .await?;
         if !heard_by_npcs.is_empty() {
             Self::offer_npc_responses(
                 transaction,
@@ -2619,6 +2595,94 @@ impl Store {
             .await?;
         }
         Ok(())
+    }
+
+    /// The NPCs and connected PCs in a group (design.md's Membership and
+    /// presence: offline PCs do not receive narration).
+    async fn narration_hearers(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+        group_id: i64,
+    ) -> Result<Vec<Hearer>> {
+        let mut hearers: Vec<Hearer> = sqlx::query!(
+            "SELECT player_character.agent_id, player_character.character_id FROM world_member \
+             JOIN player_character ON player_character.member_id = world_member.id \
+             JOIN character_group ON character_group.character_id = player_character.character_id \
+             JOIN \"group\" ON \"group\".id = character_group.group_id \
+             JOIN character_presence ON character_presence.character_id = player_character.character_id \
+             WHERE world_member.world_id = ? AND world_member.access = 'active' \
+             AND \"group\".id = ? AND character_presence.absent_since IS NULL \
+             ORDER BY player_character.agent_id",
+            world_id,
+            group_id,
+        )
+        .fetch_all(&mut **transaction)
+        .await
+        .context("finding connected player agents in narrated group")?
+        .into_iter()
+        .map(|row| Hearer {
+            agent_id: row.agent_id,
+            character_id: row.character_id,
+            is_npc: false,
+        })
+        .collect();
+        hearers.extend(
+            sqlx::query!(
+                "SELECT npc_agent.agent_id, npc_agent.character_id FROM character_group \
+                 JOIN npc_agent ON npc_agent.character_id = character_group.character_id \
+                 WHERE character_group.group_id = ? ORDER BY npc_agent.agent_id",
+                group_id,
+            )
+            .fetch_all(&mut **transaction)
+            .await
+            .context("finding the NPCs in the narrated group")?
+            .into_iter()
+            .map(|row| Hearer {
+                agent_id: row.agent_id,
+                character_id: row.character_id,
+                is_npc: true,
+            }),
+        );
+        Ok(hearers)
+    }
+
+    /// Write each text once and a message referencing it into each receiver's
+    /// history. Returns the messages NPCs received, which may invite a response.
+    async fn store_narration_texts(
+        transaction: &mut Transaction<'_, Sqlite>,
+        narration: &Narration,
+        receiving: &[Vec<&Hearer>],
+    ) -> Result<Vec<i64>> {
+        let mut heard_by_npcs = Vec::new();
+        for (text, receivers) in narration.texts.iter().zip(receiving) {
+            if receivers.is_empty() {
+                continue;
+            }
+            let content_id =
+                Self::content_in(transaction, &MessageContent::Text(text.text.clone()), "").await?;
+            for hearer in receivers {
+                let branch_id = history::branch_for_agent(transaction, hearer.agent_id).await?;
+                let message_id = Self::insert_message_with_content(
+                    transaction,
+                    branch_id,
+                    (Role::Narration, MessageOrigin::Conversation),
+                    content_id,
+                    Some(narration.inference_id),
+                    None,
+                    None,
+                )
+                .await
+                .with_context(|| {
+                    format!("storing group narration for agent {}", hearer.agent_id)
+                })?;
+                // The character whose action this describes does not respond to
+                // it, as with their own speech.
+                if hearer.is_npc && Some(hearer.character_id) != narration.actor {
+                    heard_by_npcs.push(message_id);
+                }
+            }
+        }
+        Ok(heard_by_npcs)
     }
 
     /// Whether the GM has already narrated the group's initial scene.
