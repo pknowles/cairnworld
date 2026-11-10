@@ -147,9 +147,30 @@ impl Tool {
         }
     }
 
-    /// A tool whose arguments are the JSON object `A`. Arguments that do not
-    /// parse reject the call, and so does `run` failing with `rejection`; any
-    /// other failure fails the turn. `run` receives the call's tool_execution id.
+    /// A tool whose `run` receives the call's raw arguments and its
+    /// tool_execution id. `run` failing with `rejection` rejects the call, the
+    /// model's mistake reported as the call's result; any other failure fails
+    /// the turn.
+    pub fn checked<Fut>(
+        definition: ToolDefinition,
+        run: impl Fn(String, i64) -> Fut + Send + Sync + 'static,
+    ) -> Self
+    where
+        Fut: Future<Output = Result<ToolOutcome>> + Send + 'static,
+    {
+        Self::new(definition, move |context| {
+            let call = run(context.arguments.to_string(), context.tool_execution_id);
+            Box::pin(async move {
+                match call.await {
+                    Err(error) if error.is::<Rejection>() => Ok(ToolOutcome::rejected(error)),
+                    result => result,
+                }
+            })
+        })
+    }
+
+    /// A tool whose arguments are the JSON object `A`; arguments that do not
+    /// parse reject the call.
     pub fn typed<A, Fut>(
         definition: ToolDefinition,
         run: impl Fn(A, i64) -> Fut + Send + Sync + 'static,
@@ -159,23 +180,11 @@ impl Tool {
         Fut: Future<Output = Result<ToolOutcome>> + Send + 'static,
     {
         let name = definition.name.clone();
-        Self::new(definition, move |context| {
-            let arguments = serde_json::from_str::<A>(context.arguments)
-                .with_context(|| format!("parsing {name} arguments"));
-            match arguments {
-                Ok(arguments) => {
-                    let call = run(arguments, context.tool_execution_id);
-                    Box::pin(async move {
-                        match call.await {
-                            Err(error) if error.is::<Rejection>() => {
-                                Ok(ToolOutcome::rejected(error))
-                            }
-                            result => result,
-                        }
-                    })
-                }
-                Err(error) => Box::pin(async move { Ok(ToolOutcome::rejected(error)) }),
-            }
+        Self::checked(definition, move |arguments, execution_id| {
+            let call = serde_json::from_str::<A>(&arguments)
+                .map(|arguments| run(arguments, execution_id))
+                .map_err(|error| rejection(format!("parsing {name} arguments: {error}")));
+            async move { call?.await }
         })
     }
 
