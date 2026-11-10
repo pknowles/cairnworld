@@ -10,6 +10,9 @@ use sqlx::{FromRow, Sqlite, SqliteConnection, Transaction};
 
 use super::Store;
 
+/// SQL for the names of the characters now in the `"group"` row it is part of.
+pub(super) const PARTICIPANTS: &str = "SELECT COALESCE(group_concat(member, ', '), '') FROM (      SELECT character.name AS member FROM character_group      JOIN character ON character.id = character_group.character_id      WHERE character_group.group_id = \"group\".id ORDER BY character.id)";
+
 // `PositionRange` and `Segment` live in `crate::inspection` (shared with the
 // browser); re-export the range since this module builds and consumes it.
 pub use crate::inspection::PositionRange;
@@ -313,6 +316,27 @@ impl Store {
         Ok(first_branch == Some(entry.branch_id) && entry.position == 0)
     }
 
+    /// The group and the characters a chat belongs to: as recorded when it stopped being its
+    /// group's current chat, or read from the group while it still is.
+    async fn chat_label(&self, branch_id: i64) -> Result<(String, String)> {
+        let recorded: (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT group_name, participants FROM history_branch WHERE id = ?")
+                .bind(branch_id)
+                .fetch_one(&self.pool)
+                .await
+                .with_context(|| format!("loading the label of chat {branch_id}"))?;
+        if let (Some(name), Some(participants)) = recorded {
+            return Ok((name, participants));
+        }
+        sqlx::query_as(&format!(
+            "SELECT name, ({PARTICIPANTS}) FROM \"group\" WHERE branch_id = ?1"
+        ))
+        .bind(branch_id)
+        .fetch_one(&self.pool)
+        .await
+        .with_context(|| format!("loading the group of chat {branch_id}"))
+    }
+
     /// The live history is, per branch touched by the bounded-parent
     /// traversal, that branch's own newest disjoint summary (if any)
     /// followed by every one of its raw messages not covered by any selected
@@ -339,37 +363,12 @@ impl Store {
         let branched = reached.len() > 1;
         for (branch_id, cut) in reached {
             if branched {
-                let (name, retired, final_members): (String, Option<String>, Option<String>) =
-                    sqlx::query_as(
-                        "SELECT name, retired_at, final_members FROM \"group\" WHERE branch_id = ?",
-                    )
-                    .bind(branch_id)
-                    .fetch_one(&self.pool)
-                    .await
-                    .with_context(|| format!("loading group provenance for branch {branch_id}"))?;
-                // Who was in it: those it ended with, or those in it now.
-                let members: String = match (retired, final_members) {
-                    (Some(_), Some(members)) => members,
-                    _ => sqlx::query_scalar(
-                        "SELECT COALESCE(group_concat(member, ', '), '') FROM ( \
-                         SELECT character.name AS member FROM character_group \
-                         JOIN character ON character.id = character_group.character_id \
-                         JOIN \"group\" ON \"group\".id = character_group.group_id \
-                         WHERE \"group\".branch_id = ? ORDER BY character.id)",
-                    )
-                    .bind(branch_id)
-                    .fetch_one(&self.pool)
-                    .await
-                    .with_context(|| format!("loading the members of branch {branch_id}"))?,
-                };
+                let (name, members) = self.chat_label(branch_id).await?;
                 // A character is shown only the groups it was in: what happened elsewhere it
                 // did not perceive, and deciding that is not left to the model.
                 if perceiver.is_some_and(|name| !members.split(", ").any(|member| member == name)) {
                     continue;
                 }
-                // A retired group's name carries a "(retired N)" suffix to free the name; the
-                // model is shown the name the group had.
-                let name = name.split(" (retired ").next().unwrap_or(&name);
                 let text = self
                     .store_prompt_text(&format!("GM history for group {name:?} ({members}):"))
                     .await?;
