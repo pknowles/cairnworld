@@ -1421,10 +1421,30 @@ said:
 > this is an idea though. I want the code to be able to support summarising tails from separate
 > histories too.
 
-Agent notes, not said by the user: a chat stays one linear run of messages; a link names another
-chat and the position it is included through; the Group Chat is the composition of links and its
-own newest tail. The GM is shown each included history under a label naming its group and
-participants (not an id on every message), and a source already in the history is not stacked
-again. Links may point only at messages that existed when the link was made, so histories cannot
-loop. Compacting or summarising a tail, or a summary across tails that keeps their details
+A chat is linear only because an LLM must be given it in order; what it is conceptually:
+
+> only because it must be given to a LLM; conceptually it is still formed by the combined
+> perceptions of participating characters
+
+How earlier messages are referred to is left to the implementer:
+
+> implementation detail; whatever makes sense. if you can refer to specific messages in the
+> database, do what is most clear/least surprising/follows the coding standards
+
+On the word "tail" (quoted above in "individual tails"), which the code also used for the newest
+messages kept after a summary:
+
+> this can be confusing and I think agents misunderstand how I use it. I think of the tail as the
+> merged branch's length back in time, not the head of a chat. lets avoid using "tail" for this
+> reason that it confuses terms. if it's already in the code it probably needs cleaning up
+
+By "tail" the user means how far back in time a merged-in history reaches, not the end of a chat.
+The code and documents now say "recent messages" for what follows a summary.
+
+Agent notes, not said by the user: the Group Chat is composed from pieces that already exist (a
+chat per history and the links between them) and from new pieces built for how it is used. The GM
+is shown each included history under a label naming its group and participants (not an id on every
+message), and a source already in the history is not stacked again. What an earlier message
+refers to must have existed when the reference was made, so histories cannot loop. Compacting a
+history before or after a join, or a summary across separate histories that keeps their details
 separate, works on those pieces. Game time is ignored until unified game time exists.

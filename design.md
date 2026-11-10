@@ -689,7 +689,7 @@ Every inference input is assembled fresh, in this order:
    notes. Never appended to
    history - it is always current, so it never goes stale in the transcript.
 3. Selected summaries, marked as summaries of earlier history.
-4. Raw history after those summaries: a linear tail for a player or NPC;
+4. Raw history after those summaries: the chat's recent messages for a player or NPC;
    ordered, shared-ancestor-aware branches for a merged GM history.
 
 Each history message carries who sent it and implies who else received it: a
@@ -1136,7 +1136,7 @@ Compare what the browser exposes to an independent capture of the actual
 backend request and generation input from the same inference through normal
 play. Comparing two calls to the reconstruction function is insufficient.
 Cover first entry, tool round trips, sibling and nested calls, narration,
-compaction and later tail history, rejected/failed calls, interrupted work,
+compaction and the messages after it, rejected/failed calls, interrupted work,
 Unicode/escaping, and changed world context/configuration after inference.
 Old inference input must remain unchanged after all later changes and restart.
 In the same test, compare player chat and developer raw history at cursors

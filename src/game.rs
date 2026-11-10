@@ -12619,8 +12619,8 @@ mod tests {
         let (backend, model_path, sampling, base_limits) = model.parts();
         let observed_prompts = model.observed();
         // A threshold the first turn's context clears (it totalled 626 tokens, more than 100 above this, so the
-        // length of the model's replies cannot decide whether a compaction runs), retaining enough tail
-        // that the summary has real history to work from.
+        // length of the model's replies cannot decide whether a compaction runs), retaining enough recent
+        // messages that the summary has real history to work from.
         let limits = Limits {
             compact_before_next_input_tokens: 500,
             keep_raw_messages: 2,
