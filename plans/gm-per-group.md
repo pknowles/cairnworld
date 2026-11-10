@@ -96,8 +96,8 @@ copy of the history of the previous group so far". The user's 2026-11-09 clarifi
 group is deleted only when its last character leaves, the grouping calls of one GM
 reply are worked out as a whole (so two characters moved into one group by two calls
 both join it, and a group emptied then refilled in one reply continues), and a GM
-needs the chain of all arriving characters' messages up to the last compaction summary
-to resolve their interaction with the group.
+needs the arriving characters' earlier history, whatever it holds (typically a compaction
+summary and the messages since), to resolve their interaction with the group.
 
 The existing implementation and the earlier design did the opposite: every split,
 move and merge created new groups and deleted the old ones. The split/move code
@@ -109,7 +109,7 @@ Alternatives for what a join adds to the destination group's stored chat:
 
 | Option | Benefits | Costs | Decision |
 | --- | --- | --- | --- |
-| A. A join entry in the group's chat: a new kind of history entry names the arriving group's chat and the position it is included through; a group keeps one chat for its whole life | Group, GM agent and chat stay one-to-one as declared; the graph is a literal git graph, with join entries as merge points; group id and chat are stable; no new chat per join | A new entry kind; context assembly expands join entries in order; the acyclicity rule changes from "a parent has a smaller id" to "a join names only earlier entries" | Proposed |
+| A. A join entry in the group's chat: a new kind of history entry names the arriving group's chat and the position it is included through; a group keeps one chat for its whole life | Group, GM agent and chat stay one-to-one as declared; the graph is a literal git graph, with join entries as merge points; group id and chat are stable; no new chat per join | A new entry kind; context assembly expands join entries in order; the acyclicity rule changes from "a parent has a smaller id" to "a join names only earlier entries" | Selected by the user, 2026-11-09 |
 | B. The group keeps its id but each join starts a new chat for it, with source references (immutable chats; the group points at its current one) | Keeps the stored rule that a chat's sources are fixed when it is created | A group has a chain of chats, so graph nodes and groups are no longer one-to-one; more chats and rows per join | Alternative |
 | C. A new group and chat for every split, move and merge (the previous design) | No change to the stored model | The user rejected it: a group's identity should not change when a character joins | Rejected |
 
@@ -119,9 +119,11 @@ before it and who arrives, so the characters who observed any message follow fro
 nearest join (or split) entry before it, with no metadata on each message. The user has
 not yet settled this; it is a reason to prefer A, not a decision.
 
-Option A needs the user's sign-off before step 2; it also removes the reason for a
+The user chose option A (user_exerpts.md, 2026-11-09). It also removes the reason for a
 separate chat identifier distinct from the group's GM agent (every agent then has one
-chat), which can be folded into step 2.
+chat), which folds into step 2. The user noted that option B could be done without an
+explicit group table, with only an id that combines chats; groups and chats stay one-to-one
+until something needs them separated.
 
 ## Build order
 
@@ -164,7 +166,7 @@ Storyteller plan's later steps depend on this ownership correction.
 | --- | --- |
 | Group deletion and durable history | Each resulting group has one GM agent/chat; replaced group rows and live presence are gone, while their chats, participant IDs, recorded responses and inference evidence remain inspectable. |
 | Calls in one reply | Two characters moved into one group by two calls both join it, and the group keeps its id. A group whose last character is moved out and into which another character is moved in the same reply continues with that character. A call that cannot be satisfied is refused with a reason while the others apply. |
-| Joining brings history | After characters join, the destination GM's captured input contains the arriving group's history from its last compaction summary, labelled with that group, and the shared ancestor once. |
+| Joining brings history | After characters join, the destination GM's captured input contains the arriving group's history, labelled with that group, and the shared ancestor once. |
 | Split then merge | New own messages appear only in their group's chat; captured GM input contains the required source context, with the shared ancestor once. Expandable compaction and old inference reconstruction remain valid. |
 | Graph and selection | Browser displays groups connected by split/merge edges. Selecting either group opens that group's own entries, not all ancestors' messages. |
 | Navigation | Scrolling across both kinds of boundary chooses by PC count, then total count, allowing either final tie. Named boundary links reach every other source/result. No messages are lost or duplicated across paged navigation. |
