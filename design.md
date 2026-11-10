@@ -495,10 +495,12 @@ GM agent (`group.gm_agent_id`) with one chat, resolved through the same
 graph nodes visualize groups and their GM chats, not another ownership layer.
 There is no single world GM selecting among several group chats.
 
-A group exists only while its characters interact together. Split/merge replaces
-the source groups and deletes them after moving their characters and settling
-their work. The GM agents/chats survive independently, retaining their labels,
-participant IDs and bounded source-chat relationships for context and inspection.
+A group exists only while its characters interact together, and keeps its identity
+while it has characters. Characters who join it become part of it. Characters who
+leave form a new group or join another existing group at the same location. A group
+is deleted when its last character leaves, after settling its work. Its GM
+agent/chat survives independently, retaining its label, participant IDs and
+source-chat relationships for context and inspection.
 Only a GM attached to an existing group takes gameplay turns. Gameplay resolves
 current group membership; historical navigation reads chat participants. A blank
 Adventurer awaiting creation/placement has no group yet. Entry placement follows
@@ -516,27 +518,38 @@ group from the named characters of the GM's own group, and `move_to_group(charac
 current_group_name, joined_group_name)` moves them into another group at the same location. Rust
 validates that they are distinct members of the GM's group. They are two tools because the meaning
 differs: with an optional destination on one tool the GM left it out or avoided the tool when it
-meant to join a group (experiments/0009-group-tools.md). Groups are fungible, so each result is a
-new group with bounded source history through the settled positions of the group they left and,
-for a move, of the destination, in ascending group order. Characters left behind get a new group
-whose single source is the old chat. Source chats retain their participant IDs;
-source groups are deleted. Successor memberships, GM agents/chats, source references and source
-group deletion commit together. The tools return the ids of the resulting groups.
+meant to join a group (experiments/0009-group-tools.md). The group they leave keeps its identity
+with the characters who remain, and is deleted if none remain. The new group of a split starts
+from a chat that continues the history of the group they left, through its settled position. The
+destination of a move keeps its identity and its chat gains the history of the group the
+characters come from (below). The tools return the ids of the groups involved.
+
+**Joining brings history.** A GM must be able to resolve interaction between the characters who
+arrive and those already in the group, so when characters join a group its GM chat gains the chat
+of the group they come from, through its settled position and from its last compaction summary,
+as a merge has always meant (user_declarations.md, Groups). Each such source is compacted first
+when it is large, as a merge prepares (`TopologyChanges::merge_branches`). The inherited history
+is labelled with the group it came from. TODO (plans/gm-per-group.md): the stored source
+relationships are fixed when a chat is created, so they do not yet express a join into a chat
+that already exists.
 
 **Merge.** There is no separate merge tool. When `move_to_group` names every character of the GM's
-group, the two groups become one: a merge of both histories into a new group, each source
-compacted first as a merge prepares (`TopologyChanges::merge_branches`) and its history labelled
-with the group's name. With a merge tool beside `move_to_group` the GM chose to merge the whole
-group when one character joined another, 2 of 2 times, and with it withheld it moved only that
-character, 2 of 2.
+group, that group is emptied and deleted and the destination group gains its history. With a
+merge tool beside `move_to_group` the GM chose to merge the whole group when one character joined
+another, 2 of 2 times, and with it withheld it moved only that character, 2 of 2.
 
 **Names.** The GM names each group in a short phrase of who and where ("Toma by the fire in the
 hut"). A name another active group has is made unique by adding a number; a call never fails over a
-name, since a rejected name made the GM repeat the same failing call. Deleting a replaced group
+name, since a rejected name made the GM repeat the same failing call. Deleting a group
 frees its name; the old name remains on its chat. A name must not be empty.
 
-The tools act on the acting character's group as it is when each call is made, since an earlier
-call in the same turn may have replaced the group the turn began with.
+The grouping calls in one GM reply are worked out together, as a whole, against the groups as
+the GM saw them when it wrote them: a group id the GM names keeps meaning that group. Two
+characters moved into the same group by two calls both join it. If one call moves a group's last
+character out and a later call moves someone in, the group continues rather than ending and a new
+one starting, because the id still means what the GM intended. A call that cannot be satisfied at
+all, such as naming a character who is not in the GM's group, is refused with a result telling the
+GM why, and the other calls still apply.
 
 **Awareness of other groups.** A GM sees the other active groups at its location: each
 group's id and name and its characters (id, name and each character's own position text), and
@@ -566,8 +579,8 @@ schema explicitly describes this batch boundary. Each tool execution retains
 its outcome independently as it finishes. At batch completion one transaction
 validates grouping proposals in call order, creates their result content and
 appends all tool-result message references in returned order, then freezes the
-source cuts and applies group/head changes. A stale second topology proposal
-gets a rejected result; already completed ordinary effects are not rerun.
+source cuts and applies group/head changes. A grouping call that cannot be
+satisfied gets a rejected result; already completed ordinary effects are not rerun.
 If execution fails before the boundary, unapplied grouping calls fail and no
 head changes; completed ordinary results still get history references during
 failure finalization. No half-finished assistant/tool exchange is inherited.
@@ -609,7 +622,7 @@ cut applies only to that branch's own entries. Thus root `[a,b]`, left suffix
 `[c,d]`, right suffix `[e]`, merge suffix `[f]` assembles `[a,b,c,d,e,f]`;
 wall-clock interleaving never changes it. Labels identify branch/group provenance
 without adding another model role: each names its group and lists its participants,
-recorded on the chat when the group was replaced. A GM answering one character's ask is shown only the groups that
+recorded on the chat at each join, split and deletion. A GM answering one character's ask is shown only the groups that
 character was in, since a character may only learn what they perceived (Observed Events). Input recipes record the resulting ordered
 ranges, not a pointer to a mutable current head.
 

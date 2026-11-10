@@ -197,7 +197,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   history ordered. Opening a database for replay does not interrupt live work.
   `InferenceScheduler`'s admission-tracking state (`deferred_branches`,
   `wait_for_branch`, `admit_deferred`) is keyed by branch_id, not agent_id: a
-  world_gm agent has one branch per group (design.md's `GroupHistory`), so
+  world_gm agent has one branch per group, so
   agent_id alone cannot resolve which compaction job is pending. The `Backend`
   trait's `before_agent`/`after_agent` take an explicit `branch_id:
   Option<i64>`, `None` for every non-GM agent kind.
@@ -274,10 +274,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   group and its branch - in one transaction, and `export_scenario` exports
   only reusable scenario data, never a player's history or membership. The
   active-character lookup verifies the account, membership, world, and
-  requested character together before any play access. `player_location_id`,
-  `player_group_history`, and `player_sheet` resolve location, the group's
-  `GroupHistory { agent_id, branch_id }`, and sheet through that character
-  relationship. `pending_action.gm_agent_id`/`gm_branch_id` record the acting
+  requested character together before any play access. `player_location_id`
+  and `player_sheet` resolve location and sheet through that character
+  relationship, and `Store::group_branch` gives the character's group's GM chat
+  (an `AgentBranch`). `pending_action.gm_agent_id`/`gm_branch_id` record the acting
   character's resolved group GM identity at submission time, used unchanged
   through arbitration and resolution. Store::open applies the forward migrations in `migrations/` through SQLx.
 
@@ -288,9 +288,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   helper) plus one `agent_history` row naming its current writable branch. A
   world_gm agent is the exception: it plays several groups, so it has no
   single `agent_history` row - each group's `history_branch` is created
-  directly and owned by `"group".branch_id` instead (design.md's
-  `GroupHistory { agent_id, branch_id }`: "agent ID alone cannot select a GM
-  history"). `AgentBranch` proves the selected world, agent and branch once;
+  directly and owned by `"group".branch_id` instead (agent ID alone
+  cannot select a GM history). `AgentBranch` proves the selected world, agent and branch once;
   `agent::Turn`/`context::segments`/`store::live_segments` carry that proof,
   so a GM call cannot fall back to an unrelated agent-history branch.
   `Store::agent_branch`, `group_branch` and `history_branch` resolve ownership
@@ -652,7 +651,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   opening operation per character; concurrent reconnects wait on that same
   operation, then view its durable result rather than queueing game work.
   Completing character creation asks the character's resolved group's world_gm
-  (its `GroupHistory { agent_id, branch_id }`) for opening narration in that
+  (its `AgentBranch`) for opening narration in that
   same tool turn, so beginning play never needs a second player message.
   `opening_narrations` first narrates the group's initial scene to its NPCs if it
   has not been (`group.scene_narrated`, migration 0012; set by delivering that

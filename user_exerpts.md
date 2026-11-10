@@ -1331,3 +1331,34 @@ On compatibility with existing development databases:
 
 Target fresh databases for the ownership/lifetime correction rather than adding
 historical membership reconstruction. Existing database files are left untouched.
+
+
+## 2026-11-09: A group keeps its identity when characters join it; one chat type
+
+While reviewing how a second move into the same group in one GM reply should be handled:
+
+> moving two characters to a group sounds perfectly fucking fine. that the group identity changes
+> when you add a character is the surprising bit. groups should only be deleted when the last
+> character is moved out of it. calls in a turn should be resolved as a whole. if the last
+> character leaves a group and a new character enters it, we need that call to still work based on
+> the GM's intent - really this is a delete plus a new group but the GM will have used an ID for
+> the target and that still makes sense to resolve.
+
+This matches user_declarations.md ("Any characters joining become part of the group... If a
+character or characters leave they form a new group"). **design.md's "Split and move" and the
+current code disagree**: every split, move and merge there creates new groups and deletes the
+source groups, even when one character joins. Update pending the user's answer on which history a
+joining character brings into the group's chat.
+
+On the stored chat:
+
+> do we actually need a separate object for a branch? what does it do/why does it exist in code? I
+> was expecting we'd simply have some chat type that could either be for a group's GM or a player
+> agent or a NPC, whatever. GroupChat if you really need a name for it. something as simple as
+> possible but not too simple
+
+"Branch" is design.md's and the schema's name for one chat's list of messages
+(`history_branch`, with `history_parent` links to the chats it continues from and `agent_history`
+linking an ordinary agent to its one chat). It is not in user_declarations.md except as a
+comparison for the group graph ("just like a git graph with branches and merges"). Its separate
+id exists only because one world GM agent currently has a chat per group (plans/gm-per-group.md).
