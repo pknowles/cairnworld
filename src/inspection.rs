@@ -215,7 +215,7 @@ pub struct Sampling {
     pub seed: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Usage {
     pub input_tokens: usize,
     pub output_tokens: usize,

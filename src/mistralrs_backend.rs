@@ -5,15 +5,15 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, ensure};
 use mistralrs::{
-    CalledFunction, ChatCompletionChunkResponse, ChunkChoice, Delta, DeviceLayerMapMetadata,
-    DeviceMapMetadata, DeviceMapSetting, Function, GgufModelBuilder, MemoryGpuConfig, Model,
+    CalledFunction, ChatCompletionChunkResponse, DeviceLayerMapMetadata, DeviceMapMetadata,
+    DeviceMapSetting, Function, GgufModelBuilder, MemoryGpuConfig, Model,
     PagedAttentionMetaBuilder, RequestBuilder, Response as MrResponse, SamplingParams,
     TextMessageRole, Tool, ToolCallResponse, ToolCallType, ToolType, best_device,
 };
 
 use crate::llm::{
-    Backend, Content, ContextCapacityExceeded, MessageContent, Request, Response, Role, ToolCall,
-    ToolDefinition, Usage,
+    Backend, Content, ContextCapacityExceeded, Message, MessageContent, Request, Response, Role,
+    Sampling, SpeechContent, ToolCall, ToolDefinition, Usage,
 };
 use crate::settings::Limits;
 
@@ -203,78 +203,12 @@ pub(crate) fn request_builder(
     request: &Request,
     max_output_tokens: usize,
 ) -> Result<RequestBuilder> {
-    let mut request_builder = RequestBuilder::new();
-    for message in &request.messages {
-        match &message.content {
-            MessageContent::Text(content) => {
-                let (role, content) = match &message.role {
-                    Role::System => (TextMessageRole::System, content.clone()),
-                    Role::User => (TextMessageRole::User, content.clone()),
-                    Role::Assistant => (TextMessageRole::Assistant, content.clone()),
-                    Role::Tool => (TextMessageRole::Tool, content.clone()),
-                    // The model has no narrator role; deliver it as input that
-                    // names the GM as the source.
-                    Role::Narration => (TextMessageRole::User, format!("GM narration:\n{content}")),
-                    // Speech content already names its speaker.
-                    Role::Speech => (TextMessageRole::User, content.clone()),
-                };
-                request_builder = request_builder.add_message(role, content);
-            }
-            MessageContent::ToolCalls(calls) => {
-                request_builder = request_builder.add_message_with_tool_call(
-                    TextMessageRole::Assistant,
-                    "",
-                    calls
-                        .iter()
-                        .cloned()
-                        .enumerate()
-                        .map(to_mistral_call)
-                        .collect(),
-                )
-            }
-            MessageContent::ToolResult {
-                tool_call_id,
-                content,
-            } => request_builder = request_builder.add_tool_message(content, tool_call_id),
-            // The text may not name its speaker, so the source goes with it.
-            MessageContent::Speech(speech) => {
-                let mut heard = serde_json::json!({
-                    "speaker": speech.speaker,
-                    "kind": speech.kind,
-                    "text": speech.text,
-                });
-                if let Some(addressee) = &speech.addressee {
-                    heard["addressee"] = addressee.clone().into();
-                }
-                if let Some(prefix) = &speech.prefix {
-                    heard["prefix"] = prefix.clone().into();
-                }
-                request_builder =
-                    request_builder.add_message(TextMessageRole::User, heard.to_string());
-            }
-        }
-    }
-    let sampling = &request.sampling;
-    let mut request_builder = request_builder
-        .set_sampling(SamplingParams::neutral())
-        .set_sampler_temperature(sampling.temperature as f64)
-        .set_sampler_max_len(max_output_tokens);
-    if let Some(top_p) = sampling.top_p {
-        request_builder = request_builder.set_sampler_topp(top_p as f64);
-    }
-    if let Some(top_k) = sampling.top_k {
-        request_builder = request_builder.set_sampler_topk(top_k);
-    }
-    if let Some(min_p) = sampling.min_p {
-        request_builder = request_builder.set_sampler_minp(min_p as f64);
-    }
-    if let Some(presence_penalty) = sampling.presence_penalty {
-        request_builder = request_builder.set_sampler_presence_penalty(presence_penalty);
-    }
-    if let Some(seed) = sampling.seed {
-        request_builder = request_builder.set_sampler_seed(seed);
-    }
-    Ok(request_builder
+    let builder = request
+        .messages
+        .iter()
+        .fold(RequestBuilder::new(), add_message);
+    let builder = apply_sampling(builder, &request.sampling, max_output_tokens);
+    Ok(builder
         .set_tools(
             request
                 .tools
@@ -284,6 +218,89 @@ pub(crate) fn request_builder(
                 .context("translating tool definitions for mistral.rs")?,
         )
         .enable_thinking(request.sampling.enable_thinking))
+}
+
+fn add_message(builder: RequestBuilder, message: &Message) -> RequestBuilder {
+    match &message.content {
+        MessageContent::Text(content) => {
+            let (role, content) = text_for_model(&message.role, content);
+            builder.add_message(role, content)
+        }
+        MessageContent::ToolCalls(calls) => builder.add_message_with_tool_call(
+            TextMessageRole::Assistant,
+            "",
+            calls
+                .iter()
+                .cloned()
+                .enumerate()
+                .map(to_mistral_call)
+                .collect(),
+        ),
+        MessageContent::ToolResult {
+            tool_call_id,
+            content,
+        } => builder.add_tool_message(content, tool_call_id),
+        MessageContent::Speech(speech) => {
+            builder.add_message(TextMessageRole::User, heard_speech(speech))
+        }
+    }
+}
+
+fn text_for_model(role: &Role, content: &str) -> (TextMessageRole, String) {
+    match role {
+        Role::System => (TextMessageRole::System, content.to_string()),
+        Role::User => (TextMessageRole::User, content.to_string()),
+        Role::Assistant => (TextMessageRole::Assistant, content.to_string()),
+        Role::Tool => (TextMessageRole::Tool, content.to_string()),
+        // The model has no narrator role; deliver it as input that names the GM
+        // as the source.
+        Role::Narration => (TextMessageRole::User, format!("GM narration:\n{content}")),
+        // Speech content already names its speaker.
+        Role::Speech => (TextMessageRole::User, content.to_string()),
+    }
+}
+
+/// The text may not name its speaker, so the source goes with it.
+fn heard_speech(speech: &SpeechContent) -> String {
+    let mut heard = serde_json::json!({
+        "speaker": speech.speaker,
+        "kind": speech.kind,
+        "text": speech.text,
+    });
+    if let Some(addressee) = &speech.addressee {
+        heard["addressee"] = addressee.clone().into();
+    }
+    if let Some(prefix) = &speech.prefix {
+        heard["prefix"] = prefix.clone().into();
+    }
+    heard.to_string()
+}
+
+fn apply_sampling(
+    builder: RequestBuilder,
+    sampling: &Sampling,
+    max_output_tokens: usize,
+) -> RequestBuilder {
+    let mut builder = builder
+        .set_sampling(SamplingParams::neutral())
+        .set_sampler_temperature(sampling.temperature as f64)
+        .set_sampler_max_len(max_output_tokens);
+    if let Some(top_p) = sampling.top_p {
+        builder = builder.set_sampler_topp(top_p as f64);
+    }
+    if let Some(top_k) = sampling.top_k {
+        builder = builder.set_sampler_topk(top_k);
+    }
+    if let Some(min_p) = sampling.min_p {
+        builder = builder.set_sampler_minp(min_p as f64);
+    }
+    if let Some(presence_penalty) = sampling.presence_penalty {
+        builder = builder.set_sampler_presence_penalty(presence_penalty);
+    }
+    if let Some(seed) = sampling.seed {
+        builder = builder.set_sampler_seed(seed);
+    }
+    builder
 }
 
 impl Backend for MistralRsBackend {
@@ -367,119 +384,116 @@ impl MistralRsBackend {
         // mistral.rs's streaming API ends after its final Chunk. That chunk
         // contains the complete response metadata, so returning at that point
         // is the API contract; no separate Done response is guaranteed.
-        let mut content = String::new();
-        let mut reasoning = String::new();
-        let mut tool_calls = BTreeMap::new();
-        let mut usage = Usage {
-            input_tokens: 0,
-            output_tokens: 0,
-        };
-        let mut streaming = false;
-        let mut chunks = 0usize;
+        let mut generation = Generation::default();
         loop {
-            let Some(chunk) = stream.next().await else {
+            let Some(response) = stream.next().await else {
                 tracing::error!(
                     elapsed = ?started.elapsed(),
-                    chunks,
+                    chunks = generation.chunks,
                     "model inference stream ended without a final chunk"
                 );
                 anyhow::bail!("inference stream ended without a final chunk");
             };
-            if !streaming {
-                streaming = true;
+            if generation.chunks == 0 {
                 tracing::info!(elapsed = ?started.elapsed(), "model inference began streaming");
             }
-            match chunk {
-                MrResponse::Chunk(ChatCompletionChunkResponse {
-                    choices,
-                    usage: chunk_usage,
-                    ..
-                }) => {
-                    chunks += 1;
-                    let finished = choices
-                        .first()
-                        .is_some_and(|choice| choice.finish_reason.is_some());
-                    if let Some(ChunkChoice {
-                        delta:
-                            Delta {
-                                content: Some(delta),
-                                ..
-                            },
-                        ..
-                    }) = choices.first()
-                    {
-                        on_token(delta);
-                        content.push_str(delta);
-                    }
-                    if let Some(ChunkChoice {
-                        delta:
-                            Delta {
-                                reasoning_content: Some(delta),
-                                ..
-                            },
-                        ..
-                    }) = choices.first()
-                    {
-                        reasoning.push_str(delta);
-                    }
-                    if let Some(ChunkChoice {
-                        delta:
-                            Delta {
-                                tool_calls: Some(deltas),
-                                ..
-                            },
-                        ..
-                    }) = choices.first()
-                    {
-                        for delta in deltas {
-                            append_tool_delta(&mut tool_calls, delta)?;
-                        }
-                    }
-                    if let Some(chunk_usage) = chunk_usage {
-                        usage = Usage {
-                            input_tokens: chunk_usage.prompt_tokens,
-                            output_tokens: chunk_usage.completion_tokens,
-                        };
-                    }
-                    if finished {
-                        let response = assemble(
-                            content,
-                            reasoning,
-                            tool_calls.into_values().collect(),
-                            usage,
-                        );
-                        tracing::info!(
-                            elapsed = ?started.elapsed(),
-                            chunks,
-                            input_tokens = response.usage.input_tokens,
-                            output_tokens = response.usage.output_tokens,
-                            tool_calls = matches!(&response.content, Content::ToolCalls(calls) if !calls.is_empty()),
-                            "model inference completed"
-                        );
-                        return Ok(response);
-                    }
-                }
-                MrResponse::ModelError(message, _) => {
-                    tracing::error!(elapsed = ?started.elapsed(), %message, "model reported an inference error");
-                    anyhow::bail!("model error during inference: {message}")
-                }
-                MrResponse::ContextLengthExceeded { requested_tokens } => {
-                    let error = ContextCapacityExceeded::FixedKv {
-                        requested_tokens,
-                        max_context_tokens: self.max_context_tokens,
-                    };
-                    tracing::error!(elapsed = ?started.elapsed(), %error, "model rejected request before inference");
-                    return Err(error.into());
-                }
-                MrResponse::InternalError(error) | MrResponse::ValidationError(error) => {
-                    tracing::error!(elapsed = ?started.elapsed(), %error, "model inference stream error");
-                    return Err(anyhow::anyhow!(error).context("inference stream error"));
-                }
-                _ => {
-                    tracing::error!(elapsed = ?started.elapsed(), "model returned an unexpected chat stream response");
-                    anyhow::bail!("unexpected response variant from chat stream")
-                }
+            let MrResponse::Chunk(chunk) = response else {
+                return Err(stream_failure(response, started, self.max_context_tokens));
+            };
+            if generation.absorb(chunk, &mut on_token)? {
+                let chunks = generation.chunks;
+                let response = generation.into_response();
+                tracing::info!(
+                    elapsed = ?started.elapsed(),
+                    chunks,
+                    input_tokens = response.usage.input_tokens,
+                    output_tokens = response.usage.output_tokens,
+                    tool_calls = matches!(&response.content, Content::ToolCalls(calls) if !calls.is_empty()),
+                    "model inference completed"
+                );
+                return Ok(response);
             }
+        }
+    }
+}
+
+/// What a streamed generation has produced so far.
+#[derive(Default)]
+struct Generation {
+    content: String,
+    reasoning: String,
+    tool_calls: BTreeMap<usize, ToolCall>,
+    usage: Usage,
+    chunks: usize,
+}
+
+impl Generation {
+    /// Take in one chunk, passing its text to `on_token`. True when it was the
+    /// final chunk, which carries the complete response metadata.
+    fn absorb(
+        &mut self,
+        chunk: ChatCompletionChunkResponse,
+        on_token: &mut impl FnMut(&str),
+    ) -> Result<bool> {
+        self.chunks += 1;
+        let choice = chunk.choices.first();
+        if let Some(delta) = choice.map(|choice| &choice.delta) {
+            if let Some(text) = &delta.content {
+                on_token(text);
+                self.content.push_str(text);
+            }
+            if let Some(text) = &delta.reasoning_content {
+                self.reasoning.push_str(text);
+            }
+            for tool_delta in delta.tool_calls.iter().flatten() {
+                append_tool_delta(&mut self.tool_calls, tool_delta)?;
+            }
+        }
+        if let Some(usage) = chunk.usage {
+            self.usage = Usage {
+                input_tokens: usage.prompt_tokens,
+                output_tokens: usage.completion_tokens,
+            };
+        }
+        Ok(choice.is_some_and(|choice| choice.finish_reason.is_some()))
+    }
+
+    fn into_response(self) -> Response {
+        assemble(
+            self.content,
+            self.reasoning,
+            self.tool_calls.into_values().collect(),
+            self.usage,
+        )
+    }
+}
+
+/// The error for a stream response that is not a chunk of the answer.
+fn stream_failure(
+    response: MrResponse,
+    started: Instant,
+    max_context_tokens: usize,
+) -> anyhow::Error {
+    match response {
+        MrResponse::ModelError(message, _) => {
+            tracing::error!(elapsed = ?started.elapsed(), %message, "model reported an inference error");
+            anyhow::anyhow!("model error during inference: {message}")
+        }
+        MrResponse::ContextLengthExceeded { requested_tokens } => {
+            let error = ContextCapacityExceeded::FixedKv {
+                requested_tokens,
+                max_context_tokens,
+            };
+            tracing::error!(elapsed = ?started.elapsed(), %error, "model rejected request before inference");
+            error.into()
+        }
+        MrResponse::InternalError(error) | MrResponse::ValidationError(error) => {
+            tracing::error!(elapsed = ?started.elapsed(), %error, "model inference stream error");
+            anyhow::anyhow!(error).context("inference stream error")
+        }
+        _ => {
+            tracing::error!(elapsed = ?started.elapsed(), "model returned an unexpected chat stream response");
+            anyhow::anyhow!("unexpected response variant from chat stream")
         }
     }
 }
