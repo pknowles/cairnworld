@@ -33,7 +33,7 @@ use crate::{
         AFK_AFTER_MISSES, GmScene, Narration, NarrationText, PendingAction, PlayerAgent,
         PresenceNarration, SpeakAction, Store,
     },
-    tools::{Tool, ToolFuture, ToolOutcome},
+    tools::{Tool, ToolFuture, ToolOutcome, reject, rejection},
     world::{ChatChange, OpeningState, World, WorldEvent, Worlds},
 };
 
@@ -1277,96 +1277,112 @@ where
     }
 
     fn action_tool(self: &Arc<Self>, action: PlayerActionTool) -> Tool {
-        let PlayerActionTool {
-            member,
-            sequence_id,
-            definition,
-            validate,
-            budget,
-            call,
-        } = action;
-        let tool_name = definition.name.clone();
+        let definition = action.definition.clone();
         let game = Arc::clone(self);
+        let action = Arc::new(action);
         // Acting ends the player agent's turn: the game shows the player what
         // happened, so the agent has nothing to add.
-        Tool::ending(definition, move |context| {
-            let arguments = context.arguments.to_string();
-            let tool_execution_id = context.tool_execution_id;
-            let game = Arc::clone(&game);
-            let member = member.clone();
-            let budget = budget.clone();
-            let call = call.clone();
-            let tool_name = tool_name.clone();
-            Box::pin(async move {
-                if let Err(error) = validate(&arguments) {
-                    return Ok(ToolOutcome::rejected(error));
-                }
-                // The membership is checked now, so a removed player cannot act.
-                let actor = game.store.player_actor(&member).await?;
-                let named = named_hearers(&tool_name, &arguments);
-                if !named.is_empty()
-                    && let Err(reason) = game
-                        .store
-                        .check_speech_targets(
-                            actor.character_id(),
-                            &named.iter().map(String::as_str).collect::<Vec<_>>(),
-                        )
-                        .await?
-                {
-                    return Ok(ToolOutcome::Rejected(format!(
-                        "Tool arguments were rejected: {reason}"
-                    )));
-                }
-                let pending = game
-                    .store
-                    .create_pending_action(
-                        &actor,
-                        sequence_id,
-                        tool_execution_id,
-                        &tool_name,
-                        &arguments,
-                    )
+        Tool::checked(definition, move |arguments, tool_execution_id| {
+            let (game, action) = (Arc::clone(&game), Arc::clone(&action));
+            async move {
+                game.submit_action(&action, &arguments, tool_execution_id)
                     .await
-                    .with_context(|| format!("submitting {tool_name} to location GM"))?;
-                let requesting_tool_execution_id = pending.requesting_tool_execution_id;
-                let Some(narration) = game.arbitrate(pending, budget, call, None).await? else {
-                    return Ok(ToolOutcome::Completed(
-                        prompts::current()?.player.action_waiting.clone(),
-                    ));
-                };
-                // An approved action that could not happen is this call's
-                // result in place of the usual one; the GM's narration is
-                // still delivered and the agent continues.
-                let content = match game
-                    .store
-                    .failed_action_reason(requesting_tool_execution_id)
-                    .await?
-                {
-                    Some(reason) => format!("The action could not be applied: {reason}"),
-                    // Approved speech: the words are in the call, so say who heard them.
-                    None => match game
-                        .store
-                        .speech_outcome(requesting_tool_execution_id)
-                        .await?
-                    {
-                        Some(outcome) => outcome,
-                        None => "The GM's narration reached the player as its own entry. Respond to the player's next choice.".to_string(),
-                    },
-                };
-                let delivery_game = Arc::clone(&game);
-                Ok(ToolOutcome::CompletedAfter {
-                    content,
-                    after_result: Box::pin(async move {
-                        delivery_game
-                            .store
-                            .show_speech_with_result(requesting_tool_execution_id)
-                            .await?;
-                        delivery_game
-                            .deliver_narration(member.world_id, &narration)
-                            .await
-                    }),
-                })
-            }) as ToolFuture
+            }
+        })
+        .into_ending()
+    }
+
+    /// Submit one call of a player's action tool to the location GM and, when
+    /// the GM has decided, report what happened to the player's agent.
+    async fn submit_action(
+        self: &Arc<Self>,
+        action: &PlayerActionTool,
+        arguments: &str,
+        tool_execution_id: i64,
+    ) -> Result<ToolOutcome> {
+        let tool_name = &action.definition.name;
+        (action.validate)(arguments).map_err(|error| rejection(format!("{error:#}")))?;
+        // The membership is checked now, so a removed player cannot act.
+        let actor = self.store.player_actor(&action.member).await?;
+        self.check_named_hearers(actor.character_id(), tool_name, arguments)
+            .await?;
+        let pending = self
+            .store
+            .create_pending_action(
+                &actor,
+                action.sequence_id,
+                tool_execution_id,
+                tool_name,
+                arguments,
+            )
+            .await
+            .with_context(|| format!("submitting {tool_name} to location GM"))?;
+        let requesting_tool_execution_id = pending.requesting_tool_execution_id;
+        let decided = self
+            .arbitrate(pending, action.budget.clone(), action.call.clone(), None)
+            .await?;
+        let Some(narration) = decided else {
+            return Ok(ToolOutcome::Completed(
+                prompts::current()?.player.action_waiting.clone(),
+            ));
+        };
+        let content = self.action_result(requesting_tool_execution_id).await?;
+        let game = Arc::clone(self);
+        let world_id = action.member.world_id;
+        Ok(ToolOutcome::CompletedAfter {
+            content,
+            after_result: Box::pin(async move {
+                game.store
+                    .show_speech_with_result(requesting_tool_execution_id)
+                    .await?;
+                game.deliver_narration(world_id, &narration).await
+            }),
+        })
+    }
+
+    /// A speech's named listeners must be in the speaker's group; a mistake
+    /// is returned to the model before anything is submitted.
+    async fn check_named_hearers(
+        &self,
+        character_id: i64,
+        tool_name: &str,
+        arguments: &str,
+    ) -> Result<()> {
+        let named = named_hearers(tool_name, arguments);
+        if named.is_empty() {
+            return Ok(());
+        }
+        let names: Vec<&str> = named.iter().map(String::as_str).collect();
+        match self
+            .store
+            .check_speech_targets(character_id, &names)
+            .await?
+        {
+            Ok(()) => Ok(()),
+            Err(reason) => reject(reason),
+        }
+    }
+
+    /// What the acting player's agent is told once the GM has decided. An
+    /// approved action that could not happen is this call's result in place of
+    /// the usual one; the GM's narration is still delivered and the agent
+    /// continues.
+    async fn action_result(&self, requesting_tool_execution_id: i64) -> Result<String> {
+        if let Some(reason) = self
+            .store
+            .failed_action_reason(requesting_tool_execution_id)
+            .await?
+        {
+            return Ok(format!("The action could not be applied: {reason}"));
+        }
+        // Approved speech: the words are in the call, so say who heard them.
+        Ok(match self
+            .store
+            .speech_outcome(requesting_tool_execution_id)
+            .await?
+        {
+            Some(outcome) => outcome,
+            None => "The GM's narration reached the player as its own entry. Respond to the player's next choice.".to_string(),
         })
     }
 
