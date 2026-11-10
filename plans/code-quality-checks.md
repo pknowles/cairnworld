@@ -62,6 +62,13 @@ Duplication at most 5%: one definition per idea, so nothing must be kept in sync
   group keeps its identity when characters join, which the old design and this code
   contradict; it is recorded in user_exerpts.md and planned in plans/gm-per-group.md,
   which will rework this code.
+- Code nothing else will rewrite, fixed along its separate jobs: compaction (`RawToKeep`, the
+  keep-count rules, apart from running the summary); four store functions (hearers of a speech,
+  closing unanswered tool calls, who hears a narration, a stored message as a chat entry); the
+  player action tool (a closure holding the whole submit flow became `submit_action` and its
+  steps, on a general `Tool::checked`); the model request and stream reader; the Google login;
+  the live play connection (`PlaySession`, one method per wake-up); and the world and chat pages
+  (components, `ChatSignals::apply`, one shared `send_client_event`).
 - Test setup: 18 tests repeated "database, owner, install the hut scenario". Now
   `TestWorld::hut` (real store operations) and `Scenario::hut`.
 

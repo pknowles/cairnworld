@@ -726,7 +726,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   one transition table; a failing step fails the world with the error on its
   sequence. `Game::admit`/`queue_player_message` refuse input until `world_is_ready`;
   players can open the play page, whose chat says the world is being created until
-  it is ready (`play_connected`). The world page shows the status,
+  it is ready (`PlaySession::open` in `src/web.rs`). The world page shows the status,
   failure and expandable seed, and with Developer Mode on hosts the Inspect panel
   (`WorldInspector` island; `ui.rs`'s `Inspector` is shared with `PlayerChat`).
   After the name the Storyteller creates the world's objects (the stage stored as `create_objects`) with three
@@ -900,7 +900,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   (`Store::close_unrun_tool_calls`), `arbitrate` returns `None` and the actor's call is told
   the GM is waiting. A player's next input answers (`Game::reply_tools`: `do_nothing` or an
   action tool, proposed as a reaction); a passed deadline records do-nothing (`WorldEvent::ReplyDeadline`,
-  `Store::next_reply_deadline`, the persisted earliest-deadline wake of `process_world`) and counts a miss
+  `Store::next_reply_deadline`, the persisted earliest-deadline wake of the world worker in `src/game/worker.rs`) and counts a miss
   per membership (`world_member.missed_replies`, `[game] player_response_timeout`);
   `AFK_AFTER_MISSES` in a row broadcast `ChatChange::Away`, which ends the connection
   (`ServerEvent::Away`) and the WorldDetail page says why. The settle that closes the last
