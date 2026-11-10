@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT COUNT(*) FROM \"group\" WHERE world_id = ? AND name = ? AND retired_at IS NULL",
+  "query": "SELECT COUNT(*) FROM \"group\" WHERE world_id = ? AND name = ? AND retired_at IS NULL AND id != COALESCE(?, -1)",
   "describe": {
     "columns": [
       {
@@ -10,11 +10,11 @@
       }
     ],
     "parameters": {
-      "Right": 2
+      "Right": 3
     },
     "nullable": [
       false
     ]
   },
-  "hash": "4543095e371e10c2a456c9cd38c7fe1e9e7f6e9620649b3f6cf1a601d24d3590"
+  "hash": "c46c16c88b74f00c96ddd67722e9562849c830e3ed27412d8124722318163872"
 }

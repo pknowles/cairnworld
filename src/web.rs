@@ -2330,7 +2330,7 @@ mod tests {
                 vec![(
                     "split-1".to_string(),
                     split_executions[0],
-                    crate::tools::TopologyChange::Split {
+                    crate::tools::TopologyChange {
                         group_id: original_group_id,
                         target_group_id: None,
                         split: crate::tools::SplitGroup {

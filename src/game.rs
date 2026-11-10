@@ -3919,9 +3919,9 @@ mod tests {
             adventurer_group, toma_group,
             "the two partitions must be different resulting groups"
         );
-        assert_ne!(
+        assert_eq!(
             adventurer_group, original_group_id,
-            "a split retires the source group rather than reusing its id"
+            "a group persists while it has characters"
         );
         let (retired_at,): (Option<String>,) =
             sqlx::query_as("SELECT retired_at FROM \"group\" WHERE id = ?")
@@ -3929,27 +3929,25 @@ mod tests {
                 .fetch_one(&store.pool())
                 .await
                 .unwrap();
-        assert!(retired_at.is_some(), "the source group must retire");
-        let parent_branch_id: i64 =
-            sqlx::query_scalar("SELECT branch_id FROM \"group\" WHERE id = ?")
-                .bind(original_group_id)
-                .fetch_one(&store.pool())
+        assert!(retired_at.is_none(), "the group must stay active");
+        // The group's chat is replaced because its characters changed, and the new group's chat
+        // continues the same chat the characters shared.
+        let parent_of = |group_id: i64| {
+            let pool = store.pool();
+            async move {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT history_parent.parent_branch_id FROM \"group\"                      JOIN history_parent ON history_parent.branch_id = \"group\".branch_id                      WHERE \"group\".id = ?",
+                )
+                .bind(group_id)
+                .fetch_one(&pool)
                 .await
-                .unwrap();
-        let new_branch_id: i64 = sqlx::query_scalar("SELECT branch_id FROM \"group\" WHERE id = ?")
-            .bind(adventurer_group)
-            .fetch_one(&store.pool())
-            .await
-            .unwrap();
-        let linked_parent: i64 =
-            sqlx::query_scalar("SELECT parent_branch_id FROM history_parent WHERE branch_id = ?")
-                .bind(new_branch_id)
-                .fetch_one(&store.pool())
-                .await
-                .unwrap();
+                .unwrap()
+            }
+        };
         assert_eq!(
-            linked_parent, parent_branch_id,
-            "each resulting group's branch must be parented on the source's branch"
+            parent_of(adventurer_group).await,
+            parent_of(toma_group).await,
+            "both groups' chats must continue the chat the characters shared"
         );
         // approve_action's own effect (the item-approval action row) proves
         // its call in the same batch as split_group still ran and committed
@@ -4188,7 +4186,7 @@ mod tests {
                 })
                 .expect("the GM's own next turn must see merge-1's tool result")
         };
-        assert!(merge_result.contains("merged into group"), "{merge_result}");
+        assert!(merge_result.contains("are now in group"), "{merge_result}");
         {
             let requests = merge_requests.lock().unwrap();
             let request = requests
@@ -4269,66 +4267,56 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn merge_groups_unions_membership_and_bounds_both_source_branches() {
-        let (
-            store,
-            _db,
-            _member,
-            adventurer_group,
-            toma_group,
-            merged_adventurer,
-            _original_group_id,
-        ) = split_then_merge_groups().await;
-        assert_ne!(
-            merged_adventurer, adventurer_group,
-            "merge retires the sources, not reuses one"
+    async fn moving_everyone_into_a_group_keeps_that_group_and_retires_the_one_left_empty() {
+        let (store, _db, _member, adventurer_group, toma_group, joined_group, _original_group_id) =
+            split_then_merge_groups().await;
+        assert_eq!(
+            joined_group, toma_group,
+            "the group joined keeps its identity"
         );
-        assert_ne!(merged_adventurer, toma_group);
-
-        for source in [adventurer_group, toma_group] {
-            let (retired_at,): (Option<String>,) =
-                sqlx::query_as("SELECT retired_at FROM \"group\" WHERE id = ?")
-                    .bind(source)
-                    .fetch_one(&store.pool())
-                    .await
-                    .unwrap();
-            assert!(retired_at.is_some(), "source group {source} must retire");
-        }
-        let merged_branch: i64 = sqlx::query_scalar("SELECT branch_id FROM \"group\" WHERE id = ?")
-            .bind(merged_adventurer)
-            .fetch_one(&store.pool())
-            .await
-            .unwrap();
-        let mut parents: Vec<i64> = sqlx::query_as::<_, (i64,)>(
+        let retired = |group: i64| {
+            let pool = store.pool();
+            async move {
+                sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT retired_at FROM \"group\" WHERE id = ?",
+                )
+                .bind(group)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        assert!(
+            retired(adventurer_group).await.is_some(),
+            "the group left with nobody must retire"
+        );
+        assert!(retired(toma_group).await.is_none());
+        let joined_chat = store.group_branch(toma_group).await.unwrap().branch_id();
+        let parents: Vec<i64> = sqlx::query_scalar(
             "SELECT parent_branch_id FROM history_parent WHERE branch_id = ? ORDER BY ordinal",
         )
-        .bind(merged_branch)
+        .bind(joined_chat)
         .fetch_all(&store.pool())
         .await
-        .unwrap()
-        .into_iter()
-        .map(|(id,)| id)
-        .collect();
+        .unwrap();
+        let leavers_chat = store
+            .group_branch(adventurer_group)
+            .await
+            .unwrap()
+            .branch_id();
+        assert_eq!(parents.len(), 2, "the new chat continues both chats");
+        assert_eq!(parents[1], leavers_chat);
+        // The chat the joined group left behind says whose it was.
+        let (name, participants): (String, String) =
+            sqlx::query_as("SELECT group_name, participants FROM history_branch WHERE id = ?")
+                .bind(parents[0])
+                .fetch_one(&store.pool())
+                .await
+                .unwrap();
         assert_eq!(
-            parents.len(),
-            2,
-            "the merged branch must bound both source branches"
+            (name.as_str(), participants.as_str()),
+            ("inside the hut", "Toma")
         );
-        parents.sort_unstable();
-        let mut source_branches: Vec<i64> = vec![
-            sqlx::query_scalar::<_, i64>("SELECT branch_id FROM \"group\" WHERE id = ?")
-                .bind(adventurer_group)
-                .fetch_one(&store.pool())
-                .await
-                .unwrap(),
-            sqlx::query_scalar::<_, i64>("SELECT branch_id FROM \"group\" WHERE id = ?")
-                .bind(toma_group)
-                .fetch_one(&store.pool())
-                .await
-                .unwrap(),
-        ];
-        source_branches.sort_unstable();
-        assert_eq!(parents, source_branches);
     }
 
     /// The GM's next turn after a merge sees what each side did apart and

@@ -597,15 +597,13 @@ where
         }
     }
 
-    /// A split or merge replaces groups, so a later call in the same turn must act on the
-    /// acting character's group as it is by then, not the group the turn began with.
     async fn split(&self, split: SplitGroup) -> Result<ToolOutcome> {
         let group_id = self
             .game
             .store
             .character_group_id(self.pending.character_id)
             .await?;
-        Ok(ToolOutcome::PendingTopologyChange(TopologyChange::Split {
+        Ok(ToolOutcome::PendingTopologyChange(TopologyChange {
             group_id,
             target_group_id: None,
             split: tools::SplitGroup {
@@ -618,18 +616,12 @@ where
     }
 
     async fn move_to_group(&self, moving: MoveToGroup) -> Result<ToolOutcome> {
-        let store = &self.game.store;
-        let group_id = store.character_group_id(self.pending.character_id).await?;
-        // Moving every character of the group is the groups merging.
-        let mut moving_ids = moving.character_ids.clone();
-        moving_ids.sort_unstable();
-        if moving_ids == store.group_character_ids(group_id).await? {
-            return Ok(ToolOutcome::PendingTopologyChange(TopologyChange::Merge {
-                group_ids: vec![group_id, moving.group_id],
-                name: moving.joined_group_name,
-            }));
-        }
-        Ok(ToolOutcome::PendingTopologyChange(TopologyChange::Split {
+        let group_id = self
+            .game
+            .store
+            .character_group_id(self.pending.character_id)
+            .await?;
+        Ok(ToolOutcome::PendingTopologyChange(TopologyChange {
             group_id,
             target_group_id: Some(moving.group_id),
             split: tools::SplitGroup {

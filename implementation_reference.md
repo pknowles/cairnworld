@@ -306,13 +306,13 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   while a summary's activation is a distinct entry from the message range it
   covers (`summary.covered_ranges`, JSON `[{branch_id, first_position,
   last_position}, ...]`). `history_parent(branch_id, agent_id, ordinal, parent_branch_id,
-  through_position)` is the bounded-parent list `split_group`/`move_to_group` (a retired group keeps its
-  `final_members`, migration 0023, for the history labels; `Store::live_segments_for` cuts a merged
-  history to the groups one character was in, for a GM answering their ask)
-  (D4, `Store::spawn_group_branch`) populate: the group left behind by a split gets one parent
-  (the source), the characters' group gets the source and, with a target group, the target as well; a
-  merge's resulting branch gets one
-  parent per source group. Composite foreign keys to
+  through_position)` is the bounded-parent list `split_group`/`move_to_group` populate
+  (`Store::replace_chat`, `spawn_group_branch`): a group whose characters change gets a new chat
+  continuing its old one, plus the source's chat when characters join; a new group's chat continues
+  the source's. A chat records its group's name and participants (`history_branch.group_name`,
+  `participants`, migration 0023) when it stops being the group's current chat, for the history
+  labels; `Store::live_segments_for` cuts a merged history to the chats one character was in, for
+  a GM answering their ask. Composite foreign keys to
   `history_branch(id, agent_id)` make both branches share one agent (and so
   one world), and `CHECK (parent_branch_id < branch_id)` makes cycles
   unrepresentable, so readers never check either.
@@ -860,8 +860,9 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   former process connections while preserving narrated sets and pending deadlines.
   Migration 0003 adds `waiting_for_return`: empty periods retain last-narrated
   membership, and returns start a shared window even for the same returning set.
-  Split partitions snapshots and copies deadlines; merge unions snapshots and
-  keeps the earliest deadline, all within the topology transaction.
+  A group change gives each resulting group the snapshot of its characters and the earliest
+  pending deadline of the groups involved, within the topology transaction; a group that
+  persists keeps its row.
 - GM narration tools (`src/game/narration.rs`, `[gm.tools.narrate_*]` in
   `prompts.toml`). Every GM turn (action arbitration, opening, presence) ends with
   exactly one terminal tool: `narrate_group`, `narrate_actor_and_others` (offered
@@ -930,10 +931,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   from the recorded invoking Game Master's world. Private `WorldGroup` values
   scope both `agent::compact_merge_sources` and transaction writes; unavailable
   or foreign groups reject the whole proposal before preparation. The tool loop
-  preserves sibling results and proposal order. Private split/merge functions
-  recheck mutable constraints, then `spawn_group_branch` commits bounded parent
-  histories and membership changes. The game regression covers foreign splits,
-  foreign and mixed merges, missing IDs, compaction isolation and sibling results.
+  preserves sibling results and proposal order. `SplitPlan` (`store/topology.rs`)
+  rechecks mutable constraints, then replaces chats, retires an emptied group and
+  moves characters. Moving every character of a group into another is the same call. The game
+  regression covers foreign splits, missing IDs, compaction isolation and sibling results.
 - `src/web.rs` - `cairnworld serve`'s Axum routes. Google OIDC discovers and
   exchanges through `openidconnect`; SQLite-backed `tower-sessions` holds the
   verified account id. The landing page updates only a non-unique display

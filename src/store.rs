@@ -6848,8 +6848,23 @@ mod tests {
             "the Adventurer alone".to_string(),
             members(&[adventurer_name.as_str()])
         )));
-        // The new group's history holds both sources.
+        // Both groups keep their identity; only their characters and chats changed.
+        assert_eq!(store.character_group_id(mara).await.unwrap(), tomas_group);
+        assert_eq!(
+            store.character_group_id(adventurer).await.unwrap(),
+            adventurers_group
+        );
+        // The group joined has a new chat holding both sources, and the one it replaced says
+        // whose it was.
         let together = store.character_group_id(toma).await.unwrap();
+        let closed: (String, String) = sqlx::query_as(
+            "SELECT group_name, participants FROM history_branch WHERE id = (SELECT parent_branch_id              FROM history_parent WHERE branch_id = (SELECT branch_id FROM \"group\" WHERE id = ?)              ORDER BY ordinal LIMIT 1)",
+        )
+        .bind(together)
+        .fetch_one(&store.pool())
+        .await
+        .unwrap();
+        assert_eq!(closed, ("Toma by the fire".to_string(), "Toma".to_string()));
         let parents: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM history_parent WHERE branch_id = (SELECT branch_id FROM \"group\" WHERE id = ?)",
         )
@@ -6967,7 +6982,7 @@ mod tests {
             source,
             None,
             tools::SplitGroup {
-                character_ids: vec![companion.character_id],
+                character_ids: vec![installed.member.character_id],
                 current_name: "first".into(),
                 target_name: "second".into(),
                 continue_with_character_id: None,
@@ -9289,7 +9304,7 @@ mod tests {
                 vec![(
                     "split-1".to_string(),
                     executions[0],
-                    tools::TopologyChange::Split {
+                    tools::TopologyChange {
                         group_id: original_group_id,
                         target_group_id: None,
                         split: tools::SplitGroup {

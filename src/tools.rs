@@ -23,23 +23,16 @@ pub struct ToolCallContext<'a> {
 type ToolExecution = dyn Fn(ToolCallContext<'_>) -> ToolFuture + Send + Sync;
 pub type AfterToolResult = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 
-/// A group partition or merge, proposed by a grouping tool call. Never
-/// applied at the point the tool executes - the batch loop collects these in
-/// call order and applies them all in one transaction at the end of the
-/// current model-returned tool batch (design.md's "Tool boundary": "Other
-/// calls in that batch execute in returned order against the pre-transition
+/// A characters-leave-their-group proposal, made by a grouping tool call. Never applied at the
+/// point the tool executes - the batch loop collects these in call order and applies them all in
+/// one transaction at the end of the current model-returned tool batch (design.md's "Tool
+/// boundary": "Other calls in that batch execute in returned order against the pre-transition
 /// group, which is the context in which the model generated them").
-pub enum TopologyChange<G = i64> {
-    Split {
-        group_id: G,
-        /// An existing group at the same location for the characters to join.
-        target_group_id: Option<G>,
-        split: SplitGroup,
-    },
-    Merge {
-        group_ids: Vec<G>,
-        name: String,
-    },
+pub struct TopologyChange<G = i64> {
+    pub group_id: G,
+    /// An existing group at the same location for the characters to join.
+    pub target_group_id: Option<G>,
+    pub split: SplitGroup,
 }
 
 /// The characters leaving the GM's group, and the names of the group they leave and the group
@@ -64,7 +57,7 @@ pub enum ToolOutcome {
     /// The call completed and the answer it asked for will arrive later: it
     /// ends the turn, and the calls after it in the response do not run.
     Waiting(String),
-    /// A proposed split/merge, not yet applied - see `TopologyChange`.
+    /// A proposed split or move, not yet applied - see `TopologyChange`.
     PendingTopologyChange(TopologyChange),
 }
 

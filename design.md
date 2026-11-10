@@ -529,10 +529,11 @@ arrive and those already in the group, so when characters join a group its GM ch
 of the group they come from, through its settled position, as a merge has always meant
 (user_declarations.md, Groups). That history typically holds a compaction summary and the
 messages since, which is simply what the chat contains. Each such source is compacted first
-when it is large, as a merge prepares (`TopologyChanges::merge_branches`). The inherited history
-is labelled with the group it came from. TODO (plans/gm-per-group.md): the stored source
-relationships are fixed when a chat is created, so they do not yet express a join into a chat
-that already exists.
+when it is large, as a merge prepares (`TopologyChanges::joined_branches`). The inherited history
+is labelled with the group it came from. A chat's participants never change: whenever the
+characters of a group change, its chat is closed (recording the group's name and participants)
+and a new chat continues it, together with the source's chat when characters join. The group keeps
+its identity and points at its newest chat.
 
 **Merge.** There is no separate merge tool. When `move_to_group` names every character of the GM's
 group, that group is emptied and deleted and the destination group gains its history. With a

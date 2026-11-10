@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT history_branch.agent_id, history_branch.id FROM \"group\" JOIN history_branch ON history_branch.id = \"group\".branch_id WHERE \"group\".id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "agent_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "id",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "d734be1987c8d7425e0b4df7dd56c3855576da034411376a79c4c8a6c0eeb819"
+}

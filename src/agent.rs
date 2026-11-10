@@ -891,7 +891,7 @@ async fn compact_merge_sources<B: Backend>(
     limits: Limits,
     turn: &Turn<'_>,
 ) -> Result<()> {
-    for branch in changes.merge_branches() {
+    for branch in changes.joined_branches() {
         let branch_id = branch.branch_id();
         if store.uncovered_message_count(branch_id).await? > limits.merge_branch_messages as i64 {
             store
@@ -1949,7 +1949,7 @@ mod tests {
                 vec![(
                     "split-1".to_string(),
                     executions[0],
-                    tools::TopologyChange::Split {
+                    tools::TopologyChange {
                         group_id: original_group_id,
                         target_group_id: None,
                         split: tools::SplitGroup {
@@ -2060,9 +2060,15 @@ mod tests {
         let changes = vec![(
             "merge-1".to_string(),
             1,
-            tools::TopologyChange::Merge {
-                group_ids: vec![over_group_id, under_group_id],
-                name: "merged".into(),
+            tools::TopologyChange {
+                group_id: over_group_id,
+                target_group_id: Some(under_group_id),
+                split: tools::SplitGroup {
+                    character_ids: vec![],
+                    current_name: "merged".into(),
+                    target_name: "merged".into(),
+                    continue_with_character_id: None,
+                },
             },
         )];
         let changes = store

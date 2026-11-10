@@ -131,6 +131,18 @@ chat), which folds into step 2. The user noted that option B could be done witho
 explicit group table, with only an id that combines chats; groups and chats stay one-to-one
 until something needs them separated.
 
+Implemented first (slice 1, before the ownership change): a group persists while it has
+characters, and its chat is replaced whenever its characters change. The closed chat records its
+group name and participants (`history_branch.group_name`, `participants`); the new chat continues
+it, plus the source's chat when characters join. This is option B's stored form, chosen because
+the existing immutable source references and ancestry-aware context assembly already express it,
+and because a chat then has fixed participants, so who observed what follows from the chat
+without metadata on each message. A join entry inside one chat (option A) would need a new kind
+of history entry and a second way to assemble context for no behavioural difference. The chat
+replacement is the only place that must change if the user wants A. The calls of one reply are
+applied one after another against the groups as they then stand (not yet validated as a whole); a
+call naming a group emptied earlier in the same reply is refused.
+
 ## Build order
 
 The NPC gameplay and Storyteller branches are merged. Coordinate changes to
