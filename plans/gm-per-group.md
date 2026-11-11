@@ -26,8 +26,8 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
 
 ## Target model
 
-- A group's GM is the agent of its current chat (`group.branch_id`); `gm_agent(agent_id,
-  group_id)` records every GM a group has had. `world_gm` is gone. A GM is an ordinary agent with
+- A group's GM is the agent of its current chat (`group.branch_id`); `history_branch.group_id`
+  names the group each of its chats belongs to. `world_gm` is gone. A GM is an ordinary agent with
   an `agent_history` chat; nothing but a group's GM is called a GM.
 - A group that characters leave keeps its GM agent and chat with those who remain.
   Leavers form a new group, whose GM agent/chat continues the old chat through its
@@ -135,7 +135,7 @@ Implemented in two slices. Slice 1: a group persists while it has
 characters, and its chat is replaced whenever its characters change. Slice 2: each chat has its own
 GM agent (one chat per agent), so replacing a chat also replaces the group's GM agent; `world_gm`,
 the same-agent parent constraint and the per-agent selection of a GM's chat were removed (migration
-0024). Still to do: step 4's group graph and navigation, which also replace the inspector's
+0024, 0025). Still to do: step 4's group graph and navigation, which also replace the inspector's
 `gm_branch_graph`/stacked-section code (now always one section) and its `branch` request parameter. The closed chat records its
 group name and participants (`history_branch.group_name`, `participants`); the new chat continues
 it, plus the source's chat when characters join. This is option B's stored form, chosen because

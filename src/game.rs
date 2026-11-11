@@ -5200,7 +5200,7 @@ mod tests {
                 .await
                 .unwrap();
             let gm_inferences: Vec<i64> = sqlx::query_scalar(
-                "SELECT inference.id FROM inference JOIN gm_agent ON gm_agent.agent_id = inference.agent_id WHERE inference.id > ? ORDER BY inference.id",
+                "SELECT inference.id FROM inference JOIN history_branch ON history_branch.agent_id = inference.agent_id WHERE history_branch.group_id IS NOT NULL AND inference.id > ? ORDER BY inference.id",
             )
             .bind(before)
             .fetch_all(&store.pool())

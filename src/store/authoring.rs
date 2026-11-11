@@ -298,7 +298,7 @@ impl Store {
         location_id: i64,
         group: &Group,
     ) -> Result<i64> {
-        let (gm_agent_id, branch_id) = Self::new_gm_chat(transaction, world_id, &[]).await?;
+        let branch_id = Self::new_group_chat(transaction, world_id, &[]).await?;
         let gm_notes = Json(&group.notes.gm);
         let storyteller_notes = Json(&group.notes.storyteller);
         let group_id = sqlx::query!(
@@ -315,7 +315,7 @@ impl Store {
         .await
         .with_context(|| format!("creating group {}", group.name))?
         .last_insert_rowid();
-        Self::attach_gm(transaction, gm_agent_id, group_id).await?;
+        Self::attach_chat(transaction, branch_id, group_id).await?;
         Ok(group_id)
     }
 

@@ -56,10 +56,10 @@ impl Store {
             .context("acquiring group-resolution connection")?;
         let (world_id, agent_id, branch_id): (i64, i64, i64) = sqlx::query!(
             "SELECT agent.world_id, agent.id, history_entry.branch_id FROM inference \
-             JOIN gm_agent ON gm_agent.agent_id = inference.agent_id \
              JOIN agent ON agent.id = inference.agent_id \
              JOIN history_entry ON history_entry.id = inference.history_entry_id \
-             WHERE inference.id = ?",
+             JOIN history_branch ON history_branch.id = history_entry.branch_id \
+             WHERE inference.id = ? AND history_branch.group_id IS NOT NULL",
             inference_id,
         )
         .map(|row| (row.world_id, row.id, row.branch_id))
@@ -229,20 +229,20 @@ impl Store {
         Ok(())
     }
 
-    /// A new GM agent with a chat that continues the given `(chat, position)` parents. Returns
-    /// the chat. The agent becomes a group's GM through `attach_gm` once that group exists.
-    pub(super) async fn new_gm_chat(
+    /// A new agent with a chat that continues the given `(chat, position)` parents. Returns the
+    /// chat, which belongs to a group once `attach_chat` is called for it.
+    pub(super) async fn new_group_chat(
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
         parents: &[(i64, i64)],
-    ) -> Result<(i64, i64)> {
+    ) -> Result<i64> {
         let agent_id = sqlx::query_scalar!(
             "INSERT INTO agent (world_id) VALUES (?) RETURNING id",
             world_id
         )
         .fetch_one(&mut **transaction)
         .await
-        .with_context(|| format!("creating a GM agent in world {world_id}"))?;
+        .with_context(|| format!("creating an agent for a group chat in world {world_id}"))?;
         let branch_id = Self::create_agent_history(transaction, agent_id).await?;
         for (ordinal, (parent_branch_id, through_position)) in parents.iter().enumerate() {
             let ordinal = i64::try_from(ordinal).expect("parent ordinal fits in i64");
@@ -258,23 +258,23 @@ impl Store {
             .await
             .context("linking a chat to its parent")?;
         }
-        Ok((agent_id, branch_id))
+        Ok(branch_id)
     }
 
-    /// Record that the agent is, or was, the GM of the group.
-    pub(super) async fn attach_gm(
+    /// The chat belongs to the group, whose GM is its agent while the group points at it.
+    pub(super) async fn attach_chat(
         transaction: &mut Transaction<'_, Sqlite>,
-        agent_id: i64,
+        branch_id: i64,
         group_id: i64,
     ) -> Result<()> {
         sqlx::query!(
-            "INSERT INTO gm_agent (agent_id, group_id) VALUES (?, ?)",
-            agent_id,
+            "UPDATE history_branch SET group_id = ? WHERE id = ?",
             group_id,
+            branch_id,
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("making agent {agent_id} the GM of group {group_id}"))?;
+        .with_context(|| format!("giving chat {branch_id} to group {group_id}"))?;
         Ok(())
     }
 
@@ -287,7 +287,7 @@ impl Store {
         name: &str,
         parents: &[(i64, i64)],
     ) -> Result<(i64, i64)> {
-        let (agent_id, branch_id) = Self::new_gm_chat(transaction, world_id, parents).await?;
+        let branch_id = Self::new_group_chat(transaction, world_id, parents).await?;
         let group_id = sqlx::query_scalar!(
             "INSERT INTO \"group\" (world_id, name, location_id, branch_id) \
              VALUES (?, ?, ?, ?) RETURNING id",
@@ -299,7 +299,7 @@ impl Store {
         .fetch_one(&mut **transaction)
         .await
         .context("creating new group")?;
-        Self::attach_gm(transaction, agent_id, group_id).await?;
+        Self::attach_chat(transaction, branch_id, group_id).await?;
         Ok((group_id, branch_id))
     }
 
@@ -331,7 +331,7 @@ impl Store {
         let parents: Vec<(i64, i64)> = std::iter::once((closed, through))
             .chain(joining.iter().copied())
             .collect();
-        let (agent_id, new_chat) = Self::new_gm_chat(transaction, world_id, &parents).await?;
+        let new_chat = Self::new_group_chat(transaction, world_id, &parents).await?;
         sqlx::query!(
             "UPDATE \"group\" SET branch_id = ? WHERE id = ?",
             new_chat,
@@ -340,7 +340,7 @@ impl Store {
         .execute(&mut **transaction)
         .await
         .with_context(|| format!("giving group {group_id} its new chat"))?;
-        Self::attach_gm(transaction, agent_id, group_id).await
+        Self::attach_chat(transaction, new_chat, group_id).await
     }
 
     /// Record the group's name and current characters on its current chat.

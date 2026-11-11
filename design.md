@@ -492,8 +492,8 @@ Authority: GM interaction, Game state / Group, Character actions / Travel,
 and Developer Mode's group/GM graph and history navigation. A group's GM is an
 agent with one chat, resolved through the same `agent_history` relationship as
 other agents; the group points at its current chat (`group.branch_id`), whose agent
-is its GM. `gm_agent(agent_id, group_id)` records that an agent is a GM and for which group,
-so earlier GMs of a group stay identifiable. The group is the gameplay owner;
+is its GM. A chat records the group it belongs to (`history_branch.group_id`), so a chat the group
+has replaced still names its group, and an agent whose chat has a group is a GM. The group is the gameplay owner;
 graph nodes visualize groups and their GM chats, not another ownership layer.
 There is no single world GM selecting among several group chats.
 
