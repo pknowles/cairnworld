@@ -489,9 +489,11 @@ one transaction before exposing them to play.
 ### Groups and shared GM history
 
 Authority: GM interaction, Game state / Group, Character actions / Travel,
-and Developer Mode's group/GM graph and history navigation. Each group owns one
-GM agent (`group.gm_agent_id`) with one chat, resolved through the same
-`agent_history` relationship as other agents. The group is the gameplay owner;
+and Developer Mode's group/GM graph and history navigation. A group's GM is an
+agent with one chat, resolved through the same `agent_history` relationship as
+other agents; the group points at its current chat (`group.branch_id`), whose agent
+is its GM. `gm_agent(agent_id, group_id)` records that an agent is a GM and for which group,
+so earlier GMs of a group stay identifiable. The group is the gameplay owner;
 graph nodes visualize groups and their GM chats, not another ownership layer.
 There is no single world GM selecting among several group chats.
 
@@ -531,9 +533,11 @@ of the group they come from, through its settled position, as a merge has always
 messages since, which is simply what the chat contains. Each such source is compacted first
 when it is large, as a merge prepares (`TopologyChanges::joined_branches`). The inherited history
 is labelled with the group it came from. A chat's participants never change: whenever the
-characters of a group change, its chat is closed (recording the group's name and participants)
-and a new chat continues it, together with the source's chat when characters join. The group keeps
-its identity and points at its newest chat.
+characters of a group change, its GM agent and chat are closed (recording the group's name and
+participants) and a new GM agent with a new chat continues it, together with the source's chat when
+characters join. The group keeps its identity and points at its newest chat. Every agent still has
+one chat, so a group that changes often has a chain of GM agents, each taking no further turns once
+replaced.
 
 **Merge.** There is no separate merge tool. When `move_to_group` names every character of the GM's
 group, that group is emptied and deleted and the destination group gains its history. With a

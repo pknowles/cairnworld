@@ -786,9 +786,8 @@ impl InspectPage {
 /// resume from rather than a single history-entry id.
 #[derive(Deserialize)]
 struct RawHistoryPage {
-    /// Which of the agent's branches the *first* page pages - required for a
-    /// world_gm agent (see `gm_branch_graph`), ignored once `after` names a
-    /// page to resume, which already carries its own branch.
+    /// The agent's chat, which the first page pages; ignored once `after` names a page to
+    /// resume, which already carries its own chat.
     branch: Option<i64>,
     entry: Option<i64>,
     /// JSON-encoded `RawHistoryCursor`, as returned by a previous page.
@@ -944,10 +943,8 @@ async fn inspect_agent_history(
     ))
 }
 
-/// The whole branch DAG an agent's history can form (a world_gm agent, once
-/// groups have split/merged) or its trivial one-branch form (every other
-/// agent kind) - fetched once, separate from any branch's own paged entries,
-/// so the browser can render every branch as its own linked section.
+/// An agent's chat with the chats it continues and its group, fetched once, separate from
+/// the chat's own paged entries.
 async fn inspect_agent_branches(
     State(app): State<App>,
     session: Session,
@@ -2833,7 +2830,6 @@ mod tests {
             "making_world_id": making_world_id,
             "live_agent_id": live_agent_id, "live_sequence_id": live_sequence.id,
             "live_message_id": live_message_id,
-            "gm_agent_id": gm_history.agent_id(),
             "chat_characters": chat_viewers.iter().map(|member| member.character_id).collect::<Vec<_>>(),
         })
         .to_string();

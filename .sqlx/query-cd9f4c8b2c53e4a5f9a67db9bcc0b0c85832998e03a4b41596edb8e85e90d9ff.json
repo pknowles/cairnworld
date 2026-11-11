@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "INSERT INTO history_branch (agent_id) VALUES (?) RETURNING id",
+  "query": "INSERT INTO agent (world_id) VALUES (?) RETURNING id",
   "describe": {
     "columns": [
       {
@@ -16,5 +16,5 @@
       false
     ]
   },
-  "hash": "2361cb847ac057024fbe1ad2a377db33720bf602049ad6d9e12d4613ba337650"
+  "hash": "cd9f4c8b2c53e4a5f9a67db9bcc0b0c85832998e03a4b41596edb8e85e90d9ff"
 }

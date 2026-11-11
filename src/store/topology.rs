@@ -55,25 +55,24 @@ impl Store {
             .await
             .context("acquiring group-resolution connection")?;
         let (world_id, agent_id, branch_id): (i64, i64, i64) = sqlx::query!(
-            "SELECT world_gm.world_id, world_gm.agent_id, history_entry.branch_id FROM inference \
-             JOIN world_gm ON world_gm.agent_id = inference.agent_id \
+            "SELECT agent.world_id, agent.id, history_entry.branch_id FROM inference \
+             JOIN gm_agent ON gm_agent.agent_id = inference.agent_id \
+             JOIN agent ON agent.id = inference.agent_id \
              JOIN history_entry ON history_entry.id = inference.history_entry_id \
              WHERE inference.id = ?",
             inference_id,
         )
-        .map(|row| (row.world_id, row.agent_id, row.branch_id))
+        .map(|row| (row.world_id, row.id, row.branch_id))
         .fetch_optional(&mut *connection)
         .await
         .context("resolving topology invocation authority")?
-        .with_context(|| {
-            format!("inference {inference_id} does not belong to a world Game Master")
-        })?;
+        .with_context(|| format!("inference {inference_id} does not belong to a Game Master"))?;
         let mut resolved = Vec::with_capacity(changes.len());
         for (call_id, execution_id, change) in changes {
             let ids: Vec<i64> = std::iter::once(change.group_id)
                 .chain(change.target_group_id)
                 .collect();
-            let groups = Self::resolve_groups(&mut connection, world_id, agent_id, &ids).await;
+            let groups = Self::resolve_groups(&mut connection, world_id, &ids).await;
             let scoped = match groups {
                 Ok(groups) => Ok(scope_change(change, groups)),
                 // The proposal named a group the GM cannot use; the GM is told.
@@ -94,28 +93,26 @@ impl Store {
     }
 
     /// The groups with these ids as the GM's world has them; one that is
-    /// retired, or belongs to another world or GM, is a mistake in the proposal.
+    /// retired or belongs to another world is a mistake in the proposal.
     async fn resolve_groups(
         connection: &mut SqliteConnection,
         world_id: i64,
-        agent_id: i64,
         ids: &[i64],
     ) -> Result<Vec<WorldGroup>> {
         let mut groups = Vec::with_capacity(ids.len());
         for &id in ids {
-            let branch_id: Option<i64> = sqlx::query_scalar!(
-                "SELECT \"group\".branch_id FROM \"group\" \
+            let chat: Option<(i64, i64)> = sqlx::query!(
+                "SELECT \"group\".branch_id, history_branch.agent_id FROM \"group\" \
                  JOIN history_branch ON history_branch.id = \"group\".branch_id \
-                 WHERE \"group\".id = ? AND \"group\".world_id = ? \
-                 AND history_branch.agent_id = ? AND retired_at IS NULL",
+                 WHERE \"group\".id = ? AND \"group\".world_id = ? AND retired_at IS NULL",
                 id,
                 world_id,
-                agent_id,
             )
+            .map(|row| (row.branch_id, row.agent_id))
             .fetch_optional(&mut *connection)
             .await
             .with_context(|| format!("resolving group {id} in world {world_id}"))?;
-            let Some(branch_id) = branch_id else {
+            let Some((branch_id, agent_id)) = chat else {
                 return reject(format!("group {id} is unavailable in this world"));
             };
             groups.push(WorldGroup {
@@ -232,26 +229,27 @@ impl Store {
         Ok(())
     }
 
-    /// A new chat that continues the given `(chat, position)` parents.
-    async fn new_chat(
+    /// A new GM agent with a chat that continues the given `(chat, position)` parents. Returns
+    /// the chat. The agent becomes a group's GM through `attach_gm` once that group exists.
+    pub(super) async fn new_gm_chat(
         transaction: &mut Transaction<'_, Sqlite>,
-        world_gm_agent_id: i64,
+        world_id: i64,
         parents: &[(i64, i64)],
-    ) -> Result<i64> {
-        let branch_id = sqlx::query_scalar!(
-            "INSERT INTO history_branch (agent_id) VALUES (?) RETURNING id",
-            world_gm_agent_id,
+    ) -> Result<(i64, i64)> {
+        let agent_id = sqlx::query_scalar!(
+            "INSERT INTO agent (world_id) VALUES (?) RETURNING id",
+            world_id
         )
         .fetch_one(&mut **transaction)
         .await
-        .context("creating a chat")?;
+        .with_context(|| format!("creating a GM agent in world {world_id}"))?;
+        let branch_id = Self::create_agent_history(transaction, agent_id).await?;
         for (ordinal, (parent_branch_id, through_position)) in parents.iter().enumerate() {
             let ordinal = i64::try_from(ordinal).expect("parent ordinal fits in i64");
             sqlx::query!(
-                "INSERT INTO history_parent (branch_id, agent_id, ordinal, parent_branch_id, through_position) \
-                 VALUES (?, ?, ?, ?, ?)",
+                "INSERT INTO history_parent (branch_id, ordinal, parent_branch_id, through_position) \
+                 VALUES (?, ?, ?, ?)",
                 branch_id,
-                world_gm_agent_id,
                 ordinal,
                 parent_branch_id,
                 through_position,
@@ -260,7 +258,24 @@ impl Store {
             .await
             .context("linking a chat to its parent")?;
         }
-        Ok(branch_id)
+        Ok((agent_id, branch_id))
+    }
+
+    /// Record that the agent is, or was, the GM of the group.
+    pub(super) async fn attach_gm(
+        transaction: &mut Transaction<'_, Sqlite>,
+        agent_id: i64,
+        group_id: i64,
+    ) -> Result<()> {
+        sqlx::query!(
+            "INSERT INTO gm_agent (agent_id, group_id) VALUES (?, ?)",
+            agent_id,
+            group_id,
+        )
+        .execute(&mut **transaction)
+        .await
+        .with_context(|| format!("making agent {agent_id} the GM of group {group_id}"))?;
+        Ok(())
     }
 
     /// Create a group whose chat continues the given parents, sharing the given world and
@@ -268,12 +283,11 @@ impl Store {
     pub(super) async fn spawn_group_branch(
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
-        world_gm_agent_id: i64,
         location_id: i64,
         name: &str,
         parents: &[(i64, i64)],
     ) -> Result<(i64, i64)> {
-        let branch_id = Self::new_chat(transaction, world_gm_agent_id, parents).await?;
+        let (agent_id, branch_id) = Self::new_gm_chat(transaction, world_id, parents).await?;
         let group_id = sqlx::query_scalar!(
             "INSERT INTO \"group\" (world_id, name, location_id, branch_id) \
              VALUES (?, ?, ?, ?) RETURNING id",
@@ -285,6 +299,7 @@ impl Store {
         .fetch_one(&mut **transaction)
         .await
         .context("creating new group")?;
+        Self::attach_gm(transaction, agent_id, group_id).await?;
         Ok((group_id, branch_id))
     }
 
@@ -295,20 +310,19 @@ impl Store {
             .with_context(|| format!("loading group {group_id}'s chat"))
     }
 
-    /// The group's characters are about to change, so its chat is closed and a new one continues
-    /// it, together with any `joining` chats (a `(chat, position)` each). The closed chat records
-    /// its group and who was in it. Call this before anyone moves.
+    /// The group's characters are about to change, so its GM agent and chat are closed and a new
+    /// GM agent's chat continues it, together with any `joining` chats (a `(chat, position)`
+    /// each). The closed chat records its group and who was in it. Call this before anyone moves.
     async fn replace_chat(
         transaction: &mut Transaction<'_, Sqlite>,
         group_id: i64,
         joining: &[(i64, i64)],
     ) -> Result<()> {
-        let (agent_id, closed): (i64, i64) = sqlx::query!(
-            "SELECT history_branch.agent_id, history_branch.id FROM \"group\" \
-             JOIN history_branch ON history_branch.id = \"group\".branch_id WHERE \"group\".id = ?",
+        let (world_id, closed): (i64, i64) = sqlx::query!(
+            "SELECT world_id, branch_id FROM \"group\" WHERE id = ?",
             group_id,
         )
-        .map(|row| (row.agent_id, row.id))
+        .map(|row| (row.world_id, row.branch_id))
         .fetch_one(&mut **transaction)
         .await
         .with_context(|| format!("loading group {group_id}'s chat"))?;
@@ -317,7 +331,7 @@ impl Store {
         let parents: Vec<(i64, i64)> = std::iter::once((closed, through))
             .chain(joining.iter().copied())
             .collect();
-        let new_chat = Self::new_chat(transaction, agent_id, &parents).await?;
+        let (agent_id, new_chat) = Self::new_gm_chat(transaction, world_id, &parents).await?;
         sqlx::query!(
             "UPDATE \"group\" SET branch_id = ? WHERE id = ?",
             new_chat,
@@ -326,7 +340,7 @@ impl Store {
         .execute(&mut **transaction)
         .await
         .with_context(|| format!("giving group {group_id} its new chat"))?;
-        Ok(())
+        Self::attach_gm(transaction, agent_id, group_id).await
     }
 
     /// Record the group's name and current characters on its current chat.
@@ -633,7 +647,6 @@ impl Store {
 #[derive(Clone, Copy)]
 struct GroupSite {
     world_id: i64,
-    agent_id: i64,
     location_id: i64,
 }
 
@@ -647,15 +660,9 @@ impl GroupSite {
         parents: &[(i64, i64)],
     ) -> Result<i64> {
         let name = Store::unique_group_name(transaction, self.world_id, name, &[]).await?;
-        let (group_id, _) = Store::spawn_group_branch(
-            transaction,
-            self.world_id,
-            self.agent_id,
-            self.location_id,
-            &name,
-            parents,
-        )
-        .await?;
+        let (group_id, _) =
+            Store::spawn_group_branch(transaction, self.world_id, self.location_id, &name, parents)
+                .await?;
         Ok(group_id)
     }
 }
@@ -703,7 +710,6 @@ impl SplitPlan {
         Ok(Self {
             site: GroupSite {
                 world_id: group.branch.world_id(),
-                agent_id: group.branch.agent_id(),
                 location_id,
             },
             group,

@@ -395,7 +395,8 @@ pub struct AgentInfo {
     pub id: i64,
     pub role: String,
     pub character_name: Option<String>,
-    pub location_name: Option<String>,
+    /// The group a GM agent is or was the GM of, as named when its chat closed.
+    pub group_name: Option<String>,
 }
 
 /// One entry of a raw agent history page. Raw messages, summary markers that
@@ -465,13 +466,9 @@ pub struct RawHistoryCursor {
     pub backward: bool,
 }
 
-/// One branch in a world_gm agent's history DAG: its ordered bounded parents
-/// (design.md's split/merge), and, when a non-retired group currently uses it
-/// as its writable head, that group's id/name (user_declarations.md: "the
-/// GM's chat history view needs to authentically display the DAG, including
-/// multiple heads - one per Group"). A retired source branch (a completed
-/// split/merge's prior group) has no head - it still renders, just without a
-/// "current" label.
+/// A chat: its ordered bounded parents (design.md's split/merge), and, when a non-retired
+/// group currently uses it as its chat, that group's id/name. A chat its group has replaced
+/// has no group.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct BranchNode {
     pub branch_id: i64,
