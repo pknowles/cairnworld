@@ -211,9 +211,10 @@ reviewed and committed, or there is a real blocker.
 
 ## coding_standards.md and prompt_standards.md
 
-Read these before doing anything. Re-read again before reviewing completed work.
-These files contain strict rules that must be followed to keep the
-implementation clean, help agents stay on track and avoid common pitfalls.
+Read these before doing anything. Re-read again before reviewing completed work
+if it is no longer in your context. These files contain strict rules that must
+be followed to keep the implementation clean, help agents stay on track and
+avoid common pitfalls.
 
 Common themes are:
 - Implement and fix things holistically. One simple system rather than a pile of

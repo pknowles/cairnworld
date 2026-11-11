@@ -173,6 +173,7 @@ impl Store {
             )
             .await?;
         }
+        Self::retire_empty_groups(&mut transaction, branch.world_id()).await?;
         transaction
             .commit()
             .await
@@ -287,6 +288,13 @@ impl Store {
         Ok((group_id, branch_id))
     }
 
+    async fn current_chat(transaction: &mut Transaction<'_, Sqlite>, group_id: i64) -> Result<i64> {
+        sqlx::query_scalar!("SELECT branch_id FROM \"group\" WHERE id = ?", group_id)
+            .fetch_one(&mut **transaction)
+            .await
+            .with_context(|| format!("loading group {group_id}'s chat"))
+    }
+
     /// The group's characters are about to change, so its chat is closed and a new one continues
     /// it, together with any `joining` chats (a `(chat, position)` each). The closed chat records
     /// its group and who was in it. Call this before anyone moves.
@@ -347,6 +355,7 @@ impl Store {
         character_ids: Vec<i64>,
         names: (&str, &str),
     ) -> Result<String, String> {
+        let world_id = self.group_branch(group).await.unwrap().world_id();
         let source = WorldGroup {
             id: group,
             branch: self.group_branch(group).await.unwrap(),
@@ -377,13 +386,16 @@ impl Store {
             Err(error) if error.is::<Rejection>() => Err(rejection_text(&error)),
             Err(error) => panic!("applying a split failed: {error:#}"),
         };
+        Self::retire_empty_groups(&mut transaction, world_id)
+            .await
+            .unwrap();
         transaction.commit().await.unwrap();
         result
     }
 
     /// `split_group`: the named characters leave the GM's group for a new group, or for the
     /// target group, which keeps its identity and gains them. A group left with no characters is
-    /// retired; any group whose characters changed gets a new chat (design.md's "Split").
+    /// retired once the reply is applied; any group whose characters changed gets a new chat (design.md's "Split").
     /// Returns the tool result text; a mistake in the proposal is a `Rejection`, found before
     /// anything is written.
     pub(super) async fn apply_split(
@@ -460,6 +472,25 @@ impl Store {
         Ok(())
     }
 
+    /// Groups are deleted only when their last character has left: those with nobody once a
+    /// reply's changes are all applied.
+    pub(super) async fn retire_empty_groups(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+    ) -> Result<()> {
+        let empty: Vec<i64> = sqlx::query_scalar!(
+            "SELECT id FROM \"group\" WHERE world_id = ? AND retired_at IS NULL              AND NOT EXISTS (SELECT 1 FROM character_group WHERE group_id = \"group\".id)",
+            world_id,
+        )
+        .fetch_all(&mut **transaction)
+        .await
+        .context("finding groups with no characters")?;
+        for group_id in empty {
+            Self::retire_group(transaction, group_id).await?;
+        }
+        Ok(())
+    }
+
     /// A retired group keeps its history but gives up its name, which another
     /// active group in the world may then use.
     async fn retire_group(transaction: &mut Transaction<'_, Sqlite>, group_id: i64) -> Result<()> {
@@ -475,7 +506,8 @@ impl Store {
         Ok(())
     }
 
-    /// `name`, or the first of "name 2", "name 3", ... no other active group in the world has. A
+    /// `name`, or the first of "name 2", "name 3", ... no other group in the world with
+    /// characters has. A
     /// name the model chose never fails a call because another group was already called that.
     async fn unique_group_name(
         transaction: &mut Transaction<'_, Sqlite>,
@@ -488,7 +520,7 @@ impl Store {
         loop {
             let taken: i64 = sqlx::query_scalar!(
                 "SELECT COUNT(*) FROM \"group\" WHERE world_id = ? AND name = ? AND retired_at IS NULL \
-                 AND id != COALESCE(?, -1)",
+                 AND id != COALESCE(?, -1)                  AND EXISTS (SELECT 1 FROM character_group WHERE group_id = \"group\".id)",
                 world_id,
                 candidate,
                 renaming,
@@ -721,22 +753,22 @@ impl SplitPlan {
     }
 
     /// Replace the chat of each group whose characters change, while it still records who was
-    /// in it, and make the group they end up in. A group left with nobody is retired, which
-    /// frees its name for the others. Returns the group the characters end up in.
+    /// in it, and make the group they end up in. A group left with nobody stays until the whole
+    /// reply is applied, since a later call may move characters into it. Returns the group the
+    /// characters end up in.
     async fn update_groups_and_chats(
         &self,
         transaction: &mut Transaction<'_, Sqlite>,
     ) -> Result<i64> {
         let source = self.group.id;
-        let source_chat = self.group.branch.branch_id();
+        // An earlier call in the same reply may already have replaced the group's chat.
+        let source_chat = Store::current_chat(transaction, source).await?;
         let leaving_from = (
             source_chat,
             Store::settled_position(transaction, source_chat).await?,
         );
-        if self.remaining.is_empty() {
-            Store::retire_group(transaction, source).await?;
-        } else {
-            Store::replace_chat(transaction, source, &[]).await?;
+        Store::replace_chat(transaction, source, &[]).await?;
+        if !self.remaining.is_empty() {
             Store::rename_group(transaction, self.site.world_id, source, &self.stay_name).await?;
         }
         match &self.target {
