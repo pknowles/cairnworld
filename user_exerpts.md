@@ -1457,3 +1457,9 @@ decided not to go with"), chosen afterwards under "whatever makes sense" because
 immutable source references already express it. A group left with nobody is deleted once all of a
 reply's calls are applied, so a later call in the same reply can still move characters into it.
 Needs the user's confirmation; the alternative is a join entry inside one chat (option A).
+
+Measured cost of this form (2026-11-11, temporary test, since deleted): assembling one GM history
+takes about 1 ms per chat in the chain, mostly empty chats. 0 replacements: 0.5 ms; 20: 18 ms; 100:
+126 ms; 400: 331 ms; 1000: 1.3 s. A model call takes seconds, so this is small unless a group
+changes membership hundreds of times. Possible reduction, not done: link a new chat past empty
+closed chats, and batch the per-chat queries.
