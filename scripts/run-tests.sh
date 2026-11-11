@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-# Runs the whole test suite. Test databases and logs hold the telemetry of every
-# test, so they are kept after the run, pass or fail, and only the next whole
-# run replaces them.
+# Runs the whole test suite. The logs hold the telemetry of the run and are replaced by the next
+# one. Test databases are managed by the tests themselves (store::TestDatabase).
 set -euo pipefail
 
-rm -rf target/tmp/test-databases
 mkdir -p target/tmp
 cargo test --no-run 2>&1 | tee target/tmp/build.log
 cargo test 2>&1 | tee target/tmp/test.log

@@ -602,11 +602,12 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
 - Cargo's development profile keeps Cairnworld debuggable while compiling its
   dependencies optimized without debug information. This keeps unchanged local
   runs fast and avoids duplicating dependency symbols in every test binary.
-- `store::TestDatabase` gives each test an on-disk SQLite database in a
-  per-process directory under `target/tmp/test-databases` (unique by process id
-  and start time). Nothing deletes them: `scripts/run-tests.sh` clears them at the start
-  of a whole-suite run and keeps the databases, `target/tmp/build.log` and
-  `target/tmp/test.log` afterwards, pass or fail.
+- `store::TestDatabase` gives each test an on-disk SQLite database under
+  `target/tmp/test-databases`, named `<test name>.<prefix>-<n>.test.sqlite`, apart from
+  production's `cairnworld.sqlite`. A test's earlier file is replaced when that test runs again, a
+  failing test's stays with a `.failed` marker beside it and every recorded inference in it, and
+  a passing test removes its own where the system allows. `scripts/run-tests.sh` keeps
+  `target/tmp/build.log` and `target/tmp/test.log`.
 
 ## Web play (design.md: Web server and UI; Auth)
 

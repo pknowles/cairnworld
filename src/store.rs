@@ -143,6 +143,10 @@ impl Drop for ScratchDir {
     }
 }
 
+/// A database for one test, kept apart from production's (`cairnworld.sqlite`) by its directory
+/// and its `.test.sqlite` name, which carries the test's own name. A failing test's stays, marked
+/// by a `.failed` file beside it, with every recorded inference, until that test runs again. A
+/// passing test removes its own where the system allows it while the store still has it open.
 #[cfg(test)]
 pub(crate) struct TestDatabase {
     path: std::path::PathBuf,
@@ -151,33 +155,73 @@ pub(crate) struct TestDatabase {
 #[cfg(test)]
 impl TestDatabase {
     pub(crate) fn new(prefix: &str) -> Self {
-        use std::sync::{
-            OnceLock,
-            atomic::{AtomicU64, Ordering},
-        };
-        static RUN_DIRECTORY: OnceLock<std::path::PathBuf> = OnceLock::new();
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let directory = RUN_DIRECTORY.get_or_init(|| {
-            let started = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system clock is before the Unix epoch")
-                .as_nanos();
-            let directory = test_scratch_dir()
-                .join("test-databases")
-                .join(format!("{}-{started}", std::process::id()));
-            std::fs::create_dir_all(&directory).expect("creating test database directory");
-            directory
+        use std::{cell::Cell, sync::Once};
+        thread_local! {
+            static OPENED_BY_THIS_TEST: Cell<u64> = const { Cell::new(0) };
+        }
+        static CLEANED: Once = Once::new();
+        let directory = test_scratch_dir().join("test-databases");
+        std::fs::create_dir_all(&directory).expect("creating test database directory");
+        CLEANED.call_once(|| {
+            // Only database files live here.
+            for entry in std::fs::read_dir(&directory).expect("listing test databases") {
+                let entry = entry.expect("reading a test database entry").path();
+                if entry.is_dir() {
+                    std::fs::remove_dir_all(&entry).expect("removing a stray test directory");
+                }
+            }
         });
+        let test: String = std::thread::current()
+            .name()
+            .unwrap_or("unnamed-test")
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let number = OPENED_BY_THIS_TEST.with(|opened| {
+            let number = opened.get();
+            opened.set(number + 1);
+            number
+        });
+        if number == 0 {
+            // The test is running again: what its last run kept is replaced.
+            for entry in std::fs::read_dir(&directory).expect("listing test databases") {
+                let entry = entry.expect("reading a test database entry").path();
+                let named = entry
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(&format!("{test}.")));
+                if named {
+                    std::fs::remove_file(&entry).expect("removing the test's earlier database");
+                }
+            }
+        }
         Self {
-            path: directory.join(format!(
-                "{prefix}-{}.sqlite",
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            )),
+            path: directory.join(format!("{test}.{prefix}-{number}.test.sqlite")),
         }
     }
 
     pub(crate) fn path(&self) -> &std::path::Path {
         &self.path
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestDatabase {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            // The database may still be open, so it cannot be renamed; a marker says it failed.
+            let _ = std::fs::write(format!("{}.failed", self.path.display()), "");
+            return;
+        }
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", self.path.display()));
+        }
     }
 }
 
