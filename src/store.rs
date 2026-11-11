@@ -5275,7 +5275,7 @@ impl Store {
                     CASE \
                       WHEN player_character.agent_id IS NOT NULL THEN 'player' \
                       WHEN npc_agent.agent_id IS NOT NULL THEN 'npc' \
-                      WHEN gm_agent.agent_id IS NOT NULL THEN 'gm' \
+                      WHEN gm_chat.group_id IS NOT NULL THEN 'gm' \
                       WHEN world_role_agent.agent_id IS NOT NULL THEN world_role_agent.role \
                       ELSE 'unknown' END AS \"role!: String\", \
                     COALESCE(pc.name, npc.name) AS character_name, \
@@ -5285,10 +5285,8 @@ impl Store {
              LEFT JOIN character AS pc ON pc.id = player_character.character_id \
              LEFT JOIN npc_agent ON npc_agent.agent_id = agent.id \
              LEFT JOIN character AS npc ON npc.id = npc_agent.character_id \
-             LEFT JOIN gm_agent ON gm_agent.agent_id = agent.id \
-             LEFT JOIN \"group\" AS gm_group ON gm_group.id = gm_agent.group_id \
-             LEFT JOIN agent_history AS gm_history ON gm_history.agent_id = gm_agent.agent_id \
-             LEFT JOIN history_branch AS gm_chat ON gm_chat.id = gm_history.branch_id \
+             LEFT JOIN history_branch AS gm_chat ON gm_chat.agent_id = agent.id \
+             LEFT JOIN \"group\" AS gm_group ON gm_group.id = gm_chat.group_id \
              LEFT JOIN world_role_agent ON world_role_agent.agent_id = agent.id \
              WHERE agent.world_id = ? ORDER BY agent.id",
             world_id,

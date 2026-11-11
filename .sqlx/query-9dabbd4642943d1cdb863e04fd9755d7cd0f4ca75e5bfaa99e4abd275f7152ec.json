@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT agent.world_id, agent.id, history_entry.branch_id FROM inference JOIN gm_agent ON gm_agent.agent_id = inference.agent_id JOIN agent ON agent.id = inference.agent_id JOIN history_entry ON history_entry.id = inference.history_entry_id WHERE inference.id = ?",
+  "query": "SELECT agent.world_id, agent.id, history_entry.branch_id FROM inference JOIN agent ON agent.id = inference.agent_id JOIN history_entry ON history_entry.id = inference.history_entry_id JOIN history_branch ON history_branch.id = history_entry.branch_id WHERE inference.id = ? AND history_branch.group_id IS NOT NULL",
   "describe": {
     "columns": [
       {
@@ -28,5 +28,5 @@
       false
     ]
   },
-  "hash": "f86793cff0215185c396168ad4791242864e6a42dd7b76df1115ebe2b1289ff8"
+  "hash": "9dabbd4642943d1cdb863e04fd9755d7cd0f4ca75e5bfaa99e4abd275f7152ec"
 }

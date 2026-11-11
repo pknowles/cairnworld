@@ -253,7 +253,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `AdventurerN` from their globally unique `charN` suffix. `"group"(id, world_id, name,
   location_id, branch_id, gm_notes, storyteller_notes,
   retired_at)` points at its current chat, whose agent is its GM, and
-  `gm_agent(agent_id, group_id)` records every GM agent a group has had (migration 0024); `character_group`
+  `history_branch.group_id` names the group each of its chats belongs to, so a GM agent is one whose chat has a group (migrations 0024, 0025); `character_group`
   replaces the removed `character_location` - every active character has
   exactly one group. A group has a name, a location and members and no description (migration 0019). A
   group's fresh scene packet has one `characters` list: every character
