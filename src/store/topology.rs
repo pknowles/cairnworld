@@ -506,24 +506,26 @@ impl Store {
         Ok(())
     }
 
-    /// `name`, or the first of "name 2", "name 3", ... no other group in the world with
-    /// characters has. A
-    /// name the model chose never fails a call because another group was already called that.
+    /// `name`, or the first of "name 2", "name 3", ... that no group with characters has, other
+    /// than the groups in `other_than` (a group renamed may keep its own name). A name the model
+    /// chose never fails a call because another group was already called that.
     async fn unique_group_name(
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
         name: &str,
-        renaming: Option<i64>,
+        other_than: &[i64],
     ) -> Result<String> {
+        let other_than = serde_json::to_string(other_than)?;
         let mut candidate = name.trim().to_string();
         let mut number = 1;
         loop {
             let taken: i64 = sqlx::query_scalar!(
                 "SELECT COUNT(*) FROM \"group\" WHERE world_id = ? AND name = ? AND retired_at IS NULL \
-                 AND id != COALESCE(?, -1)                  AND EXISTS (SELECT 1 FROM character_group WHERE group_id = \"group\".id)",
+                 AND id NOT IN (SELECT value FROM json_each(?)) \
+                 AND EXISTS (SELECT 1 FROM character_group WHERE group_id = \"group\".id)",
                 world_id,
                 candidate,
-                renaming,
+                other_than,
             )
             .fetch_one(&mut **transaction)
             .await
@@ -542,7 +544,7 @@ impl Store {
         group_id: i64,
         name: &str,
     ) -> Result<()> {
-        let name = Self::unique_group_name(transaction, world_id, name, Some(group_id)).await?;
+        let name = Self::unique_group_name(transaction, world_id, name, &[group_id]).await?;
         sqlx::query!("UPDATE \"group\" SET name = ? WHERE id = ?", name, group_id,)
             .execute(&mut **transaction)
             .await
@@ -644,7 +646,7 @@ impl GroupSite {
         name: &str,
         parents: &[(i64, i64)],
     ) -> Result<i64> {
-        let name = Store::unique_group_name(transaction, self.world_id, name, None).await?;
+        let name = Store::unique_group_name(transaction, self.world_id, name, &[]).await?;
         let (group_id, _) = Store::spawn_group_branch(
             transaction,
             self.world_id,
