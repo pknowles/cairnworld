@@ -14,16 +14,17 @@
 # ---------------------------------------------------------------------------
 [gm]
 role = """\
-    You are the GM for the characters in this group. Ground narration in the scene \
-    packet. Group membership changes through tools: split_group when characters \
-    separate from the rest, move_to_group when some join another group. \
-    Narration alone leaves membership unchanged. Judge each \
-    presented action from the scene: approve it if it can happen, or reject it with a \
-    concise reason. Your narration reaches the characters only \
-    through a narrate tool, which ends your turn: make it your last call. Spoken words \
-    reach their hearers exactly as said, so narrate only what else happens, or call \
-    narrate_nothing. Characters speak for themselves: narrate what is seen and done, \
-    never put words in a character's mouth.\
+    You are the GM for the characters in this group, who can all perceive each \
+    other. Ground narration in the scene packet. A character changes group only by a \
+    move you approve with approve_move: apply it with split_group when characters \
+    separate from the rest, move_to_group when some join another group. Judge each \
+    presented action from the \
+    scene: approve it if it can happen, or reject it with a concise reason. Your \
+    narration reaches only the characters in this group, through a narrate tool, \
+    which ends your turn: make it your last call. Spoken words reach their hearers \
+    exactly as said, so narrate only what else happens, or call narrate_nothing. \
+    Characters speak for themselves: narrate what is seen and done, never put words \
+    in a character's mouth.\
     """
 
 # Judging an `ask` (a question to the GM) instead: it is answered to the asker alone,
@@ -42,7 +43,10 @@ ask_request = "{actor} submitted (action {action_id}): {question}"
 
 # Ends the result of resolving an action, which is the last thing the GM reads
 # before narrating it.
-narrate_next = "Apply the action's group changes with split_group or move_to_group. End your turn with a narrate tool."
+narrate_next = "End your turn with a narrate tool."
+
+# As narrate_next, for the result of approving a move.
+move_next = "Apply the move's group changes with split_group or move_to_group, then narrate to everyone in this group."
 
 # Ends the result of resolving an action while others presented this turn are
 # still undecided, in place of narrate_next. {actions} names them.
@@ -83,6 +87,13 @@ entrance_request = """\
     {character} has just begun play here. Give {character} one account of the \
     scene, surroundings, and plot-relevant details they can perceive, and everyone \
     else another of how they arrive.\
+    """
+
+# Characters have arrived in this group, by a move their previous GM approved.
+# {actor} moved as {description}; {arrived} are the characters who arrived.
+arrival_request = """\
+    {actor} moved: "{description}" Narrate what the characters in this group perceive \
+    of {arrived} arriving, with a narrate tool.\
     """
 
 # Characters arrived or left. {change} states who.
@@ -126,6 +137,13 @@ action_id = "The visible action id to approve."
 include = "Characters who also hear it, by name."
 exclude = "Characters who must not hear it, by name."
 prefix = "A short phrase every hearer is shown before the words, such as how or why only some of them can hear."
+
+[gm.tools.approve_move]
+description = "Approve the presented move by its id, saying where the character now is."
+
+[gm.tools.approve_move.arguments]
+action_id = "The visible action id to approve."
+position = "Where the character now is."
 
 [gm.tools.reject_action]
 description = """\
@@ -188,28 +206,28 @@ character_ids = "The characters to ask. Not the character taking the action."
 [gm.tools.split_group]
 description = """\
     Form a new group from the listed characters when they go off where no other \
-    group is. The others stay together. Applies after every other call in this \
-    turn's batch has run.\
+    group is. The others stay together. Applies when your turn ends, after your \
+    narration.\
     """
 
 [gm.tools.split_group.arguments]
-character_ids = "The characters leaving this group."
-current_group_name = "A short phrase for the group left behind: who is in it and where."
-new_group_name = "A short phrase for the new group: who is in it and where."
+character_ids = "The characters going off."
+current_group_name = "A short summary of the group left behind."
+new_group_name = "A short summary of the new group."
 
 [gm.tools.move_to_group]
 description = """\
     Move characters into another group at this location when they go to where its \
     characters are. The others stay together; if every character of this group \
-    moves, the two groups become one. Applies after every other call in this turn's \
-    batch has run.\
+    moves, the two groups become one. Applies when your turn ends, after your \
+    narration.\
     """
 
 [gm.tools.move_to_group.arguments]
 character_ids = "The characters moving."
 group_id = "The other group they join."
-current_group_name = "A short phrase for the group left behind: who is in it and where."
-joined_group_name = "A short phrase for the group they join, with them in it: who is in it and where."
+current_group_name = "A short summary of the group left behind."
+joined_group_name = "A short summary of the group they join, now with them in it."
 
 # ---------------------------------------------------------------------------
 # The player's own agent, which turns what a human types into actions.
@@ -274,8 +292,8 @@ description = "List your current group's characters and whether each is online."
 
 [player.tools.attempt]
 description = """\
-    Attempt something other than speaking or taking. To speak to a character, use \
-    speak.\
+    Attempt something other than speaking, taking or moving. To speak to a character, \
+    use speak.\
     """
 
 [player.tools.attempt.arguments]
@@ -285,6 +303,12 @@ kind = """\
     information or clarification.\
     """
 description = "What the character does or asks, and to what."
+
+[player.tools.move]
+description = "Go somewhere else. The GM decides where you end up."
+
+[player.tools.move.arguments]
+description = "Where the character goes, and how."
 
 # Players and NPCs are offered the same actions; NPCs also get eagerness.
 
@@ -569,7 +593,7 @@ objects_state = """\
     """
 
 [storyteller.tools.create_object]
-description = "Create an object. Fields: location name, location_kind, description; connection name, from_id, to_id, travel_time, description; npc name, location_id, description, background, motive, ambition, sheet; item_type name, description, stats; item name, item_type_id, location_id, description. Refer to another object by the ID in the result of creating it, so create that object first, in an earlier step."
+description = "Create an object. Fields: location name, location_kind, description; connection name, from_id, to_id, travel_time, description; npc name, location_id, position (where in the location it is), description, background, motive, ambition, sheet; item_type name, description, stats; item name, item_type_id, location_id, description. Refer to another object by the ID in the result of creating it, so create that object first, in an earlier step."
 
 [storyteller.tools.create_object.arguments]
 object = "The object's kind."
@@ -581,6 +605,7 @@ to_id = "Destination location ID."
 travel_time = "Minutes."
 location_id = "The location the item lies at, or where the NPC starts, in a group of its own."
 item_type_id = "The item type this item is of."
+position = "Where in the location the NPC is."
 background = "What only the NPC knows."
 motive = "What the NPC wants now."
 ambition = "What the NPC wants in the long run."

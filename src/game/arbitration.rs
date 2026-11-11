@@ -12,7 +12,9 @@ use anyhow::{Context, Result, ensure};
 use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, de::DeserializeOwned};
 
-use super::{Game, NarrationScope, NarrationTools, PresentedActions, asked_question, npc};
+use super::{
+    Game, NarrationScope, NarrationTools, PresentedActions, asked_question, moved_description, npc,
+};
 use crate::{
     agent::{self, Budget, CallContext},
     inspection::DevEvent,
@@ -50,6 +52,44 @@ struct InterventionCheck {
 struct ApproveAction {
     // The visible action id to approve.
     action_id: i64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ApproveMove {
+    // The visible action id to approve.
+    action_id: i64,
+    // Where in the location the character now is.
+    position: String,
+}
+
+/// What an approval decides beyond approving: how speech is heard, where a move ends up.
+enum Approving {
+    Action,
+    Speech(Hearing),
+    Move(String),
+}
+
+impl Approving {
+    /// Whether this kind of approval is for the presented action.
+    fn fit(&self, action: &PendingAction) -> Result<()> {
+        let id = action.id;
+        match (self, action.tool.as_str()) {
+            (Self::Move(position), _) if position.trim().is_empty() => {
+                reject("say where the character now is")
+            }
+            (Self::Speech(_), tool) if tool != "speak" => reject(format!(
+                "approve_speech is for speech, and action {id} is not speech"
+            )),
+            (Self::Move(_), tool) if tool != "move" => reject(format!(
+                "approve_move is for a move, and action {id} is not a move"
+            )),
+            (Self::Action | Self::Speech(_), "move") => reject(format!(
+                "action {id} is a move: approve it with approve_move, saying where the character now is"
+            )),
+            _ => Ok(()),
+        }
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -153,6 +193,13 @@ struct Arbitration<B> {
     rejection_notice: Option<super::narration::RejectionNotice>,
     /// The acting character's name.
     actor: String,
+    /// The acting character's group when the turn began, whose GM this is. Its
+    /// narration reaches the characters who remain in it.
+    group_id: i64,
+    /// Who was in that group when the turn began.
+    members: Vec<i64>,
+    /// The moves the GM approved this turn: the only way to change a group.
+    moves: Mutex<Vec<PendingAction>>,
 }
 
 /// A character who proposed an action in answer to an intervention check.
@@ -209,7 +256,7 @@ where
         };
         let scope = NarrationScope {
             world_id: pending.world_id,
-            in_group: pending.character_id,
+            group_id,
             actor: Some(pending.character_id),
             presented: Arc::clone(&presented),
         };
@@ -232,6 +279,9 @@ where
             narrate,
             rejection_notice,
             actor,
+            group_id,
+            members: store.group_character_ids(group_id).await?,
+            moves: Mutex::new(Vec::new()),
         }))
     }
 
@@ -294,7 +344,70 @@ where
         if store.has_open_replies(pending.world_id, pending.id).await? {
             return Ok(None);
         }
-        self.narration(settled.inference_id).await.map(Some)
+        let narration = self.narration(settled.inference_id).await?;
+        self.narrate_arrivals(call).await?;
+        Ok(Some(narration))
+    }
+
+    /// Characters who left this group are in groups with GMs of their own, each of which narrates
+    /// the arrival to its own group, as this GM narrates the departure to the characters who
+    /// remain.
+    async fn narrate_arrivals(&self, call: &CallContext) -> Result<()> {
+        let store = &self.game.store;
+        let Some(mover) = self
+            .moves
+            .lock()
+            .expect("approved moves lock poisoned")
+            .first()
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let prompts = prompts::current()?;
+        let mut arrivals: Vec<(i64, Vec<i64>)> = Vec::new();
+        for &character_id in &self.members {
+            let group_id = store.character_group_id(character_id).await?;
+            if group_id == self.group_id {
+                continue;
+            }
+            match arrivals.iter_mut().find(|(group, _)| *group == group_id) {
+                Some((_, arrived)) => arrived.push(character_id),
+                None => arrivals.push((group_id, vec![character_id])),
+            }
+        }
+        for (group_id, arrived) in arrivals {
+            let names = store.character_names(&arrived).await?.join(", ");
+            let request = prompts::fill(
+                &prompts.gm.arrival_request,
+                &[
+                    ("actor", &store.character_name(mover.character_id).await?),
+                    ("description", &moved_description(&mover)?),
+                    ("arrived", &names),
+                ],
+            )?;
+            let narration = self
+                .game
+                .narration_turn(
+                    group_id,
+                    NarrationScope {
+                        world_id: mover.world_id,
+                        group_id,
+                        actor: arrived
+                            .contains(&mover.character_id)
+                            .then_some(mover.character_id),
+                        presented: PresentedActions::default(),
+                    },
+                    request,
+                    mover.sequence_id,
+                    &self.budget,
+                    call,
+                )
+                .await?;
+            self.game
+                .deliver_narration(mover.world_id, &narration)
+                .await?;
+        }
+        Ok(())
     }
 
     fn request_message(
@@ -336,13 +449,10 @@ where
     /// What the GM's narrate call said, delivered to those who perceived it.
     async fn narration(&self, inference_id: i64) -> Result<Narration> {
         let (pending, store) = (&self.pending, &self.game.store);
-        // A split or merge in this turn may have moved the actor, and the
-        // narration describes where they now are.
+        // The GM narrated to the group as it was when the move happened; any regrouping applied
+        // when the turn ended.
         let mut narration = self.narrate.finish(
-            (
-                store.character_group_id(pending.character_id).await?,
-                pending.sequence_id,
-            ),
+            (self.group_id, pending.sequence_id),
             inference_id,
             Some(pending.character_id),
         )?;
@@ -385,7 +495,7 @@ where
                 &prompts,
                 "approve_action",
                 |this, approval: ApproveAction, id| async move {
-                    this.approve(approval.action_id, Hearing::default(), false, id)
+                    this.approve(approval.action_id, Approving::Action, id)
                         .await
                 },
             )?,
@@ -398,7 +508,16 @@ where
                         exclude: approval.exclude,
                         prefix: approval.prefix,
                     };
-                    this.approve(approval.action_id, hearing, true, id).await
+                    this.approve(approval.action_id, Approving::Speech(hearing), id)
+                        .await
+                },
+            )?,
+            self.tool(
+                &prompts,
+                "approve_move",
+                |this, approval: ApproveMove, id| async move {
+                    this.approve(approval.action_id, Approving::Move(approval.position), id)
+                        .await
                 },
             )?,
             reject,
@@ -469,7 +588,7 @@ where
 
     /// What the GM reads last in a decision's result: the presented actions
     /// still waiting for its decision, or that it can narrate once none are.
-    async fn next_step(&self) -> Result<String> {
+    async fn next_step(&self, moving: bool) -> Result<String> {
         let ids: Vec<i64> = self
             .presented
             .lock()
@@ -490,7 +609,11 @@ where
         }
         let prompts = prompts::current()?;
         if undecided.is_empty() {
-            Ok(prompts.gm.narrate_next.clone())
+            Ok(if moving {
+                prompts.gm.move_next.clone()
+            } else {
+                prompts.gm.narrate_next.clone()
+            })
         } else {
             prompts::fill(
                 &prompts.gm.decide_next,
@@ -511,16 +634,16 @@ where
     async fn approve(
         &self,
         action_id: i64,
-        hearing: Hearing,
-        speech_only: bool,
+        approving: Approving,
         tool_execution_id: i64,
     ) -> Result<ToolOutcome> {
         let pending = self.presented_action(action_id, "approved")?;
-        if speech_only && pending.tool != "speak" {
-            return reject(format!(
-                "approve_speech is for speech, and action {action_id} is not speech"
-            ));
-        }
+        approving.fit(&pending)?;
+        let unheard = Hearing::default();
+        let hearing = match &approving {
+            Approving::Speech(hearing) => hearing,
+            Approving::Action | Approving::Move(_) => &unheard,
+        };
         let resolved = self
             .game
             .store
@@ -530,7 +653,7 @@ where
                 action_id,
                 tool_execution_id,
                 "approved",
-                &hearing,
+                hearing,
             )
             .await
             // Nothing was resolved for an invalid hearing, so the GM may try again.
@@ -546,9 +669,22 @@ where
             sequence_id: Some(pending.sequence_id),
             inference_id: None,
         });
+        let moving = matches!(approving, Approving::Move(_));
+        if let (Approving::Move(position), ActionOutcome::Applied(_)) =
+            (&approving, &resolved.outcome)
+        {
+            self.game
+                .store
+                .set_character_position(pending.character_id, position)
+                .await?;
+            self.moves
+                .lock()
+                .expect("approved moves lock poisoned")
+                .push(pending);
+        }
         // The result is a report for the GM's later judgements; the acting
         // player's own call receives its own result.
-        approval_result(action_id, resolved, self.next_step().await?)
+        approval_result(action_id, resolved, self.next_step(moving).await?)
     }
 
     async fn reject(&self, rejection: RejectAction, tool_execution_id: i64) -> Result<ToolOutcome> {
@@ -584,7 +720,7 @@ where
                 let next = if self.asking() {
                     String::new()
                 } else {
-                    format!(" {}", self.next_step().await?)
+                    format!(" {}", self.next_step(false).await?)
                 };
                 Ok(ToolOutcome::Completed(format!(
                     "Action {action_id} rejected: {}{next}",
@@ -597,7 +733,21 @@ where
         }
     }
 
+    /// Group changes follow an approved move and nothing else.
+    fn ensure_moved(&self) -> Result<()> {
+        if !self
+            .moves
+            .lock()
+            .expect("approved moves lock poisoned")
+            .is_empty()
+        {
+            return Ok(());
+        }
+        reject("a group changes only after you approve a move with approve_move")
+    }
+
     async fn split(&self, split: SplitGroup) -> Result<ToolOutcome> {
+        self.ensure_moved()?;
         let group_id = self
             .game
             .store
@@ -616,6 +766,7 @@ where
     }
 
     async fn move_to_group(&self, moving: MoveToGroup) -> Result<ToolOutcome> {
+        self.ensure_moved()?;
         let group_id = self
             .game
             .store

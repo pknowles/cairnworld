@@ -554,9 +554,13 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `scenarios/bread_thief.md` describes the dispute over Toma's earned payment
   and the village's food shortage; neither NPC has a scripted settlement.
   Mechanics tests use `testdata/hut_scenario.json`, independently of story edits.
-  `Store::owner_starting_group` shares the existing owner-character selection
+  `Store::owner_start` shares the existing owner-character selection
   between invitation acceptance, extra characters and export, using the caller's
-  connection. Export reads both start names from that one selected group.
+  connection, and gives the owner's group and position, which is where a joining player starts.
+  Export reads both start names and the starting position from that one selected group.
+  A character is constructed with its position: scenario NPCs have a required `position`, a
+  scenario a required `starting_position`, a Storyteller-created NPC a required `position`,
+  and `character_group.description` refuses a blank one (migration 0026).
 - `src/settings.rs` - `[models.<name>]` entries pair a GGUF path with the chat
   template that file needs, so `--model hermes` carries its template
   automatically. `--model` also accepts a path directly, and `--chat-template`

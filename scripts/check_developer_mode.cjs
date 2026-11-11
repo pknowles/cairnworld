@@ -227,7 +227,7 @@ checkBrowser(server, async (tab, port) => {
   // The fixture split its starting group in two: the GM the split closed and one new GM per
   // resulting group each have their own chat, listed under the group they are the GM of.
   await tab.locator("aside").getByText("Agents", { exact: true }).click();
-  await tab.locator("aside button").getByText("Game Master — player side", { exact: true }).waitFor();
+  await tab.locator("aside button").getByText("Game Master — player side", { exact: true }).first().waitFor();
   const branchesResponse = tab.waitForResponse(r => /\/inspect\/agents\/\d+\/branches$/.test(r.url()));
   await tab.locator("aside button").getByText("Game Master — Toma side", { exact: true }).click();
   assert.equal((await branchesResponse).status(), 200);

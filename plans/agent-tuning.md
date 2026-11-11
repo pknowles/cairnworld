@@ -38,6 +38,22 @@ causes regrouping and makes the GM call split_group after approving an action th
 it or making it conditional lost more regrouping than it saved; open.
 The batched, delayed split belongs to plans/unified-game-time.md.
 
+## HIGH SEVERITY: the GM does not regroup a party that meets a party
+
+A character changes group only through a move the GM approves, and the regrouping applies when the
+turn ends (design.md, "Moving"). `the_gm_regroups_a_party_that_meets_a_party` (ignored;
+`CAIRNWORLD_REPEATS`, `CAIRNWORLD_CASE`) puts a party of three and three hidden bandits at one
+location and contrasts four moves. What decides the regrouping is whether the others keep up with
+the mover: a leader the party follows takes the whole party into the bandits' group, a leader who
+runs ahead takes only themselves, a party that walks away together splits no one, and a leader who
+walks off out of range splits.
+
+Measured (3 seeds, 12 cases): 3 right. The GM approves each move with a position and narrates; it
+never calls `split_group` or `move_to_group`, though the scene names the other group, every
+character's position and where the ambush waits. Changing the tool wording to facts about range,
+renaming the arguments, the approval cue, the group names and the positions made no difference. Not
+tried: asking the group question in the approval itself. Move it into `device_suite` when it passes.
+
 ## Whole-suite test time
 
 Trims made: character creation ends at the GM opening (the GM-take coverage is in the GM and

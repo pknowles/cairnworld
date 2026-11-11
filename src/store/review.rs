@@ -389,8 +389,15 @@ impl Store {
         .fetch_all(&mut **transaction)
         .await
         .with_context(|| format!("finding the waiting Adventurers of world {world_id}"))?;
+        let position = sqlx::query_scalar!(
+            "SELECT description FROM character_group WHERE group_id = ? ORDER BY character_id LIMIT 1",
+            group_id,
+        )
+        .fetch_one(&mut **transaction)
+        .await
+        .with_context(|| format!("finding where the first group of world {world_id} is"))?;
         for character_id in waiting {
-            Self::place_adventurer(transaction, character_id, group_id).await?;
+            Self::place_adventurer(transaction, character_id, (group_id, &position)).await?;
         }
         Ok(())
     }
@@ -458,6 +465,7 @@ mod id_tests {
                 &Fields {
                     name: Some("Toma".into()),
                     location_id: Some(hut),
+                    position: Some("by the door".into()),
                     description: Some(String::new()),
                     background: Some(String::new()),
                     motive: Some(String::new()),

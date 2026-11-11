@@ -1,6 +1,6 @@
 //! Characters leaving a group for a new group or for an existing one (design.md's "Split" and
-//! "Join"). The GM's proposals are scoped to its world before anything is compacted, then
-//! applied together in one transaction after the tool batch. A group persists while it has
+//! "Join"). The GM's proposals are scoped to its world and checked as its tool batches run, and
+//! applied together in one transaction when its turn ends. A group persists while it has
 //! characters; what changes is its chat, which is replaced whenever its members change.
 
 use anyhow::{Context, Result, ensure};
@@ -16,6 +16,7 @@ use crate::{
 };
 
 /// Immutable group ownership, resolved inside the invoking GM's world.
+#[derive(Clone)]
 pub(super) struct WorldGroup {
     pub(super) id: i64,
     pub(super) branch: AgentBranch,
@@ -28,15 +29,40 @@ pub struct TopologyChanges {
     pub(super) changes: Vec<(String, i64, Result<tools::TopologyChange<WorldGroup>>)>,
 }
 
-impl TopologyChanges {
-    /// The chats of the groups that are joined by a proposal, which are compacted first.
+/// The grouping proposals a turn has accepted. They apply together when the turn ends, after the
+/// GM's narration, so that narration reaches the group that perceived the move.
+#[derive(Default)]
+pub struct AcceptedGroupChanges {
+    changes: Vec<tools::TopologyChange<WorldGroup>>,
+}
+
+impl AcceptedGroupChanges {
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+    }
+
+    /// A character moves once a turn: naming one an accepted proposal already moves is a mistake.
+    fn ensure_not_moving(&self, change: &tools::TopologyChange<WorldGroup>) -> Result<()> {
+        for id in &change.split.character_ids {
+            if self
+                .changes
+                .iter()
+                .any(|earlier| earlier.split.character_ids.contains(id))
+            {
+                return reject(format!("character {id} is already moving this turn"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The chats of the groups that are joined by an accepted proposal, which are compacted first.
     pub fn joined_branches(&self) -> impl Iterator<Item = AgentBranch> + '_ {
-        self.changes.iter().flat_map(|(_, _, change)| match change {
-            Ok(tools::TopologyChange {
+        self.changes.iter().flat_map(|change| match change {
+            tools::TopologyChange {
                 group_id,
                 target_group_id: Some(target),
                 ..
-            }) => vec![group_id.branch, target.branch],
+            } => vec![group_id.branch, target.branch],
             _ => Vec::new(),
         })
     }
@@ -127,72 +153,99 @@ impl Store {
         Ok(groups)
     }
 
-    /// Validate and apply every grouping proposal collected from one tool
-    /// batch, in call order, in a single transaction (design.md's "Tool
-    /// boundary"): each split/merge is checked against state as it stands at
-    /// this point (which may already reflect an earlier proposal in the same
-    /// batch), a stale or invalid one is rejected rather than applied, and
-    /// every proposal's tool-result message is appended in call order
-    /// alongside the ordinary calls this same batch already committed.
-    pub async fn apply_topology_changes(
+    /// Check the grouping proposals of one tool batch against the groups as they are now, and
+    /// record each call's result. A mistake in one is a rejected result and the GM may correct
+    /// it. The accepted ones wait in `accepted` until the turn ends (design.md's "Tool
+    /// boundary"): the GM narrates to the group as it is, and the regrouping then applies.
+    pub async fn record_topology_proposals(
         &self,
-        changes: TopologyChanges,
-        presence_seconds: u64,
+        accepted: &mut AcceptedGroupChanges,
+        proposals: TopologyChanges,
     ) -> Result<()> {
         let TopologyChanges {
             inference_id,
             branch,
             changes,
-        } = changes;
+        } = proposals;
         let mut transaction = self
             .pool
             .begin()
             .await
-            .context("starting topology change transaction")?;
-        // Tool results stay on the recorded branch, even after a split retires it.
-        let branch_id = branch.branch_id();
-        let first_new_chat: i64 =
-            sqlx::query_scalar!("SELECT COALESCE(MAX(id), 0) + 1 FROM history_branch")
-                .fetch_one(&mut *transaction)
-                .await
-                .context("finding the first chat this reply can make")?;
+            .context("starting group proposal transaction")?;
         for (tool_call_id, tool_execution_id, change) in changes {
-            let applied = match change {
-                Ok(change) => Self::apply_change(&mut transaction, change, presence_seconds).await,
+            let checked = match change {
+                Ok(change) => {
+                    let checked = accepted
+                        .ensure_not_moving(&change)
+                        .and(Self::check_change(&mut transaction, &change).await);
+                    if checked.is_ok() {
+                        accepted.changes.push(change);
+                    }
+                    checked
+                }
                 Err(rejection) => Err(rejection),
             };
-            let (status, content) = match applied {
-                Ok(text) => ("completed", text),
+            let (status, content) = match checked {
+                Ok(()) => (
+                    "completed",
+                    "Recorded. It applies after your narration.".to_string(),
+                ),
                 Err(error) if error.is::<Rejection>() => ("rejected", rejection_text(&error)),
                 Err(error) => return Err(error),
             };
             Self::finish_topology_call(
                 &mut transaction,
-                (branch_id, inference_id),
+                (branch.branch_id(), inference_id),
                 (&tool_call_id, tool_execution_id),
                 status,
                 content,
             )
             .await?;
         }
-        // The chats made above continue this reply's chat through its last entry, so what they
-        // inherit never ends in a call without its result.
-        sqlx::query!(
-            "UPDATE history_parent SET through_position = \
-                 (SELECT next_position - 1 FROM history_branch WHERE id = history_parent.parent_branch_id) \
-             WHERE parent_branch_id = ? AND branch_id >= ?",
-            branch_id,
-            first_new_chat,
-        )
-        .execute(&mut *transaction)
-        .await
-        .context("moving the new chats' cut past this reply's results")?;
-        Self::retire_empty_groups(&mut transaction, branch.world_id()).await?;
         transaction
             .commit()
             .await
-            .context("committing topology changes")?;
-        Ok(())
+            .context("committing group proposal results")
+    }
+
+    /// Apply the proposals a finished turn accepted, together, in call order. The chats of the
+    /// groups they change are closed at the end of what the turn wrote, and a group left with no
+    /// characters ends.
+    pub async fn apply_accepted_topology(
+        &self,
+        accepted: AcceptedGroupChanges,
+        world_id: i64,
+        presence_seconds: u64,
+    ) -> Result<()> {
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .context("starting topology change transaction")?;
+        for change in accepted.changes {
+            Self::apply_change(&mut transaction, change, presence_seconds).await?;
+        }
+        Self::retire_empty_groups(&mut transaction, world_id).await?;
+        transaction
+            .commit()
+            .await
+            .context("committing topology changes")
+    }
+
+    /// Whether a proposal could apply to the groups as they are now; nothing is written, and a
+    /// mistake in it is a `Rejection`.
+    async fn check_change(
+        transaction: &mut Transaction<'_, Sqlite>,
+        change: &tools::TopologyChange<WorldGroup>,
+    ) -> Result<()> {
+        SplitPlan::check(
+            transaction,
+            change.group_id.clone(),
+            change.target_group_id.clone(),
+            change.split.clone(),
+        )
+        .await
+        .map(|_| ())
     }
 
     /// Apply one proposal; a mistake in it is a `Rejection` and nothing is written.
@@ -200,7 +253,7 @@ impl Store {
         transaction: &mut Transaction<'_, Sqlite>,
         change: tools::TopologyChange<WorldGroup>,
         presence_seconds: u64,
-    ) -> Result<String> {
+    ) -> Result<()> {
         Self::apply_split(
             transaction,
             change.group_id,
@@ -330,6 +383,20 @@ impl Store {
     /// The group's characters are about to change, so its GM agent and chat are closed and a new
     /// GM agent's chat continues it, together with any `joining` chats (a `(chat, position)`
     /// each). The closed chat records its group and who was in it. Call this before anyone moves.
+    /// A character is placed in the group: its chat is closed with who was in it, unless nothing
+    /// has been written to it, in which case there is nothing for the newcomer to be wrongly
+    /// said to have perceived.
+    pub(super) async fn replace_written_chat(
+        transaction: &mut Transaction<'_, Sqlite>,
+        group_id: i64,
+    ) -> Result<()> {
+        let chat = Self::current_chat(transaction, group_id).await?;
+        if Self::settled_position(transaction, chat).await? < 0 {
+            return Ok(());
+        }
+        Self::replace_chat(transaction, group_id, &[]).await
+    }
+
     async fn replace_chat(
         transaction: &mut Transaction<'_, Sqlite>,
         group_id: i64,
@@ -376,8 +443,21 @@ impl Store {
         Ok(())
     }
 
+    /// Proposals recorded and applied at once, as a GM turn's end does, for tests that have no turn.
+    #[cfg(test)]
+    pub(crate) async fn apply_topology_for_test(
+        &self,
+        changes: TopologyChanges,
+        world_id: i64,
+    ) -> Result<()> {
+        let mut accepted = AcceptedGroupChanges::default();
+        self.record_topology_proposals(&mut accepted, changes)
+            .await?;
+        self.apply_accepted_topology(accepted, world_id, 60).await
+    }
+
     /// A split applied in its own committed transaction, as the GM's tool batch does, for
-    /// tests that need a world with more than one group. Returns the tool's result text.
+    /// tests that need a world with more than one group.
     #[cfg(test)]
     pub(crate) async fn split_group_for_test(
         &self,
@@ -385,7 +465,7 @@ impl Store {
         target: Option<i64>,
         character_ids: Vec<i64>,
         names: (&str, &str),
-    ) -> Result<String, String> {
+    ) -> Result<(), String> {
         let world_id = self.group_branch(group).await.unwrap().world_id();
         let source = WorldGroup {
             id: group,
@@ -413,7 +493,7 @@ impl Store {
         )
         .await;
         let result = match result {
-            Ok(text) => Ok(text),
+            Ok(()) => Ok(()),
             Err(error) if error.is::<Rejection>() => Err(rejection_text(&error)),
             Err(error) => panic!("applying a split failed: {error:#}"),
         };
@@ -435,7 +515,7 @@ impl Store {
         target: Option<WorldGroup>,
         split: tools::SplitGroup,
         presence_seconds: u64,
-    ) -> Result<String> {
+    ) -> Result<()> {
         SplitPlan::check(transaction, group, target, split)
             .await?
             .apply(transaction, presence_seconds)
@@ -761,20 +841,11 @@ impl SplitPlan {
         self,
         transaction: &mut Transaction<'_, Sqlite>,
         presence_seconds: u64,
-    ) -> Result<String> {
-        let source = self.group.id;
+    ) -> Result<()> {
         let destination = self.update_groups_and_chats(transaction).await?;
         Store::move_characters(transaction, &self.leaving, destination).await?;
         self.settle_groups(transaction, destination, presence_seconds)
-            .await?;
-        let stayed = if self.remaining.is_empty() {
-            String::new()
-        } else {
-            format!(" The others stay in group {source}.")
-        };
-        Ok(format!(
-            "Group {source} split: the characters are now in group {destination}.{stayed}"
-        ))
+            .await
     }
 
     /// Replace the chat of each group whose characters change, while it still records who was

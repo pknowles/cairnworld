@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO character_group (character_id, group_id, description) VALUES (?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "e0a18b5fcef99c5b924aaf9886f9427b86113429ec9b62a04fe76a2ad785ece7"
+}

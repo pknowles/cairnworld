@@ -2341,7 +2341,10 @@ mod tests {
             )
             .await
             .unwrap();
-        store.apply_topology_changes(changes, 60).await.unwrap();
+        store
+            .apply_topology_for_test(changes, installed.world_id)
+            .await
+            .unwrap();
         // This fixture used to construct an inference, tool execution and
         // reply directly in Store. E2 must inspect the records normal play
         // creates, so exercise Game's ordinary player-message loop instead.
@@ -2397,12 +2400,13 @@ mod tests {
         )
         .await
         .unwrap();
+        // An NPC may already be responding, so the player's turn is found by what started it.
         let sequence = store
-            .world_sequences(owner.id, world_id, None, 1)
+            .world_sequences(owner.id, world_id, None, 10)
             .await
             .unwrap()
             .into_iter()
-            .next()
+            .find(|sequence| sequence.trigger == "player message")
             .unwrap();
         let nodes = store
             .sequence_tree(owner.id, world_id, sequence.id)
@@ -2483,10 +2487,23 @@ mod tests {
             async move {
                 use crate::llm::ToolCall;
                 let group = store.character_group_id(actor.character_id).await.unwrap();
+                // The split and the merge follow a move the GM approves; a regrouping needs one.
+                let regrouping = stage == 0 || stage == 3;
+                let approval = if regrouping {
+                    (
+                        "approve_move",
+                        serde_json::json!({"action_id": stage + 1, "position": "by the door"}),
+                    )
+                } else {
+                    (
+                        "approve_action",
+                        serde_json::json!({"action_id": stage + 1}),
+                    )
+                };
                 let mut calls = vec![ToolCall {
                     id: format!("approve-{stage}"),
-                    name: "approve_action".into(),
-                    arguments: serde_json::json!({"action_id": stage + 1}).to_string(),
+                    name: approval.0.into(),
+                    arguments: approval.1.to_string(),
                 }];
                 // The NPCs who hear the narration each decide, with nothing to add.
                 let mut hearing_npcs = store.group_npc_ids(group).await.unwrap();
@@ -2499,7 +2516,9 @@ mod tests {
                         .map(|member| member.character_id)
                         .filter(|id| *id != mara_id && *id != isolated.character_id)
                         .collect();
-                    hearing_npcs.retain(|id| members.contains(id));
+                    let _ = members;
+                    // Mara leaves and hears the arrival narrated to where she goes.
+                    hearing_npcs.push(mara_id);
                     calls.push(ToolCall {
                         id: "split-chat".into(),
                         name: "split_group".into(),
@@ -2515,7 +2534,10 @@ mod tests {
                         .character_group_id(isolated.character_id)
                         .await
                         .unwrap();
+                    // The group that joins hears the arrival too, with the group it joins.
+                    let arriving = hearing_npcs.clone();
                     hearing_npcs.extend(store.group_npc_ids(other).await.unwrap());
+                    hearing_npcs.extend(arriving);
                     let members = store.group_character_ids(group).await.unwrap();
                     calls.push(ToolCall {id: "merge-chat".into(), name: "move_to_group".into(), arguments: serde_json::json!({"character_ids": members, "group_id": other, "current_group_name": "chat", "joined_group_name": "chat reunited"}).to_string()});
                 }
@@ -2523,7 +2545,14 @@ mod tests {
                     "Passive split narration.",
                     "Private one-viewer narration.",
                     "Private four-viewer narration.",
-                    "Passive merge narration.",
+                    "Passive merge departure.",
+                ][stage];
+                // A regrouping is followed by the arrival, narrated by the GM of the group arrived in.
+                let arrival = [
+                    Some("Passive split arrival."),
+                    None,
+                    None,
+                    Some("Passive merge narration."),
                 ][stage];
                 let reply = |content| Response {
                     content,
@@ -2534,10 +2563,18 @@ mod tests {
                     },
                 };
                 responses.lock().unwrap().extend([
-                    reply(Content::ToolCalls(vec![ToolCall {
-                        id: format!("look-{stage}"),
-                        name: "attempt".into(),
-                        arguments: r#"{"kind":"look","description":"the room"}"#.into(),
+                    reply(Content::ToolCalls(vec![if regrouping {
+                        ToolCall {
+                            id: format!("move-{stage}"),
+                            name: "move".into(),
+                            arguments: r#"{"description":"the room"}"#.into(),
+                        }
+                    } else {
+                        ToolCall {
+                            id: format!("look-{stage}"),
+                            name: "attempt".into(),
+                            arguments: r#"{"kind":"look","description":"the room"}"#.into(),
+                        }
                     }])),
                     reply(Content::ToolCalls(calls)),
                     reply(Content::ToolCalls(vec![ToolCall {
@@ -2546,6 +2583,16 @@ mod tests {
                         arguments: serde_json::json!({ "text": narration }).to_string(),
                     }])),
                 ]);
+                if let Some(arrival) = arrival {
+                    responses
+                        .lock()
+                        .unwrap()
+                        .push_back(reply(Content::ToolCalls(vec![ToolCall {
+                            id: format!("arrive-{stage}"),
+                            name: "narrate_group".into(),
+                            arguments: serde_json::json!({ "text": arrival }).to_string(),
+                        }])));
+                }
                 responses
                     .lock()
                     .unwrap()

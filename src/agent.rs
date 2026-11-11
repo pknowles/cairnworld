@@ -416,6 +416,8 @@ struct TurnRun<'a, 't, B: Backend> {
     invocation_id: i64,
     definitions: Vec<ToolDefinition>,
     ending_tools: Vec<String>,
+    /// The grouping proposals accepted so far, applied when the turn ends.
+    accepted: std::sync::Mutex<crate::store::AcceptedGroupChanges>,
 }
 
 impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
@@ -452,6 +454,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
             invocation_id,
             definitions,
             ending_tools,
+            accepted: std::sync::Mutex::new(crate::store::AcceptedGroupChanges::default()),
         })
     }
 
@@ -548,6 +551,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
     }
 
     async fn settle(&self, completion: Completion, used_tools: bool) -> Result<Settled> {
+        self.apply_accepted_group_changes().await?;
         self.backend
             .after_agent(self.store, self.turn.branch, &self.turn.events)
             .await
@@ -696,50 +700,80 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
             }
         }
         if !batch.pending_changes.is_empty() {
-            self.apply_topology_changes(inference_id, batch.pending_changes)
+            self.record_group_proposals(inference_id, batch.pending_changes)
                 .await?;
         }
         Ok(batch.ended)
     }
 
-    /// Grouping proposals are never committed while the batch runs
-    /// (design.md's "Tool boundary"): a topology change would retarget every
-    /// sibling call still to come in the same batch away from the group the
-    /// model actually saw when it wrote them. A failure leaves each deferred
-    /// call without a result, so the calls are closed with it.
-    async fn apply_topology_changes(
+    /// Grouping proposals are not applied while the turn runs (design.md's "Tool boundary"): the
+    /// GM narrates to the group it perceived the move in, and the groups change when the turn
+    /// ends. Each is checked now, and answered, so the model can correct a mistake. A failure
+    /// leaves each call without a result, so the calls are closed with it.
+    async fn record_group_proposals(
         &self,
         inference_id: i64,
         pending_changes: Vec<(String, i64, TopologyChange)>,
     ) -> Result<()> {
-        let applied: Result<()> = async {
-            let pending_changes = self
+        let recorded: Result<()> = async {
+            let proposals = self
                 .store
                 .resolve_topology_changes(inference_id, pending_changes)
                 .await
                 .context("resolving group proposals in the invoking Game Master's world")?;
-            compact_merge_sources(
-                self.store,
-                self.backend,
-                &pending_changes,
-                self.budget.limits(),
-                self.turn,
-            )
-            .await
-            .context("compacting merge source branches before applying topology changes")?;
-            self.store
-                .apply_topology_changes(
-                    pending_changes,
-                    self.budget.limits().presence_departure_seconds,
-                )
+            let mut accepted = std::mem::take(
+                &mut *self
+                    .accepted
+                    .lock()
+                    .expect("accepted changes lock poisoned"),
+            );
+            let recorded = self
+                .store
+                .record_topology_proposals(&mut accepted, proposals)
                 .await
-                .context("applying group topology changes")
+                .context("recording group proposals");
+            *self
+                .accepted
+                .lock()
+                .expect("accepted changes lock poisoned") = accepted;
+            recorded
         }
         .await;
-        match applied {
+        match recorded {
             Ok(()) => Ok(()),
             Err(error) => Err(close_failed_calls(self.store, inference_id, None, error).await),
         }
+    }
+
+    /// The turn is over: the groups its accepted proposals change change now, after the joined
+    /// groups' chats have been compacted if they are large.
+    async fn apply_accepted_group_changes(&self) -> Result<()> {
+        let accepted = std::mem::take(
+            &mut *self
+                .accepted
+                .lock()
+                .expect("accepted changes lock poisoned"),
+        );
+        if accepted.is_empty() {
+            return Ok(());
+        }
+        compact_merge_sources(
+            self.store,
+            self.backend,
+            accepted.joined_branches(),
+            self.budget.limits(),
+            self.turn,
+        )
+        .await
+        .context("compacting merge source branches before applying topology changes")?;
+        self.store
+            .apply_accepted_topology(
+                accepted,
+                self.turn.branch.world_id(),
+                self.budget.limits().presence_departure_seconds,
+            )
+            .await
+            .context("applying group topology changes")
     }
 }
 
@@ -887,11 +921,11 @@ async fn close_failed_calls(
 async fn compact_merge_sources<B: Backend>(
     store: &Store,
     backend: &B,
-    changes: &crate::store::TopologyChanges,
+    joined: impl Iterator<Item = AgentBranch>,
     limits: Limits,
     turn: &Turn<'_>,
 ) -> Result<()> {
-    for branch in changes.joined_branches() {
+    for branch in joined {
         let branch_id = branch.branch_id();
         if store.uncovered_message_count(branch_id).await? > limits.merge_branch_messages as i64 {
             store
@@ -1964,8 +1998,17 @@ mod tests {
             .await
             .unwrap();
 
+        let mut accepted = crate::store::AcceptedGroupChanges::default();
         store
-            .apply_topology_changes(changes, Limits::default().presence_departure_seconds)
+            .record_topology_proposals(&mut accepted, changes)
+            .await
+            .unwrap();
+        store
+            .apply_accepted_topology(
+                accepted,
+                installed.world_id,
+                Limits::default().presence_departure_seconds,
+            )
             .await
             .unwrap();
 
@@ -2057,14 +2100,45 @@ mod tests {
             model: "test-model",
             perceiver: None,
         };
+        let merge_invocation = store
+            .start_invocation(
+                Some(split_trigger.id),
+                store
+                    .history_branch(over_history.branch_id())
+                    .await
+                    .unwrap(),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let merge_inference = store
+            .start_inference(crate::store::InferenceInput {
+                agent_id: over_history.agent_id(),
+                sequence_id: Some(split_trigger.id),
+                invocation_id: merge_invocation,
+                segments: &[],
+                request: &crate::llm::Request {
+                    messages: vec![Message::text(crate::llm::Role::User, "merge")],
+                    tools: Vec::new(),
+                    sampling: Sampling::default(),
+                },
+                model: "test-model",
+            })
+            .await
+            .unwrap();
+        let merge_executions = store
+            .create_tool_executions(merge_inference, 1)
+            .await
+            .unwrap();
         let changes = vec![(
             "merge-1".to_string(),
-            1,
+            merge_executions[0],
             tools::TopologyChange {
                 group_id: over_group_id,
                 target_group_id: Some(under_group_id),
                 split: tools::SplitGroup {
-                    character_ids: vec![],
+                    character_ids: vec![installed.member.character_id],
                     current_name: "merged".into(),
                     target_name: "merged".into(),
                     continue_with_character_id: None,
@@ -2072,10 +2146,15 @@ mod tests {
             },
         )];
         let changes = store
-            .resolve_topology_changes(split_inference, changes)
+            .resolve_topology_changes(merge_inference, changes)
             .await
             .unwrap();
-        compact_merge_sources(&store, &backend, &changes, limits, &turn)
+        let mut accepted = crate::store::AcceptedGroupChanges::default();
+        store
+            .record_topology_proposals(&mut accepted, changes)
+            .await
+            .unwrap();
+        compact_merge_sources(&store, &backend, accepted.joined_branches(), limits, &turn)
             .await
             .unwrap();
 

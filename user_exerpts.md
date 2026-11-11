@@ -1463,3 +1463,28 @@ takes about 1 ms per chat in the chain, mostly empty chats. 0 replacements: 0.5 
 126 ms; 400: 331 ms; 1000: 1.3 s. A model call takes seconds, so this is small unless a group
 changes membership hundreds of times. Possible reduction, not done: link a new chat past empty
 closed chats, and batch the per-chat queries.
+
+## 2026-11-11: groups change only through a Move, and a GM narrates only its own group
+
+From reviewing a live chat in which the GM regrouped after `look` actions and narrated to characters
+of a group it was not the GM of:
+
+> the GM should not narrate the actual split/join but if the split or join was caused by movement
+> (it typically is) then there MUST be a narration for those that perceive it. e.g. a character
+> enters or leaves appropriately based on how they enter or leave
+
+> that's so fucking broken. we have a Move tool for a reason. The GM should not be able to change
+> a characters permission if they only call look. the approval for move is the only thing I'd
+> imagine can take a new location description. how did the GM even provide one
+
+> GMs can ONLY narrate to their group. that's the whole fucking point
+
+> how does a character leave a group without a move in that group that necessarily IS a turn for
+> the gm to narrate that movement?
+
+Agent notes, not said by the user: "permission" is read as a character's group and position, and "a
+new location description" as the position text of the mover. So a character moves only by a `move`
+action the GM approves with the new position text; `split_group` and `move_to_group` follow such an
+approval in the same turn. The turn of the group being left narrates the departure to the
+characters who remain; the group arrived in has its own GM, which narrates the arrival to its own
+group in a turn of its own.

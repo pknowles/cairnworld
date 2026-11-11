@@ -22,10 +22,9 @@ use crate::{
 /// Where the GM's narration goes, and what must be settled before it.
 pub(super) struct NarrationScope {
     pub world_id: i64,
-    /// A character of the group being narrated. The group is read from them
-    /// when the narrate call is made, since a split or merge earlier in the
-    /// same turn moves characters between groups.
-    pub in_group: i64,
+    /// The group being narrated, whose GM is narrating: it reaches only the
+    /// characters in it when the narrate call is made.
+    pub group_id: i64,
     /// The character whose action or arrival is being narrated, when there is
     /// one. Only then is `narrate_actor_and_others` available.
     pub actor: Option<i64>,
@@ -89,6 +88,9 @@ struct Draft {
     texts: Vec<NarrationText>,
     /// Addressed to chosen characters, so never shared beyond them.
     private: bool,
+    /// The characters in the group when the GM narrated; they perceive it wherever they are by
+    /// the time it is delivered.
+    audience: Vec<i64>,
 }
 
 fn nonempty(text: &str) -> Result<()> {
@@ -108,6 +110,7 @@ fn group_draft(arguments: &str) -> Result<Draft> {
             except: call.exclude_character_ids,
         }],
         private: false,
+        audience: Vec::new(),
     })
 }
 
@@ -133,6 +136,7 @@ fn actor_and_others_draft(arguments: &str, actor: i64) -> Result<Draft> {
             },
         ],
         private: false,
+        audience: Vec::new(),
     })
 }
 
@@ -144,6 +148,7 @@ fn nothing_draft(arguments: &str) -> Result<Draft> {
         named: Vec::new(),
         texts: Vec::new(),
         private: false,
+        audience: Vec::new(),
     })
 }
 
@@ -166,6 +171,7 @@ fn characters_draft(arguments: &str) -> Result<Draft> {
             except: Vec::new(),
         }],
         private: true,
+        audience: Vec::new(),
     })
 }
 
@@ -288,6 +294,7 @@ impl NarrationTools {
                         except: Vec::new(),
                     }],
                     private: true,
+                    audience: vec![asker],
                 });
                 Ok(ToolOutcome::Completed("Answered.".to_string()))
             }) as ToolFuture
@@ -312,6 +319,7 @@ impl NarrationTools {
                     except: Vec::new(),
                 }],
                 private: true,
+                audience: vec![asker],
             });
         })
     }
@@ -337,7 +345,12 @@ impl NarrationTools {
         inference_id: i64,
         actor: Option<i64>,
     ) -> Result<Narration> {
-        let Draft { texts, private, .. } = self
+        let Draft {
+            texts,
+            private,
+            audience,
+            ..
+        } = self
             .captured
             .lock()
             .expect("narration lock poisoned")
@@ -348,6 +361,7 @@ impl NarrationTools {
             inference_id,
             sequence_id,
             actor,
+            audience,
             opens_scene: false,
             players_share: self.shares && !private,
             texts,
@@ -379,13 +393,21 @@ where
         let captured = Arc::clone(&captured);
         let parse = Arc::clone(&parse);
         Box::pin(async move {
-            let draft = match parse(&arguments) {
+            let mut draft = match parse(&arguments) {
                 Ok(draft) => draft,
                 Err(error) => return Ok(ToolOutcome::rejected(error)),
             };
-            let group_id = game.store.character_group_id(scope.in_group).await?;
-            let present = game.store.group_character_ids(group_id).await?;
-            if let Some(stranger) = draft.named.iter().find(|id| !present.contains(id)) {
+            let present = game.store.group_character_ids(scope.group_id).await?;
+            let addressed = draft
+                .texts
+                .iter()
+                .flat_map(|text| text.only.iter().flatten());
+            if let Some(stranger) = draft
+                .named
+                .iter()
+                .chain(addressed)
+                .find(|id| !present.contains(id))
+            {
                 return Ok(ToolOutcome::Rejected(format!(
                     "Tool arguments were rejected: character {stranger} is not in this group"
                 )));
@@ -409,6 +431,7 @@ where
                 }
             }
             let nothing = draft.texts.is_empty();
+            draft.audience = present;
             *captured.lock().expect("narration lock poisoned") = Some(draft);
             Ok(ToolOutcome::Completed(
                 if nothing {
