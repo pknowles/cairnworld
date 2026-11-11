@@ -1448,3 +1448,12 @@ message), and a source already in the history is not stacked again. What an earl
 refers to must have existed when the reference was made, so histories cannot loop. Compacting a
 history before or after a join, or a summary across separate histories that keeps their details
 separate, works on those pieces. Game time is ignored until unified game time exists.
+
+Agent notes, not said by the user (2026-11-10, initial implementation): a group persists while it
+has characters. Whenever a group's characters change, its chat is closed (recording the group name
+and participants) and a new chat continues it, plus the source's chat on a join. This is the stored
+form the user earlier called option B ("each join starts a new chat? this was option B ... we
+decided not to go with"), chosen afterwards under "whatever makes sense" because the existing
+immutable source references already express it. A group left with nobody is deleted once all of a
+reply's calls are applied, so a later call in the same reply can still move characters into it.
+Needs the user's confirmation; the alternative is a join entry inside one chat (option A).

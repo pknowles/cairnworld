@@ -4299,11 +4299,18 @@ mod tests {
         .fetch_all(&store.pool())
         .await
         .unwrap();
-        let leavers_chat = store
+        // The group left with nobody got a final empty chat after the chat it brought.
+        let leavers_final_chat = store
             .group_branch(adventurer_group)
             .await
             .unwrap()
             .branch_id();
+        let leavers_chat: i64 =
+            sqlx::query_scalar("SELECT parent_branch_id FROM history_parent WHERE branch_id = ?")
+                .bind(leavers_final_chat)
+                .fetch_one(&store.pool())
+                .await
+                .unwrap();
         assert_eq!(parents.len(), 2, "the new chat continues both chats");
         assert_eq!(parents[1], leavers_chat);
         // The chat the joined group left behind says whose it was.

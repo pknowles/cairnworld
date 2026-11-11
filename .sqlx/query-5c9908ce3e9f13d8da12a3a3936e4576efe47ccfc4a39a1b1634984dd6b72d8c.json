@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) FROM \"group\" WHERE world_id = ? AND name = ? AND retired_at IS NULL AND id != COALESCE(?, -1)                  AND EXISTS (SELECT 1 FROM character_group WHERE group_id = \"group\".id)",
+  "describe": {
+    "columns": [
+      {
+        "name": "COUNT(*)",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5c9908ce3e9f13d8da12a3a3936e4576efe47ccfc4a39a1b1634984dd6b72d8c"
+}

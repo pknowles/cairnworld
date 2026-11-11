@@ -519,7 +519,7 @@ current_group_name, joined_group_name)` moves them into another group at the sam
 validates that they are distinct members of the GM's group. They are two tools because the meaning
 differs: with an optional destination on one tool the GM left it out or avoided the tool when it
 meant to join a group (experiments/0009-group-tools.md). The group they leave keeps its identity
-with the characters who remain, and is deleted if none remain. The new group of a split starts
+with the characters who remain, and is deleted if none remain once all of the GM's calls in that reply are applied. The new group of a split starts
 from a chat that continues the history of the group they left, through its settled position. The
 destination of a move keeps its identity and its chat gains the history of the group the
 characters come from (below). The tools return the ids of the groups involved.

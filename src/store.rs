@@ -6946,6 +6946,74 @@ mod tests {
         );
     }
 
+    /// A reply's calls work on the groups as earlier calls left them, and a group is deleted only
+    /// if it has nobody once all of them are applied.
+    #[tokio::test]
+    async fn a_group_emptied_by_one_call_can_be_refilled_by_the_next() {
+        let TestWorld {
+            db: _db,
+            store,
+            installed,
+            ..
+        } = TestWorld::hut("store-test", "warden@example.test", "Warden").await;
+        let toma: i64 = sqlx::query_scalar("SELECT id FROM character WHERE name = 'Toma'")
+            .fetch_one(&store.pool())
+            .await
+            .unwrap();
+        let adventurer = installed.member.character_id;
+        let together = store.character_group_id(adventurer).await.unwrap();
+        store
+            .split_group_for_test(together, None, vec![toma], ("hut door", "inside the hut"))
+            .await
+            .unwrap();
+        let outside = store.character_group_id(adventurer).await.unwrap();
+        let inside = store.character_group_id(toma).await.unwrap();
+        let everyone_outside = store.group_character_ids(outside).await.unwrap();
+
+        let call = |group: i64, target: i64, ids: Vec<i64>| {
+            let store = store.clone();
+            async move {
+                (
+                    WorldGroup {
+                        id: group,
+                        branch: store.group_branch(group).await.unwrap(),
+                    },
+                    Some(WorldGroup {
+                        id: target,
+                        branch: store.group_branch(target).await.unwrap(),
+                    }),
+                    tools::SplitGroup {
+                        character_ids: ids,
+                        current_name: "left behind".into(),
+                        target_name: "joined".into(),
+                        continue_with_character_id: None,
+                    },
+                )
+            }
+        };
+        // Both are scoped before either is applied, as a reply's calls are.
+        let first = call(outside, inside, everyone_outside).await;
+        let second = call(inside, outside, vec![toma]).await;
+        let mut transaction = store.pool.begin().await.unwrap();
+        // Everyone outside goes in, which empties the group outside; then Toma comes out to it.
+        let (group, target, split) = first;
+        Store::apply_split(&mut transaction, group, target, split, 60)
+            .await
+            .unwrap();
+        let (group, target, split) = second;
+        Store::apply_split(&mut transaction, group, target, split, 60)
+            .await
+            .unwrap();
+        Store::retire_empty_groups(&mut transaction, installed.world_id)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+
+        assert_eq!(store.character_group_id(toma).await.unwrap(), outside);
+        assert_eq!(store.character_group_id(adventurer).await.unwrap(), inside);
+        assert_eq!(active_groups(&store).await.len(), 2);
+    }
+
     async fn character_name(store: &Store, id: i64) -> String {
         sqlx::query_scalar("SELECT name FROM character WHERE id = ?")
             .bind(id)

@@ -140,8 +140,8 @@ and because a chat then has fixed participants, so who observed what follows fro
 without metadata on each message. A join entry inside one chat (option A) would need a new kind
 of history entry and a second way to assemble context for no behavioural difference. The chat
 replacement is the only place that must change if the user wants A. The calls of one reply are
-applied one after another against the groups as they then stand (not yet validated as a whole); a
-call naming a group emptied earlier in the same reply is refused.
+applied one after another against the groups as they then stand, and a group left with nobody is
+deleted only after the last call, so a later call can refill it.
 
 ## Build order
 
