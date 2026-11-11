@@ -356,8 +356,7 @@ enum InspectData {
     Inference(RecordedInference),
     /// `branches` is never empty: a plain player/NPC/Storyteller agent has
     /// exactly one section here, with no parents and no head, rendered
-    /// exactly as the single linear view always has been. A world_gm agent
-    /// whose groups have split/merged has one section per branch in its DAG.
+    /// exactly as the single linear view always has been.
     AgentHistory {
         agent_id: i64,
         branches: Vec<BranchSection>,
@@ -1415,7 +1414,7 @@ fn author_label(agent_id: i64, agents: RwSignal<Vec<AgentInfo>>) -> String {
     match (agent.role.as_str(), agent.character_name.as_ref()) {
         ("npc", Some(name)) => name.clone(),
         ("player", Some(name)) => format!("{name}'s agent"),
-        ("world_gm", _) => "Game Master".to_string(),
+        ("gm", _) => "Game Master".to_string(),
         _ => agent_info_label(&agent),
     }
 }
@@ -1449,7 +1448,11 @@ fn agent_info_label(agent: &AgentInfo) -> String {
             .as_ref()
             .map(|name| format!("NPC agent — {name}"))
             .unwrap_or_else(|| "NPC agent".to_string()),
-        "world_gm" => "Game Master".to_string(),
+        "gm" => agent
+            .group_name
+            .as_ref()
+            .map(|name| format!("Game Master — {name}"))
+            .unwrap_or_else(|| "Game Master".to_string()),
         "questioner" => "Questioner".to_string(),
         "storyteller" => "Storyteller".to_string(),
         role => format!("Unknown agent role ({role})"),
@@ -1792,12 +1795,7 @@ fn InferenceCard(
 /// The agent chat history view: linear raw messages, with compaction
 /// summaries and inference failures inlined where they occurred. A plain
 /// player/NPC/Storyteller agent has exactly one section and renders exactly
-/// as the single linear view always has. A world_gm agent whose groups have
-/// split/merged renders every branch in its DAG as its own linked section -
-/// a shared ancestor branch appears once, named by every child section that
-/// continues from it, never duplicated (user_declarations.md: "the GM's chat
-/// history view needs to authentically display the DAG, including multiple
-/// heads - one per Group").
+/// as the single linear view always has.
 #[cfg(feature = "hydrate")]
 #[component]
 fn AgentHistoryView(
@@ -2097,7 +2095,6 @@ fn AgentsList(
                 <li>
                     <button class="btn btn-ghost btn-sm w-full justify-start" on:click=move |_| selection.set(Some(InspectSelection::AgentHistory { agent_id: agent.id, branch_id: None, entry_id: None }))>
                         {agent_info_label(&agent)}
-                        {agent.location_name.map(|location| format!(" @ {location}"))}
                     </button>
                 </li>
             }).collect_view()}

@@ -718,7 +718,7 @@ where
         Ok(change)
     }
 
-    /// Ask the group's world_gm to narrate the difference between the last
+    /// Ask the group's GM to narrate the difference between the last
     /// announced set and the current online set, deliver it to the group,
     /// and persist the new announced set with that narration (design.md:
     /// "persist the new announced set with the narration").
@@ -5200,7 +5200,7 @@ mod tests {
                 .await
                 .unwrap();
             let gm_inferences: Vec<i64> = sqlx::query_scalar(
-                "SELECT inference.id FROM inference JOIN world_gm ON world_gm.agent_id = inference.agent_id WHERE inference.id > ? ORDER BY inference.id",
+                "SELECT inference.id FROM inference JOIN gm_agent ON gm_agent.agent_id = inference.agent_id WHERE inference.id > ? ORDER BY inference.id",
             )
             .bind(before)
             .fetch_all(&store.pool())

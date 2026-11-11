@@ -469,12 +469,11 @@ impl Store {
         })
     }
 
-    /// Resolve a group's current GM branch. A world GM has several branches,
-    /// so the group relationship is the only valid selector.
+    /// Resolve a group's current GM and its chat.
     pub async fn group_branch(&self, group_id: i64) -> Result<AgentBranch> {
         let row: Option<(i64, i64, i64)> = sqlx::query!(
-            "SELECT \"group\".world_id, world_gm.agent_id, \"group\".branch_id \
-             FROM \"group\" JOIN world_gm ON world_gm.world_id = \"group\".world_id \
+            "SELECT \"group\".world_id, history_branch.agent_id, \"group\".branch_id \
+             FROM \"group\" JOIN history_branch ON history_branch.id = \"group\".branch_id \
              WHERE \"group\".id = ?",
             group_id,
         )
@@ -641,12 +640,10 @@ mod tests {
     use super::*;
     use crate::store::TestDatabase;
 
-    async fn new_branch(store: &Store, agent_id: i64) -> i64 {
-        sqlx::query_scalar("INSERT INTO history_branch (agent_id) VALUES (?) RETURNING id")
-            .bind(agent_id)
-            .fetch_one(&store.pool)
-            .await
-            .unwrap()
+    /// A chat of its own agent, as every chat has.
+    async fn new_chat(store: &Store, world: i64) -> AgentBranch {
+        let agent = store.create_agent(world).await.unwrap();
+        store.agent_branch(agent).await.unwrap()
     }
 
     async fn add_entries(store: &Store, branch_id: i64, count: i64) {
@@ -662,17 +659,15 @@ mod tests {
     async fn link_parent(
         store: &Store,
         branch_id: i64,
-        agent_id: i64,
         ordinal: i64,
         parent_branch_id: i64,
         through_position: i64,
     ) -> sqlx::Result<()> {
         sqlx::query(
-            "INSERT INTO history_parent (branch_id, agent_id, ordinal, parent_branch_id, through_position) \
-             VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO history_parent (branch_id, ordinal, parent_branch_id, through_position) \
+             VALUES (?, ?, ?, ?)",
         )
         .bind(branch_id)
-        .bind(agent_id)
         .bind(ordinal)
         .bind(parent_branch_id)
         .bind(through_position)
@@ -686,38 +681,20 @@ mod tests {
         let db = TestDatabase::new("history-test");
         let store = Store::open(db.path()).await.unwrap();
         let world = store.create_world("test").await.unwrap();
-        let agent = store.create_agent(world).await.unwrap();
 
-        let root = new_branch(&store, agent).await;
-        add_entries(&store, root, 3).await; // positions 0,1,2
+        let root = new_chat(&store, world).await;
+        add_entries(&store, root.branch_id, 3).await; // positions 0,1,2
 
-        let child = new_branch(&store, agent).await;
-        link_parent(&store, child, agent, 0, root, 1).await.unwrap(); // bounded through position 1 (2 entries)
-        add_entries(&store, child, 2).await; // positions 0,1
-
-        // create_agent already inserted this agent's default branch/row;
-        // point its single writable head at the synthetic branch this test built.
-        sqlx::query("UPDATE agent_history SET branch_id = ? WHERE agent_id = ?")
-            .bind(child)
-            .bind(agent)
-            .execute(&store.pool)
+        let child = new_chat(&store, world).await;
+        link_parent(&store, child.branch_id, 0, root.branch_id, 1)
             .await
-            .unwrap();
+            .unwrap(); // bounded through position 1 (2 entries)
+        add_entries(&store, child.branch_id, 2).await; // positions 0,1
 
-        let reach = store
-            .reach(
-                AgentBranch {
-                    world_id: world,
-                    agent_id: agent,
-                    branch_id: child,
-                },
-                1,
-            )
-            .await
-            .unwrap();
+        let reach = store.reach(child, 1).await.unwrap();
         assert_eq!(
             reach,
-            vec![(root, 1), (child, 1)],
+            vec![(root.branch_id, 1), (child.branch_id, 1)],
             "the parent contributes only its bounded prefix before the child"
         );
     }
@@ -727,74 +704,55 @@ mod tests {
         let db = TestDatabase::new("history-test");
         let store = Store::open(db.path()).await.unwrap();
         let world = store.create_world("test").await.unwrap();
-        let agent = store.create_agent(world).await.unwrap();
 
         // root -> mid -> leaf, and leaf also references root directly. The
         // direct root reference must not re-emit what mid already carried.
-        let root = new_branch(&store, agent).await;
-        add_entries(&store, root, 2).await; // 0,1
+        let root = new_chat(&store, world).await;
+        add_entries(&store, root.branch_id, 2).await; // 0,1
 
-        let mid = new_branch(&store, agent).await;
-        link_parent(&store, mid, agent, 0, root, 1).await.unwrap();
-        add_entries(&store, mid, 1).await; // mid position 0
-
-        let leaf = new_branch(&store, agent).await;
-        link_parent(&store, leaf, agent, 0, mid, 0).await.unwrap();
-        link_parent(&store, leaf, agent, 1, root, 1).await.unwrap(); // same range mid already covered
-        add_entries(&store, leaf, 1).await; // leaf position 0
-
-        // create_agent already inserted this agent's default branch/row;
-        // point its single writable head at the synthetic branch this test built.
-        sqlx::query("UPDATE agent_history SET branch_id = ? WHERE agent_id = ?")
-            .bind(leaf)
-            .bind(agent)
-            .execute(&store.pool)
+        let mid = new_chat(&store, world).await;
+        link_parent(&store, mid.branch_id, 0, root.branch_id, 1)
             .await
             .unwrap();
+        add_entries(&store, mid.branch_id, 1).await; // mid position 0
+
+        let leaf = new_chat(&store, world).await;
+        link_parent(&store, leaf.branch_id, 0, mid.branch_id, 0)
+            .await
+            .unwrap();
+        link_parent(&store, leaf.branch_id, 1, root.branch_id, 1)
+            .await
+            .unwrap(); // same range mid already covered
+        add_entries(&store, leaf.branch_id, 1).await; // leaf position 0
 
         assert_eq!(
-            store
-                .reach(
-                    AgentBranch {
-                        world_id: world,
-                        agent_id: agent,
-                        branch_id: leaf
-                    },
-                    0
-                )
-                .await
-                .unwrap(),
-            vec![(root, 1), (mid, 0), (leaf, 0)],
+            store.reach(leaf, 0).await.unwrap(),
+            vec![(root.branch_id, 1), (mid.branch_id, 0), (leaf.branch_id, 0)],
             "shared parents appear once at their longest reached cut"
         );
     }
 
-    /// design.md: parents "belong to the same agent and predate their child".
-    /// The schema rejects any other link, so no traversal can reach a foreign
-    /// world's history or loop.
+    /// A chat continues chats of other agents in its world, and only older ones. The schema
+    /// rejects any other link, so no traversal can reach a foreign world's history or loop.
     #[tokio::test]
-    async fn parent_links_must_share_the_agent_and_predate_the_child() {
+    async fn parent_links_stay_in_one_world_and_predate_the_child() {
         let db = TestDatabase::new("history-test");
         let store = Store::open(db.path()).await.unwrap();
         let world = store.create_world("test").await.unwrap();
-        let agent = store.create_agent(world).await.unwrap();
-        let other_agent = store.create_agent(world).await.unwrap();
-        let parent = new_branch(&store, agent).await;
-        let foreign = new_branch(&store, other_agent).await;
-        let child = new_branch(&store, agent).await;
+        let other_world = store.create_world("other").await.unwrap();
+        let parent = new_chat(&store, world).await.branch_id;
+        let foreign = new_chat(&store, other_world).await.branch_id;
+        let child = new_chat(&store, world).await.branch_id;
 
-        link_parent(&store, child, agent, 0, foreign, 0)
+        link_parent(&store, child, 0, foreign, 0)
             .await
-            .expect_err("a parent owned by another agent must be rejected");
-        link_parent(&store, child, other_agent, 0, foreign, 0)
-            .await
-            .expect_err("a child owned by another agent must be rejected");
-        link_parent(&store, parent, agent, 0, child, 0)
+            .expect_err("a parent in another world must be rejected");
+        link_parent(&store, parent, 0, child, 0)
             .await
             .expect_err("a parent newer than its child (a possible cycle) must be rejected");
-        link_parent(&store, child, agent, 0, parent, 0)
+        link_parent(&store, child, 0, parent, 0)
             .await
-            .expect("an older same-agent parent is the valid link");
+            .expect("an older chat of another agent in the same world is the valid link");
     }
 
     /// Ownership is carried by AgentBranch; an ordinary agent's constructor

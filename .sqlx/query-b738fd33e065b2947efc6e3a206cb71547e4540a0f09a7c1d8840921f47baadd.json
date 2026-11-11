@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH RECURSIVE ancestry(branch_id) AS ( SELECT branch_id FROM agent_history WHERE agent_id = ? UNION SELECT p.parent_branch_id FROM history_parent p JOIN ancestry a ON p.branch_id = a.branch_id ) SELECT history_branch.id AS \"branch_id!: i64\", history_branch.agent_id FROM ancestry JOIN history_branch ON history_branch.id = ancestry.branch_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "branch_id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "agent_id",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "b738fd33e065b2947efc6e3a206cb71547e4540a0f09a7c1d8840921f47baadd"
+}

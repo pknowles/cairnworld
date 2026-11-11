@@ -27,10 +27,7 @@ enum Priority {
 struct State {
     running: usize,
     foreground_waiting: usize,
-    // Keyed by branch_id, not agent_id: a world_gm agent plays several
-    // groups at once, each its own branch with its own independent
-    // compaction obligation; agent_id alone
-    // cannot tell two groups' pending jobs apart.
+    // Each chat has its own independent compaction obligation.
     deferred_branches: HashSet<i64>,
     failures: HashMap<i64, String>,
     /// Set by shutdown: obligations created from now on stay pending in
@@ -176,10 +173,7 @@ where
         });
     }
 
-    /// Wait for `branch_id`'s own pending compaction, if any, to finish -
-    /// the explicit branch a world_gm agent is using this turn, or an
-    /// ordinary agent's single branch (agent_id alone cannot select
-    /// which of a world_gm's branches is due).
+    /// Wait for `branch_id`'s own pending compaction, if any, to finish.
     async fn wait_for_branch(
         &self,
         store: &Store,

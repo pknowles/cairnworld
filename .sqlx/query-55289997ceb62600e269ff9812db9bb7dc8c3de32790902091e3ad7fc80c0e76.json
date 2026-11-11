@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT character.id, world_gm.agent_id, \"group\".branch_id FROM character JOIN character_group ON character_group.character_id = character.id JOIN \"group\" ON \"group\".id = character_group.group_id JOIN world_gm ON world_gm.world_id = \"group\".world_id WHERE character.id = ? AND character.world_id = ?",
+  "query": "SELECT character.id, history_branch.agent_id, \"group\".branch_id FROM character JOIN character_group ON character_group.character_id = character.id JOIN \"group\" ON \"group\".id = character_group.group_id JOIN history_branch ON history_branch.id = \"group\".branch_id WHERE character.id = ? AND character.world_id = ?",
   "describe": {
     "columns": [
       {
@@ -28,5 +28,5 @@
       false
     ]
   },
-  "hash": "5451e7b168a2f525d04e04cd1af428180eaa5203775b0fe85ccaba4b62ef6717"
+  "hash": "55289997ceb62600e269ff9812db9bb7dc8c3de32790902091e3ad7fc80c0e76"
 }

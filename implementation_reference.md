@@ -196,9 +196,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   inventing usage or duration, then resumes pending jobs and keeps same-agent
   history ordered. Opening a database for replay does not interrupt live work.
   `InferenceScheduler`'s admission-tracking state (`deferred_branches`,
-  `wait_for_branch`, `admit_deferred`) is keyed by branch_id, not agent_id: a
-  world_gm agent has one branch per group, so
-  agent_id alone cannot resolve which compaction job is pending. The `Backend`
+  `wait_for_branch`, `admit_deferred`) is keyed by branch_id. The `Backend`
   trait's `before_agent`/`after_agent` take an explicit `branch_id:
   Option<i64>`, `None` for every non-GM agent kind.
 - `src/compaction.rs` - resolves a persisted compaction job as ordinary
@@ -215,19 +213,13 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   it retains one more raw row and tries the real summary request again. If no
   older row remains on a threshold pass, it retires the no-op job; if recovering
   capacity, it fails. It never predicts token use or retries unchanged history.
-  `run()` passes the job's own `branch_id` into `start_invocation`
-  explicitly rather than falling back to `branch_for_agent(job.agent_id)`,
-  which fails for a world_gm agent (no single `agent_history` row).
+  `run()` passes the job's own `branch_id` into `start_invocation`.
   `summary_segments`, `Store::latest_summary_for_branch` and
   `Store::raw_split_for_branch` take that same explicit branch_id; the
   agent_id-keyed `pending_compaction`/`latest_summary` remain only as thin
-  wrappers (`latest_summary` is `#[cfg(test)]`-only) over
-  `branch_for_agent` for the ordinary one-agent-one-branch case.
-  `Store::pending_compactions()` (the unfiltered listing used by `resume()`)
-  and `Store::finish_chat_inference`'s enqueue both resolve a branch's
-  world_gm agent_id via a `LEFT JOIN "group" ... LEFT JOIN world_gm`, since
-  `agent_history` has no row for it; the enqueue's INSERT carries
-  `ON CONFLICT(branch_id) DO NOTHING`, matching `enqueue_capacity_compaction`.
+  test wrappers over `branch_for_agent`. The enqueue in
+  `Store::finish_chat_inference` carries `ON CONFLICT(branch_id) DO NOTHING`,
+  matching `enqueue_capacity_compaction`.
 - `src/tools.rs` - the ordinary invocation-local lookup used to derive
   `ToolDefinition`s and run the matching Rust callback. Each callback receives
   a `ToolCallContext` with the arguments and the already-created
@@ -258,20 +250,20 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   character-owned player-agent, NPC-agent, and group relationships;
   world/character/location/connection/item/item-type/spell-type data with
   separate GM and Storyteller JSON notes. Blank player characters are named
-  `AdventurerN` from their globally unique `charN` suffix. `world_gm(world_id,
-  agent_id)` is one GM agent per world; `"group"(id, world_id, name,
+  `AdventurerN` from their globally unique `charN` suffix. `"group"(id, world_id, name,
   location_id, branch_id, gm_notes, storyteller_notes,
-  retired_at)` owns one GM history branch each, and `character_group`
+  retired_at)` points at its current chat, whose agent is its GM, and
+  `gm_agent(agent_id, group_id)` records every GM agent a group has had (migration 0024); `character_group`
   replaces the removed `character_location` - every active character has
   exactly one group. A group has a name, a location and members and no description (migration 0019). A
   group's fresh scene packet has one `characters` list: every character
   in it, however controlled, with the same fields (position text, sheet, GM notes and what it
   carries, from the one `Store::character_items` that also fills a player's and
   an NPC's own scene); and its role prompt tells the
-  world_gm to narrate to the characters as a group; an arbitration request
+  GM to narrate to the characters as a group; an arbitration request
   names the acting character. `install_scenario` creates the entire initial
-  relationship graph - including the world_gm agent and every scenario-declared
-  group and its branch - in one transaction, and `export_scenario` exports
+  relationship graph - including every scenario-declared
+  group with its GM agent and chat - in one transaction, and `export_scenario` exports
   only reusable scenario data, never a player's history or membership. The
   active-character lookup verifies the account, membership, world, and
   requested character together before any play access. `player_location_id`
@@ -285,11 +277,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   (player, NPC, Storyteller) owns one `history_branch` at construction
   (`Store::create_agent`'s single choke point, and `install_scenario`'s direct
   NPC/player-agent inserts, all through the shared `create_agent_history`
-  helper) plus one `agent_history` row naming its current writable branch. A
-  world_gm agent is the exception: it plays several groups, so it has no
-  single `agent_history` row - each group's `history_branch` is created
-  directly and owned by `"group".branch_id` instead (agent ID alone
-  cannot select a GM history). `AgentBranch` proves the selected world, agent and branch once;
+  helper) plus one `agent_history` row naming its current writable branch;
+  `history_branch.agent_id` is unique, so every agent has one chat. A group's GM
+  agent is made the same way (`Store::new_gm_chat`), and `history_parent` links
+  chats across agents of one world (a trigger rejects another world). `AgentBranch` proves the selected world, agent and branch once;
   `agent::Turn`/`context::segments`/`store::live_segments` carry that proof,
   so a GM call cannot fall back to an unrelated agent-history branch.
   `Store::agent_branch`, `group_branch` and `history_branch` resolve ownership
@@ -305,17 +296,18 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   unique columns, since an inference's start and completion are the same row
   while a summary's activation is a distinct entry from the message range it
   covers (`summary.covered_ranges`, JSON `[{branch_id, first_position,
-  last_position}, ...]`). `history_parent(branch_id, agent_id, ordinal, parent_branch_id,
+  last_position}, ...]`). `history_parent(branch_id, ordinal, parent_branch_id,
   through_position)` is the bounded-parent list `split_group`/`move_to_group` populate
   (`Store::replace_chat`, `spawn_group_branch`): a group whose characters change gets a new chat
-  continuing its old one, plus the source's chat when characters join; a new group's chat continues
-  the source's. A chat records its group's name and participants (`history_branch.group_name`,
+  continuing its old one (each chat is a new GM agent's), plus the source's chat when characters join; a new
+  group's chat continues the source's. A chat records its group's name and participants (`history_branch.group_name`,
   `participants`, migration 0023) when it stops being the group's current chat, for the history
   labels; `Store::live_segments_for` cuts a merged history to the chats one character was in, for
-  a GM answering their ask. Composite foreign keys to
-  `history_branch(id, agent_id)` make both branches share one agent (and so
-  one world), and `CHECK (parent_branch_id < branch_id)` makes cycles
-  unrepresentable, so readers never check either.
+  a GM answering their ask. A trigger makes both
+  chats share one world, and `CHECK (parent_branch_id < branch_id)` makes cycles
+  unrepresentable, so readers never check either. `Store::request_for_segments` accepts
+  only message ranges and summaries of the agent's own chat or one it continues
+  (`own_and_continued_chats`).
   `reach(AgentBranch, cut)` traverses bounded parents with one recursive query,
   taking the furthest cut for each reached branch. Parent IDs precede child IDs,
   so ordering by branch ID gives ancestor-first traversal without a visited set.
@@ -364,24 +356,18 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `history_entry.id` primary key its row shares) as the ID a browser
   inference-view link must name.
   `web.rs`'s `RawHistoryPage` query param carries the cursor JSON-encoded
-  plus an optional `branch` (D6) used only when `after` is absent, to page a
-  specific one of a world_gm agent's several branches rather than the
-  `agent_branch(agent_id)` a player/NPC/Storyteller agent resolves by
-  default. `Store::gm_branch_graph(viewer_id, world_id, agent_id)` (D6)
-  returns every branch that agent owns (`BranchNode{branch_id, parents:
+  plus an optional `branch` (D6) used only when `after` is absent.
+  `Store::gm_branch_graph(viewer_id, world_id, agent_id)` (D6)
+  returns the agent's chat (`BranchNode{branch_id, parents:
   Vec<BranchParent{branch_id, through_position}>, head:
-  Option<BranchGroup{group_id, group_name}>}`) - unpaged, since branch count
-  only grows with split/merge events. `ui.rs`'s `AgentHistoryView` fetches
-  that graph first, then every returned branch's own first history page in
-  parallel, combining them into `InspectData::AgentHistory{agent_id,
-  branches: Vec<BranchSection>}` once all have arrived; a plain
-  single-branch agent (`branches.len() == 1`) renders with no heading,
-  identical to the pre-D6 view, while a real DAG renders each branch as its
-  own `BranchSectionView` (its own independent paging state) labelled
-  by its number and current group head or "earlier", with a "continues from chat ...
-  @position" note naming its parents - a shared ancestor branch is one
-  `BranchSection`, never duplicated across the children that continue from
-  it.
+  Option<BranchGroup{group_id, group_name}>}`): one node, since an agent has one
+  chat. `ui.rs`'s `AgentHistoryView` fetches
+  that graph first, then the chat's first history page,
+  combining them into `InspectData::AgentHistory{agent_id,
+  branches: Vec<BranchSection>}`. The group graph and chat navigation that
+  plans/gm-per-group.md specifies replace this multi-section code; until then a
+  GM's view is its one chat with the chats it continues paged inline. The agent
+  list names a GM `Game Master - <group name>`, the name recorded when its chat closed.
 - `src/store/content.rs` - `recorded_content.body` serializes one event's
   whole `MessageContent` and reasoning together (`ContentBody`), written
   fresh on every `content_in` call with **no uniqueness constraint**: two
@@ -650,7 +636,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   The first viewer starts one server-owned
   opening operation per character; concurrent reconnects wait on that same
   operation, then view its durable result rather than queueing game work.
-  Completing character creation asks the character's resolved group's world_gm
+  Completing character creation asks the character's resolved group's GM
   (its `AgentBranch`) for opening narration in that
   same tool turn, so beginning play never needs a second player message.
   `opening_narrations` first narrates the group's initial scene to its NPCs if it
@@ -1112,13 +1098,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
     above and below its entries with `IntersectionObserver` and loads the earlier
     or later page (opaque `RawHistoryCursor`, JSON-encoded in the `after` query
     param) into that branch's section only; a page opened at an entry scrolls
-    that entry into view first and keeps the view steady as earlier entries load. A plain player/NPC/Storyteller agent has exactly one
-    branch and renders with no heading, identical to the view before D6; a
-    world_gm agent whose groups have split/merged renders every branch as
-    its own section labelled by its number and current group head or "earlier", with a
-    "continues from chat ... @position" note - a shared ancestor branch
-    is one section, never duplicated across the children that continue from
-    it. A summary entry's heading names every one of its `covered_ranges` as
+    that entry into view first and keeps the view steady as earlier entries load. Every agent has exactly one
+    branch and renders with no heading. A summary entry's heading names every one of its `covered_ranges` as
     `branch {id} #{first}-#{last}` - each range's own branch_id and
     first_position, not only its last_position, since a summary made after a
     merge can cover ranges from more than one branch.

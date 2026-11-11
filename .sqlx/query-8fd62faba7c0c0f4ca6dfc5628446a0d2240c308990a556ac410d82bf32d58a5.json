@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO history_parent (branch_id, ordinal, parent_branch_id, through_position) VALUES (?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "8fd62faba7c0c0f4ca6dfc5628446a0d2240c308990a556ac410d82bf32d58a5"
+}

@@ -26,9 +26,9 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
 
 ## Target model
 
-- `group` owns its GM agent (`group.gm_agent_id`), created with the group.
-  `world_gm` goes. A GM is an ordinary agent with an `agent_history` chat; nothing
-  but a group's GM is called a GM.
+- A group's GM is the agent of its current chat (`group.branch_id`); `gm_agent(agent_id,
+  group_id)` records every GM a group has had. `world_gm` is gone. A GM is an ordinary agent with
+  an `agent_history` chat; nothing but a group's GM is called a GM.
 - A group that characters leave keeps its GM agent and chat with those who remain.
   Leavers form a new group, whose GM agent/chat continues the old chat through its
   settled position, or join another group, whose chat gains the old chat (the history
@@ -131,8 +131,12 @@ chat), which folds into step 2. The user noted that option B could be done witho
 explicit group table, with only an id that combines chats; groups and chats stay one-to-one
 until something needs them separated.
 
-Implemented first (slice 1, before the ownership change): a group persists while it has
-characters, and its chat is replaced whenever its characters change. The closed chat records its
+Implemented in two slices. Slice 1: a group persists while it has
+characters, and its chat is replaced whenever its characters change. Slice 2: each chat has its own
+GM agent (one chat per agent), so replacing a chat also replaces the group's GM agent; `world_gm`,
+the same-agent parent constraint and the per-agent selection of a GM's chat were removed (migration
+0024). Still to do: step 4's group graph and navigation, which also replace the inspector's
+`gm_branch_graph`/stacked-section code (now always one section) and its `branch` request parameter. The closed chat records its
 group name and participants (`history_branch.group_name`, `participants`); the new chat continues
 it, plus the source's chat when characters join. This is option B's stored form, chosen because
 the existing immutable source references and ancestry-aware context assembly already express it,

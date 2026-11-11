@@ -141,7 +141,7 @@ checkBrowser(server, async (tab, port) => {
   await compaction.locator("summary").click();
   await tab.locator("aside").getByText("Certainly, I understand the request.", { exact: false }).waitFor();
   assert.ok(await tab.locator("aside").getByText(/^Player agent/).count());
-  assert.ok(await tab.locator("aside").getByText("Game Master", { exact: true }).count());
+  assert.ok(await tab.locator("aside").getByText(/^Game Master/).count());
   assert.equal(await input.inputValue(), "I listen while inspecting.");
   await input.press("Enter");
   await tab.locator("#chat").getByText("The chat still works.").waitFor();
@@ -224,19 +224,14 @@ checkBrowser(server, async (tab, port) => {
   await finishLiveInference(historyInferenceId);
   assert.equal((await liveHistoryRefresh).status(), 200, "a Changed event refreshes an already-open agent history");
 
-  // The world_gm's history is a real DAG (the fixture split its starting
-  // group in two): opening it must fetch the whole branch graph, then each
-  // branch's own page, and render every branch as its own linked section -
-  // not the single flat list a plain agent's history still is (D6,
-  // user_declarations.md: "authentically display the DAG").
-  const branchesResponse = tab.waitForResponse(r => r.url().endsWith(`/inspect/agents/${fixture.gm_agent_id}/branches`));
+  // The fixture split its starting group in two: the GM the split closed and one new GM per
+  // resulting group each have their own chat, listed under the group they are the GM of.
   await tab.locator("aside").getByText("Agents", { exact: true }).click();
-  await tab.locator("aside button").getByText("Game Master", { exact: true }).click();
+  await tab.locator("aside button").getByText("Game Master — player side", { exact: true }).waitFor();
+  const branchesResponse = tab.waitForResponse(r => /\/inspect\/agents\/\d+\/branches$/.test(r.url()));
+  await tab.locator("aside button").getByText("Game Master — Toma side", { exact: true }).click();
   assert.equal((await branchesResponse).status(), 200);
-  await tab.locator("aside").getByText("earlier", { exact: false }).first().waitFor();
-  await tab.locator("aside").getByText("player side (current)", { exact: false }).first().waitFor();
-  await tab.locator("aside").getByText("Toma side (current)", { exact: false }).first().waitFor();
-  await tab.locator("aside").getByText("continues from chat",{ exact: false }).first().waitFor();
+  await tab.locator("aside").getByText("Game Master — Toma side chat history", { exact: true }).waitFor();
 
   // Rapid selection changes: switching Agents -> Objects -> Agents faster
   // than any one fetch can land must still end on Agents' own data, not a

@@ -816,27 +816,6 @@ impl TryFrom<SequenceSummaryRow> for SequenceSummary {
 }
 
 #[derive(Debug, FromRow)]
-struct AgentInfoRow {
-    id: i64,
-    role: String,
-    character_name: Option<String>,
-    location_name: Option<String>,
-}
-
-impl TryFrom<AgentInfoRow> for AgentInfo {
-    type Error = anyhow::Error;
-
-    fn try_from(row: AgentInfoRow) -> Result<Self> {
-        Ok(Self {
-            id: row.id,
-            role: row.role,
-            character_name: row.character_name,
-            location_name: row.location_name,
-        })
-    }
-}
-
-#[derive(Debug, FromRow)]
 struct RawMessageRow {
     id: i64,
     role: String,
@@ -1094,8 +1073,7 @@ impl Store {
     /// Create the one writable history branch every chat agent needs
     /// (`create_agent`'s single choke point, plus scenario installation's
     /// direct `agent` inserts for location GMs, NPCs and the initial player
-    /// character). A GM agent gets a row here like any other in this slice;
-    /// GM heads move to groups once groups exist.
+    /// character). A GM agent gets one as well, for its group's chat.
     async fn create_agent_history(
         transaction: &mut Transaction<'_, Sqlite>,
         agent_id: i64,
@@ -1978,17 +1956,9 @@ impl Store {
             .with_context(|| format!("group {group_id} does not exist"))
     }
 
-    /// Every branch this agent owns, with its ordered bounded parents and
-    /// (when a non-retired group currently uses it as its writable head)
-    /// that group's identity - the whole DAG a world_gm agent's history can
-    /// form once groups split and merge (user_declarations.md: "the GM's
-    /// chat history view needs to authentically display the DAG, including
-    /// multiple heads - one per Group"). A plain player/NPC/Storyteller
-    /// agent still returns its one branch here, with no parents and no head
-    /// (its head is `agent_history`, not a group) - the caller distinguishes
-    /// "one branch, no parents" from a real DAG to decide how to render it.
-    /// Unpaged: branch count only grows with split/merge events, never with
-    /// ordinary chat volume.
+    /// This agent's chat, with its ordered bounded parents (the chats it continues) and, when
+    /// a non-retired group currently uses it as its chat, that group's identity. A plain
+    /// player/NPC/Storyteller agent's has no parents and no group.
     pub async fn gm_branch_graph(
         &self,
         viewer_id: i64,
@@ -2737,8 +2707,7 @@ impl Store {
 
     /// Load the context a group's GM may use to judge one action. This is
     /// addressed through the group's own branch, never a model-provided
-    /// location id - a world_gm plays several groups, so agent_id alone
-    /// cannot select which one.
+    /// location id.
     pub async fn gm_scene(&self, world_id: i64, branch_id: i64) -> Result<GmScene> {
         let (group_id, location_id, location_name, location_description, gm_notes, group_gm_notes): (
             i64,
@@ -3114,11 +3083,11 @@ impl Store {
         (tool, args): (&str, &str),
     ) -> Result<PendingAction> {
         let (character_id, gm_agent_id, gm_branch_id): (i64, i64, i64) = sqlx::query!(
-            "SELECT character.id, world_gm.agent_id, \"group\".branch_id \
+            "SELECT character.id, history_branch.agent_id, \"group\".branch_id \
              FROM character \
              JOIN character_group ON character_group.character_id = character.id \
              JOIN \"group\" ON \"group\".id = character_group.group_id \
-             JOIN world_gm ON world_gm.world_id = \"group\".world_id \
+             JOIN history_branch ON history_branch.id = \"group\".branch_id \
              WHERE character.id = ? AND character.world_id = ?",
             actor.character_id,
             actor.world_id,
@@ -3909,9 +3878,8 @@ impl Store {
         let mut transaction = self.pool.begin().await.with_context(|| {
             format!("starting tool result transaction for tool_execution {tool_execution_id}")
         })?;
-        // The branch the triggering inference's own history_entry lives on -
-        // not a fresh agent_history lookup, which a world_gm agent (one
-        // branch per group) has no single row for.
+        // The branch the triggering inference's own history_entry lives on,
+        // rather than a fresh agent_history lookup.
         let branch_id: i64 = sqlx::query_scalar!(
             "SELECT history_entry.branch_id FROM inference \
              JOIN history_entry ON history_entry.id = inference.history_entry_id \
@@ -4038,16 +4006,14 @@ impl Store {
 
     /// As `pending_compaction_for_branch`, for test assertions on an ordinary
     /// agent's single history branch. Production callers must carry an
-    /// explicit branch because a world GM has several.
+    /// explicit branch.
     #[cfg(test)]
     pub async fn pending_compaction(&self, agent_id: i64) -> Result<Option<PendingCompaction>> {
         self.pending_compaction_for_branch(self.agent_branch(agent_id).await?.branch_id())
             .await
     }
 
-    /// As `pending_compactions`, for one already-known branch - the only
-    /// lookup that works for a world_gm agent, which may own several
-    /// branches at once and so cannot be resolved by `agent_id` alone.
+    /// As `pending_compactions`, for one already-known branch.
     pub async fn pending_compaction_for_branch(
         &self,
         branch_id: i64,
@@ -4143,9 +4109,7 @@ impl Store {
 
     /// The summary currently selected as this agent's live point-in-time
     /// replacement: the newest activation on its branch. A convenience over
-    /// `latest_summary_for_branch` for an ordinary agent with exactly one
-    /// branch; every production caller already has an explicit branch_id
-    /// (a world_gm agent has no single branch to resolve here) and uses that
+    /// `latest_summary_for_branch`; production callers already have the branch_id and use that
     /// directly instead.
     #[cfg(test)]
     pub async fn latest_summary(&self, agent_id: i64) -> Result<Option<Summary>> {
@@ -4153,9 +4117,7 @@ impl Store {
         self.latest_summary_for_branch(branch_id).await
     }
 
-    /// As `latest_summary`, for an already-known branch - the only lookup
-    /// that works for a world_gm agent, which may own several branches at
-    /// once.
+    /// As `latest_summary`, for an already-known branch.
     pub async fn latest_summary_for_branch(&self, branch_id: i64) -> Result<Option<Summary>> {
         let row = sqlx::query_as!(
             SummaryRow,
@@ -4222,8 +4184,6 @@ impl Store {
     /// when it is zero, so everything uncovered is to be summarised). Returns
     /// the branch position just before that suffix starts (the new covered
     /// cut), or the already-covered position when there is nothing to split.
-    /// Every caller already has an explicit branch_id (a world_gm agent has
-    /// no single branch to resolve here).
     pub async fn raw_split_for_branch(
         &self,
         branch_id: i64,
@@ -4295,53 +4255,25 @@ impl Store {
         }
     }
 
-    /// Every `Segment::Messages` range's branch must belong to `agent_id` - a
-    /// world_gm agent plays several groups, each its own branch, so this
-    /// checks each range's actual branch rather than comparing against one
-    /// fixed `agent_history` branch. One query
-    /// over every distinct branch a merge's segments reference, rather than
-    /// one `branch_owner` lookup per `Segment::Messages` entry.
-    async fn check_message_range_ownership(
-        &self,
-        agent_id: i64,
-        segments: &[Segment],
-    ) -> Result<()> {
-        let mut branch_ids: Vec<i64> = segments
-            .iter()
-            .filter_map(|segment| match segment {
-                Segment::Messages { messages } => Some(messages.branch_id),
-                _ => None,
-            })
-            .collect();
-        branch_ids.sort_unstable();
-        branch_ids.dedup();
-        if branch_ids.is_empty() {
-            return Ok(());
-        }
-        let mut query =
-            sqlx::QueryBuilder::new("SELECT id, agent_id FROM history_branch WHERE id IN (");
-        let mut separated = query.separated(", ");
-        for branch_id in &branch_ids {
-            separated.push_bind(branch_id);
-        }
-        query.push(")");
-        let owners: Vec<(i64, i64)> = query
-            .build_query_as()
-            .fetch_all(&self.pool)
-            .await
-            .context("loading owners of referenced message-range branches")?;
-        for branch_id in &branch_ids {
-            let owner_agent_id = owners
-                .iter()
-                .find(|(id, _)| id == branch_id)
-                .map(|(_, agent_id)| *agent_id)
-                .with_context(|| format!("history branch {branch_id} does not exist"))?;
-            ensure!(
-                owner_agent_id == agent_id,
-                "inference for agent {agent_id} references messages from branch {branch_id} owned by agent {owner_agent_id}"
-            );
-        }
-        Ok(())
+    /// The chats an agent's history is made of, with their agents: its own and every chat it
+    /// continues. A group's GM continues the chats of other GMs (the group it split from, or
+    /// the group that joined it), so what an inference may reference is this ancestry, not one
+    /// agent's chat. Anything else, in this world or another, is foreign.
+    async fn own_and_continued_chats(&self, agent_id: i64) -> Result<Vec<(i64, i64)>> {
+        sqlx::query!(
+            "WITH RECURSIVE ancestry(branch_id) AS ( \
+                 SELECT branch_id FROM agent_history WHERE agent_id = ? \
+                 UNION \
+                 SELECT p.parent_branch_id FROM history_parent p JOIN ancestry a ON p.branch_id = a.branch_id \
+             ) \
+             SELECT history_branch.id AS \"branch_id!: i64\", history_branch.agent_id \
+             FROM ancestry JOIN history_branch ON history_branch.id = ancestry.branch_id",
+            agent_id,
+        )
+        .map(|row| (row.branch_id, row.agent_id))
+        .fetch_all(&self.pool)
+        .await
+        .with_context(|| format!("loading the chats agent {agent_id} continues"))
     }
 
     pub async fn request_for_segments(
@@ -4350,8 +4282,7 @@ impl Store {
         segments: &[Segment],
         sampling: Sampling,
     ) -> Result<Request> {
-        self.check_message_range_ownership(agent_id, segments)
-            .await?;
+        let chats = self.own_and_continued_chats(agent_id).await?;
         let mut messages = Vec::new();
         let mut tools = Vec::new();
         for segment in segments {
@@ -4396,8 +4327,8 @@ impl Store {
                     .with_context(|| format!("inference references missing summary {summary}"))?;
                     let summary = Summary::try_from(row)?;
                     ensure!(
-                        summary.agent_id == agent_id,
-                        "inference for agent {agent_id} references summary {} from agent {}",
+                        chats.iter().any(|(_, owner)| *owner == summary.agent_id),
+                        "inference for agent {agent_id} references summary {} from agent {}, whose chat it does not continue",
                         summary.id,
                         summary.agent_id
                     );
@@ -4415,9 +4346,11 @@ impl Store {
                     ));
                 }
                 Segment::Messages { messages: range } => {
-                    // Ownership of every range's branch was already checked
-                    // once, up front, for the whole request - see
-                    // `check_message_range_ownership`.
+                    ensure!(
+                        chats.iter().any(|(chat, _)| *chat == range.branch_id),
+                        "inference for agent {agent_id} references messages from branch {}, which it does not continue",
+                        range.branch_id
+                    );
                     ensure!(
                         range.first_position <= range.last_position,
                         "message range {}..={} is invalid",
@@ -4592,9 +4525,8 @@ impl Store {
             .begin()
             .await
             .context("starting inference-start transaction")?;
-        // The invocation already resolved its branch at start_invocation time
-        // (a world_gm agent has one branch per group); every inference within
-        // it appends to that same branch, not a fresh agent_history lookup
+        // The invocation already resolved its branch at start_invocation time; every
+        // inference within it appends to that same branch
         // (migrations/0001_recording.sql's invocation.branch_id: "the branch
         // it started on; each inference within it records its own actual
         // branch").
@@ -4806,8 +4738,7 @@ impl Store {
         )
         .await?;
         // The branch this exact inference's own history_entry already lives
-        // on - not a fresh agent_history lookup, which a world_gm agent (one
-        // branch per group) has no single row for.
+        // on, rather than a fresh agent_history lookup.
         let branch_id: i64 = sqlx::query_scalar!(
             "SELECT history_entry.branch_id FROM inference \
              JOIN history_entry ON history_entry.id = inference.history_entry_id \
@@ -5333,37 +5264,38 @@ impl Store {
         self.reconstruct_inference(inference_id).await
     }
 
-    /// Every chat agent in a world - player, NPC, location GM, Storyteller and
-    /// Questioner - with its game role, for the inspection navigation tree.
+    /// Every chat agent in a world - player, NPC, group GM (including the GMs a group has
+    /// replaced), Storyteller and Questioner - with its game role, for the inspection
+    /// navigation tree.
     pub async fn world_agents(&self, viewer_id: i64, world_id: i64) -> Result<Vec<AgentInfo>> {
         self.inspecting(viewer_id, world_id).await?;
         sqlx::query_as!(
-            AgentInfoRow,
+            AgentInfo,
             "SELECT agent.id, \
                     CASE \
                       WHEN player_character.agent_id IS NOT NULL THEN 'player' \
                       WHEN npc_agent.agent_id IS NOT NULL THEN 'npc' \
-                      WHEN world_gm.agent_id IS NOT NULL THEN 'world_gm' \
+                      WHEN gm_agent.agent_id IS NOT NULL THEN 'gm' \
                       WHEN world_role_agent.agent_id IS NOT NULL THEN world_role_agent.role \
                       ELSE 'unknown' END AS \"role!: String\", \
                     COALESCE(pc.name, npc.name) AS character_name, \
-                    NULL AS \"location_name?: String\" \
+                    COALESCE(gm_chat.group_name, gm_group.name) AS \"group_name?: String\" \
              FROM agent \
              LEFT JOIN player_character ON player_character.agent_id = agent.id \
              LEFT JOIN character AS pc ON pc.id = player_character.character_id \
              LEFT JOIN npc_agent ON npc_agent.agent_id = agent.id \
              LEFT JOIN character AS npc ON npc.id = npc_agent.character_id \
-             LEFT JOIN world_gm ON world_gm.agent_id = agent.id \
+             LEFT JOIN gm_agent ON gm_agent.agent_id = agent.id \
+             LEFT JOIN \"group\" AS gm_group ON gm_group.id = gm_agent.group_id \
+             LEFT JOIN agent_history AS gm_history ON gm_history.agent_id = gm_agent.agent_id \
+             LEFT JOIN history_branch AS gm_chat ON gm_chat.id = gm_history.branch_id \
              LEFT JOIN world_role_agent ON world_role_agent.agent_id = agent.id \
              WHERE agent.world_id = ? ORDER BY agent.id",
             world_id,
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading agents for world {world_id}"))?
-        .into_iter()
-        .map(AgentInfo::try_from)
-        .collect()
+        .with_context(|| format!("loading agents for world {world_id}"))
     }
 
     /// One raw history page for an agent, in true recorded order: every
@@ -7452,10 +7384,10 @@ mod tests {
         assert_eq!(action.args, args);
         assert_eq!(action.sequence_id, sequence.id);
         let group_gm: i64 = sqlx::query_scalar(
-            "SELECT world_gm.agent_id FROM player_character \
+            "SELECT history_branch.agent_id FROM player_character \
              JOIN character_group ON character_group.character_id = player_character.character_id \
              JOIN \"group\" ON \"group\".id = character_group.group_id \
-             JOIN world_gm ON world_gm.world_id = \"group\".world_id \
+             JOIN history_branch ON history_branch.id = \"group\".branch_id \
              WHERE player_character.member_id = ?",
         )
         .bind(installed.member.member_id)
@@ -8536,10 +8468,8 @@ mod tests {
         );
     }
 
-    /// `check_message_range_ownership` validates every `Segment::Messages`
-    /// branch in one batched query (design.md/plan: "one query over all
-    /// message ranges, not once per segment") - a merge's recipe can carry
-    /// several. This proves it actually checks every one, not only the first.
+    /// Every `Segment::Messages` range must be of the agent's own chat or one it continues -
+    /// a merge's recipe can carry several. This proves it checks every one, not only the first.
     #[tokio::test]
     async fn request_for_segments_rejects_a_foreign_branch_among_several_message_ranges() {
         let (store, _db, agent, segments, request) = store_with_history().await;
@@ -8807,21 +8737,15 @@ mod tests {
         );
     }
 
-    /// A world_gm agent has no `agent_history` row - it has one branch per
-    /// group instead - so every function this
-    /// exercises must resolve compaction state through the group's own
-    /// branch, never a plain `agent_id` lookup. Drives two real over-
-    /// threshold replies on the same group branch and confirms: the job is
+    /// A group's GM chat compacts like any other chat. Drives two real over-
+    /// threshold replies on the same group chat and confirms: the job is
     /// visible to both `pending_compaction_for_branch` and the unfiltered
-    /// `pending_compactions()` (which a bare `agent_history` JOIN would
-    /// silently exclude); a second over-threshold reply while the first
+    /// `pending_compactions()`; a second over-threshold reply while the first
     /// job is still pending does not collide (`ON CONFLICT DO NOTHING`); and
     /// resolving the job through `compaction::run`'s real shape (an
-    /// invocation started with the branch explicit, since `start_invocation`
-    /// falling back to `branch_for_agent` would fail for a world_gm) settles
-    /// cleanly.
+    /// invocation started with the chat explicit) settles cleanly.
     #[tokio::test]
-    async fn a_world_gm_groups_branch_compacts_without_an_agent_history_row() {
+    async fn a_group_gms_chat_compacts_like_any_other_chat() {
         let db = database();
         let store = Store::open(db.path()).await.unwrap();
         let owner = store
@@ -8838,7 +8762,11 @@ mod tests {
             .unwrap();
         let gm_history = store.group_branch(group_id).await.unwrap();
 
-        assert!(store.agent_branch(gm_history.agent_id()).await.is_err());
+        assert_eq!(
+            store.agent_branch(gm_history.agent_id()).await.unwrap(),
+            gm_history,
+            "a GM agent's chat is its agent_history, as for every agent"
+        );
         assert!(
             store
                 .pending_compaction_for_branch(gm_history.branch_id())
@@ -8909,8 +8837,7 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|job| job.branch.branch_id() == gm_history.branch_id()),
-            "the unfiltered listing (used at startup recovery) must also see a world_gm's job, \
-             not silently exclude it the way a bare agent_history JOIN would"
+            "the unfiltered listing (used at startup recovery) must also see a GM chat's job"
         );
 
         // A second over-threshold reply on the same branch while the first
@@ -8971,9 +8898,8 @@ mod tests {
             "the first job's row must stand unchanged, not be silently replaced"
         );
 
-        // Resolve the job exactly as compaction::run does: an explicit
-        // branch on invocation start, since start_invocation falling back to
-        // branch_for_agent would fail for a world_gm agent.
+        // Resolve the job exactly as compaction::run does: an explicit branch on invocation
+        // start.
         let compaction_invocation = store
             .start_invocation(job.sequence_id, job.branch, None, Some(reply_inference))
             .await
@@ -9053,11 +8979,6 @@ mod tests {
             .character_group_id(installed.member.character_id)
             .await
             .unwrap();
-        let world_gm_agent_id = store
-            .group_branch(starting_group_id)
-            .await
-            .unwrap()
-            .agent_id;
         let location_id: i64 = sqlx::query_scalar("SELECT location_id FROM \"group\" WHERE id = ?")
             .bind(starting_group_id)
             .fetch_one(&store.pool())
@@ -9070,11 +8991,11 @@ mod tests {
         async fn seed_branch(
             store: &Store,
             world_id: i64,
-            agent_id: i64,
             branch_id: i64,
             text: &str,
             summary_text: &str,
         ) {
+            let agent_id = store.history_branch(branch_id).await.unwrap().agent_id();
             let trigger = store.begin_sequence(world_id, "seed").await.unwrap();
             let invocation = store
                 .start_invocation(
@@ -9167,7 +9088,6 @@ mod tests {
         let (_left_group_id, left_branch_id) = Store::spawn_group_branch(
             &mut left_setup,
             installed.world_id,
-            world_gm_agent_id,
             location_id,
             "left",
             &[],
@@ -9179,7 +9099,6 @@ mod tests {
         let (_right_group_id, right_branch_id) = Store::spawn_group_branch(
             &mut right_setup,
             installed.world_id,
-            world_gm_agent_id,
             location_id,
             "right",
             &[],
@@ -9191,7 +9110,6 @@ mod tests {
         seed_branch(
             &store,
             installed.world_id,
-            world_gm_agent_id,
             left_branch_id,
             "The left group settles in.",
             "Earlier, the left group arrived.",
@@ -9200,7 +9118,6 @@ mod tests {
         seed_branch(
             &store,
             installed.world_id,
-            world_gm_agent_id,
             right_branch_id,
             "The right group settles in.",
             "Earlier, the right group arrived.",
@@ -9223,7 +9140,6 @@ mod tests {
         let (merged_group_id, _merged_branch_id) = Store::spawn_group_branch(
             &mut transaction,
             installed.world_id,
-            world_gm_agent_id,
             location_id,
             "merged",
             &[
@@ -9302,14 +9218,11 @@ mod tests {
         );
     }
 
-    /// After a split, the world_gm's branch graph must show the whole DAG:
-    /// the retired source branch (still present, no current head) and both
-    /// resulting branches (each a current group head), with the split's
-    /// exact parent/through_position edge - user_declarations.md: "the GM's
-    /// chat history view needs to authentically display the DAG, including
-    /// multiple heads - one per Group".
+    /// After a split, each resulting group has a new GM agent whose one chat continues the
+    /// closed source chat from its exact cut (a group's chats form its history, one per GM
+    /// agent), while the source GM's chat is closed: no current group, no parents.
     #[tokio::test]
-    async fn gm_branch_graph_shows_a_split_as_a_retired_source_and_two_new_heads() {
+    async fn gm_branch_graph_shows_a_split_as_a_closed_source_and_two_new_gms() {
         let TestWorld {
             db: _db,
             store,
@@ -9389,58 +9302,46 @@ mod tests {
 
         store.apply_topology_changes(changes, 60).await.unwrap();
 
-        let player_group_id = store
-            .character_group_id(installed.member.character_id)
-            .await
-            .unwrap();
-        let toma_group_id = store.character_group_id(toma_id).await.unwrap();
-        let player_branch_id = store.group_branch(player_group_id).await.unwrap().branch_id;
-        let toma_branch_id = store.group_branch(toma_group_id).await.unwrap().branch_id;
-
-        let nodes = store
+        let source_nodes = store
             .gm_branch_graph(owner.id, installed.world_id, gm_history.agent_id())
             .await
             .unwrap();
         assert_eq!(
-            nodes.len(),
-            3,
-            "the retired source branch plus its two split children: {nodes:?}"
-        );
-
-        let source_node = nodes
-            .iter()
-            .find(|node| node.branch_id == gm_history.branch_id())
-            .expect("the source branch must still appear in the graph");
-        assert!(
-            source_node.parents.is_empty(),
-            "the root branch has no parents: {nodes:?}"
+            source_nodes.len(),
+            1,
+            "one chat per GM agent: {source_nodes:?}"
         );
         assert!(
-            source_node.head.is_none(),
-            "the split's source group is retired, so it has no current head: {nodes:?}"
+            source_nodes[0].parents.is_empty() && source_nodes[0].head.is_none(),
+            "the closed source chat continues nothing and is no group's current chat: {source_nodes:?}"
         );
 
-        for (branch_id, expected_group_id) in [
-            (player_branch_id, player_group_id),
-            (toma_branch_id, toma_group_id),
-        ] {
-            let node = nodes
-                .iter()
-                .find(|node| node.branch_id == branch_id)
-                .unwrap_or_else(|| panic!("split child branch {branch_id} must appear: {nodes:?}"));
+        for character_id in [installed.member.character_id, toma_id] {
+            let group_id = store.character_group_id(character_id).await.unwrap();
+            let gm = store.group_branch(group_id).await.unwrap();
+            assert_ne!(
+                gm.agent_id(),
+                gm_history.agent_id(),
+                "a group whose characters changed has a new GM agent"
+            );
+            let nodes = store
+                .gm_branch_graph(owner.id, installed.world_id, gm.agent_id())
+                .await
+                .unwrap();
+            assert_eq!(nodes.len(), 1, "one chat per GM agent: {nodes:?}");
             assert_eq!(
-                node.parents,
+                nodes[0].parents,
                 vec![BranchParent {
                     branch_id: gm_history.branch_id(),
                     through_position: source_through_position
                 }],
-                "each split child's one parent is the exact source cut"
+                "each resulting chat continues the exact source cut"
             );
-            let head = node
-                .head
-                .as_ref()
-                .expect("each split child is a current group head");
-            assert_eq!(head.group_id, expected_group_id);
+            assert_eq!(
+                nodes[0].head.as_ref().map(|head| head.group_id),
+                Some(group_id),
+                "the new chat is its group's current chat"
+            );
         }
     }
 
@@ -9544,11 +9445,8 @@ mod tests {
             .await
             .unwrap();
         let other = store.create_agent(world).await.unwrap();
-        // Isolate the summary-ownership check from check_message_range_ownership's
-        // now-batched, up-front message-range check (which would otherwise
-        // reject this recipe first, for the unrelated reason that its
-        // message range also belongs to `agent`, not `other`): reference
-        // only the cross-agent summary here.
+        // Reference only the other agent's summary, so the rejection is about the summary
+        // and not about the message range that also belongs to `agent`.
         let summary_only_recipe = vec![Segment::Summary { summary }];
         let error = store
             .request_for_segments(
@@ -10434,8 +10332,10 @@ mod tests {
             "the owner's player agent is listed"
         );
         assert!(
-            agents.iter().any(|agent| agent.role == "world_gm"),
-            "the world GM agent is listed"
+            agents
+                .iter()
+                .any(|agent| agent.role == "gm" && agent.group_name.is_some()),
+            "the group's GM agent is listed with its group's name"
         );
         assert!(
             agents.iter().all(|agent| agent.role != "unknown"),
