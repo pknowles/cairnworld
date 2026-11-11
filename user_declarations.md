@@ -407,7 +407,21 @@ related to things they can see or are arriving at. E.g. "you enter/arrive
 at/pass the gates of ..." and "somewhere in this city is probably ...".
 
 The GM agent handles tool requests from characters - both NPC agents and player
-agents.
+agents. It should not know the difference. If the GM is presented characters
+differently, that's a bug.
+
+The GM mostly approves/rejects actions, may apply additional effects/side
+effects and narrates what happens. Narration is a result and the visibility
+characters have into the world; it must not include effects that did not happen.
+
+The GM must reject tool calls that do not make sense. As part of the rejection
+it must return a reason and possibly a suggestion for how the player could try
+to achieve what they're after. For exampmle:
+
+- "Rejected. You called 'ask' but the text implies a move without a question;
+  use the 'move' tool instead."
+- "Rejected. You are too far to be able to pick up that item; you must move
+  there first."
 
 Single GM vs multiple? If we had one, or rather a single chat history for it,
 this might cause contextual confusion if many players travel to separate
@@ -436,7 +450,17 @@ GMs must be able to distinguish which characters observed which events from
 before a merge, but we can't afford large metadata with each message. Ideally a
 message implies a group of characters. This needs some thought. An interesting
 idea could be to greedily summarise and/or filter chat history for all
-characters joining a group to reduce the context load on the new GM. 
+characters joining a group to reduce the context load on the new GM. Care is
+needed to make sure characters perceive what they should have perceived even as
+groups split and merge, particularly regarding GM tool call execution order
+within a turn.
+
+The whole point of separate GMs/character groups (same thing) is to reduce the
+context GMs have to deal with and the mechanism this works by is purely based on
+characters having a limited range to perceive and interact. The group concept
+realises this range, it must be adjusted accordingly as characters act and GMs
+must be able to narrate appropriately. It is largely an optimization, but a core
+and important one.
 
 When compacting merged histories we should prefer to compact individual group
 histories first, before making a compaction summary for the merged group's
@@ -1375,7 +1399,9 @@ the case may be.
   actual split action for all characters that follow the initial character
   moving away from a group. Merging groups is always handled by moving
   characters in the current group to the target group. A shortcut to specify the
-  whole group rather than individual characters so far went unused.
+  whole group rather than individual characters so far went unused. Lazy group
+  movement may solve issues where greedy execution prevents narration of the
+  action that caused the group change getting to all the characters involved.
 
 Saves could be rolled immediately by rust code. Character agents do not roll or
 resolve saves. If a player's character is making a save, we may want to add an

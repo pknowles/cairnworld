@@ -71,6 +71,7 @@ impl ObjectKind {
             (Self::Npc, true) => &[
                 ("name", true),
                 ("location_id", true),
+                ("position", true),
                 ("description", true),
                 ("background", true),
                 ("motive", true),
@@ -109,6 +110,7 @@ pub struct Fields {
     pub name: Option<String>,
     pub location_kind: Option<String>,
     pub description: Option<String>,
+    pub position: Option<String>,
     pub from_id: Option<i64>,
     pub to_id: Option<i64>,
     pub travel_time: Option<i64>,
@@ -197,6 +199,14 @@ pub struct Changed {
 pub(super) enum Holder {
     Location(i64),
     Character(i64),
+}
+
+/// A text that must be present and not blank.
+fn need_text(field: &Option<String>, name: &str) -> Result<String> {
+    match field.as_deref().map(str::trim) {
+        Some(text) if !text.is_empty() => Ok(text.to_string()),
+        _ => reject(format!("`{name}` is needed.")),
+    }
 }
 
 /// A field `Fields::check` has already required.
@@ -395,9 +405,10 @@ impl Store {
         )
         .await?;
         sqlx::query!(
-            "INSERT INTO character_group (character_id, group_id, description) VALUES (?, ?, '')",
+            "INSERT INTO character_group (character_id, group_id, description) VALUES (?, ?, ?)",
             character_id,
             group_id,
+            npc.position,
         )
         .execute(&mut **transaction)
         .await
@@ -486,6 +497,7 @@ impl Store {
                 let npc = Npc {
                     name,
                     group: String::new(),
+                    position: need_text(&fields.position, "position")?,
                     description: need(&fields.description, "description")?,
                     background: need(&fields.background, "background")?,
                     motive: need(&fields.motive, "motive")?,
@@ -895,7 +907,7 @@ pub(in crate::store) mod fixtures {
             .await
             .unwrap();
         let group_id = store
-            .group_npcs(world, &[changed.id], group, location_id, "")
+            .group_npcs(world, &[changed.id], group, location_id, "by the door")
             .await
             .unwrap();
         (group_id, changed.id)
@@ -912,6 +924,7 @@ pub(in crate::store) mod fixtures {
     pub(in crate::store) fn npc_fields(name: &str) -> Fields {
         Fields {
             name: Some(name.into()),
+            position: Some("by the door".into()),
             description: Some(String::new()),
             background: Some("Has a past.".into()),
             motive: Some("Has a goal.".into()),
@@ -996,6 +1009,7 @@ mod id_tests {
                 &Fields {
                     name: Some("Toma".into()),
                     location_id: Some(99),
+                    position: Some("by the door".into()),
                     description: Some(String::new()),
                     background: Some(String::new()),
                     motive: Some(String::new()),
@@ -1161,7 +1175,7 @@ mod id_tests {
         let (family, _) = group_with_npc(&store, world, "family", orchard, "Toma").await;
         let mara = create(&store, world, ObjectKind::Npc, npc_at("Mara", orchard)).await;
         let error = store
-            .group_npcs(world, &[mara], "family", orchard, "")
+            .group_npcs(world, &[mara], "family", orchard, "under the trees")
             .await
             .unwrap_err();
         assert!(

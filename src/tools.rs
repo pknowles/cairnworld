@@ -24,10 +24,10 @@ type ToolExecution = dyn Fn(ToolCallContext<'_>) -> ToolFuture + Send + Sync;
 pub type AfterToolResult = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 
 /// A characters-leave-their-group proposal, made by a grouping tool call. Never applied at the
-/// point the tool executes - the batch loop collects these in call order and applies them all in
-/// one transaction at the end of the current model-returned tool batch (design.md's "Tool
-/// boundary": "Other calls in that batch execute in returned order against the pre-transition
-/// group, which is the context in which the model generated them").
+/// point the tool executes - the turn collects these in call order, checks each, and applies
+/// them all in one transaction when the turn ends (design.md's "Tool boundary"), after the GM has
+/// narrated to the group as it was.
+#[derive(Clone)]
 pub struct TopologyChange<G = i64> {
     pub group_id: G,
     /// An existing group at the same location for the characters to join.
@@ -37,6 +37,7 @@ pub struct TopologyChange<G = i64> {
 
 /// The characters leaving the GM's group, and the names of the group they leave and the group
 /// they go to.
+#[derive(Clone)]
 pub struct SplitGroup {
     pub character_ids: Vec<i64>,
     pub current_name: String,

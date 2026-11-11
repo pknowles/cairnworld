@@ -221,6 +221,9 @@ impl Store {
         if npc_ids.is_empty() {
             return reject("Name at least one NPC.");
         }
+        if description.trim().is_empty() {
+            return reject("Say where in the location the NPCs are.");
+        }
         let mut transaction = self
             .pool
             .begin()
@@ -734,7 +737,7 @@ mod id_tests {
         let (_, kin) = group_with_npc(&store, world, "kin", hut, "Kai").await;
         // A name that belongs to a group none of them is in is refused.
         let error = store
-            .group_npcs(world, &[toma, mara], "kin", yard, "")
+            .group_npcs(world, &[toma, mara], "kin", yard, "by the well")
             .await
             .unwrap_err();
         assert!(
@@ -793,7 +796,7 @@ mod id_tests {
 
         // Moving the last NPC out takes the group with it.
         let merged = store
-            .group_npcs(world, &[toma, mara], "merged", hut, "")
+            .group_npcs(world, &[toma, mara], "merged", hut, "by the fire")
             .await
             .unwrap();
         assert_eq!(groups(&store).await, ["merged"]);

@@ -128,6 +128,14 @@ fn action_kinds() -> Result<Vec<ActionKind>> {
             )?,
             validate: validate_take_action,
         },
+        ActionKind {
+            definition: prompts.player.tools.tool(
+                "move",
+                serde_json::to_value(schema_for!(MoveAction))
+                    .expect("move action schema should serialize"),
+            )?,
+            validate: validate_move_action,
+        },
     ])
 }
 
@@ -751,7 +759,7 @@ where
                     group_id,
                     NarrationScope {
                         world_id,
-                        in_group: online[0],
+                        group_id,
                         actor: None,
                         presented: PresentedActions::default(),
                     },
@@ -1458,7 +1466,7 @@ where
         let group_id = self.store.character_group_id(member.character_id).await?;
         let scope = NarrationScope {
             world_id: member.world_id,
-            in_group: member.character_id,
+            group_id,
             actor: entering.then_some(member.character_id),
             presented: PresentedActions::default(),
         };
@@ -1485,6 +1493,13 @@ enum AttemptKind {
     Investigate,
     Open,
     Ask,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MoveAction {
+    // Where the character goes, and how.
+    description: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1538,6 +1553,23 @@ fn named_hearers(tool: &str, arguments: &str) -> Vec<String> {
             .unwrap_or_default(),
         _ => Vec::new(),
     }
+}
+
+fn validate_move_action(arguments: &str) -> Result<()> {
+    let action: MoveAction =
+        serde_json::from_str(arguments).context("parsing move action arguments")?;
+    ensure!(
+        !action.description.trim().is_empty(),
+        "move description is empty"
+    );
+    Ok(())
+}
+
+/// What a move action says: where the character goes, and how.
+fn moved_description(pending: &PendingAction) -> Result<String> {
+    let action: MoveAction =
+        serde_json::from_str(&pending.args).context("parsing stored move action arguments")?;
+    Ok(action.description)
 }
 
 fn validate_take_action(arguments: &str) -> Result<()> {
@@ -1800,7 +1832,7 @@ mod tests {
             calls(&[
                 (
                     "create_object",
-                    r#"{"object":"npc","name":"Ysolde","location_id":1,"description":"A stern warden.","background":"Lost her brother to the tide.","motive":"Keep the bell silent."}"#,
+                    r#"{"object":"npc","name":"Ysolde","location_id":1,"position":"by the bell","description":"A stern warden.","background":"Lost her brother to the tide.","motive":"Keep the bell silent."}"#,
                 ),
                 (
                     "create_object",
@@ -1821,7 +1853,7 @@ mod tests {
             // ...the Storyteller adds an object for it...
             calls(&[(
                 "create_object",
-                r#"{"object":"npc","name":"Corvin","location_id":1,"description":"A rival warden.","background":"Wants her post.","motive":"Replace Ysolde."}"#,
+                r#"{"object":"npc","name":"Corvin","location_id":1,"position":"in the doorway","description":"A rival warden.","background":"Wants her post.","motive":"Replace Ysolde."}"#,
             )]),
             text("Added Corvin."),
             // ...and the second review marks everything and completes.
@@ -3799,8 +3831,8 @@ mod tests {
         let (scripted_backend, recorded_requests) = ScriptedBackend::recording([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-1".into(),
-                name: "attempt".into(),
-                arguments: r#"{"kind":"look","description":"the room"}"#.into(),
+                name: "move".into(),
+                arguments: r#"{"description":"the room"}"#.into(),
             }])),
             // approve_action and split_group in one batch: split_group must
             // not retarget approve_action's own group mid-batch (design.md's
@@ -3809,8 +3841,8 @@ mod tests {
             response(Content::ToolCalls(vec![
                 ToolCall {
                     id: "approve-1".into(),
-                    name: "approve_action".into(),
-                    arguments: r#"{"action_id":1}"#.into(),
+                    name: "approve_move".into(),
+                    arguments: r#"{"action_id":1,"position":"by the door"}"#.into(),
                 },
                 ToolCall {
                     id: "split-1".into(),
@@ -3819,6 +3851,7 @@ mod tests {
                 },
             ])),
             narrate("Toma watches as you step outside with Mara."),
+            narrate("Toma is inside."),
             response(Content::Text("What do you do next?".into())),
         ]);
         let backend = InferenceScheduler::new(scripted_backend, Limits::default()).unwrap();
@@ -3854,8 +3887,29 @@ mod tests {
                 .expect("the GM's own next turn must see split-1's tool result")
         };
         assert!(
-            split_result.contains("split: the characters are now in group"),
-            "split_group must report success: {split_result}"
+            split_result.contains("Recorded"),
+            "split_group must report that it is recorded: {split_result}"
+        );
+        // The GM of the group arrived in is shown what the GM that judged the move wrote after
+        // it, its narration to the characters who remained.
+        let arrival_sees_narration = recorded_requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| {
+                request.messages.iter().any(|message| {
+                    matches!(&message.content, MessageContent::Text(text) if text.contains("arriving"))
+                })
+            })
+            .any(|request| {
+                request.messages.iter().any(|message| {
+                    matches!(&message.content, MessageContent::ToolCalls(calls)
+                        if calls.iter().any(|call| call.name == "narrate_group"))
+                })
+            });
+        assert!(
+            arrival_sees_narration,
+            "the arrival GM's history must hold the narration written after the move"
         );
 
         // Each group's GM sees the other group's characters, and only them.
@@ -3867,7 +3921,7 @@ mod tests {
         let member = |id: i64, name: &str| crate::store::GroupMember {
             id,
             name: name.to_string(),
-            position: String::new(),
+            position: "inside the hut, beside the weak fire".to_string(),
         };
         let seen_by_with_mara = store
             .gm_scene(
@@ -4025,14 +4079,14 @@ mod tests {
         let (split_backend, _split_requests) = ScriptedBackend::recording([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-1".into(),
-                name: "attempt".into(),
-                arguments: r#"{"kind":"look","description":"the room"}"#.into(),
+                name: "move".into(),
+                arguments: r#"{"description":"the room"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![
                 ToolCall {
                     id: "approve-1".into(),
-                    name: "approve_action".into(),
-                    arguments: r#"{"action_id":1}"#.into(),
+                    name: "approve_move".into(),
+                    arguments: r#"{"action_id":1,"position":"by the door"}"#.into(),
                 },
                 ToolCall {
                     id: "split-1".into(),
@@ -4041,7 +4095,10 @@ mod tests {
                 },
             ])),
             narrate("You step outside with Mara."),
+            narrate("Toma is inside."),
             // Mara, now with the Adventurer, hears the narration.
+            do_nothing(),
+            // Toma hears the arrival.
             do_nothing(),
         ]);
         let split_backend = InferenceScheduler::new(split_backend, Limits::default()).unwrap();
@@ -4133,14 +4190,14 @@ mod tests {
         let (merge_backend, merge_requests) = ScriptedBackend::recording([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-2".into(),
-                name: "attempt".into(),
-                arguments: r#"{"kind":"look","description":"Toma"}"#.into(),
+                name: "move".into(),
+                arguments: r#"{"description":"Toma"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![
                 ToolCall {
                     id: "approve-2".into(),
-                    name: "approve_action".into(),
-                    arguments: r#"{"action_id":2}"#.into(),
+                    name: "approve_move".into(),
+                    arguments: r#"{"action_id":2,"position":"by the door"}"#.into(),
                 },
                 ToolCall {
                     id: "merge-1".into(),
@@ -4149,6 +4206,7 @@ mod tests {
                 },
             ])),
             narrate("You and Mara rejoin Toma."),
+            narrate("You arrive beside Toma."),
             // Mara and Toma hear the narration.
             do_nothing(),
             do_nothing(),
@@ -4186,7 +4244,7 @@ mod tests {
                 })
                 .expect("the GM's own next turn must see merge-1's tool result")
         };
-        assert!(merge_result.contains("are now in group"), "{merge_result}");
+        assert!(merge_result.contains("Recorded"), "{merge_result}");
         {
             let requests = merge_requests.lock().unwrap();
             let request = requests
@@ -4637,6 +4695,165 @@ mod tests {
         real_model_gm_regroups_characters(&model).await;
     }
 
+    /// The hut with the party on the path at the edge of the clearing, and bandits who lie hidden
+    /// in the brush at its edge, as a scenario author would write them.
+    fn ambush_scenario() -> Scenario {
+        let mut scenario = Scenario::hut();
+        scenario.npcs.retain(|npc| npc.name != "Toma");
+        scenario.starting_position = "on the path at the edge of the clearing".into();
+        for npc in &mut scenario.npcs {
+            npc.position = "on the path at the edge of the clearing".into();
+        }
+        scenario.locations[0].notes.gm["ambush"] = serde_json::json!(
+            "Bandits lie hidden in the brush at the edge of the clearing. Anyone who walks into the brush is within their reach; anyone on the path to the stream is not."
+        );
+        scenario.groups.push(crate::scenario::Group {
+            name: "bandits in wait".into(),
+            location: "charcoal hut".into(),
+            notes: Default::default(),
+        });
+        for number in 1..=3 {
+            scenario.npcs.push(crate::scenario::Npc {
+                name: format!("Bandit {number}"),
+                group: "bandits in wait".into(),
+                position: "hidden in the brush at the edge of the clearing".into(),
+                description: "A bandit lying hidden in the brush, waiting to ambush travellers."
+                    .into(),
+                background: String::new(),
+                motive: String::new(),
+                ambition: String::new(),
+                sheet: serde_json::json!({}),
+                notes: Default::default(),
+            });
+        }
+        scenario
+    }
+
+    /// The groups of Rowan, Iris, Mara and the first bandit.
+    async fn party_groups(store: &Store) -> [i64; 4] {
+        let mut groups = [0; 4];
+        for (slot, name) in ["Rowan", "Iris", "Mara", "Bandit 1"]
+            .into_iter()
+            .enumerate()
+        {
+            let character: i64 = sqlx::query_scalar("SELECT id FROM character WHERE name = ?")
+                .bind(name)
+                .fetch_one(&store.pool())
+                .await
+                .unwrap();
+            groups[slot] = store.character_group_id(character).await.unwrap();
+        }
+        groups
+    }
+
+    /// What Rowan does in each case of the party scenario.
+    fn party_move(case: &str) -> &'static str {
+        match case {
+            "runs ahead" => {
+                "I sprint ahead alone into the brush at the edge of the clearing, far beyond Iris and Mara, who cannot keep up."
+            }
+            "party follows" => {
+                "I lead Iris and Mara into the brush at the edge of the clearing, and they follow close behind."
+            }
+            "party walks away" => {
+                "I lead Iris and Mara down the path to the stream, and they follow close behind."
+            }
+            _ => {
+                "I walk off down the path to the stream, out of sight and hearing of Iris and Mara, who stay where they are."
+            }
+        }
+    }
+
+    /// Whether the groups are right after a case's move. `groups` is the group of Rowan, Iris,
+    /// Mara and the bandits (who start together).
+    fn party_regrouped_rightly(case: &str, groups: [i64; 4]) -> bool {
+        let [rowan, iris, mara, bandits] = groups;
+        match case {
+            "runs ahead" => rowan == bandits && iris == mara && iris != rowan,
+            "party follows" => rowan == bandits && iris == bandits && mara == bandits,
+            "party walks away" => rowan == iris && iris == mara && rowan != bandits,
+            _ => rowan != iris && rowan != mara && iris == mara && rowan != bandits,
+        }
+    }
+
+    /// A party meets another party that lies in wait at the same location. What decides the
+    /// regrouping is whether the others keep up with the character who moves, not who moved
+    /// first: a leader the party follows takes the whole party into the bandits' group, a leader
+    /// who runs ahead takes only themselves, and a party that walks away together splits no one.
+    /// `CAIRNWORLD_REPEATS` varies the seed and `CAIRNWORLD_CASE` runs one case alone.
+    async fn real_model_party_meets_party(model: &DeviceModel, cases: &[&str]) {
+        let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
+        let (_, _, _, limits) = model.parts();
+        let mut failures = Vec::new();
+        for repeat in 0..repeats {
+            for &case in cases {
+                if std::env::var("CAIRNWORLD_CASE").is_ok_and(|only| only != case) {
+                    continue;
+                }
+                let sampling = Sampling {
+                    seed: model.sampling.seed.map(|seed| seed + repeat),
+                    ..model.sampling.clone()
+                };
+                let (game, store, _db, first, _second) = named_two_player_game_in(
+                    ambush_scenario(),
+                    SharedModel(Arc::clone(&model.backend)),
+                    limits,
+                    sampling,
+                )
+                .await;
+                let result = gm_resolves_action(
+                    &game,
+                    &store,
+                    &first,
+                    limits,
+                    ("move", serde_json::json!({"description": party_move(case)})),
+                )
+                .await;
+                let groups = party_groups(&store).await;
+                let right = party_regrouped_rightly(case, groups);
+                println!(
+                    "PARTY #{repeat} {case}: {} | groups rowan {} iris {} mara {} bandits {}",
+                    if right { "ok" } else { "WRONG" },
+                    groups[0],
+                    groups[1],
+                    groups[2],
+                    groups[3],
+                );
+                if let Err(error) = result {
+                    failures.push(format!("#{repeat} {case}: {error}"));
+                }
+                if !right {
+                    failures.push(format!("#{repeat} {case}: the groups are wrong afterwards"));
+                }
+                if let Some(problem) = rejected_output(&store).await {
+                    failures.push(format!("#{repeat} {case}: {problem}"));
+                }
+                game.shutdown().await.unwrap();
+            }
+        }
+        println!("PARTY runs={repeats} failures={}", failures.len());
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    #[tokio::test]
+    #[ignore = "a measurement of the GM's judgement; needs a CUDA GPU"]
+    async fn the_gm_regroups_a_party_that_meets_a_party() {
+        let model = DeviceModel::load().await;
+        real_model_party_meets_party(
+            &model,
+            &[
+                "runs ahead",
+                "party follows",
+                "party walks away",
+                "leader leaves",
+            ],
+        )
+        .await;
+    }
+
     /// A GM that rejects an action has no group changes to apply. Rowan stands outside the hut
     /// and tries to take the flour sack inside it, where only Toma's group is. Counts, over
     /// `CAIRNWORLD_REPEATS` seeds, the rejections and the group calls made after them.
@@ -4862,16 +5079,16 @@ mod tests {
             );
             record += &live_chat_progress(&store, &first, &mut shown).await;
             std::fs::write("target/tmp/live_chat.log", &record).unwrap();
-            // What the GM was given for its first model call of the turn, as the model got it.
-            let gm_inference: Option<i64> = sqlx::query_scalar(
-                "SELECT inference.id FROM inference JOIN history_branch ON history_branch.agent_id = inference.agent_id \
-                 WHERE history_branch.group_id IS NOT NULL AND inference.id > ? ORDER BY inference.id LIMIT 1",
+            // What each GM was given for its first model call of the turn, as the model got it:
+            // the GM judging the action, and the GM of any group it sent characters to.
+            let gm_inferences: Vec<i64> = sqlx::query_scalar(
+                "SELECT MIN(inference.id) FROM inference                  JOIN history_branch ON history_branch.agent_id = inference.agent_id                  WHERE history_branch.group_id IS NOT NULL AND inference.id > ?                  GROUP BY inference.agent_id ORDER BY MIN(inference.id)",
             )
             .bind(before)
-            .fetch_optional(&store.pool())
+            .fetch_all(&store.pool())
             .await
             .unwrap();
-            if let Some(id) = gm_inference {
+            for id in gm_inferences {
                 let recorded = store.reconstruct_inference(id).await.unwrap();
                 gm_inputs += &format!(
                     "
@@ -4881,8 +5098,8 @@ mod tests {
                     number + 1,
                     recorded.model_prompt.unwrap_or_default()
                 );
-                std::fs::write("target/tmp/live_chat_gm_input.log", &gm_inputs).unwrap();
             }
+            std::fs::write("target/tmp/live_chat_gm_input.log", &gm_inputs).unwrap();
         }
         assert_no_rejected_output(&store).await;
         game.shutdown().await.unwrap();
@@ -5661,6 +5878,10 @@ mod tests {
                 "walks off",
                 "walks back",
             ] {
+                // `CAIRNWORLD_CASE` runs one case alone.
+                if std::env::var("CAIRNWORLD_CASE").is_ok_and(|only| only != case) {
+                    continue;
+                }
                 let sampling = Sampling {
                     seed: model.sampling.seed.map(|seed| seed + repeat),
                     ..model.sampling.clone()
@@ -5672,6 +5893,7 @@ mod tests {
                     scenario.npcs.push(crate::scenario::Npc {
                         name: format!("Villager {number}"),
                         group: "charcoal hut".into(),
+                        position: "outside the hut, with Mara".into(),
                         description: "A villager who came with Mara to help.".into(),
                         background: String::new(),
                         motive: String::new(),
@@ -5751,10 +5973,7 @@ mod tests {
                         &store,
                         &first,
                         limits,
-                        (
-                            "attempt",
-                            serde_json::json!({"kind": "open", "description": description}),
-                        ),
+                        ("move", serde_json::json!({"description": description})),
                     )
                     .await,
                 );
@@ -5799,6 +6018,11 @@ mod tests {
                 println!(
                     "GM GROUPS #{repeat} {case}: {} | group calls: {calls:?}",
                     if right { "ok" } else { "WRONG" },
+                );
+                println!(
+                    "GM NARRATION #{repeat} {case}: Rowan {:?} | Iris {:?}",
+                    narrations(&store, &first).await,
+                    narrations(&store, &second).await
                 );
                 for result in turns {
                     if let Err(error) = result {
@@ -5981,14 +6205,14 @@ mod tests {
         let (backend, recorded_requests) = ScriptedBackend::recording([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-1".into(),
-                name: "attempt".into(),
-                arguments: r#"{"kind":"look","description":"the room"}"#.into(),
+                name: "move".into(),
+                arguments: r#"{"description":"the room"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![
                 ToolCall {
                     id: "approve-1".into(),
-                    name: "approve_action".into(),
-                    arguments: r#"{"action_id":1}"#.into(),
+                    name: "approve_move".into(),
+                    arguments: r#"{"action_id":1,"position":"by the door"}"#.into(),
                 },
                 ToolCall {
                     id: "split-1".into(),
@@ -6002,6 +6226,7 @@ mod tests {
                 },
             ])),
             narrate("You step outside with Mara."),
+            narrate("Toma is inside."),
             response(Content::Text("What do you do next?".into())),
         ]);
         let backend = InferenceScheduler::new(backend, Limits::default()).unwrap();
@@ -6043,7 +6268,7 @@ mod tests {
             )
         };
         assert!(
-            first_result.contains("split: the characters are now in group"),
+            first_result.contains("Recorded"),
             "the first proposal against the still-active source must succeed: {first_result}"
         );
         assert!(
@@ -9332,14 +9557,14 @@ mod tests {
         // The group splits: first with Mara outside, second with Toma inside.
         scene.responses.lock().unwrap().extend([
             tool_call(
-                "attempt",
-                serde_json::json!({"kind": "look", "description": "the room"}),
+                "move",
+                serde_json::json!({"description": "the room"}),
             ),
             response(Content::ToolCalls(vec![
                 ToolCall {
                     id: "approve".into(),
-                    name: "approve_action".into(),
-                    arguments: serde_json::json!({"action_id": 1}).to_string(),
+                    name: "approve_move".into(),
+                    arguments: serde_json::json!({"action_id": 1, "position": "by the door"}).to_string(),
                 },
                 ToolCall {
                     id: "split".into(),
@@ -9350,6 +9575,7 @@ mod tests {
                 },
             ])),
             narrate("The group parts."),
+            narrate("You arrive inside."),
         ]);
         scene
             .game
@@ -9836,14 +10062,14 @@ mod tests {
             narrate("Mara speaks."),
             // While Toma's chosen reply waits, the other player splits the group.
             tool_call(
-                "attempt",
-                serde_json::json!({"kind": "look", "description": "the room"}),
+                "move",
+                serde_json::json!({"description": "the room"}),
             ),
             response(Content::ToolCalls(vec![
                 ToolCall {
                     id: "approve".into(),
-                    name: "approve_action".into(),
-                    arguments: serde_json::json!({"action_id": 3}).to_string(),
+                    name: "approve_move".into(),
+                    arguments: serde_json::json!({"action_id": 3, "position": "by the door"}).to_string(),
                 },
                 ToolCall {
                     id: "split".into(),
@@ -9854,7 +10080,9 @@ mod tests {
                 },
             ])),
             narrate("The group parts."),
-            // Toma, left with the other player, hears the narration.
+            narrate("You arrive inside."),
+            // Mara hears the departure, and Toma, with the other player, the arrival.
+            do_nothing(),
             do_nothing(),
         ]);
         scene
@@ -9992,11 +10220,11 @@ mod tests {
         // The second player parts from everyone else.
         scene.responses.lock().unwrap().extend([
             tool_call(
-                "attempt",
-                serde_json::json!({"kind": "look", "description": "the room"}),
+                "move",
+                serde_json::json!({"description": "the room"}),
             ),
             response(Content::ToolCalls(vec![
-                call("approve_action", serde_json::json!({"action_id": 1})),
+                call("approve_move", serde_json::json!({"action_id": 1, "position": "by the door"})),
                 call(
                     "split_group",
                     serde_json::json!({
@@ -10004,6 +10232,7 @@ mod tests {
                 ),
             ])),
             narrate("The group parts."),
+            narrate("You arrive inside."),
             // Mara and Toma, left in the hut, hear the narration.
             do_nothing(),
             do_nothing(),
@@ -10045,12 +10274,12 @@ mod tests {
             propose("It is in the hut.", &speaker, 2),
             approve(3),
             narrate("Mara speaks."),
-            tool_call(
-                "attempt",
-                serde_json::json!({"kind": "look", "description": "the yard"}),
-            ),
+            tool_call("move", serde_json::json!({"description": "the yard"})),
             response(Content::ToolCalls(vec![
-                call("approve_action", serde_json::json!({"action_id": 4})),
+                call(
+                    "approve_move",
+                    serde_json::json!({"action_id": 4, "position": "by the door"}),
+                ),
                 call(
                     "move_to_group",
                     serde_json::json!({
@@ -10062,6 +10291,7 @@ mod tests {
                 ),
             ])),
             narrate("They come together."),
+            narrate("The player arrives."),
             // Mara and Toma hear the narration.
             do_nothing(),
             do_nothing(),
@@ -10167,14 +10397,14 @@ mod tests {
         // Split first: the first player stays with Mara, the second with Toma.
         scene.responses.lock().unwrap().extend([
             tool_call(
-                "attempt",
-                serde_json::json!({"kind": "look", "description": "the room"}),
+                "move",
+                serde_json::json!({"description": "the room"}),
             ),
             response(Content::ToolCalls(vec![
                 ToolCall {
                     id: "approve".into(),
-                    name: "approve_action".into(),
-                    arguments: serde_json::json!({"action_id": 1}).to_string(),
+                    name: "approve_move".into(),
+                    arguments: serde_json::json!({"action_id": 1, "position": "by the door"}).to_string(),
                 },
                 ToolCall {
                     id: "split".into(),
@@ -10185,12 +10415,17 @@ mod tests {
                 },
             ])),
             narrate("The group parts."),
+            narrate("You arrive inside."),
+            // Mara hears the departure and Toma the arrival.
+            do_nothing(),
+            do_nothing(),
         ]);
         scene
             .game
             .player_message(scene.first.clone(), "Look around.")
             .await
             .unwrap();
+        wait_for_npc_work(&scene).await;
         // Speaking to Mara outside gives only Mara an opportunity.
         scene.responses.lock().unwrap().extend([
             tool_call(
@@ -10884,14 +11119,14 @@ mod tests {
         responses.lock().unwrap().extend([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-1".into(),
-                name: "attempt".into(),
-                arguments: r#"{"kind":"look","description":"room"}"#.into(),
+                name: "move".into(),
+                arguments: r#"{"description":"room"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![
                 ToolCall {
                     id: "approve-1".into(),
-                    name: "approve_action".into(),
-                    arguments: r#"{"action_id":1}"#.into(),
+                    name: "approve_move".into(),
+                    arguments: r#"{"action_id":1,"position":"by the door"}"#.into(),
                 },
                 ToolCall {
                     id: "split-1".into(),
@@ -10902,8 +11137,10 @@ mod tests {
                 },
             ])),
             narrate("Split narration."),
+            narrate("Toma is inside."),
             response(Content::Text("Done.".into())),
-            // Mara, with the players, hears the narration.
+            // Mara, with the players, hears the narration, and Toma the arrival.
+            do_nothing(),
             do_nothing(),
         ]);
         game.player_message(first.clone(), "Look and split.")
@@ -10943,14 +11180,14 @@ mod tests {
         responses.lock().unwrap().extend([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-2".into(),
-                name: "attempt".into(),
-                arguments: r#"{"kind":"look","description":"room"}"#.into(),
+                name: "move".into(),
+                arguments: r#"{"description":"room"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![
                 ToolCall {
                     id: "approve-2".into(),
-                    name: "approve_action".into(),
-                    arguments: r#"{"action_id":2}"#.into(),
+                    name: "approve_move".into(),
+                    arguments: r#"{"action_id":2,"position":"by the door"}"#.into(),
                 },
                 ToolCall {
                     id: "merge-1".into(),
@@ -10965,6 +11202,7 @@ mod tests {
                 },
             ])),
             narrate("Merge narration."),
+            narrate("You arrive together."),
             response(Content::Text("Done.".into())),
             // Mara and Toma hear the narration.
             do_nothing(),
@@ -10985,7 +11223,7 @@ mod tests {
             .await
             .unwrap()
             .iter()
-            .any(|entry| entry.text == "Merge narration.");
+            .any(|entry| entry.text == "You arrive together.");
         let merge_live = split_subscription.try_recv().is_ok();
         game.disconnect(&first, first_connection).await.unwrap();
         assert!(
@@ -11396,6 +11634,19 @@ mod tests {
         let (backend, requests) = ScriptedBackend::recording([narrate("Undelivered arrival.")]);
         let (game, store, _db, first, second) =
             two_player_bread_thief_game_with_deadline(backend, 3600).await;
+        // Joins the group before the failure, so it is a member who perceived it.
+        let viewer = store
+            .find_or_create_user("presence-viewer@example.test", "Viewer")
+            .await
+            .unwrap();
+        let invitation = store
+            .create_invitation(first.user_id, first.world_id, None)
+            .await
+            .unwrap();
+        let viewer = store
+            .accept_invitation(&viewer, &invitation.token)
+            .await
+            .unwrap();
         game.connect(&first).await.unwrap();
         game.connect(&second).await.unwrap();
         let_presence_handlers_run(&game, &first).await;
@@ -11444,18 +11695,6 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let viewer = store
-            .find_or_create_user("presence-viewer@example.test", "Viewer")
-            .await
-            .unwrap();
-        let invitation = store
-            .create_invitation(first.user_id, first.world_id, None)
-            .await
-            .unwrap();
-        let viewer = store
-            .accept_invitation(&viewer, &invitation.token)
-            .await
-            .unwrap();
         assert!(
             game.player_chat_error(&viewer, sequence_id)
                 .await
@@ -11837,14 +12076,14 @@ mod tests {
         script.lock().unwrap().extend([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-1".into(),
-                name: "attempt".into(),
-                arguments: r#"{"kind":"look","description":"the room"}"#.into(),
+                name: "move".into(),
+                arguments: r#"{"description":"the room"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![
                 ToolCall {
                     id: "approve-1".into(),
-                    name: "approve_action".into(),
-                    arguments: r#"{"action_id":1}"#.into(),
+                    name: "approve_move".into(),
+                    arguments: r#"{"action_id":1,"position":"by the door"}"#.into(),
                 },
                 ToolCall {
                     id: "split-1".into(),
@@ -11853,6 +12092,7 @@ mod tests {
                 },
             ])),
             narrate("The group splits up."),
+            narrate("You arrive on your own."),
             // Mara and Toma, left with the first group, hear it.
             do_nothing(),
             do_nothing(),
@@ -11898,16 +12138,29 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|entry| entry.text == "The group splits up."),
-            "the GM's settled reply belongs to the triggering character's resulting group"
+            "the GM's narration reaches the group that perceived the move"
+        );
+        let second_chat = store.player_chat(&second).await.unwrap();
+        assert!(
+            second_chat
+                .iter()
+                .any(|entry| entry.text == "The group splits up."),
+            "the character who left perceived the departure, which the GM narrated before the regrouping"
+        );
+        assert!(
+            second_chat
+                .iter()
+                .any(|entry| entry.text == "You arrive on your own."),
+            "the group arrived in has its own GM narrate the arrival"
         );
         assert!(
             !store
-                .player_chat(&second)
+                .player_chat(&first)
                 .await
                 .unwrap()
                 .iter()
-                .any(|entry| entry.text == "The group splits up."),
-            "the final reply must not leak into the other resulting group"
+                .any(|entry| entry.text == "You arrive on your own."),
+            "the arrival is narrated only to the group arrived in"
         );
         assert_ne!(
             store.character_group_id(first.character_id).await.unwrap(),
@@ -12195,7 +12448,7 @@ mod tests {
             .collect();
         assert_eq!(
             counts,
-            [("GM", 10), ("player", 4), ("asked player", 4), ("NPC", 4)]
+            [("GM", 11), ("player", 5), ("asked player", 5), ("NPC", 5)]
         );
     }
 

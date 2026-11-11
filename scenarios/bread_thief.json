@@ -11,6 +11,7 @@
   },
   "starting_location": "charcoal hut",
   "starting_group": "charcoal hut",
+  "starting_position": "outside the hut, beside Mara",
   "groups": [
     {
       "name": "charcoal hut",
@@ -42,6 +43,7 @@
     {
       "name": "Mara",
       "group": "charcoal hut",
+      "position": "outside the hut, by the front door",
       "description": "The village storekeeper, outside the hut, worried about the households relying on her.",
       "background": "I promised Toma a sack of flour for repairing the mill. He completed the work. A flood spoiled the other village stores, so I withheld his payment to ration this sack among several households. He took it anyway. His household also needs food. I know I owe him; I have no replacement food in hand.",
       "motive": "Recover the flour for the village households without anyone being hurt.",
@@ -57,6 +59,7 @@
     {
       "name": "Toma",
       "group": "charcoal hut",
+      "position": "in the front room of the hut",
       "description": "A healthy mill worker in worn clothes, in the front room of his home, with a wood axe within reach.",
       "background": "Mara promised me this sack of flour as wages for repairing the mill. I finished the work. After a flood ruined the other village stores she withheld payment to ration it among households. I took my wages home and stored the flour in my rear room. I am in the front room: the partition blocks my view of the flour, but I can hear movement behind it. My household is also short of food. I am proud of my work, resent being treated as a thief, and distrust another promise from Mara. I have no replacement food in hand.",
       "motive": "Keep my earned food for my household without violence.",

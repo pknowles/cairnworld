@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT player_character.agent_id, player_character.character_id FROM world_member JOIN player_character ON player_character.member_id = world_member.id JOIN character_presence ON character_presence.character_id = player_character.character_id WHERE world_member.world_id = ? AND world_member.access = 'active' AND player_character.character_id IN (SELECT value FROM json_each(?)) AND character_presence.absent_since IS NULL ORDER BY player_character.agent_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "agent_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "character_id",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "8c2e7c836633b6d16c4864b4dd3a574e25094ab4ba2a92fce61c1faff25e33a8"
+}

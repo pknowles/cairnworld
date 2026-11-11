@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT description FROM character_group WHERE group_id = ? ORDER BY character_id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "description",
+        "ordinal": 0,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0524b9c5202c45a24ca0965b05bf6699ca76819e9e8204921fb5110e5f23d1a2"
+}

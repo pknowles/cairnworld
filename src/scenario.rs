@@ -30,6 +30,8 @@ pub struct Scenario {
     pub notes: Notes,
     pub starting_location: String,
     pub starting_group: String,
+    /// Where within its location the first player's character starts.
+    pub starting_position: String,
     pub locations: Vec<Location>,
     #[serde(default)]
     pub connections: Vec<Connection>,
@@ -83,6 +85,8 @@ pub struct Group {
 pub struct Npc {
     pub name: String,
     pub group: String,
+    /// Where within its location the NPC is.
+    pub position: String,
     pub description: String,
     #[serde(default)]
     pub background: String,
@@ -194,10 +198,19 @@ impl Scenario {
                 group.name
             );
         }
+        ensure!(
+            !self.starting_position.trim().is_empty(),
+            "scenario starting position is empty"
+        );
         for npc in &self.npcs {
             ensure!(
                 group_names.contains(npc.group.as_str()),
                 "NPC {} references an unknown group",
+                npc.name
+            );
+            ensure!(
+                !npc.position.trim().is_empty(),
+                "NPC {} has no position",
                 npc.name
             );
         }
@@ -276,6 +289,28 @@ mod tests {
     }
 
     #[test]
+    fn a_character_without_a_position_is_refused() {
+        let mut scenario = Scenario::hut();
+        scenario.starting_position = "  ".into();
+        assert!(
+            scenario
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("starting position")
+        );
+        let mut scenario = Scenario::hut();
+        scenario.npcs[0].position = String::new();
+        assert!(
+            scenario
+                .validate()
+                .unwrap_err()
+                .to_string()
+                .contains("has no position")
+        );
+    }
+
+    #[test]
     fn rejects_a_reference_to_a_missing_location() {
         let scenario = Scenario {
             name: "test".into(),
@@ -284,6 +319,7 @@ mod tests {
             notes: Notes::default(),
             starting_location: "hut".into(),
             starting_group: "hut".into(),
+            starting_position: "at the door".into(),
             locations: vec![Location {
                 name: "hut".into(),
                 kind: "hut".into(),
@@ -299,6 +335,7 @@ mod tests {
             npcs: vec![Npc {
                 name: "Toma".into(),
                 group: "missing".into(),
+                position: "by the fire".into(),
                 description: String::new(),
                 background: String::new(),
                 motive: String::new(),

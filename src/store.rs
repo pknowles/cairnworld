@@ -21,7 +21,7 @@ pub use prompt::PromptEvidence;
 pub use reply::{AFK_AFTER_MISSES, ReplyDeadline};
 pub use review::ReviewEntry;
 pub use speech::{Hearing, InvalidHearing, MAX_PREFIX_CHARS, SpeakAction};
-pub use topology::TopologyChanges;
+pub use topology::AcceptedGroupChanges;
 
 // Developer Mode's inspection view types are shared with the browser; see
 // crate::inspection's doc comment. Re-exported here since this module's
@@ -313,6 +313,8 @@ pub struct Narration {
     /// The character whose action is narrated, who is not offered a response
     /// to the narration of their own action.
     pub actor: Option<i64>,
+    /// Who perceived it: the characters in the group when the GM narrated, wherever they are now.
+    pub audience: Vec<i64>,
     /// Whether this is the narration of the group's initial scene.
     pub opens_scene: bool,
     /// Whether every player character who perceives any of the texts is shown
@@ -1310,20 +1312,21 @@ impl Store {
         .context("consuming invitation slot")?
         .rows_affected();
         ensure!(consumed == 1, "invitation `{token}` has no remaining slots");
-        let starting_group_id = Self::owner_starting_group(&mut transaction, invitation.world_id)
-            .await
-            .context("finding invitation world starting group")?
-            .with_context(|| {
-                format!(
-                    "world {} has no owner Adventurer group",
-                    invitation.world_id
-                )
-            })?;
+        let (starting_group_id, starting_position) =
+            Self::owner_start(&mut transaction, invitation.world_id)
+                .await
+                .context("finding invitation world starting group")?
+                .with_context(|| {
+                    format!(
+                        "world {} has no owner Adventurer group",
+                        invitation.world_id
+                    )
+                })?;
         let joined = Self::join_world(
             &mut transaction,
             user,
             invitation.world_id,
-            starting_group_id,
+            (starting_group_id, &starting_position),
         )
         .await
         .context("creating invited player membership")?;
@@ -1776,7 +1779,10 @@ impl Store {
             &mut transaction,
             owner,
             world_id,
-            groups[scenario.starting_group.as_str()],
+            (
+                groups[scenario.starting_group.as_str()],
+                &scenario.starting_position,
+            ),
         )
         .await?;
         transaction
@@ -1853,13 +1859,18 @@ impl Store {
         .await
         .context("resolving active membership for new character")?
         .with_context(|| format!("user {user_id} has no active access to world {world_id}"))?;
-        let starting_group_id = Self::owner_starting_group(&mut transaction, world_id)
+        let (starting_group_id, starting_position) = Self::owner_start(&mut transaction, world_id)
             .await
             .context("loading world starting group")?
             .with_context(|| format!("world {world_id} has no starting group"))?;
         let (character_id, agent_id, _) =
             Self::create_adventurer(&mut transaction, member_id, world_id).await?;
-        Self::place_adventurer(&mut transaction, character_id, starting_group_id).await?;
+        Self::place_adventurer(
+            &mut transaction,
+            character_id,
+            (starting_group_id, &starting_position),
+        )
+        .await?;
         transaction
             .commit()
             .await
@@ -1875,18 +1886,24 @@ impl Store {
 
     /// Invitations, extra characters and scenario export share this existing
     /// owner-character selection rule, using the caller's actual connection.
-    async fn owner_starting_group(
+    /// The group the owner's character is in and where in its location, which is where a player
+    /// who joins starts.
+    async fn owner_start(
         connection: &mut SqliteConnection,
         world_id: i64,
-    ) -> Result<Option<i64>> {
-        sqlx::query_scalar!(
-            "SELECT character_group.group_id FROM player_character \
+    ) -> Result<Option<(i64, String)>> {
+        sqlx::query!(
+            "SELECT character_group.group_id, character_group.description FROM player_character \
              JOIN character_group ON character_group.character_id = player_character.character_id \
              JOIN world_member ON world_member.id = player_character.member_id \
              JOIN world_owner ON world_owner.world_id = world_member.world_id AND world_owner.user_id = world_member.user_id \
              WHERE world_member.world_id = ? ORDER BY player_character.member_id LIMIT 1",
             world_id,
-        ).fetch_optional(connection).await.context("selecting owner starting group")
+        )
+        .map(|row| (row.group_id, row.description))
+        .fetch_optional(connection)
+        .await
+        .context("selecting owner starting group")
     }
 
     /// Load exactly the player-visible state for the member's current location.
@@ -2583,7 +2600,7 @@ impl Store {
         world_id: i64,
         narration: &Narration,
     ) -> Result<()> {
-        let hearers = Self::narration_hearers(transaction, world_id, narration.group_id).await?;
+        let hearers = Self::narration_hearers(transaction, world_id, &narration.audience).await?;
         if narration.opens_scene {
             sqlx::query!(
                 "UPDATE \"group\" SET scene_narrated = 1 WHERE id = ?",
@@ -2616,19 +2633,20 @@ impl Store {
     async fn narration_hearers(
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
-        group_id: i64,
+        audience: &[i64],
     ) -> Result<Vec<Hearer>> {
+        let audience =
+            serde_json::to_string(audience).context("serializing a narration's audience")?;
         let mut hearers: Vec<Hearer> = sqlx::query!(
             "SELECT player_character.agent_id, player_character.character_id FROM world_member \
              JOIN player_character ON player_character.member_id = world_member.id \
-             JOIN character_group ON character_group.character_id = player_character.character_id \
-             JOIN \"group\" ON \"group\".id = character_group.group_id \
              JOIN character_presence ON character_presence.character_id = player_character.character_id \
              WHERE world_member.world_id = ? AND world_member.access = 'active' \
-             AND \"group\".id = ? AND character_presence.absent_since IS NULL \
+             AND player_character.character_id IN (SELECT value FROM json_each(?)) \
+             AND character_presence.absent_since IS NULL \
              ORDER BY player_character.agent_id",
             world_id,
-            group_id,
+            audience,
         )
         .fetch_all(&mut **transaction)
         .await
@@ -2642,10 +2660,10 @@ impl Store {
         .collect();
         hearers.extend(
             sqlx::query!(
-                "SELECT npc_agent.agent_id, npc_agent.character_id FROM character_group \
-                 JOIN npc_agent ON npc_agent.character_id = character_group.character_id \
-                 WHERE character_group.group_id = ? ORDER BY npc_agent.agent_id",
-                group_id,
+                "SELECT npc_agent.agent_id, npc_agent.character_id FROM npc_agent \
+                 WHERE npc_agent.character_id IN (SELECT value FROM json_each(?)) \
+                 ORDER BY npc_agent.agent_id",
+                audience,
             )
             .fetch_all(&mut **transaction)
             .await
@@ -3396,7 +3414,7 @@ impl Store {
         match action.tool.as_str() {
             // These requests only carry the character's intent to the GM; the
             // GM's narration is their result.
-            "attempt" => Ok(Ok("approved".to_string())),
+            "attempt" | "move" => Ok(Ok("approved".to_string())),
             "take" => {
                 let arguments: TakeItemArguments = serde_json::from_str(&action.args)
                     .context("parsing stored take action arguments")?;
@@ -3444,6 +3462,29 @@ impl Store {
         }
     }
 
+    /// Where the character now is within its location, as an approved move says.
+    pub async fn set_character_position(&self, character_id: i64, position: &str) -> Result<()> {
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .with_context(|| format!("moving character {character_id}"))?;
+        sqlx::query!(
+            "UPDATE character_group SET description = ? WHERE character_id = ?",
+            position,
+            character_id,
+        )
+        .execute(&mut *transaction)
+        .await
+        .with_context(|| format!("recording character {character_id}'s position"))?;
+        let group_id = Self::character_group_in(&mut transaction, character_id).await?;
+        Self::advance_scene_revision(&mut transaction, group_id).await?;
+        transaction
+            .commit()
+            .await
+            .with_context(|| format!("committing character {character_id}'s position"))
+    }
+
     pub async fn has_pending_action(&self, world_id: i64, action_id: i64) -> Result<bool> {
         let found: Option<i64> = sqlx::query_scalar!(
             "SELECT id FROM pending_action WHERE world_id = ? AND id = ?",
@@ -3486,13 +3527,13 @@ impl Store {
                 name: row.name, kind: row.kind, description: row.description,
                 notes: decode_notes(&row.gm_notes, &row.storyteller_notes)?,
             })).collect::<Result<_>>()?;
-        let (starting_group, starting_location): (String, String) = {
+        let (starting_group, starting_location, starting_position): (String, String, String) = {
             let mut connection = self
                 .pool
                 .acquire()
                 .await
                 .context("acquiring scenario start connection")?;
-            let group_id = Self::owner_starting_group(&mut connection, world_id)
+            let (group_id, position) = Self::owner_start(&mut connection, world_id)
                 .await
                 .context("loading scenario start location")?
                 .context("scenario world has no owner Adventurer location")?;
@@ -3504,7 +3545,7 @@ impl Store {
             .fetch_one(&mut *connection)
             .await
             .context("loading scenario starting group and location")?;
-            (start.group_name, start.location_name)
+            (start.group_name, start.location_name, position)
         };
         let connections = sqlx::query!(
             "SELECT connection.name, from_location.name AS from_name, to_location.name AS to_name, connection.travel_time, connection.description, connection.gm_notes, connection.storyteller_notes \
@@ -3526,13 +3567,13 @@ impl Store {
                 notes: decode_notes(&row.gm_notes, &row.storyteller_notes)?,
             })).collect::<Result<_>>()?;
         let npcs = sqlx::query!(
-            "SELECT character.name, \"group\".name AS group_name, character.description, character.background, character.motive, character.ambition, character.sheet, character.gm_notes, character.storyteller_notes \
+            "SELECT character.name, \"group\".name AS group_name, character_group.description AS position, character.description, character.background, character.motive, character.ambition, character.sheet, character.gm_notes, character.storyteller_notes \
              FROM character JOIN character_group ON character_group.character_id = character.id \
              JOIN \"group\" ON \"group\".id = character_group.group_id WHERE character.world_id = ? AND character.role = 'npc' AND character.deleted = 0 ORDER BY character.id",
             world_id,
         ).fetch_all(&self.pool).await.context("loading scenario NPCs")?.into_iter()
             .map(|row| Ok(Npc {
-                name: row.name, group: row.group_name, description: row.description, background: row.background,
+                name: row.name, group: row.group_name, position: row.position, description: row.description, background: row.background,
                 motive: row.motive, ambition: row.ambition,
                 sheet: serde_json::from_str(&row.sheet).context("decoding NPC sheet")?,
                 notes: decode_notes(&row.gm_notes, &row.storyteller_notes)?,
@@ -3556,6 +3597,7 @@ impl Store {
             notes,
             starting_location,
             starting_group,
+            starting_position,
             locations,
             connections,
             groups,
@@ -3592,10 +3634,10 @@ impl Store {
         transaction: &mut Transaction<'_, Sqlite>,
         user: &User,
         world_id: i64,
-        starting_group_id: i64,
+        start: (i64, &str),
     ) -> Result<JoinedWorld> {
         let joined = Self::join_world_unplaced(transaction, user, world_id).await?;
-        Self::place_adventurer(transaction, joined.character_id, starting_group_id).await?;
+        Self::place_adventurer(transaction, joined.character_id, start).await?;
         Ok(joined)
     }
 
@@ -3668,15 +3710,18 @@ impl Store {
         Ok((character_id, agent_id, tool_id))
     }
 
+    /// The Adventurer is in the group, and somewhere within its location.
     async fn place_adventurer(
         transaction: &mut Transaction<'_, Sqlite>,
         character_id: i64,
-        group_id: i64,
+        (group_id, position): (i64, &str),
     ) -> Result<()> {
+        Self::replace_written_chat(transaction, group_id).await?;
         sqlx::query!(
-            "INSERT INTO character_group (character_id, group_id, description) VALUES (?, ?, '')",
+            "INSERT INTO character_group (character_id, group_id, description) VALUES (?, ?, ?)",
             character_id,
             group_id,
+            position,
         )
         .execute(&mut **transaction)
         .await
@@ -6388,6 +6433,7 @@ mod tests {
             notes: Notes::default(),
             starting_location: "start".into(),
             starting_group: "start".into(),
+            starting_position: "at the start".into(),
             locations: vec![crate::scenario::Location {
                 name: "start".into(),
                 kind: "test".into(),
@@ -7033,7 +7079,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let selected = Store::owner_starting_group(&mut transaction, installed.world_id)
+        let (selected, _) = Store::owner_start(&mut transaction, installed.world_id)
             .await
             .unwrap()
             .unwrap();
@@ -8289,6 +8335,15 @@ mod tests {
                     inference_id,
                     sequence_id: sequence.id,
                     actor: None,
+                    audience: store
+                        .group_character_ids(
+                            store
+                                .character_group_id(installed.member.character_id)
+                                .await
+                                .unwrap(),
+                        )
+                        .await
+                        .unwrap(),
                     opens_scene: false,
                     players_share: false,
                     texts: vec![
@@ -9336,7 +9391,10 @@ mod tests {
             .await
             .unwrap();
 
-        store.apply_topology_changes(changes, 60).await.unwrap();
+        store
+            .apply_topology_for_test(changes, installed.world_id)
+            .await
+            .unwrap();
 
         // The new chats continue the source through the split's own result, so they never
         // inherit a call without its answer.
@@ -10397,5 +10455,96 @@ mod tests {
             agents.iter().all(|agent| agent.role != "unknown"),
             "every agent resolves to a known game role"
         );
+    }
+
+    /// A player who joins a group is shown only the chats they were in: what the group's GM
+    /// recorded before they arrived is not something they perceived.
+    #[tokio::test]
+    async fn a_player_who_joins_a_group_did_not_perceive_what_it_held_before() {
+        let TestWorld {
+            db: _db,
+            store,
+            owner,
+            installed,
+            ..
+        } = TestWorld::hut("store-test", "warden@example.test", "Warden").await;
+        let toma: i64 = sqlx::query_scalar("SELECT id FROM character WHERE name = 'Toma'")
+            .fetch_one(&store.pool())
+            .await
+            .unwrap();
+        let start = store
+            .character_group_id(installed.member.character_id)
+            .await
+            .unwrap();
+        // With more than one chat in the history, each is labelled with who was in it.
+        store
+            .split_group_for_test(
+                start,
+                None,
+                vec![toma],
+                ("outside the hut", "inside the hut"),
+            )
+            .await
+            .unwrap();
+        let before = store.group_branch(start).await.unwrap();
+        let sequence = store
+            .begin_sequence(installed.world_id, "before the newcomer")
+            .await
+            .unwrap();
+        store
+            .append_instruction(
+                before,
+                &Message::text(Role::User, "Mara whispers a secret."),
+                sequence.id,
+            )
+            .await
+            .unwrap();
+
+        let newcomer = store
+            .create_player_character(owner.id, installed.world_id)
+            .await
+            .unwrap();
+        let name = character_name(&store, newcomer.character_id).await;
+        let group = store
+            .character_group_id(newcomer.character_id)
+            .await
+            .unwrap();
+        assert_eq!(group, start, "the newcomer joins the starting group");
+        let segments = store
+            .live_segments_for(store.group_branch(group).await.unwrap(), Some(&name))
+            .await
+            .unwrap();
+        let shown_before = segments.iter().any(|segment| {
+            matches!(segment, Segment::Messages { messages } if messages.branch_id == before.branch_id())
+        });
+        assert!(
+            !shown_before,
+            "the newcomer is shown what the group held before they arrived: {segments:?}"
+        );
+    }
+
+    /// A character is always somewhere: the database refuses a blank position, so no path that
+    /// creates or moves a character can leave it nowhere.
+    #[tokio::test]
+    async fn a_blank_position_is_refused_by_the_database() {
+        let TestWorld {
+            db: _db,
+            store,
+            installed,
+            ..
+        } = TestWorld::hut("store-test", "warden@example.test", "Warden").await;
+        let blank =
+            sqlx::query("UPDATE character_group SET description = '  ' WHERE character_id = ?")
+                .bind(installed.member.character_id)
+                .execute(&store.pool())
+                .await;
+        assert!(blank.is_err(), "a blank position was accepted");
+        let position: String =
+            sqlx::query_scalar("SELECT description FROM character_group WHERE character_id = ?")
+                .bind(installed.member.character_id)
+                .fetch_one(&store.pool())
+                .await
+                .unwrap();
+        assert_eq!(position, "outside the hut, beside Mara");
     }
 }
