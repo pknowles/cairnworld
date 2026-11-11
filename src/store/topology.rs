@@ -151,6 +151,11 @@ impl Store {
             .context("starting topology change transaction")?;
         // Tool results stay on the recorded branch, even after a split retires it.
         let branch_id = branch.branch_id();
+        let first_new_chat: i64 =
+            sqlx::query_scalar!("SELECT COALESCE(MAX(id), 0) + 1 FROM history_branch")
+                .fetch_one(&mut *transaction)
+                .await
+                .context("finding the first chat this reply can make")?;
         for (tool_call_id, tool_execution_id, change) in changes {
             let applied = match change {
                 Ok(change) => Self::apply_change(&mut transaction, change, presence_seconds).await,
@@ -170,6 +175,18 @@ impl Store {
             )
             .await?;
         }
+        // The chats made above continue this reply's chat through its last entry, so what they
+        // inherit never ends in a call without its result.
+        sqlx::query!(
+            "UPDATE history_parent SET through_position = \
+                 (SELECT next_position - 1 FROM history_branch WHERE id = history_parent.parent_branch_id) \
+             WHERE parent_branch_id = ? AND branch_id >= ?",
+            branch_id,
+            first_new_chat,
+        )
+        .execute(&mut *transaction)
+        .await
+        .context("moving the new chats' cut past this reply's results")?;
         Self::retire_empty_groups(&mut transaction, branch.world_id()).await?;
         transaction
             .commit()

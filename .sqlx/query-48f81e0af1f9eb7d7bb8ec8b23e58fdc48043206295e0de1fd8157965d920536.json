@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE history_parent SET through_position = (SELECT next_position - 1 FROM history_branch WHERE id = history_parent.parent_branch_id) WHERE parent_branch_id = ? AND branch_id >= ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "48f81e0af1f9eb7d7bb8ec8b23e58fdc48043206295e0de1fd8157965d920536"
+}

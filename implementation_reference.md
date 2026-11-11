@@ -305,7 +305,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   labels; `Store::live_segments_for` cuts a merged history to the chats one character was in, for
   a GM answering their ask. A trigger makes both
   chats share one world, and `CHECK (parent_branch_id < branch_id)` makes cycles
-  unrepresentable, so readers never check either. `Store::request_for_segments` accepts
+  unrepresentable, so readers never check either. When a reply's grouping calls apply, the chats they make continue the reply's chat through its last
+  entry, after the calls' results (`apply_topology_changes`). `Store::request_for_segments` accepts
   only message ranges and summaries of the agent's own chat or one it continues
   (`own_and_continued_chats`).
   `reach(AgentBranch, cut)` traverses bounded parents with one recursive query,

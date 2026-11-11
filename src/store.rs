@@ -9271,12 +9271,6 @@ mod tests {
             .await
             .unwrap();
         let executions = store.create_tool_executions(inference, 1).await.unwrap();
-        let source_through_position: i64 =
-            sqlx::query_scalar("SELECT next_position - 1 FROM history_branch WHERE id = ?")
-                .bind(gm_history.branch_id())
-                .fetch_one(&store.pool())
-                .await
-                .unwrap();
         let changes = store
             .resolve_topology_changes(
                 inference,
@@ -9299,6 +9293,26 @@ mod tests {
             .unwrap();
 
         store.apply_topology_changes(changes, 60).await.unwrap();
+
+        // The new chats continue the source through the split's own result, so they never
+        // inherit a call without its answer.
+        let source_through_position: i64 =
+            sqlx::query_scalar("SELECT next_position - 1 FROM history_branch WHERE id = ?")
+                .bind(gm_history.branch_id())
+                .fetch_one(&store.pool())
+                .await
+                .unwrap();
+        let answered: Option<i64> = sqlx::query_scalar(
+            "SELECT message.source_tool_execution_id FROM message \
+             JOIN history_entry ON history_entry.id = message.id \
+             WHERE history_entry.branch_id = ? AND history_entry.position = ?",
+        )
+        .bind(gm_history.branch_id())
+        .bind(source_through_position)
+        .fetch_one(&store.pool())
+        .await
+        .unwrap();
+        assert_eq!(answered, Some(executions[0]));
 
         let source_nodes = store
             .gm_branch_graph(owner.id, installed.world_id, gm_history.agent_id())
