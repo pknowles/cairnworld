@@ -31,6 +31,11 @@ the earlier wording; walking back missed once. The empty-list shortcut on `move_
 the GM in any run and was removed; a fair test of a whole group merging because one character moved into range made
 no merge call (experiments/0009-group-tools.md). Open: the GM does not turn "now in range of another
 group" into a merge.
+A live chat (experiments/0011-live-chat-group-changes.md) found the GM never split in nine turns once
+earlier turns were looks and speech, though it splits 15 of 15 as a first turn, and that the sentence
+ending every decision, "Apply the action's group changes with split_group or move_to_group.", both
+causes regrouping and makes the GM call split_group after approving an action that moved nobody. Removing
+it or making it conditional lost more regrouping than it saved; open.
 The batched, delayed split belongs to plans/unified-game-time.md.
 
 ## Whole-suite test time

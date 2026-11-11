@@ -4637,6 +4637,257 @@ mod tests {
         real_model_gm_regroups_characters(&model).await;
     }
 
+    /// A GM that rejects an action has no group changes to apply. Rowan stands outside the hut
+    /// and tries to take the flour sack inside it, where only Toma's group is. Counts, over
+    /// `CAIRNWORLD_REPEATS` seeds, the rejections and the group calls made after them.
+    async fn real_model_gm_does_not_regroup_after_a_rejection(model: &DeviceModel) {
+        let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
+        let (_, _, _, limits) = model.parts();
+        let (mut rejected, mut regrouped, mut invalid) = (0, 0, 0);
+        for repeat in 0..repeats {
+            let sampling = Sampling {
+                seed: model.sampling.seed.map(|seed| seed + repeat),
+                ..model.sampling.clone()
+            };
+            let (game, store, _db, first, _second) =
+                named_two_player_game(SharedModel(Arc::clone(&model.backend)), limits, sampling)
+                    .await;
+            let toma: i64 = sqlx::query_scalar("SELECT id FROM character WHERE name = 'Toma'")
+                .fetch_one(&store.pool())
+                .await
+                .unwrap();
+            let start = store.character_group_id(first.character_id).await.unwrap();
+            store
+                .split_group_for_test(
+                    start,
+                    None,
+                    vec![toma],
+                    ("Rowan, Mara and Iris outside the hut", "Toma in the hut"),
+                )
+                .await
+                .unwrap();
+            let result = gm_resolves_action(
+                &game,
+                &store,
+                &first,
+                limits,
+                ("take", serde_json::json!({"item": "flour sack"})),
+            )
+            .await;
+            let calls: Vec<String> = sqlx::query_scalar(
+                "SELECT json_extract(value, '$.name') FROM recorded_content, \
+                 json_each(json_extract(recorded_content.body, '$.content.value')) \
+                 WHERE json_extract(recorded_content.body, '$.content.type') = 'ToolCalls' \
+                 ORDER BY recorded_content.id",
+            )
+            .fetch_all(&store.pool())
+            .await
+            .unwrap();
+            let was_rejected = calls.iter().any(|call| call == "reject_action");
+            let regrouping = calls
+                .iter()
+                .any(|call| call == "split_group" || call == "move_to_group");
+            let bad = rejected_output(&store).await.is_some();
+            println!(
+                "GM REJECTION #{repeat}: result {result:?}, calls {calls:?}, rejected {was_rejected}, regrouped {regrouping}, invalid output {bad}"
+            );
+            rejected += i32::from(was_rejected);
+            regrouped += i32::from(was_rejected && regrouping);
+            invalid += i32::from(bad);
+            game.shutdown().await.unwrap();
+        }
+        println!(
+            "GM REJECTION runs={repeats} rejected={rejected} regrouped_after_rejecting={regrouped} invalid_output={invalid}"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "a measurement to read, not a pass/fail check; needs a CUDA GPU"]
+    async fn the_gm_does_not_regroup_after_rejecting_an_action() {
+        let model = DeviceModel::load().await;
+        real_model_gm_does_not_regroup_after_a_rejection(&model).await;
+    }
+
+    /// The history entries of one agent not yet shown, one line each.
+    async fn live_chat_new_entries(
+        store: &Store,
+        member: &PlayerAgent,
+        agent: &crate::inspection::AgentInfo,
+        shown: &mut std::collections::HashSet<i64>,
+    ) -> String {
+        let mut text = String::new();
+        let mut cursor = store
+            .first_raw_history_cursor(member.user_id, member.world_id, agent.id, None)
+            .await
+            .unwrap();
+        loop {
+            let page = store
+                .raw_history_window(member.user_id, cursor, 200)
+                .await
+                .unwrap();
+            for entry in page.entries {
+                let (id, line) = match entry {
+                    crate::inspection::RawHistoryEntry::Message {
+                        id, role, content, ..
+                    } => (id, format!("{role:?}: {content:?}")),
+                    crate::inspection::RawHistoryEntry::Summary { id, text, .. } => {
+                        (id, format!("SUMMARY: {text}"))
+                    }
+                    crate::inspection::RawHistoryEntry::Inference {
+                        history_entry_id,
+                        error,
+                        aside,
+                        ..
+                    } => (
+                        history_entry_id,
+                        format!("INFERENCE error {error:?} aside {aside:?}"),
+                    ),
+                };
+                if shown.insert(id) {
+                    let line: String = line.chars().take(900).collect();
+                    let who = agent
+                        .character_name
+                        .as_deref()
+                        .or(agent.group_name.as_deref());
+                    text += &format!(
+                        "[{} {} {who:?}] {line}
+",
+                        agent.role, agent.id
+                    );
+                }
+            }
+            let Some(next) = page.cursor else { break };
+            cursor = store
+                .resume_raw_history_cursor(member.user_id, member.world_id, agent.id, next)
+                .await
+                .unwrap();
+        }
+        text
+    }
+
+    /// Everything recorded since the last call, as one text: the groups, who is in them and
+    /// which chat is each one's, then every history entry of every agent not yet shown.
+    async fn live_chat_progress(
+        store: &Store,
+        member: &PlayerAgent,
+        shown: &mut std::collections::HashSet<i64>,
+    ) -> String {
+        let mut text = String::new();
+        let groups: Vec<(i64, String, bool, i64, i64)> = sqlx::query_as(
+            "SELECT \"group\".id, \"group\".name, \"group\".retired_at IS NOT NULL, \"group\".branch_id, history_branch.agent_id \
+             FROM \"group\" JOIN history_branch ON history_branch.id = \"group\".branch_id ORDER BY \"group\".id",
+        )
+        .fetch_all(&store.pool())
+        .await
+        .unwrap();
+        for (id, name, retired, chat, agent) in groups {
+            let members: Vec<String> = sqlx::query_scalar(
+                "SELECT character.name FROM character_group JOIN character ON character.id = character_group.character_id \
+                 WHERE character_group.group_id = ? ORDER BY character.id",
+            )
+            .bind(id)
+            .fetch_all(&store.pool())
+            .await
+            .unwrap();
+            let state = if retired { "retired" } else { "active" };
+            text += &format!(
+                "GROUP {id} {name:?} {state}: chat {chat} of agent {agent}, members {members:?}\n"
+            );
+        }
+        for agent in store
+            .world_agents(member.user_id, member.world_id)
+            .await
+            .unwrap()
+        {
+            text += &live_chat_new_entries(store, member, &agent, shown).await;
+        }
+        text
+    }
+
+    /// A live chat on the real model, through the same path as a browser: two players typing
+    /// over many turns while the GM regroups the characters. The record, one section per turn,
+    /// goes to target/tmp/live_chat.log (overwritten each run) to be read by a person; the test
+    /// itself only checks that no model output was rejected.
+    #[tokio::test]
+    #[ignore = "a recorded live chat to read, not a pass/fail check; needs a CUDA GPU"]
+    async fn a_live_chat_across_group_changes() {
+        let model = DeviceModel::load().await;
+        let (_, _, sampling, limits) = model.parts();
+        let (game, store, _db, first, second) =
+            named_two_player_game(SharedModel(Arc::clone(&model.backend)), limits, sampling).await;
+        store
+            .set_developer_mode(first.user_id, first.world_id, true)
+            .await
+            .unwrap();
+        let turns = [
+            (
+                &first,
+                "I walk off down the path to the stream, out of sight and hearing of everyone.",
+            ),
+            (&first, "I look around at the stream."),
+            (&second, "Mara, what happened to the flour?"),
+            (&first, "I look around the clearing and the hut."),
+            (&second, "I ask Toma through the hut door how he is."),
+            (&first, "I walk back to the hut and stand with the others."),
+            (&second, "Rowan, did you find anything at the stream?"),
+            (&first, "I take the flour sack."),
+        ];
+        let mut shown = std::collections::HashSet::new();
+        let mut record = String::new();
+        let mut gm_inputs = String::new();
+        for (number, (player, text)) in turns.into_iter().enumerate() {
+            let before: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM inference")
+                .fetch_one(&store.pool())
+                .await
+                .unwrap();
+            let who = if player.character_id == first.character_id {
+                "Rowan"
+            } else {
+                "Iris"
+            };
+            let started = std::time::Instant::now();
+            let result = game.player_message(player.clone(), text).await;
+            let _ = let_presence_handlers_run(&game, player).await;
+            record += &format!(
+                "\n===== TURN {} ({who}): {text}\nresult: {:?} in {:.0} s\n",
+                number + 1,
+                result
+                    .as_ref()
+                    .map(|_| "ok")
+                    .map_err(|error| format!("{error:#}")),
+                started.elapsed().as_secs_f32(),
+            );
+            record += &live_chat_progress(&store, &first, &mut shown).await;
+            std::fs::write("target/tmp/live_chat.log", &record).unwrap();
+            // What the GM was given for its first model call of the turn, as the model got it.
+            let gm_inference: Option<i64> = sqlx::query_scalar(
+                "SELECT inference.id FROM inference JOIN history_branch ON history_branch.agent_id = inference.agent_id \
+                 WHERE history_branch.group_id IS NOT NULL AND inference.id > ? ORDER BY inference.id LIMIT 1",
+            )
+            .bind(before)
+            .fetch_optional(&store.pool())
+            .await
+            .unwrap();
+            if let Some(id) = gm_inference {
+                let recorded = store.reconstruct_inference(id).await.unwrap();
+                gm_inputs += &format!(
+                    "
+===== TURN {} GM inference {id}
+{}
+",
+                    number + 1,
+                    recorded.model_prompt.unwrap_or_default()
+                );
+                std::fs::write("target/tmp/live_chat_gm_input.log", &gm_inputs).unwrap();
+            }
+        }
+        assert_no_rejected_output(&store).await;
+        game.shutdown().await.unwrap();
+    }
+
     /// Every real-model test, run against one model load. The whole suite must
     /// stay inside the five-minute test budget, so each scenario has its own
     /// time limit and its elapsed time is printed.
