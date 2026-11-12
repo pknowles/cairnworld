@@ -4427,11 +4427,10 @@ impl Store {
                     // that chat templates require.
                     messages.push(Message::text(
                         Role::User,
-                        format!(
-                            "Conversation summary so far:
-{}",
-                            summary.content
-                        ),
+                        crate::prompts::fill(
+                            &crate::prompts::current()?.compaction.summary_message,
+                            &[("summary", &summary.content)],
+                        )?,
                     ));
                 }
                 Segment::Messages { messages: range } => {

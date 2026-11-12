@@ -5,6 +5,14 @@ critical. Prompts, tool descriptions and context packets all consume model
 attention, which is very valuable and limited. Every addition has a cost; make
 sure it earns its place.
 
+A common pitfall is a disconnect between the coding agent's expectation of the
+small LLM, the limited information and inaccurate prompts that the LLM is given
+and actual real world logical result. All three play a part. Issues with missing
+information or bad prompts are often solvable by the coding agent alone, just
+looking at the inference input. However, sometimes the coding agent simply needs
+to ask the user what the actual expected result is as they're just as confused
+as the small LLM.
+
 In most cases, a failed LLM result can be solved with relatively subtle changes.
 The golden rule is always check the inference input - system prompt, tool
 descriptions, the actual request and recent inserted messages. Why did the LLM

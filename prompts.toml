@@ -364,6 +364,12 @@ refused_reply_cut = " ... [The rest of this reply is not shown.]"
 # Compaction: asking an agent to replace its older history with a summary.
 # ---------------------------------------------------------------------------
 [compaction]
+# The first message of a compacted chat, standing in for the history it replaces. {summary}
+summary_message = """\
+    Conversation summary so far:
+{summary}\
+    """
+
 # This request only sees the material it replaces. Role text, context and tools
 # are deliberately absent: they are supplied to every normal inference, and a
 # role given here is followed instead of summarising.

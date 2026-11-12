@@ -2564,21 +2564,12 @@ mod tests {
         );
     }
 
-    /// A Storyteller fixing the objects the Questioner asked about, mid-turn, when the context
-    /// fills and its history is summarised (captured from a real world generation). The turn ends
-    /// with a short note of what it changed, so the summary has to keep how it was told to answer;
-    /// without that the Storyteller, left with only a summary, wrote a 700-word essay and changed
-    /// nothing. `CAIRNWORLD_REPEATS` varies the seed. Known failing; see plans/agent-tuning.md.
-    #[tokio::test]
-    #[ignore = "open requirement: the summary must keep how the Storyteller was told to answer (plans/agent-tuning.md); needs a CUDA GPU"]
-    async fn a_summary_of_the_storytellers_fix_turn_keeps_how_to_answer() {
+    /// A Storyteller fixing the objects the Questioner asked about, part way through its turn
+    /// (captured from a real world generation): the request, then object changes, the last of
+    /// which was cut off by the length limit.
+    fn the_storytellers_fix_turn() -> Vec<Message> {
         use crate::llm::{MessageContent, ToolCall};
         use crate::store::MessageOrigin;
-        let model = DeviceModel::load().await;
-        let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
-            .ok()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(1);
         let questions = "- How exactly do players get from the Bell Cellar to The Stagnant Pool? Is there a specific mechanism, such as the drowned bell or a hidden passage, that connects them?\n\
              - What specific actions or consequences does the 'Guild writ' have when used? Does it grant immediate authority, trigger an investigation, or require a specific ritual to activate?\n\
              - How does the 'Smuggler's Boat' function in the game mechanics? Is it a physical object players can use to travel, a tool for stealth, or a plot device that appears only under certain conditions?\n\
@@ -2608,7 +2599,7 @@ mod tests {
             },
             reasoning: String::new(),
         };
-        let history = vec![
+        vec![
             Message::text(Role::User, &request),
             call(
                 "c1",
@@ -2628,17 +2619,136 @@ mod tests {
                 "c3",
                 "The reply reached its length limit before this call was complete, so it was not run.",
             ),
-        ];
-        let mut kept = 0;
+        ]
+    }
+
+    /// The objects of that world that the captured turn refers to, by the ids it uses.
+    async fn create_saltgate_objects(store: &Store, world_id: i64) {
+        use crate::store::{Fields, ObjectKind};
+        let location = async |name: &str, kind: &str, description: &str| {
+            store
+                .create_object(
+                    world_id,
+                    ObjectKind::Location,
+                    &Fields {
+                        name: Some(name.into()),
+                        location_kind: Some(kind.into()),
+                        description: Some(description.into()),
+                        ..Fields::default()
+                    },
+                )
+                .await
+                .unwrap()
+                .id
+        };
+        let town = location("Saltgate", "town", "A smuggler town on a still estuary.").await;
+        let cellar = location("Bell Cellar", "cellar", "A damp cellar below the quay.").await;
+        let pool = location("The Stagnant Pool", "pool", "An oily pool beyond the cellar.").await;
+        for (name, from, to) in [("Path to Bell Cellar", town, cellar), ("Bell to Pool", cellar, pool)] {
+            store
+                .create_object(
+                    world_id,
+                    ObjectKind::Connection,
+                    &Fields {
+                        name: Some(name.into()),
+                        from_id: Some(from),
+                        to_id: Some(to),
+                        travel_time: Some(10),
+                        description: Some("A way between the two.".into()),
+                        ..Fields::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        for name in ["Guild writ", "Smuggler's Boat"] {
+            store
+                .create_object(
+                    world_id,
+                    ObjectKind::ItemType,
+                    &Fields {
+                        name: Some(name.into()),
+                        description: Some("To be described.".into()),
+                        stats: Some(serde_json::json!({"weight": 1})),
+                        ..Fields::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+    }
+
+    /// Only the summary of its history is left when the Storyteller carries on with the captured
+    /// fix turn. It must still end as it was told, with a note on what it changed instead of an
+    /// essay (seen: 700 words, no changes made). Counts the closing replies by length.
+    /// `CAIRNWORLD_REPEATS` varies the seed. Known failing; see plans/agent-tuning.md.
+    #[tokio::test]
+    #[ignore = "open requirement: after compaction the Storyteller ends its fix turn with a short note (plans/agent-tuning.md); needs a CUDA GPU"]
+    async fn the_storyteller_ends_its_fix_turn_with_a_short_note_after_compaction() {
+        let model = DeviceModel::load().await;
+        let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
+        let mut lengths = Vec::new();
+        for repeat in 0..repeats {
+            let (_db, store, member) = saltgate_ready_for_objects("compaction-continue").await;
+            create_saltgate_objects(&store, member.world_id).await;
+            let agent = store
+                .role_agent(member.world_id, "storyteller")
+                .await
+                .unwrap();
+            compact_history(&model, &store, agent, the_storytellers_fix_turn(), repeat).await;
+            let (shared, name, sampling, limits) = model.parts();
+            let backend = InferenceScheduler::new(shared, limits).unwrap();
+            let sampling = Sampling {
+                seed: sampling.seed.map(|seed| seed + repeat),
+                ..sampling
+            };
+            let world = World::get(&World::load(&store).await.unwrap(), member.world_id).unwrap();
+            let game = Game::new(
+                store.clone(),
+                Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+                backend.foreground(),
+                limits,
+                name,
+                sampling,
+            );
+            let reply = game.storyteller_continues_objects(&world).await.unwrap();
+            println!("===== CLOSING REPLY\n{reply}");
+            // The game's own refusal of a cut-off call is not a note the Storyteller wrote.
+            let words = if reply.starts_with("The reply reached its length limit") {
+                usize::MAX
+            } else {
+                reply.split_whitespace().count()
+            };
+            lengths.push(words);
+        }
+        let short = lengths.iter().filter(|words| (10..=60).contains(*words)).count();
+        println!("CLOSING REPLY WORDS {lengths:?}: {short}/{repeats} of 10 to 60 words");
+        assert_eq!(short as u64, repeats, "the closing replies were not short notes");
+    }
+
+    /// What a compaction summary of that turn keeps of how to answer, read from the summary
+    /// alone. A cheap look at the summaries; the test above is the requirement.
+    #[tokio::test]
+    #[ignore = "a measurement; needs a CUDA GPU"]
+    async fn a_summary_of_the_storytellers_fix_turn_mentions_a_note() {
+        let model = DeviceModel::load().await;
+        let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
+        let mut mentions = 0;
         for repeat in 0..repeats {
             let summary =
-                summarize_history(&model, "compaction-fix-turn", history.clone(), repeat).await;
+                summarize_history(&model, "compaction-fix-turn", the_storytellers_fix_turn(), repeat)
+                    .await;
             if summary.to_lowercase().contains("note") {
-                kept += 1;
+                mentions += 1;
             }
         }
-        println!("FIX TURN SUMMARIES keeping how to answer: {kept}/{repeats}");
-        assert_eq!(kept, repeats, "a summary lost how the Storyteller must answer");
+        println!("SUMMARIES mentioning a note: {mentions}/{repeats}");
     }
 
     /// The Questioner's role and tools lead its normal requests. The summary
@@ -2707,15 +2817,27 @@ mod tests {
         history: Vec<Message>,
         repeat: u64,
     ) -> String {
+        let db = crate::store::TestDatabase::new(name);
+        let store = Store::open(db.path()).await.unwrap();
+        let world = store.create_world("test").await.unwrap();
+        let agent = store.create_agent(world).await.unwrap();
+        compact_history(model, &store, agent, history, repeat).await
+    }
+
+    /// Puts `history` into the agent's chat and compacts it as the game does after a request
+    /// overflowed; returns the summary the real model wrote.
+    async fn compact_history(
+        model: &DeviceModel,
+        store: &Store,
+        agent: i64,
+        history: Vec<Message>,
+        repeat: u64,
+    ) -> String {
         let (shared, _, sampling, limits) = model.parts();
         let sampling = Sampling {
             seed: sampling.seed.map(|seed| seed + repeat),
             ..sampling
         };
-        let db = crate::store::TestDatabase::new(name);
-        let store = Store::open(db.path()).await.unwrap();
-        let world = store.create_world("test").await.unwrap();
-        let agent = store.create_agent(world).await.unwrap();
         for message in &history {
             store.append_message(agent, message).await.unwrap();
         }
@@ -2737,7 +2859,7 @@ mod tests {
             .unwrap();
         let job = store.pending_compaction(agent).await.unwrap().unwrap();
         crate::compaction::run(
-            &store,
+            store,
             &shared,
             &job,
             Limits {
@@ -2749,7 +2871,10 @@ mod tests {
         .await
         .unwrap();
         let summary = store.latest_summary(agent).await.unwrap().unwrap();
-        println!("===== SUMMARY\n{}", summary.content);
+        println!(
+            "===== SUMMARY (raw messages kept: {})\n{}",
+            summary.retained_messages, summary.content
+        );
         summary.content
     }
 

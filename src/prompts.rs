@@ -147,6 +147,7 @@ pub struct Shared {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Compaction {
+    pub summary_message: String,
     pub summary_request: String,
 }
 

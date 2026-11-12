@@ -752,6 +752,11 @@ where
             )
             .await
             .context("storing the generation request")?;
+        self.run_generation_turn(scope, &request).await
+    }
+
+    /// The agent answers its chat as it now is.
+    async fn run_generation_turn(&self, scope: &StepScope, request: &Request) -> Result<Settled> {
         let role = [Message::text(Role::System, &request.role)];
         let read =
             || -> agent::ContextFuture<'_> { Box::pin(self.context_texts(scope, request.context)) };
@@ -759,13 +764,40 @@ where
             &self.store,
             &self.backend,
             &scope.budget,
-            self.turn(scope, &request, &role, DynamicContext::Fresh(&read)),
+            self.turn(scope, request, &role, DynamicContext::Fresh(&read)),
             &scope.call,
             |_| {},
             |_| {},
         )
         .await
         .context("running a generation turn")
+    }
+
+    /// The Storyteller carries on fixing objects from its chat as it is, with no new instruction:
+    /// what it does after its history was summarised mid-turn. Returns its closing reply.
+    #[cfg(test)]
+    pub(super) async fn storyteller_continues_objects(
+        self: &Arc<Self>,
+        world: &Arc<World>,
+    ) -> Result<String> {
+        let sequence = self
+            .store
+            .begin_sequence(world.id, "storyteller continues")
+            .await?;
+        let scope = StepScope {
+            world: Arc::clone(world),
+            sequence_id: sequence.id,
+            budget: Budget::new(self.limits),
+            call: CallContext::root(Some(sequence.id)),
+        };
+        let generation = self.current_generation(&scope).await?;
+        let request = Request {
+            tools: authoring::storyteller_tools(&self.store, &scope.world)?,
+            context: ContextKind::StorytellerCreatingObjects,
+            ..self.storyteller_request(&generation, String::new())?
+        };
+        let settled = self.run_generation_turn(&scope, &request).await?;
+        Ok(reply_text(&settled)?.to_string())
     }
 
     /// The request is asked of the agent without entering its chat, and so is
