@@ -201,7 +201,7 @@ description = """\
 
 [gm.tools.intervention_check.arguments]
 action_id = "The visible action id they may intervene in."
-character_ids = "The characters to ask. Not the character taking the action."
+character_ids = "The characters of this group to ask. Not the character taking the action."
 
 [gm.tools.split_group]
 description = """\

@@ -558,10 +558,11 @@ group, that group is emptied and deleted and the destination group gains its his
 merge tool beside `move_to_group` the GM chose to merge the whole group when one character joined
 another, 2 of 2 times, and with it withheld it moved only that character, 2 of 2.
 
-**Names.** The GM names each group in a short phrase of who and where ("Toma by the fire in the
-hut"). A name another active group has is made unique by adding a number; a call never fails over a
-name, since a rejected name made the GM repeat the same failing call. Deleting a group
-frees its name; the old name remains on its chat. A name must not be empty.
+**Names.** A group name is a short summary of the group ("a quiet card game by the fire"), without
+character names, since the location and members change. The GM may update it, and it is never used to
+identify a group: groups are identified by id. A name must not be empty; the name a group had
+remains on its closed chat. TODO (needs the user): the database still keeps names unique per world
+(a number is appended) because scenario import refers to groups by name.
 
 The grouping calls in one GM reply are worked out together, as a whole, against the groups as
 the GM saw them when it wrote them: a group id the GM names keeps meaning that group. Two
