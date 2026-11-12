@@ -4703,10 +4703,18 @@ mod tests {
         scenario.starting_position = "on the path at the edge of the clearing".into();
         for npc in &mut scenario.npcs {
             npc.position = "on the path at the edge of the clearing".into();
+            npc.description = "A villager travelling with the adventurers.".into();
+            npc.notes = Default::default();
         }
-        scenario.locations[0].notes.gm["ambush"] = serde_json::json!(
-            "Bandits lie hidden in the brush at the edge of the clearing. Anyone who walks into the brush is within their reach; anyone on the path to the stream is not."
-        );
+        // Nothing is left of the hut: the GM must see only a clearing and an ambush.
+        scenario.locations[0].description =
+            "A clearing where a path from the village meets a path down to a stream. Thick brush grows at its edge."
+                .into();
+        scenario.locations[0].notes.gm = serde_json::json!({
+            "ambush": "Bandits lie hidden in the brush at the edge of the clearing. Anyone who walks into the brush is within their reach; anyone on the path to the stream is not."
+        });
+        scenario.groups[0].notes = Default::default();
+        scenario.items.clear();
         scenario.groups.push(crate::scenario::Group {
             name: "bandits in wait".into(),
             location: "charcoal hut".into(),

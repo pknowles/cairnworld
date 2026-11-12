@@ -48,11 +48,18 @@ the mover: a leader the party follows takes the whole party into the bandits' gr
 runs ahead takes only themselves, a party that walks away together splits no one, and a leader who
 walks off out of range splits.
 
-Measured (3 seeds, 12 cases): 3 right. The GM approves each move with a position and narrates; it
-never calls `split_group` or `move_to_group`, though the scene names the other group, every
-character's position and where the ambush waits. Changing the tool wording to facts about range,
-renaming the arguments, the approval cue, the group names and the positions made no difference. Not
-tried: asking the group question in the approval itself. Move it into `device_suite` when it passes.
+Cause found by reading the recorded GM input (not the model): the fixture was the hut scenario with
+Toma removed, so the GM was also shown Toma, a barred door, a flour sack and a group note saying
+"This is one group, not several factions". Cleaning the fixture to a clearing and an ambush took the
+two cases where the party walks away or the leader leaves from 0 of 3 to 6 of 6 (3 seeds each, two
+runs). Not yet right (0 of 6): the GM given a leader the party follows forms a new group
+(`split_group`) instead of joining the bandits' group, though it picks the bandits' exact position;
+and when the leader runs ahead it asks the player Iris whether she intervenes, which the test counts as
+failure although the GM is allowed to ask. The intervention check's argument now says it names
+characters of this group (the GM had been naming the hidden bandits, who are in another group, and
+repeating the rejected call up to 30 times); no such loop was seen afterwards in 6 runs. Next: let the
+test answer a pending intervention, then work on joining the bandits' group. Move it into
+`device_suite` when it passes.
 
 ## Whole-suite test time
 
