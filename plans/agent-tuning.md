@@ -71,17 +71,26 @@ request as "Update world details on..." and dropped "reply with a short note"; i
 questions", which the Storyteller then answered in prose. Declared compaction (down to no raw
 messages in extreme cases) is working as declared; the summary is what lost the instruction.
 
-Measured with `a_summary_of_the_storytellers_fix_turn_keeps_how_to_answer` (the captured turn,
-`CAIRNWORLD_REPEATS=10`; a summary passes if it mentions the note), with mean summary length:
-current prompt 0/10 (150 words); "begin with the last request in its own words, including how it says
-to finish" 8/10 (318 words, the model copies the whole request); "in one sentence, then how it says
-to finish" 2/10; "the last request before this message, including how it says to finish" 1/10
-(277 words); reordering `fix_request` so the reply instruction comes first 0/10. The summariser often
-takes its own instruction ("Summarize the conversation") as the last request. Replaying a recorded
-compaction cannot test this: replay reuses the recorded prompt text. Open: a wording that keeps the
-instruction without doubling the summary; shorter Questioner questions (about five, one sentence
-each) would shrink both the request and any copy of it. The reply length (20 to 60 words) is not yet
-in the Storyteller's role text, which says replies are cut off at about 600 words.
+What the summariser is told is part of it: "open questions that still matter" collides with a request
+that is a list of the Questioner's questions, so they are kept as questions to answer; the summary
+request has no role, so it cannot tell a standing instruction from one in the request; and it often
+takes its own instruction ("Summarize the conversation") for the last request.
+
+Measured on the real model with the captured turn (`CAIRNWORLD_REPEATS`). The closing reply after
+compaction is a note of 10 to 60 words (`the_storyteller_ends_its_fix_turn_with_a_short_note_after_compaction`,
+known failing): the current prompts give 0/5 (637, 239, 87, 206, 282 words, essays written as prose
+instead of with the object tools). Tried, each alone, none established as better: a summary prompt that
+says the next turn sees only the summary and drops "open questions" 1/5; a summary framing that says
+it is the agent's own summary 1/5; a standing line in the object-phase state text with a 20 to 60 word
+range 1 real note in 5 (the other "short" reply was the game's cut-off message, now excluded). Looking
+only at what a summary mentions (`a_summary_of_the_storytellers_fix_turn_mentions_a_note`, 10 seeds):
+current 0/10 (150 words); "the last request in its own words, including how it says to finish" 8/10 but
+318 words (the model copies the whole request); one sentence plus how to finish 2/10; reordering
+`fix_request` 0/10. Replaying a recorded compaction cannot test a summary prompt: replay reuses the
+recorded text. The replies also show the 1024-token output cap cutting object calls: the Storyteller
+writes whole essays into descriptions. Next to try: a range on the `description` argument (the
+role text still says replies are cut off after about 600 words), and about five questions per ask
+from the Questioner.
 
 ## Whole-suite test time
 
