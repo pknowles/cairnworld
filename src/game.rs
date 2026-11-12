@@ -2126,6 +2126,28 @@ mod tests {
         );
     }
 
+    /// Runs a world's generation steps one after another, each an ordinary call that returns when
+    /// the step is done, until generation ends (ready or failed) or `stop` refuses the next step.
+    /// The game has no worker of its own, so nothing else runs the world's steps and nothing is
+    /// left running when this returns.
+    async fn run_generation_by_hand<B: Backend + Send + Sync + 'static>(
+        store: &Store,
+        backend: ScheduledBackend<B>,
+        (limits, model, sampling): (Limits, String, Sampling),
+        world_id: i64,
+        stop: impl Fn(&crate::store::Generation) -> bool,
+    ) {
+        let world = World::get(&World::load(store).await.unwrap(), world_id).unwrap();
+        let no_worlds = Arc::new(std::sync::RwLock::new(std::collections::HashMap::new()));
+        let game = Game::new(store.clone(), no_worlds, backend, limits, model, sampling);
+        while let Some(generation) = store.next_generation(world_id).await.unwrap() {
+            if stop(&generation) {
+                break;
+            }
+            game.run_generation_step(&world, generation).await.unwrap();
+        }
+    }
+
     /// A world whose summary is finished and named, ready for the Storyteller
     /// to create its objects.
     async fn saltgate_ready_for_objects(
@@ -2174,37 +2196,14 @@ mod tests {
         let observed = model.observed();
         let (db, store, member) = saltgate_ready_for_objects("real-objects").await;
         let backend = InferenceScheduler::new(shared, limits).unwrap();
-        let worlds = World::load(&store).await.unwrap();
-        let mut events = World::get(&worlds, member.world_id)
-            .unwrap()
-            .events
-            .subscribe();
-        let _game = Game::new(
-            store.clone(),
-            worlds,
+        run_generation_by_hand(
+            &store,
             backend.foreground(),
-            limits,
-            name,
-            sampling,
-        );
-        tokio::time::timeout(std::time::Duration::from_secs(900), async {
-            loop {
-                let world = store.world(member.world_id).await.unwrap().unwrap();
-                let creating = store
-                    .next_generation(member.world_id)
-                    .await
-                    .unwrap()
-                    .is_some_and(|generation| {
-                        generation.stage == crate::store::GenerationStage::CreateObjects
-                    });
-                if !creating || world.failure.is_some() {
-                    break;
-                }
-                let _ = events.recv().await;
-            }
-        })
-        .await
-        .expect("creating the objects neither finished nor failed in time");
+            (limits, name, sampling),
+            member.world_id,
+            |generation| generation.stage != crate::store::GenerationStage::CreateObjects,
+        )
+        .await;
 
         if let Some(first) = observed.lock().unwrap().first() {
             println!(
@@ -2380,30 +2379,14 @@ mod tests {
                 .unwrap();
         }
         let backend = InferenceScheduler::new(shared, limits).unwrap();
-        let worlds = World::load(&store).await.unwrap();
-        let mut events = World::get(&worlds, member.world_id)
-            .unwrap()
-            .events
-            .subscribe();
-        let _game = Game::new(
-            store.clone(),
-            worlds,
+        run_generation_by_hand(
+            &store,
             backend.foreground(),
-            limits,
-            name,
-            sampling,
-        );
-        tokio::time::timeout(std::time::Duration::from_secs(1500), async {
-            loop {
-                let world = store.world(member.world_id).await.unwrap().unwrap();
-                if world.ready || world.failure.is_some() {
-                    break;
-                }
-                let _ = events.recv().await;
-            }
-        })
-        .await
-        .expect("the world was neither ready nor failed in time");
+            (limits, name, sampling),
+            member.world_id,
+            |_| false,
+        )
+        .await;
 
         let world = store.world(member.world_id).await.unwrap().unwrap();
         println!(
@@ -2514,19 +2497,6 @@ mod tests {
             requests: Arc::clone(&requests),
         };
         let backend = InferenceScheduler::new(recording, limits).unwrap();
-        let worlds = World::load(&store).await.unwrap();
-        let mut events = World::get(&worlds, member.world_id)
-            .unwrap()
-            .events
-            .subscribe();
-        let _game = Game::new(
-            store.clone(),
-            worlds,
-            backend.foreground(),
-            limits,
-            name,
-            sampling,
-        );
         let asks = |requests: &[crate::llm::Request]| {
             requests
                 .iter()
@@ -2538,17 +2508,15 @@ mod tests {
                 })
                 .count()
         };
-        tokio::time::timeout(std::time::Duration::from_secs(1800), async {
-            loop {
-                let world = store.world(member.world_id).await.unwrap().unwrap();
-                if world.ready || world.failure.is_some() || asks(&requests.lock().unwrap()) >= 24 {
-                    break;
-                }
-                let _ = events.recv().await;
-            }
-        })
-        .await
-        .expect("nothing finished in time");
+        // A step that never ends the summary phase is stopped after 24 asks rather than run on.
+        run_generation_by_hand(
+            &store,
+            backend.foreground(),
+            (limits, name, sampling),
+            member.world_id,
+            |_| asks(&requests.lock().unwrap()) >= 24,
+        )
+        .await;
 
         let world = store.world(member.world_id).await.unwrap().unwrap();
         println!(
@@ -2596,17 +2564,89 @@ mod tests {
         );
     }
 
+    /// A Storyteller fixing the objects the Questioner asked about, mid-turn, when the context
+    /// fills and its history is summarised (captured from a real world generation). The turn ends
+    /// with a short note of what it changed, so the summary has to keep how it was told to answer;
+    /// without that the Storyteller, left with only a summary, wrote a 700-word essay and changed
+    /// nothing. `CAIRNWORLD_REPEATS` varies the seed. Known failing; see plans/agent-tuning.md.
+    #[tokio::test]
+    #[ignore = "open requirement: the summary must keep how the Storyteller was told to answer (plans/agent-tuning.md); needs a CUDA GPU"]
+    async fn a_summary_of_the_storytellers_fix_turn_keeps_how_to_answer() {
+        use crate::llm::{MessageContent, ToolCall};
+        use crate::store::MessageOrigin;
+        let model = DeviceModel::load().await;
+        let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
+        let questions = "- How exactly do players get from the Bell Cellar to The Stagnant Pool? Is there a specific mechanism, such as the drowned bell or a hidden passage, that connects them?\n\
+             - What specific actions or consequences does the 'Guild writ' have when used? Does it grant immediate authority, trigger an investigation, or require a specific ritual to activate?\n\
+             - How does the 'Smuggler's Boat' function in the game mechanics? Is it a physical object players can use to travel, a tool for stealth, or a plot device that appears only under certain conditions?\n\
+             - Where exactly do the six groups (Harbor Guild, Brannoch's crew, Mother Wick's congregation, Quay workers, Corrupt Official's entourage, and Scavengers) congregate or operate? Do they have specific locations or interaction points that players must visit?\n\
+             - How does the 'Corrupt Official' interact with the other groups, and what specific role do they play in the conflict between the Guild and the smugglers?";
+        let request = crate::prompts::current()
+            .unwrap()
+            .storyteller
+            .fix_request
+            .replace("{questions}", questions);
+        let call = |id: &str, arguments: &str| Message {
+            role: Role::Assistant,
+            origin: MessageOrigin::Conversation,
+            content: MessageContent::ToolCalls(vec![ToolCall {
+                id: id.into(),
+                name: "update_object".into(),
+                arguments: arguments.into(),
+            }]),
+            reasoning: String::new(),
+        };
+        let result = |id: &str, content: &str| Message {
+            role: Role::Tool,
+            origin: MessageOrigin::Conversation,
+            content: MessageContent::ToolResult {
+                tool_call_id: id.into(),
+                content: content.into(),
+            },
+            reasoning: String::new(),
+        };
+        let history = vec![
+            Message::text(Role::User, &request),
+            call(
+                "c1",
+                r#"{"object":"connection","id":2,"description":"A submerged, rusted iron pipe runs from the Bell Cellar down into The Stagnant Pool. The drowned bell hangs at the bottom of this pipe. To travel from the Cellar to the Pool, one must ring the bell. The sound creates a vacuum that pulls the oily water up the pipe, forming a temporary, unstable bridge. The bridge lasts only 10 minutes and collapses if the bell is not rung again."}"#,
+            ),
+            result("c1", "Changed connection 2."),
+            call(
+                "c2",
+                r#"{"object":"item_type","id":1,"description":"A Guild Writ is a legal document from a distant client authorizing the bearer to command the Harbor Guild's workers to clear debris, repair docks, move cargo or cut through non-magical barriers. It cannot force the bearer to fight the smugglers; if used to attack them the workers refuse and the Guild names the bearer a traitor. Using it to defend against smugglers is read as provocation and the Guild raids the Bell Cellar."}"#,
+            ),
+            result("c2", "Changed item_type 1."),
+            call(
+                "c3",
+                r#"{"object":"item_type","id":2,"description":"A Smuggler's Boat is a small, flat-bottomed vessel built to cross the stagnant, oily water of the estuary. It is a physical object players can use to travel, but it cannot be launched from the sludge unless the bell has been rung or its owner's key is used."}"#,
+            ),
+            result(
+                "c3",
+                "The reply reached its length limit before this call was complete, so it was not run.",
+            ),
+        ];
+        let mut kept = 0;
+        for repeat in 0..repeats {
+            let summary =
+                summarize_history(&model, "compaction-fix-turn", history.clone(), repeat).await;
+            if summary.to_lowercase().contains("note") {
+                kept += 1;
+            }
+        }
+        println!("FIX TURN SUMMARIES keeping how to answer: {kept}/{repeats}");
+        assert_eq!(kept, repeats, "a summary lost how the Storyteller must answer");
+    }
+
     /// The Questioner's role and tools lead its normal requests. The summary
     /// request is built from them, and has to come back as text: given the
     /// tools, the model calls one instead of summarizing.
     async fn summarize_a_stuck_tool_loop(model: &DeviceModel) -> String {
         use crate::llm::{MessageContent, ToolCall};
         use crate::store::MessageOrigin;
-        let (shared, _, sampling, limits) = model.parts();
-        let db = crate::store::TestDatabase::new("compaction-stuck-loop");
-        let store = Store::open(db.path()).await.unwrap();
-        let world = store.create_world("test").await.unwrap();
-        let agent = store.create_agent(world).await.unwrap();
         let ask = crate::prompts::current()
             .unwrap()
             .questioner
@@ -2656,6 +2696,26 @@ mod tests {
                 reasoning: String::new(),
             });
         }
+        summarize_history(model, "compaction-stuck-loop", history, 0).await
+    }
+
+    /// The summary the real model writes when `history` has to be compacted because a request
+    /// overflowed the context. `repeat` varies the seed.
+    async fn summarize_history(
+        model: &DeviceModel,
+        name: &str,
+        history: Vec<Message>,
+        repeat: u64,
+    ) -> String {
+        let (shared, _, sampling, limits) = model.parts();
+        let sampling = Sampling {
+            seed: sampling.seed.map(|seed| seed + repeat),
+            ..sampling
+        };
+        let db = crate::store::TestDatabase::new(name);
+        let store = Store::open(db.path()).await.unwrap();
+        let world = store.create_world("test").await.unwrap();
+        let agent = store.create_agent(world).await.unwrap();
         for message in &history {
             store.append_message(agent, message).await.unwrap();
         }

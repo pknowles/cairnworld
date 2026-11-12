@@ -61,6 +61,28 @@ repeating the rejected call up to 30 times); no such loop was seen afterwards in
 test answer a pending intervention, then work on joining the bandits' group. Move it into
 `device_suite` when it passes.
 
+## The Storyteller loses how to answer when its history is summarised
+
+Seen in `the_real_model_creates_and_reviews_core_objects_from_a_summary` (context 4096): the
+Storyteller, fixing objects for the Questioner, filled its context, the history was summarised, and
+its next request was only the summary. It then wrote a 700-word essay with no object changes instead
+of the declared "very short description of what it changed". The summary had paraphrased the
+request as "Update world details on..." and dropped "reply with a short note"; it also listed "open
+questions", which the Storyteller then answered in prose. Declared compaction (down to no raw
+messages in extreme cases) is working as declared; the summary is what lost the instruction.
+
+Measured with `a_summary_of_the_storytellers_fix_turn_keeps_how_to_answer` (the captured turn,
+`CAIRNWORLD_REPEATS=10`; a summary passes if it mentions the note), with mean summary length:
+current prompt 0/10 (150 words); "begin with the last request in its own words, including how it says
+to finish" 8/10 (318 words, the model copies the whole request); "in one sentence, then how it says
+to finish" 2/10; "the last request before this message, including how it says to finish" 1/10
+(277 words); reordering `fix_request` so the reply instruction comes first 0/10. The summariser often
+takes its own instruction ("Summarize the conversation") as the last request. Replaying a recorded
+compaction cannot test this: replay reuses the recorded prompt text. Open: a wording that keeps the
+instruction without doubling the summary; shorter Questioner questions (about five, one sentence
+each) would shrink both the request and any copy of it. The reply length (20 to 60 words) is not yet
+in the Storyteller's role text, which says replies are cut off at about 600 words.
+
 ## Whole-suite test time
 
 Trims made: character creation ends at the GM opening (the GM-take coverage is in the GM and
