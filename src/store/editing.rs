@@ -75,6 +75,7 @@ impl Store {
         if let Some(name) = &fields.name {
             Self::ensure_name_free(&mut transaction, world_id, kind, name, id).await?;
         }
+        let before = Self::describe_object(&mut transaction, world_id, kind, id).await?;
         match kind {
             ObjectKind::Location => {
                 sqlx::query!(
@@ -193,6 +194,13 @@ impl Store {
                     Self::clear_holder_review(&mut transaction, id).await?;
                 }
             }
+        }
+        // Saying so lets the caller see its work is done instead of repeating it.
+        if Self::describe_object(&mut transaction, world_id, kind, id).await? == before {
+            return reject(format!(
+                "{} {id} already has those values.",
+                kind.as_str()
+            ));
         }
         Self::clear_review(&mut transaction, kind, id).await?;
         transaction
@@ -684,9 +692,55 @@ mod id_tests {
                 .await
                 .unwrap()
                 .into_iter()
-                .find(|entry| entry.id == toma)
+                .find(|entry| entry.kind == "npc" && entry.id == toma)
                 .unwrap()
                 .reviewed
+        );
+        // The same update again changes nothing: it says so and leaves the review mark alone.
+        set_stage(&store, world, "review").await;
+        store
+            .set_reviewed(world, ObjectKind::Npc, toma, true)
+            .await
+            .unwrap();
+        set_stage(&store, world, "create_objects").await;
+        let marked = || async {
+            store
+                .review_list(world)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|entry| entry.kind == "npc" && entry.id == toma)
+                .unwrap()
+                .reviewed
+        };
+        assert!(marked().await, "set up: the object is reviewed");
+        let error = store
+            .update_object(
+                world,
+                ObjectKind::Npc,
+                toma,
+                &Fields {
+                    name: Some("Tomas".into()),
+                    motive: Some("Leave the valley.".into()),
+                    ..Fields::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("already has those values"),
+            "{error:#}"
+        );
+        assert!(
+            store
+                .review_list(world)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|entry| entry.kind == "npc" && entry.id == toma)
+                .unwrap()
+                .reviewed,
+            "a refused update must not clear the review"
         );
         let error = store
             .update_object(

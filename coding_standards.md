@@ -105,10 +105,10 @@ itself apparent.
   if we improve the implementation and the result is still valid, testing should
   still pass. Exact values are only valid when they come from the spec, not from
   the implementation.
-- Don't blindly write tests to check them off the list. Tests must verify real
-  logic to ensure project goals are met.
-- Do not test that the code does what the code does. This is far worse than
-  useless. See the writing tests section below.
+- Don't blindly write tests to just to check them off the list. Tests must
+  verify real logic to ensure project goals are met.
+- Do not test that the code does what the code does. This is worse than useless.
+  See the writing tests section below.
 - Don't copy or reimplement project code in tests. Tests must test real project
   code. Consolidate utility functions with production where appropriate.
 - Fix broken tests/lint warnings immediately, even if seemingly unrelated to
@@ -117,6 +117,10 @@ itself apparent.
   without explicit sign-off from the user.
 - The project comes first. Don't sacrifice good code to make testing easier,
   although this may be a sign to improve modularity.
+- Run tests that are likely to fail first, read and act on those results. Are
+  the foundations working yet? If not, don't waste time running large suites,
+  long permutations and tests designed for detecting subtlety. Reflect on your
+  testing strategy and adapt if needed.
 
 ## Compile Warnings and Automated Code Quality Checks
 
