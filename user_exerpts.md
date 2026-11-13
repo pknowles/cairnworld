@@ -1488,3 +1488,22 @@ action the GM approves with the new position text; `split_group` and `move_to_gr
 approval in the same turn. The turn of the group being left narrates the departure to the
 characters who remain; the group arrived in has its own GM, which narrates the arrival to its own
 group in a turn of its own.
+
+## 2026-11-12: the Storyteller answers with tool changes in the object phases; compaction mid-turn is a last resort
+
+From debugging the Storyteller losing its task when its history was summarised part-way through a
+turn (plans/agent-tuning.md). User statements:
+
+> Should the Storyteller answer by changing objects with its tools and then send a short note,
+> never by writing the answer as prose
+> yes, but only in the phases where editing objects are appropriate
+
+> it is intended to be delayed until after the turn if possible, but if the turn is not complete
+> and cannot progress without compaction, then obviously we must compact
+
+> you need to specify a desired range [for prompt text that limits output size or count]
+
+Agent notes, not said by the user: "a short note" is stated to the model as a range (20 to 60 words
+here). Anything the Storyteller must still know after its history is summarised belongs in standing
+context (role, per-request state), not only in the request message, since a summary replaces the
+request.

@@ -76,21 +76,30 @@ that is a list of the Questioner's questions, so they are kept as questions to a
 request has no role, so it cannot tell a standing instruction from one in the request; and it often
 takes its own instruction ("Summarize the conversation") for the last request.
 
-Measured on the real model with the captured turn (`CAIRNWORLD_REPEATS`). The closing reply after
-compaction is a note of 10 to 60 words (`the_storyteller_ends_its_fix_turn_with_a_short_note_after_compaction`,
-known failing): the current prompts give 0/5 (637, 239, 87, 206, 282 words, essays written as prose
-instead of with the object tools). Tried, each alone, none established as better: a summary prompt that
-says the next turn sees only the summary and drops "open questions" 1/5; a summary framing that says
-it is the agent's own summary 1/5; a standing line in the object-phase state text with a 20 to 60 word
-range 1 real note in 5 (the other "short" reply was the game's cut-off message, now excluded). Looking
-only at what a summary mentions (`a_summary_of_the_storytellers_fix_turn_mentions_a_note`, 10 seeds):
-current 0/10 (150 words); "the last request in its own words, including how it says to finish" 8/10 but
-318 words (the model copies the whole request); one sentence plus how to finish 2/10; reordering
-`fix_request` 0/10. Replaying a recorded compaction cannot test a summary prompt: replay reuses the
-recorded text. The replies also show the 1024-token output cap cutting object calls: the Storyteller
-writes whole essays into descriptions. Next to try: a range on the `description` argument (the
-role text still says replies are cut off after about 600 words), and about five questions per ask
-from the Questioner.
+Measured on the real model with the captured turn (`CAIRNWORLD_REPEATS`): after the history is
+summarised, the Storyteller carries on from the summary alone and its closing reply is counted
+(`the_storyteller_ends_its_fix_turn_with_a_short_note_after_compaction`, known failing; the world
+has the captured world's NPCs and groups; a reply that never settles or is cut off counts as a
+failure). Reading the real input showed the role text said "Replies are cut off after about 600
+words" (essays came out at about 600 words) and the instruction to reply with a note lived only in
+the request, which the summary replaces.
+- Original prompts: closing replies [236, none, 75, 260, none, 562, 209, 211, 281, 223] words,
+  median about 220, 0/10 within 10 to 60 words, 2 failures.
+- The 600-word sentence removed from the role and a standing line in the object-phase state
+  ("You make and change the world's objects with your tools. When a request is done, reply with a note
+  of 20 to 60 words on what you changed."): [98, 202, 29, 47, none, 236, 100, 93, 130, 121],
+  median about 100, 2/10 within the range, 1 failure. Kept; replies are notes about changed objects
+  but still about twice the range. Not separated: which of the two changes did it.
+- Tried alone and not kept (summary wording, 5 seeds, on an earlier world that lacked NPCs, so only
+  roughly comparable): the next turn sees only the summary and no "open questions" 1/5; the
+  summary framed as the agent's own 1/5.
+- What a summary mentions (`a_summary_of_the_storytellers_fix_turn_mentions_a_note`, 10 seeds):
+  current 0/10 (150 words); "the last request in its own words, including how it says to finish"
+  8/10 but 318 words (the model copies the whole request); one sentence plus how to finish 2/10;
+  reordering `fix_request` 0/10. Replaying a recorded compaction cannot test a summary prompt: replay
+  reuses the recorded text.
+Next to try, one at a time: a range on the `description` argument (the output cap cuts long object
+calls), about five questions of 10 to 25 words from the Questioner, and a tighter reply range.
 
 ## Whole-suite test time
 

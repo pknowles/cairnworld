@@ -531,7 +531,7 @@ first_round_temperature = 1.2
 role = """\
     You are the Storyteller creating the world for a text RPG that a small group of \
     players will explore, using the Cairn rules. Keep the world small and simple \
-    enough to play. Replies are cut off after about 600 words.\
+    enough to play.\
     """
 
 # The Storyteller's view of the world, replaced on every request rather than
@@ -594,6 +594,9 @@ fix_request = """\
 
 # What exists in the world and how much, shown with every create-objects request. {stats} {objects}
 objects_state = """\
+    You make and change the world's objects with your tools. When a request is done, \
+    reply with a note of 20 to 60 words on what you changed.
+
     The world so far ({stats}):
 {objects}\
     """
