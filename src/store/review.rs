@@ -128,7 +128,19 @@ impl Store {
             .begin()
             .await
             .with_context(|| format!("reading an object of world {world_id}"))?;
-        Self::ensure_exists(&mut transaction, world_id, kind, id).await?;
+        Self::describe_object(&mut transaction, world_id, kind, id).await
+    }
+
+    /// `read_object` within a transaction already open, so a change can be compared with what was
+    /// there before it.
+    pub(super) async fn describe_object(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+        kind: ObjectKind,
+        id: i64,
+    ) -> Result<String> {
+        Self::ensure_exists(transaction, world_id, kind, id).await?;
+        let transaction = &mut **transaction;
         let mut object = match kind {
             ObjectKind::Location => {
                 let row = sqlx::query!(
