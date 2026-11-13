@@ -2661,6 +2661,34 @@ mod tests {
                 .await
                 .unwrap();
         }
+        // Six NPCs, each in a group of its own, as in the captured world.
+        for (name, at) in [
+            ("Ysolde Varn", town),
+            ("Tamsin Reed", town),
+            ("Captain Brannoch", cellar),
+            ("Old Pell", cellar),
+            ("Mother Wick", cellar),
+            ("Corrupt Official", town),
+        ] {
+            store
+                .create_object(
+                    world_id,
+                    ObjectKind::Npc,
+                    &Fields {
+                        name: Some(name.into()),
+                        location_id: Some(at),
+                        position: Some("near the quay".into()),
+                        description: Some("A person of Saltgate.".into()),
+                        background: Some("Born in Saltgate.".into()),
+                        motive: Some("Get through the week.".into()),
+                        ambition: Some("A quieter life.".into()),
+                        sheet: Some(serde_json::json!({"hp": 4, "str": 10, "dex": 10, "wil": 10})),
+                        ..Fields::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
         for name in ["Guild writ", "Smuggler's Boat"] {
             store
                 .create_object(
@@ -2714,13 +2742,22 @@ mod tests {
                 name,
                 sampling,
             );
-            let reply = game.storyteller_continues_objects(&world).await.unwrap();
-            println!("===== CLOSING REPLY\n{reply}");
-            // The game's own refusal of a cut-off call is not a note the Storyteller wrote.
-            let words = if reply.starts_with("The reply reached its length limit") {
-                usize::MAX
-            } else {
-                reply.split_whitespace().count()
+            // A turn that never settles on a reply (the chat's inference limit) is a failure to
+            // count, not a reason to stop measuring. The game's own refusal of a cut-off call is
+            // not a note the Storyteller wrote.
+            let words = match game.storyteller_continues_objects(&world).await {
+                Ok(reply) if !reply.starts_with("The reply reached its length limit") => {
+                    println!("===== CLOSING REPLY\n{reply}");
+                    reply.split_whitespace().count()
+                }
+                Ok(reply) => {
+                    println!("===== CLOSING REPLY (cut off)\n{reply}");
+                    usize::MAX
+                }
+                Err(error) => {
+                    println!("===== NO REPLY: {error:#}");
+                    usize::MAX
+                }
             };
             lengths.push(words);
         }
