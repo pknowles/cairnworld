@@ -98,8 +98,18 @@ the request, which the summary replaces.
   8/10 but 318 words (the model copies the whole request); one sentence plus how to finish 2/10;
   reordering `fix_request` 0/10. Replaying a recorded compaction cannot test a summary prompt: replay
   reuses the recorded text.
-Next to try, one at a time: a range on the `description` argument (the output cap cuts long object
-calls), about five questions of 10 to 25 words from the Questioner, and a tighter reply range.
+- The `description` argument "What it is like, in 20 to 40 words." (kept): [none, 191, 42, 42, 85, 359,
+  81, 71, 78, 31], median about 78, 3/10 within 10 to 60 words, 1 failure. Weak evidence over the
+  previous median of about 100.
+- Seed 0 repeats the same three `update_object` calls 11 or more times after compaction. The result
+  now says so ("Not changed. connection 1 already has those values.", kept as a truthful tool result) and
+  the model still repeats the call, so the cause is not missing information. In the runs where it
+  loops, the summary's remaining work (where the groups congregate, the Corrupt Official's role)
+  cannot be done with the tools: a group cannot be changed and an NPC's `position` cannot be changed
+  after creation. Whether the Storyteller should be able to place groups and NPCs after creation is
+  a question for the user.
+Next to try, one at a time: the Storyteller reply range (tighter than 20 to 60), and what the
+Questioner's questions can ask for given what the Storyteller's tools can change.
 
 ## Whole-suite test time
 
