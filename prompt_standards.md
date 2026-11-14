@@ -16,10 +16,11 @@ as the small LLM.
 In most cases, a failed LLM result can be solved with relatively subtle changes.
 The golden rule is always check the inference input - system prompt, tool
 descriptions, the actual request and recent inserted messages. Why did the LLM
-produce the result it did? Check for ambiguity or contradictions relating to the
-output. These could be subtle or implied contradictions, rules, actions,
-conclusions etc. Investigation must begin with a review of the LLM's context at
-the time it produced inappropriate output.
+produce the result it did? Check for ambiguity, contradictions or
+impossibilities relating to the output. These could be subtle or implied
+contradictions, rules, actions, conclusions etc. Maybe a required tool, action
+or instruction is outright missing. Investigation must begin with a review of
+the LLM's context at the time it produced inappropriate output.
 
 If you do add anything it had better maintain strong importance consistency next
 to existing context. I.e. no pointless or distracting fluff. LLM models operate
