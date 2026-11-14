@@ -208,10 +208,12 @@ impl Store {
                 let row = sqlx::query!(
                     "SELECT character.name, character.description, character.background, \
                             character.motive, character.ambition, character.sheet, \
-                            \"group\".name AS \"group_name?\" \
+                            \"group\".name AS \"group_name?\", location.name AS \"location?\", \
+                            character_group.description AS \"position?\" \
                      FROM character \
                      LEFT JOIN character_group ON character_group.character_id = character.id \
                      LEFT JOIN \"group\" ON \"group\".id = character_group.group_id \
+                     LEFT JOIN location ON location.id = \"group\".location_id \
                      WHERE character.id = ?",
                     id,
                 )
@@ -228,7 +230,8 @@ impl Store {
                 .await
                 .context("reading an NPC's items")?;
                 serde_json::json!({
-                    "name": row.name, "group": row.group_name, "description": row.description,
+                    "name": row.name, "group": row.group_name, "location": row.location,
+                    "position": row.position, "description": row.description,
                     "background": row.background, "motive": row.motive,
                     "ambition": row.ambition,
                     "sheet": serde_json::from_str::<serde_json::Value>(&row.sheet)
@@ -387,13 +390,16 @@ impl Store {
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
     ) -> Result<()> {
-        let group_id = sqlx::query_scalar!(
-            "SELECT id FROM \"group\" WHERE world_id = ? ORDER BY id LIMIT 1",
+        let first = sqlx::query!(
+            "SELECT character_group.group_id, character_group.description AS position \
+             FROM character_group JOIN \"group\" ON \"group\".id = character_group.group_id \
+             WHERE \"group\".world_id = ? AND \"group\".deleted = 0 AND \"group\".retired_at IS NULL \
+             ORDER BY \"group\".id, character_group.character_id LIMIT 1",
             world_id,
         )
         .fetch_one(&mut **transaction)
         .await
-        .with_context(|| format!("finding the first group of world {world_id}"))?;
+        .with_context(|| format!("finding the first group with members in world {world_id}"))?;
         let waiting = sqlx::query_scalar!(
             "SELECT character.id FROM character              LEFT JOIN character_group ON character_group.character_id = character.id              WHERE character.world_id = ? AND character.role = 'pc'                AND character_group.character_id IS NULL",
             world_id,
@@ -401,15 +407,9 @@ impl Store {
         .fetch_all(&mut **transaction)
         .await
         .with_context(|| format!("finding the waiting Adventurers of world {world_id}"))?;
-        let position = sqlx::query_scalar!(
-            "SELECT description FROM character_group WHERE group_id = ? ORDER BY character_id LIMIT 1",
-            group_id,
-        )
-        .fetch_one(&mut **transaction)
-        .await
-        .with_context(|| format!("finding where the first group of world {world_id} is"))?;
         for character_id in waiting {
-            Self::place_adventurer(transaction, character_id, (group_id, &position)).await?;
+            Self::place_adventurer(transaction, character_id, (first.group_id, &first.position))
+                .await?;
         }
         Ok(())
     }
@@ -463,6 +463,37 @@ mod id_tests {
             None
         );
         assert_eq!(super::unreachable_locations(&[], &[]), None);
+    }
+
+    /// Groups the Storyteller emptied are removed; a waiting Adventurer joins one that is still
+    /// there, at a position one of its members already has.
+    #[tokio::test]
+    async fn a_waiting_adventurer_joins_the_first_group_that_still_exists() {
+        let (store, _db, world) = world_creating_objects().await;
+        let hut = create(&store, world, ObjectKind::Location, location_fields("hut")).await;
+        let yard = create(&store, world, ObjectKind::Location, location_fields("yard")).await;
+        let (_, toma) = group_with_npc(&store, world, "hut folk", hut, "Toma").await;
+        store
+            .group_npcs(world, &[toma], "yard folk", yard, "by the well")
+            .await
+            .unwrap();
+
+        let mut transaction = store.pool.begin().await.unwrap();
+        crate::store::Store::place_waiting_adventurers(&mut transaction, world)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+
+        let placed: Vec<(String, String)> = sqlx::query_as(
+            "SELECT \"group\".name, character_group.description FROM character_group \
+             JOIN \"group\" ON \"group\".id = character_group.group_id \
+             JOIN character ON character.id = character_group.character_id \
+             WHERE character.role = 'pc'",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        assert_eq!(placed, [("yard folk".into(), "by the well".into())]);
     }
 
     #[tokio::test]
