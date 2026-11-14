@@ -2060,6 +2060,12 @@ mod tests {
             "{}",
             shown[17]
         );
+        // A group is listed with its location: the one fact about where it is.
+        assert!(
+            shown[17].lines().any(|line| line.starts_with("- group 1 ") && line.ends_with(", at Belfry")),
+            "{}",
+            shown[17]
+        );
         // The Storyteller's change comes back to the Questioner as the result
         // of its own question, in the same turn.
         assert!(
@@ -2572,19 +2578,32 @@ mod tests {
     /// A Storyteller fixing the objects the Questioner asked about, part way through its turn
     /// (captured from a real world generation): the request, then object changes, the last of
     /// which was cut off by the length limit.
+    /// The Questioner's five questions of the captured Saltgate fix turn.
+    fn saltgate_fix_questions() -> Vec<String> {
+        [
+            "How exactly do players get from the Bell Cellar to The Stagnant Pool? Is there a specific mechanism, such as the drowned bell or a hidden passage, that connects them?",
+            "What specific actions or consequences does the 'Guild writ' have when used? Does it grant immediate authority, trigger an investigation, or require a specific ritual to activate?",
+            "How does the 'Smuggler's Boat' function in the game mechanics? Is it a physical object players can use to travel, a tool for stealth, or a plot device that appears only under certain conditions?",
+            "Where exactly do the six groups (Harbor Guild, Brannoch's crew, Mother Wick's congregation, Quay workers, Corrupt Official's entourage, and Scavengers) congregate or operate? Do they have specific locations or interaction points that players must visit?",
+            "How does the 'Corrupt Official' interact with the other groups, and what specific role do they play in the conflict between the Guild and the smugglers?",
+        ]
+        .map(String::from)
+        .to_vec()
+    }
+
     fn the_storytellers_fix_turn() -> Vec<Message> {
         use crate::llm::{MessageContent, ToolCall};
         use crate::store::MessageOrigin;
-        let questions = "- How exactly do players get from the Bell Cellar to The Stagnant Pool? Is there a specific mechanism, such as the drowned bell or a hidden passage, that connects them?\n\
-             - What specific actions or consequences does the 'Guild writ' have when used? Does it grant immediate authority, trigger an investigation, or require a specific ritual to activate?\n\
-             - How does the 'Smuggler's Boat' function in the game mechanics? Is it a physical object players can use to travel, a tool for stealth, or a plot device that appears only under certain conditions?\n\
-             - Where exactly do the six groups (Harbor Guild, Brannoch's crew, Mother Wick's congregation, Quay workers, Corrupt Official's entourage, and Scavengers) congregate or operate? Do they have specific locations or interaction points that players must visit?\n\
-             - How does the 'Corrupt Official' interact with the other groups, and what specific role do they play in the conflict between the Guild and the smugglers?";
+        let questions = saltgate_fix_questions()
+            .iter()
+            .map(|question| format!("- {question}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         let request = crate::prompts::current()
             .unwrap()
             .storyteller
             .fix_request
-            .replace("{questions}", questions);
+            .replace("{questions}", &questions);
         let call = |id: &str, arguments: &str| Message {
             role: Role::Assistant,
             origin: MessageOrigin::Conversation,
@@ -2646,7 +2665,8 @@ mod tests {
                 .unwrap()
                 .id
         };
-        let town = location("Saltgate", "town", "A smuggler town on a still estuary.").await;
+        // The name the summary marks, so no marked name lacks an object.
+        let town = location("Saltgate Quay", "town", "A smuggler town on a still estuary.").await;
         let cellar = location("Bell Cellar", "cellar", "A damp cellar below the quay.").await;
         let pool = location("The Stagnant Pool", "pool", "An oily pool beyond the cellar.").await;
         for (name, from, to) in [("Path to Bell Cellar", town, cellar), ("Bell to Pool", cellar, pool)] {
@@ -2732,21 +2752,7 @@ mod tests {
                 .await
                 .unwrap();
             compact_history(&model, &store, agent, the_storytellers_fix_turn(), repeat).await;
-            let (shared, name, sampling, limits) = model.parts();
-            let backend = InferenceScheduler::new(shared, limits).unwrap();
-            let sampling = Sampling {
-                seed: sampling.seed.map(|seed| seed + repeat),
-                ..sampling
-            };
-            let world = World::get(&World::load(&store).await.unwrap(), member.world_id).unwrap();
-            let game = Game::new(
-                store.clone(),
-                Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
-                backend.foreground(),
-                limits,
-                name,
-                sampling,
-            );
+            let (_backend, game, world) = storyteller_game(&model, &store, member.world_id, repeat).await;
             // A turn that never settles on a reply (the chat's inference limit) is a failure to
             // count, not a reason to stop measuring. The game's own refusal of a cut-off call is
             // not a note the Storyteller wrote.
@@ -2775,6 +2781,95 @@ mod tests {
         let short = lengths.iter().filter(|words| (10..=60).contains(*words)).count();
         println!("CLOSING REPLY WORDS {lengths:?}: {short}/{repeats} of 10 to 60 words");
         assert_eq!(short as u64, repeats, "the closing replies were not short notes");
+    }
+
+    /// A game over the real model for one world, with the sampling seed moved by `repeat`.
+    async fn storyteller_game(
+        model: &DeviceModel,
+        store: &Store,
+        world_id: i64,
+        repeat: u64,
+    ) -> (
+        InferenceScheduler<impl Backend>,
+        Arc<Game<impl Backend + Send + Sync + 'static>>,
+        Arc<World>,
+    ) {
+        let (shared, name, sampling, limits) = model.parts();
+        let backend = InferenceScheduler::new(shared, limits).unwrap();
+        let sampling = Sampling {
+            seed: sampling.seed.map(|seed| seed + repeat),
+            ..sampling
+        };
+        let world = World::get(&World::load(store).await.unwrap(), world_id).unwrap();
+        let game = Game::new(
+            store.clone(),
+            Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+            backend.foreground(),
+            limits,
+            name,
+            sampling,
+        );
+        (backend, game, world)
+    }
+
+    /// The Storyteller answering the Questioner's questions in one fix turn on the Saltgate
+    /// world: no compaction, no Questioner, so a change to `fix_request` is tested by itself.
+    /// Each case is a fresh world. A good turn ends with a note of 10 to 60 words and makes no
+    /// call the game refuses. Prints what each case changed and every refusal.
+    /// `CAIRNWORLD_REPEATS` varies the seed.
+    #[tokio::test]
+    #[ignore = "needs a CUDA GPU; about a minute per case"]
+    async fn the_storyteller_answers_questions_in_one_fix_turn() {
+        let model = DeviceModel::load().await;
+        let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
+        // The small cases first: they show quickly whether a turn can end with no change.
+        let cases: [(&str, Vec<String>); 3] = [
+            (
+                "where groups are",
+                vec!["Where exactly do the six groups congregate?".into()],
+            ),
+            (
+                "stats of groups",
+                vec!["What are the stats of each group?".into()],
+            ),
+            ("the five questions", saltgate_fix_questions()),
+        ];
+        let mut failures = Vec::new();
+        for repeat in 0..repeats {
+            for (label, questions) in &cases {
+                let (_db, store, member) = saltgate_ready_for_objects("fix-turn").await;
+                create_saltgate_objects(&store, member.world_id).await;
+                let (_backend, game, world) =
+                    storyteller_game(&model, &store, member.world_id, repeat).await;
+                let reply = game.storyteller_answers(&world, questions).await;
+                let made: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM tool_execution WHERE status = 'completed'",
+                )
+                .fetch_one(&store.pool())
+                .await
+                .unwrap();
+                let refused = rejected_output(&store).await;
+                let words = reply.as_ref().map(|text| text.split_whitespace().count());
+                println!(
+                    "===== CASE {label} (seed +{repeat}): {made} calls done, reply {words:?} words\n{}",
+                    match &reply {
+                        Ok(text) => text.clone(),
+                        Err(error) => format!("NO REPLY: {error:#}"),
+                    }
+                );
+                if let Some(problem) = &refused {
+                    println!("===== REFUSED in {label}: {problem}");
+                }
+                if refused.is_some() || !matches!(words, Ok(10..=60)) {
+                    failures.push(format!("{label} (seed +{repeat})"));
+                }
+            }
+        }
+        println!("FIX TURNS NOT GOOD: {failures:?}");
+        assert!(failures.is_empty(), "turns not good: {failures:?}");
     }
 
     /// What a compaction summary of that turn keeps of how to answer, read from the summary

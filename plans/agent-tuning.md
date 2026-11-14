@@ -125,6 +125,26 @@ the request, which the summary replaces.
   answers. A question the objects already answer, or that makes no sense for this world, needs no
   change." with the standing note ending "on what you changed, or why you changed nothing". The
   current `fix_request` still says "a short note", which breaks the numeric-range rule.
+- Targeted test `the_storyteller_answers_questions_in_one_fix_turn` (the real fix turn on the Saltgate
+  world, fixed questions, no compaction or Questioner; about a minute a case; one seed). Case "where
+  groups are" ("Where exactly do the six groups congregate?"), each row one run:
+  - candidate wording, no group locations shown: created a "Saltgate Quay" location and answered "all
+    six groups congregate at the Quay" (invented). Not working.
+  - variant wording ("For each question, say whether the objects already answer it for this world, or
+    whether it makes sense for this world at all. Change objects only for the questions that remain, so
+    the objects tell the answer."), no locations: 805-word reply thinking aloud; its own words: "the
+    groups are not explicitly tied to specific locations in the object definitions provided". The
+    missing fact, not the wording, was the problem.
+  - current wording + group locations in the Storyteller's object list: 9 calls, extra locations created.
+  - variant wording + group locations: 0 changes, 52-word note "No changes are needed; the objects
+    already answer the question", correct locations. Works for the idea. It first made 6 `update_object`
+    calls on groups (refused), which the test counts as a failure; listing groups without IDs did not
+    stop it (the model invented IDs).
+  - Only the group locations are adopted (a fact). The variant wording is not: one seed, one case,
+    and not yet checked against the end-to-end test or the other cases ("stats of groups" got 6 refused
+    calls putting NPC stats on locations; the five questions fill the 1024-token cap with creates).
+  - The test world's first location is now named as the summary marks it ("Saltgate Quay"); before, the
+    game's reminder that a marked name had no object made the Storyteller create it in every case.
 - Seed 0 after compaction with that: still loops, now only on the boat (13 identical updates). The
   summary's first remaining task is the boat and nothing the Storyteller does can tick it off.
 - The end-to-end `the_real_model_creates_and_reviews_core_objects_from_a_summary` reached the end for

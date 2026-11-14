@@ -739,7 +739,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   (`store/editing.rs`); a delete only sets `deleted`, and the gameplay queries that enumerate characters,
   items, locations and connections skip deleted ones; Developer Mode lists them labelled. A result says
   only what that call created, changed or deleted; the Storyteller and the Questioner see which objects exist, and how many of each kind, in their
-  per-request context. The Questioner reviews (`review`, `store/review.rs`): `read_object` (one object, so the context never holds more than a few; an NPC shows its group, the group's location and its own position there),
+  per-request context (the Storyteller's list also shows each group's location, `Store::group_locations`). The Questioner reviews (`review`, `store/review.rs`): `read_object` (one object, so the context never holds more than a few; an NPC shows its group, the group's location and its own position there),
   `mark_object_reviewed`, `ask_questions` (runs a Storyteller fix turn inside the call, `Game::objects_round`;
   the result lists the objects it added, changed or removed; Storyteller tools work in the object-creation and review stages)
   or the terminal `core_objects_created`. Reviewed flags are
@@ -763,7 +763,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   and `the_real_model_questioner_catches_what_the_storyteller_left_out` cover the summary and the review;
   `the_real_storyteller_creates_objects_without_naming_ids_of_its_own` runs only the Storyteller creating objects
   and prints counts of replies, rejected calls and objects made, `a_summary_of_the_storytellers_fix_turn_keeps_how_to_answer`
-  measures what a compaction summary keeps (known failing, plans/agent-tuning.md); the generation tests step the
+  measures what a compaction summary keeps (known failing, plans/agent-tuning.md),
+  `the_storyteller_answers_questions_in_one_fix_turn` runs one real fix turn (`Game::storyteller_answers`, the
+  `ask_questions` path without the Questioner) on fixed questions and fails on a refused call or a note outside
+  10 to 60 words (open requirement); the generation tests step the
   world by calling `run_generation_step` themselves (`run_generation_by_hand`), with no worker or waiting; and `cairnworld generate-world` runs the real
   worker without the browser.
   Not built yet: the extended summary and detail phases.
