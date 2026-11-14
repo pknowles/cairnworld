@@ -103,11 +103,17 @@ the request, which the summary replaces.
   previous median of about 100.
 - Seed 0 repeats the same three `update_object` calls 11 or more times after compaction. The result
   now says so ("Not changed. connection 1 already has those values.", kept as a truthful tool result) and
-  the model still repeats the call, so the cause is not missing information. In the runs where it
-  loops, the summary's remaining work (where the groups congregate, the Corrupt Official's role)
-  cannot be done with the tools: a group cannot be changed and an NPC's `position` cannot be changed
-  after creation. Whether the Storyteller should be able to place groups and NPCs after creation is
-  a question for the user.
+  the model still repeats the call. The tools can do the summary's remaining work (`update_object` for
+  the boat and the Corrupt Official, `group_npcs` for where groups are), so it is not impossible. The
+  input at the third repeat has the object list as names only, no `read_object` (the Questioner has
+  it), a summary that does not say which of its remaining tasks are done, and a history of only
+  its own three calls cycling.
+- Tried and removed: giving the Storyteller the Questioner's `read_object`, seed 0, same test. The
+  model never called it in 29 inferences, so missing information about the objects is not what
+  drives the loop. That run did not repeat connections 1 and 2 but still made four refused calls (an
+  `update_object` on a group, a `group_npcs` for NPC 1 that does not exist, a `create_object` for a
+  boat that exists, a no-op update), and its closing reply was four bullets of about 85 words.
+  One seed each, on different prompts, so the loop's cause is still unknown.
 Next to try, one at a time: the Storyteller reply range (tighter than 20 to 60), and what the
 Questioner's questions can ask for given what the Storyteller's tools can change.
 
