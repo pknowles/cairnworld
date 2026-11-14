@@ -1524,5 +1524,5 @@ From debugging the Storyteller's fix turn (plans/agent-tuning.md). User statemen
 
 > groups do not have a sub-location description. characters do. it's only a location ID.
 
-Agent notes, not said by the user: the wording of `fix_request` and the NPC read (shows group,
-location and position) follow from this; the exact wording is still to be tuned.
+Agent notes, not said by the user: a candidate `fix_request` wording and the NPC read (shows group,
+location and position) follow from this; the wording is not adopted until measured.
