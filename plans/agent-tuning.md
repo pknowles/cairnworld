@@ -119,10 +119,12 @@ the request, which the summary replaces.
   then change what does not tell that, and may say a question makes no sense or is already answered.
   A group has only a location; each character has its own position inside it. Neither the Questioner
   (reading an NPC) nor the Storyteller (object list of names) could see either, so the NPC read now
-  shows group, location and position. `fix_request` is now "First work out, for each question, an
-  answer that fits this world. Then change the objects that do not yet tell those answers. A question the
-  objects already answer, or that makes no sense for this world, needs no change." and its "short note"
-  is replaced by the standing 20 to 60 words ("on what you changed, or why you changed nothing").
+  shows group, location and position (no test yet checks those fields). Candidate `fix_request`,
+  NOT adopted until measured against the current one in the end-to-end test: "First work out, for each
+  question, an answer that fits this world. Then change the objects that do not yet tell those
+  answers. A question the objects already answer, or that makes no sense for this world, needs no
+  change." with the standing note ending "on what you changed, or why you changed nothing". The
+  current `fix_request` still says "a short note", which breaks the numeric-range rule.
 - Seed 0 after compaction with that: still loops, now only on the boat (13 identical updates). The
   summary's first remaining task is the boat and nothing the Storyteller does can tick it off.
 - The end-to-end `the_real_model_creates_and_reviews_core_objects_from_a_summary` reached the end for
