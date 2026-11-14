@@ -2314,6 +2314,9 @@ mod tests {
         );
         assert!(world.failure.is_none(), "{:?}", world.failure);
         assert!(count("location") > 0 && count("group") > 0 && count("npc") > 0);
+        // A refused call, including an update that changes nothing, is the model writing
+        // invalid output; the metrics above are printed first so the run can be read.
+        assert_no_rejected_output(&store).await;
     }
 
     /// The object phases on the real model: from a finished summary the
@@ -2449,6 +2452,7 @@ mod tests {
         }
         assert!(world.failure.is_none(), "{:?}", world.failure);
         assert!(world.ready);
+        assert_no_rejected_output(&store).await;
         if leave_gaps {
             let agent = store
                 .role_agent(member.world_id, "storyteller")
@@ -2546,6 +2550,7 @@ mod tests {
             world.ready,
             "the Questioner never finished the summary phase"
         );
+        assert_no_rejected_output(&store).await;
     }
 
     /// Real-model check of what a summary keeps. The history is the Questioner's
@@ -2759,7 +2764,13 @@ mod tests {
                     usize::MAX
                 }
             };
-            lengths.push(words);
+            // Repeating an update that changes nothing is a refused call: a failed run too.
+            if let Some(problem) = rejected_output(&store).await {
+                println!("===== INVALID OUTPUT: {problem}");
+                lengths.push(usize::MAX);
+            } else {
+                lengths.push(words);
+            }
         }
         let short = lengths.iter().filter(|words| (10..=60).contains(*words)).count();
         println!("CLOSING REPLY WORDS {lengths:?}: {short}/{repeats} of 10 to 60 words");
