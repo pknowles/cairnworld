@@ -1507,3 +1507,22 @@ Agent notes, not said by the user: "a short note" is stated to the model as a ra
 here). Anything the Storyteller must still know after its history is summarised belongs in standing
 context (role, per-request state), not only in the request message, since a summary replaces the
 request.
+
+## 2026-11-14: a Questioner question during object creation may need no change; a group has only a location
+
+From debugging the Storyteller's fix turn (plans/agent-tuning.md). User statements:
+
+> "Where exactly do the six groups congregate?" this is a question for developing the world summary;
+> or maybe NPC backgrounds. when asked during object creation, what about prompting the storyteller
+> to FIRST answer the questions in a way that would make sense for the setting; then what changes
+> could be made to the objects that would tell this story or improve/solidify the setting/make it
+> more believable (not sure of the exact wording yet). make sure that the storyteller DOES always
+> have the option of just explaining what the question is getting at doesn't make sense and
+> reply/return an explanation. e.g. maybe NPCs already have locations and they are all set up just
+> fine. the valid response is that the storyteller doesn't understand what more the questioner is
+> actually asking
+
+> groups do not have a sub-location description. characters do. it's only a location ID.
+
+Agent notes, not said by the user: the wording of `fix_request` and the NPC read (shows group,
+location and position) follow from this; the exact wording is still to be tuned.

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT character_group.group_id, character_group.description AS position FROM character_group JOIN \"group\" ON \"group\".id = character_group.group_id WHERE \"group\".world_id = ? AND \"group\".deleted = 0 AND \"group\".retired_at IS NULL ORDER BY \"group\".id, character_group.character_id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "group_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "position",
+        "ordinal": 1,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "427edb5f9b06d7ca4387285dbf2a0f2459c44664fd1738da18e413ec763542ad"
+}

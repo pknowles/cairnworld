@@ -589,13 +589,13 @@ create_items_request = "Use create_object to create the item types and items the
 fix_request = """\
     The Questioner reviewed the world and asks:
 {questions}
-    Use the tools to add what is missing. Then reply with a short note: what you changed or, if you changed nothing, why - for example the questions were unclear, you disagree, or you could not do it.\
+    First work out, for each question, an answer that fits this world. Then change the objects that do not yet tell those answers. A question the objects already answer, or that makes no sense for this world, needs no change.\
     """
 
 # What exists in the world and how much, shown with every create-objects request. {stats} {objects}
 objects_state = """\
     You make and change the world's objects with your tools. When a request is done, \
-    reply with a note of 20 to 60 words on what you changed.
+    reply with a note of 20 to 60 words on what you changed, or why you changed nothing.
 
     The world so far ({stats}):
 {objects}\

@@ -114,8 +114,24 @@ the request, which the summary replaces.
   `update_object` on a group, a `group_npcs` for NPC 1 that does not exist, a `create_object` for a
   boat that exists, a no-op update), and its closing reply was four bullets of about 85 words.
   One seed each, on different prompts, so the loop's cause is still unknown.
-Next to try, one at a time: the Storyteller reply range (tighter than 20 to 60), and what the
-Questioner's questions can ask for given what the Storyteller's tools can change.
+- User direction (2026-11-14): "where do the groups congregate" is a world summary or NPC background
+  question; during object creation the Storyteller should first answer the questions for the setting,
+  then change what does not tell that, and may say a question makes no sense or is already answered.
+  A group has only a location; each character has its own position inside it. Neither the Questioner
+  (reading an NPC) nor the Storyteller (object list of names) could see either, so the NPC read now
+  shows group, location and position. `fix_request` is now "First work out, for each question, an
+  answer that fits this world. Then change the objects that do not yet tell those answers. A question the
+  objects already answer, or that makes no sense for this world, needs no change." and its "short note"
+  is replaced by the standing 20 to 60 words ("on what you changed, or why you changed nothing").
+- Seed 0 after compaction with that: still loops, now only on the boat (13 identical updates). The
+  summary's first remaining task is the boat and nothing the Storyteller does can tick it off.
+- The end-to-end `the_real_model_creates_and_reviews_core_objects_from_a_summary` reached the end for
+  the first time (33 inferences, 390 s) and failed on a real fault: a waiting Adventurer was placed in
+  the lowest-numbered group even when that group had been removed (emptied by `group_npcs`).
+  Fixed with a test. It then fails only on refused calls, which the real-model tests now treat as
+  failures: creating what exists (2), a connection without its ends, a cut-off create, `group_npcs` for
+  an NPC that does not exist, `update_object` on a group (3), and calling the review done too early.
+Next to try, one at a time: those refused calls, one seed, and the summary's undone-task list.
 
 ## Whole-suite test time
 

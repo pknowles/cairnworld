@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT character.name, character.description, character.background, character.motive, character.ambition, character.sheet, \"group\".name AS \"group_name?\" FROM character LEFT JOIN character_group ON character_group.character_id = character.id LEFT JOIN \"group\" ON \"group\".id = character_group.group_id WHERE character.id = ?",
+  "query": "SELECT character.name, character.description, character.background, character.motive, character.ambition, character.sheet, \"group\".name AS \"group_name?\", location.name AS \"location?\", character_group.description AS \"position?\" FROM character LEFT JOIN character_group ON character_group.character_id = character.id LEFT JOIN \"group\" ON \"group\".id = character_group.group_id LEFT JOIN location ON location.id = \"group\".location_id WHERE character.id = ?",
   "describe": {
     "columns": [
       {
@@ -37,6 +37,16 @@
         "name": "group_name?",
         "ordinal": 6,
         "type_info": "Text"
+      },
+      {
+        "name": "location?",
+        "ordinal": 7,
+        "type_info": "Text"
+      },
+      {
+        "name": "position?",
+        "ordinal": 8,
+        "type_info": "Text"
       }
     ],
     "parameters": {
@@ -49,8 +59,10 @@
       false,
       false,
       false,
+      true,
+      true,
       true
     ]
   },
-  "hash": "f1ce230e0571c96d45079ed4119d68f6394839091deea6664d99a6e2b5af4571"
+  "hash": "cb9cac507fe3491dc39c7b664689844e80bffa8427c53a198dcf27bc8ced7170"
 }
