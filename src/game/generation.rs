@@ -483,9 +483,19 @@ where
                     // What already exists and how much, so it neither repeats
                     // nor invents what is there and can see what is missing.
                     let entries = self.store.review_list(world_id).await?;
+                    // A group has a location and nothing finer; each of its characters has
+                    // its own position there.
+                    let places = self.store.group_locations(world_id).await?;
                     let objects: String = entries
                         .iter()
-                        .map(|entry| format!("- {} {} {}\n", entry.kind, entry.id, entry.name))
+                        .map(|entry| {
+                            let place = places
+                                .iter()
+                                .find(|(id, _)| entry.kind == "group" && *id == entry.id)
+                                .map(|(_, location)| format!(", at {location}"))
+                                .unwrap_or_default();
+                            format!("- {} {} {}{place}\n", entry.kind, entry.id, entry.name)
+                        })
                         .collect();
                     texts.push(prompts::fill(
                         &prompts.storyteller.objects_state,
@@ -797,6 +807,28 @@ where
             ..self.storyteller_request(&generation, String::new())?
         };
         let settled = self.run_generation_turn(&scope, &request).await?;
+        Ok(reply_text(&settled)?.to_string())
+    }
+
+    /// One fix turn for the given questions, as the Questioner's `ask_questions` runs it.
+    /// Returns the Storyteller's closing reply.
+    #[cfg(test)]
+    pub(super) async fn storyteller_answers(
+        self: &Arc<Self>,
+        world: &Arc<World>,
+        questions: &[String],
+    ) -> Result<String> {
+        let sequence = self
+            .store
+            .begin_sequence(world.id, "storyteller answers")
+            .await?;
+        let scope = StepScope {
+            world: Arc::clone(world),
+            sequence_id: sequence.id,
+            budget: Budget::new(self.limits),
+            call: CallContext::root(Some(sequence.id)),
+        };
+        let settled = self.storyteller_fixes_objects(&scope, questions).await?;
         Ok(reply_text(&settled)?.to_string())
     }
 

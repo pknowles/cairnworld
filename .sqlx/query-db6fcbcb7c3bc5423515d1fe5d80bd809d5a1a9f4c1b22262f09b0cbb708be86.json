@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT \"group\".id AS \"id!: i64\", location.name AS \"location!: String\" FROM \"group\" JOIN location ON location.id = \"group\".location_id WHERE \"group\".world_id = ? AND \"group\".deleted = 0",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "location!: String",
+        "ordinal": 1,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "db6fcbcb7c3bc5423515d1fe5d80bd809d5a1a9f4c1b22262f09b0cbb708be86"
+}
