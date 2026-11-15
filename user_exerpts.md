@@ -1550,5 +1550,6 @@ On waking:
 Agent interpretation: use oldest eligible ready time as the general ordering rule;
 an active long activity does not become idle merely because a short resource is
 unused. A perceived event offers a decision without automatically stopping the
-activity. These clarifications supersede a blanket interpretation of the time
-section's earlier statement that short actions always interrupt long activities.
+activity. Initiating conversation is an action and interrupts the initiator's
+long activity; the recipient may reply without stopping theirs. This is
+consistent with the declaration's interruption rule, not a replacement for it.
