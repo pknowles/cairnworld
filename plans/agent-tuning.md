@@ -109,8 +109,8 @@ the request, which the summary replaces.
   it), a summary that does not say which of its remaining tasks are done, and a history of only
   its own three calls cycling.
 - Tried and removed: giving the Storyteller the Questioner's `read_object`, seed 0, same test. The
-  model never called it in 29 inferences, so missing information about the objects is not what
-  drives the loop. That run did not repeat connections 1 and 2 but still made four refused calls (an
+  model never called it in 29 inferences. That does not show whether it lacked the information, did not
+  notice it lacked it, or did not know to fetch it. That run did not repeat connections 1 and 2 but still made four refused calls (an
   `update_object` on a group, a `group_npcs` for NPC 1 that does not exist, a `create_object` for a
   boat that exists, a no-op update), and its closing reply was four bullets of about 85 words.
   One seed each, on different prompts, so the loop's cause is still unknown.
@@ -133,8 +133,7 @@ the request, which the summary replaces.
   - variant wording ("For each question, say whether the objects already answer it for this world, or
     whether it makes sense for this world at all. Change objects only for the questions that remain, so
     the objects tell the answer."), no locations: 805-word reply thinking aloud; its own words: "the
-    groups are not explicitly tied to specific locations in the object definitions provided". The
-    missing fact, not the wording, was the problem.
+    groups are not explicitly tied to specific locations in the object definitions provided".
   - current wording + group locations in the Storyteller's object list: 9 calls, extra locations created.
   - variant wording + group locations: 0 changes, 52-word note "No changes are needed; the objects
     already answer the question", correct locations. Works for the idea. It first made 6 `update_object`
@@ -153,6 +152,36 @@ the request, which the summary replaces.
   Fixed with a test. It then fails only on refused calls, which the real-model tests now treat as
   failures: creating what exists (2), a connection without its ends, a cut-off create, `group_npcs` for
   an NPC that does not exist, `update_object` on a group (3), and calling the review done too early.
+- Group edits (2026-11-14), observations only: the `update_object` schema printed from the real
+  definitions leaves `group` out of the `object` enum, and the model still sent `object: "group"` (6
+  calls in one turn) when the object list showed `- group 1 Name, at X`. In the 5 runs (one seed each)
+  where groups were not listed that way, it made no group edit. Several things changed between those
+  runs, so which change mattered is not known.
+- Wording that exists in the Storyteller's input and may matter (hypotheses, untested one at a time):
+  the stats line said "groups: 6" for both agents; `group_npcs_request` said "NPCs that belong together";
+  the `group_name` argument said "Unique name of the new group" (one run named a group "Guild and
+  Corrupt Officials"). Absent from the input: any statement that the Questioner does not want the
+  answers, or that only tool calls change the world; the fix turn said the Questioner "asks".
+- Every targeted run of the day, all three cases, with refused calls, is in
+  experiments/0012-storyteller-fix-turn.md. The summary below is only the "where groups are" case
+  (logs were in `target/tmp/keep`, not tracked):
+  - groups shown only through their NPCs ("at X, together with npc 3"), current wording: no group edits;
+    re-grouped NPCs with `group_npcs` (105-word reply) and grouped an NPC that does not exist.
+  - same view + variant wording: 0 changes, 622-word think-aloud, "the groups are not yet created".  - group lines "interacting at X: members" (no kind, no ID) + a heading note saying interacting means
+    see or hear each other act, not a faction + `group_npcs` description saying the same: 763-word
+    think-aloud, 0 changes, counted 3 places against the question's "six". "Stats of groups": 6 refused
+    calls. Five questions: 36 calls, 4 refused. With the stats line changed to "interacting groups: N":
+    705 words, 0 changes; stats 4 refused; five questions 21 calls.
+  - `fix_request` "Use the tools for whatever the questions show is missing. Then reply ... reason.
+    Changing nothing is perfectly acceptable ...": created a group "Guild and Corrupt Officials" and said
+    "this clarifies that the six groups congregate at two locations" (119 words); stats: wrote sheets for
+    all six NPCs (148 words); five questions: 7 calls, duplicate creates refused.
+  - In none of these runs did it end by changing nothing with a reason, except the one earlier
+    "facts + variant wording" run. Not yet tried: the answer-first step the user asked for (answer each
+    question for the setting, then change objects).
+  - A rewrite of `fix_request` once dropped the declared reply and reason (user_declarations: the final
+    message summarises changes and any rejection or misunderstanding; no action is acceptable with a
+    reason). Check wording against the declaration before testing.
 Next to try, one at a time: those refused calls, one seed, and the summary's undone-task list.
 
 ## Whole-suite test time
