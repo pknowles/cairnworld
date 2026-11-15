@@ -33,7 +33,13 @@ do not reopen them as undecided requirements:
 
 - Time is derived from character activity ends and short-resource ready-times,
   with no explicit global game clock. Short turns last ten seconds; long
-  activities last longer and receive their duration from the GM.
+  activities last longer and receive their duration from the GM. Actions advance
+  those times; the GM assigns durations and resolves effects, not clock advances.
+  Generally offer the oldest eligible ready time the next action opportunity to
+  keep characters together. A busy character's unused short resource does not
+  make it idle before its activity ends; perceived events can still offer a
+  response or a choice to stop. See the latest timing clarification in
+  [user_exerpts.md](../user_exerpts.md#2026-11-15-action-driven-time-and-activity-responses).
 - Initiative is an individual DEX roll when group members first begin short
   actions. The declaration explicitly replaces the DEX-save approach with this
   roll; success/failure-first ordering is not an alternative still to select.
@@ -47,14 +53,19 @@ do not reopen them as undecided requirements:
 - A character may stop an activity and choose something else. Design the input
   route and admission handling as part of this feature; permission to stop is
   already declared, including when no external event has occurred.
+- Perception offers a choice to respond, stop or do nothing. DoNothing preserves
+  the activity. Replying in conversation is not itself another action; initiating
+  conversation is. A promise or discussion of another action does not perform it.
+  Actually performing an incompatible action interrupts the current activity;
+  the character cannot do both. The GM can also impose an interruption.
 - Travel approval starts an activity. The GM calls GroupTravel after its end
   time to move the group to the destination. Travel remains a dependent feature,
   but there is no remaining approval-versus-arrival contradiction to resolve.
 
 Specify the derived next-opportunity calculation, including initial state,
 long activities with ready short resources and responses before completion.
-Detail initiative roll/ranking, ties, lifetime and membership changes, the
-dialogue-initiation/reply boundary, and ordering when an action, activity end
+Detail initiative roll/ranking, ties, lifetime and membership changes, and
+ordering when an action, activity end
 and effect expiry share a timestamp. These details still need concrete design;
 they are not evidence that the established rules above are missing. Check the
 algorithm with concrete timelines and update design before coding. Ask the user
@@ -97,11 +108,11 @@ turn_time + 10)` update and immediate tool-call order as declared constraints.
   ends the short opportunity without an extra forced move/action; it does not
   replace a long activity merely to close an LLM inference. Apply immediate
   actions in call order, not as a simultaneous outcome batch.
-- [Player replies](archive/player-replies.md) implements the generic player-response deadline and
-  consecutive-timeout handling first; reuse it. Reuse the declared player-response deadline/AFK mechanism from
+- Reuse the generic player-response deadline and consecutive-timeout handling
+  implemented in [Player replies](archive/player-replies.md), as specified in
   [Player replies and coordinated travel](../design.md#player-replies-and-coordinated-travel)
-  when an eligible human blocks progress. Implement the generic deadline and
-  consecutive-timeout handling here; Rules and travel adds its Travel
+  when an eligible human blocks progress. Extend it to ordinary timed-turn
+  waiting here; Rules and travel adds its Travel
   replies later. Ordinary turn waiting must not require a fake
   character action or serialized Rust future. A skip uses EndTurn, does not reset
   cooldowns and does not turn five minutes of wall time into five game minutes.
@@ -124,6 +135,8 @@ turn_time + 10)` update and immediate tool-call order as declared constraints.
   resolved once and that an interrupted one cannot later award completion too.
   Keep both causal history and already-applied effects on failure, under existing
   crash rules. Do not build automatic step replay or a rollback system.
+  When all characters in a group share an identical activity and end time, have
+  the GM resolve their effects together, as declared, rather than once per character.
 - Add explicit-duration Wait and GM ReplaceActivity using this same lifecycle.
   An activity can coexist with compatible responses; merely receiving an event
   or choosing DoNothing does not cancel it. The GM evaluates compatibility and
@@ -143,17 +156,23 @@ turn_time + 10)` update and immediate tool-call order as declared constraints.
   completion must not automatically replay uncertain GM effects. Game-time due
   work uses the world loop; wall-clock human/presence deadlines retain their
   existing earliest-deadline wake-up. Do not add per-character polling loops.
+- Include NPC groups in the same character eligibility/activity processing. As
+  action-driven time progresses, NPCs can act and interact under their own GM.
+  When time crosses a daylight boundary, give the group's GM the changed
+  conditions for current context and ordinary narration to its characters.
 
 ## Batched group splits
 
-User direction (2026-11-05, user_exerpts.md): when every player follows one player, each moving
-individually, the group should split once, not split and merge repeatedly. The first split of a
-group schedules a pending split. The split call returns before it resolves, and the GM sees the
-pending split. It resolves when every player's game time has passed the first mover's move time
-plus a combat turn. `split_group` can name an existing or pending group to move a character into,
-so one call splits one character out and into the pending group. Needs the time state above, so
-it follows the time checkpoint. Design first: the pending split's stored form, what the GM sees,
-and how a stale pending split is rejected.
+Follow the current MoveToGroup/SplitGroup declaration: characters following the
+first mover should produce one split, rather than repeated splits and merges.
+The first split records a pending group and returns without waiting for catch-up;
+the GM sees that pending state. Resolve it when all characters of the source
+group catch up to the first mover's time. There is no extra ten-second margin in
+the current declaration. SplitGroup forms a new group; MoveToGroup names the
+existing or pending target group so later followers can join it. Implement this
+after the time checkpoint. Specify the pending group's identity and visible
+state, handling of stale requests, and the catch-up check together with the
+time-ordering algorithm. Preserve departure perception before the split resolves.
 
 ## Dependent features and explicit exclusions
 
@@ -183,14 +202,19 @@ world or count an inference as proof that the intended outcome happened.
 | --- | --- |
 | Short resources and EndTurn | Use one real short resource, skip another, close the turn and attempt to act again. Unused resources cannot produce another opportunity at the same time; later ready-times never decrease. Replies/Interrupt cannot bypass admission. |
 | Activity start and completion | A timed activity starts observably, with no completion benefit yet. GM resolves it when due. No tool/GM remains active for its duration, and neither duplicate work nor restart grants a second completion. |
+| Shared activity completion | All members sharing an identical activity and end time receive one GM resolution together, without duplicate individual completion effects. |
 | Optional and forced interruption | Hearing a line and choosing DoNothing/compatible response preserves the activity. The player can request abandonment without an external event. An incompatible action, abandonment or imposed unconsciousness resolves interruption without a later full completion. Actual partial progress remains. |
 | Explicit waiting and idle players | Wait has the agreed duration; EndTurn advances a short opportunity. An inactive human receives the configured deadline and skips without blocking indefinitely; replies reset the AFK count. Wall-clock delay does not alter game duration. |
 | Timed effects and current context | A real effect reaches GM state immediately, remains before expiry and leaves active context at expiry/explicit removal, with its recorded evidence intact. Same-time effects/completion follow the agreed order. |
-| Ordering and scope | Initiative, readiness, group changes and activity ends follow the agreed timeline, including an NPC choosing a response before its previous activity ends. Unrelated groups do not receive private content or invented actions. |
+| Ordering and scope | The oldest eligible ready time generally acts first; initiative orders equal-time short opportunities. An unused resource on a busy character does not stall progression. Activity ends and effects are processed as action-driven time reaches them, including an NPC choosing a response before its previous activity ends. Unrelated groups do not receive private content or invented actions. |
+| Response during an activity | Hearing something offers a response or voluntary-stop choice. DoNothing or a conversational reply preserves the activity; agreeing to another action does not perform it. Performing an incompatible action resolves interruption, and an imposed interruption can happen regardless of the character's choice. |
+| Batched splits | PC and NPC followers catch up to the first mover's timestamp and join one pending group. It resolves without an extra short turn, preserves departure perception and rejects stale requests appropriately. |
+| NPC progression and daylight | NPC groups use the shared timing path. Crossing a daylight boundary updates GM conditions and produces the declared narration, rather than merely updating an inspection field. |
 
 Use scripted model outputs for scheduling/state boundaries and one representative
 real chat for activity/response interpretation; do not run speculative repeated
 GPU scenarios while policy is unresolved. Follow the five-minute testing budget.
 Update implementation_reference.md only after implementation, run the relevant
 Rust/SQL/browser checks, re-read both standards and complete AGENTS.md self-review.
-Do not mark complete until both checkpoints and their verification pass.
+Do not mark complete until both checkpoints, batched group splits and every
+applicable verification case pass.
