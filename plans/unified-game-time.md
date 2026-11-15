@@ -25,13 +25,42 @@ before GM editing's movement example; full damage/item rules and cross-location
 travel remain in Rules and travel. Do not expose dummy attacks/travel to exercise
 cooldowns. Use real supported speech, timed activities, Wait and EndTurn.
 
-## Resolve the explicit design questions first
+## Established rules and remaining implementation design
 
-The linked design lists the unresolved "now"/next-idle calculation, initiative
-roll and lifetime, generic attempt costs, dialogue-initiation boundary, Wait
-default, voluntary-stop input and same-time ordering. Work through concrete
-timelines with the user, then update design before implementation; request user declaration corrections
-where needed. This plan is not permission to choose hidden defaults.
+The declarations already establish the following rules. Carry them into the
+linked design before implementation where its clarification list is stale;
+do not reopen them as undecided requirements:
+
+- Time is derived from character activity ends and short-resource ready-times,
+  with no explicit global game clock. Short turns last ten seconds; long
+  activities last longer and receive their duration from the GM.
+- Initiative is an individual DEX roll when group members first begin short
+  actions. The declaration explicitly replaces the DEX-save approach with this
+  roll; success/failure-first ordering is not an alternative still to select.
+- For generic Look/Investigate/Open/Ask/Gesture requests, the GM decides the
+  applicable time/action cost, may require a save, or rejects with a reason and
+  suggestion. Implement the GM's duration and action-cost decisions through the
+  shared activity/resource path, rather than requiring a fixed classification
+  of every possible request before implementation.
+- Wait takes an explicit duration. Catching up to "world time" is only a possible
+  default in the declaration; that optional default does not block this feature.
+- A character may stop an activity and choose something else. Design the input
+  route and admission handling as part of this feature; permission to stop is
+  already declared, including when no external event has occurred.
+- Travel approval starts an activity. The GM calls GroupTravel after its end
+  time to move the group to the destination. Travel remains a dependent feature,
+  but there is no remaining approval-versus-arrival contradiction to resolve.
+
+Specify the derived next-opportunity calculation, including initial state,
+long activities with ready short resources and responses before completion.
+Detail initiative roll/ranking, ties, lifetime and membership changes, the
+dialogue-initiation/reply boundary, and ordering when an action, activity end
+and effect expiry share a timestamp. These details still need concrete design;
+they are not evidence that the established rules above are missing. Check the
+algorithm with concrete timelines and update design before coding. Ask the user
+only for remaining gameplay choices that the declarations do not determine,
+presenting the observable alternatives rather than treating every implementation
+detail as a new product decision.
 
 The minimum examples are an attack-like resource use plus an unused Move ending
 at time 0 and next becoming eligible at 10; a long activity interrupted before its
@@ -100,7 +129,7 @@ turn_time + 10)` update and immediate tool-call order as declared constraints.
   or choosing DoNothing does not cancel it. The GM evaluates compatibility and
   can impose an activity such as unconsciousness when continuing is impossible.
   Starting/replacing an activity never resets short-resource ready-times.
-  Include the agreed voluntary-stop input so a player can request stopping
+  Include a voluntary-stop input so a player can request stopping
   without waiting for an external event or activity completion. Do not turn
   this into general out-of-turn action queuing or automatic cancellation on typing.
 - Add AddEffect/RemoveEffect with character/effect IDs, GM text and a duration/
@@ -132,7 +161,8 @@ and how a stale pending split is rejected.
   this timing and canonical placement state; it does not add another clock.
 - [Rules and travel](playable-rules.md) adds actual attacks/damage and timed
   Travel/Follow through the same resources/activity resolution and group history.
-  Reconcile the Travel tool declaration's immediate-arrival wording first.
+  Approval starts the travel activity; GroupTravel moves the group only after
+  its end time, as the current declaration specifies.
   Cross-group synchronization and mid-travel placement need explicit policy;
   they are not solved by automatically completing activities when groups merge.
 - [Storyteller initialization](storyteller-worlds.md) uses the resulting character
