@@ -1441,7 +1441,9 @@ item counts.
 - GroupNPCs - takes a list of NPC IDs, new group name and a location ID and
   sub-location description. The sub-location description is written to all NPCs,
   avoiding the risk of changing their location without updating the description
-  of where they are in that location.
+  of where they are in that location. It must be made clear to agents that see
+  group tools that a Group groups interaction and is NOT for making categories
+  or generally grouping them outside of pure interacting groups of characters.
 - Storyteller notes text editing tools (See "Game state" section)
 
 We may need to create some prefab ItemTypes to make it easier for the

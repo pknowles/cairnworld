@@ -581,7 +581,7 @@ connect_locations_request = "Use create_object to create connections so that eve
 
 next_npc_request = "Use create_object to create the next NPC the world needs, giving every field a value. If every NPC it needs exists, reply that none are left."
 
-group_npcs_request = "Use group_npcs to put the NPCs that belong together in a group, as the world summary describes."
+group_npcs_request = "Use group_npcs for NPCs that start out interacting, able to see or hear each other act, as the world summary describes. A faction or other category is not a group."
 
 create_items_request = "Use create_object to create the item types and items the world needs, giving every field a value. If it needs none, say so."
 
@@ -597,7 +597,8 @@ objects_state = """\
     You make and change the world's objects with your tools. When a request is done, \
     reply with a note of 20 to 60 words on what you changed.
 
-    The world so far ({stats}):
+    The world so far ({stats}). An NPC "interacting with" others can see \
+    or hear them act; that is not a faction, and only group_npcs changes it:
 {objects}\
     """
 
@@ -627,11 +628,11 @@ description = "Change an object by its ID, giving the create_object fields to ch
 bare = true
 
 [storyteller.tools.group_npcs]
-description = "Put NPCs in a new group at a location, which they move to. NPCs not listed keep their group, and groups left empty are removed."
+description = "Put NPCs in a new group at a location, which they move to. A group is NPCs interacting: able to see or hear each other act. It is not a faction. NPCs not listed keep their group, and groups left empty are removed."
 
 [storyteller.tools.group_npcs.arguments]
-npc_ids = "The NPCs to put in the group."
-group_name = "Unique name of the new group."
+npc_ids = "IDs of NPCs in the list. Player characters are not NPCs."
+group_name = "Unique short summary of what the NPCs are doing together."
 location_id = "The location of the group."
 description = "Where in that location the NPCs are, written to each of them."
 

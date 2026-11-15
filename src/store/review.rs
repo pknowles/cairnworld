@@ -65,18 +65,38 @@ impl Store {
         .with_context(|| format!("listing the objects of world {world_id}"))
     }
 
-    /// Where each of the world's groups is: the group's ID and its location's name.
-    pub async fn group_locations(&self, world_id: i64) -> Result<Vec<(i64, String)>> {
+    /// Each character in a group, one row each: (group ID, the group's location name,
+    /// character ID, character name, the character's position text).
+    pub async fn group_locations(
+        &self,
+        world_id: i64,
+    ) -> Result<Vec<(i64, String, i64, String, Option<String>)>> {
         let rows = sqlx::query!(
-            "SELECT \"group\".id AS \"id!: i64\", location.name AS \"location!: String\" \
-             FROM \"group\" JOIN location ON location.id = \"group\".location_id \
-             WHERE \"group\".world_id = ? AND \"group\".deleted = 0",
+            "SELECT \"group\".id AS \"group_id!: i64\", location.name AS \"location!: String\", \
+                    character.id AS \"character_id!: i64\", character.name AS \"character!: String\", \
+                    character_group.description AS \"position?: String\" \
+             FROM character_group JOIN \"group\" ON \"group\".id = character_group.group_id \
+             JOIN location ON location.id = \"group\".location_id \
+             JOIN character ON character.id = character_group.character_id \
+             WHERE \"group\".world_id = ? AND \"group\".deleted = 0 \
+             AND \"group\".retired_at IS NULL ORDER BY \"group\".id, character.id",
             world_id,
         )
         .fetch_all(&self.pool)
         .await
         .with_context(|| format!("listing where the groups of world {world_id} are"))?;
-        Ok(rows.into_iter().map(|row| (row.id, row.location)).collect())
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                (
+                    row.group_id,
+                    row.location,
+                    row.character_id,
+                    row.character,
+                    row.position,
+                )
+            })
+            .collect())
     }
 
     /// The names of the world's objects, for matching names mentioned in text.

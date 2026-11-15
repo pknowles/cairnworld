@@ -2002,8 +2002,7 @@ mod tests {
         assert!(
             shown[8].contains("Use create_object to create each location")
                 && shown[8].contains("a city ruled by tide-wardens")
-                && shown[8]
-                    .contains("The world so far (locations: 0, connections: 0, groups: 0, npcs: 0"),
+                && shown[8].contains("The world so far (locations: 0, connections: 0, npcs: 0"),
             "{}",
             shown[8]
         );
@@ -2053,16 +2052,19 @@ mod tests {
             shown[17]
         );
         assert!(
-            shown[17]
-                .contains("The world so far (locations: 2, connections: 1, groups: 1, npcs: 1")
+            shown[17].contains("The world so far (locations: 2, connections: 1, npcs: 1")
                 && shown[17].contains("- location 1 Belfry")
                 && shown[17].contains("- npc 2 Ysolde"),
             "{}",
             shown[17]
         );
-        // A group is listed with its location: the one fact about where it is.
+        // Groups are implicit: an NPC line shows where it is and who it interacts with.
         assert!(
-            shown[17].lines().any(|line| line.starts_with("- group 1 ") && line.ends_with(", at Belfry")),
+            shown[17]
+                .lines()
+                .any(|line| line.starts_with("- npc 2 Ysolde: at Belfry, ")
+                    && line.ends_with("interacting with nobody"))
+                && !shown[17].contains("- group "),
             "{}",
             shown[17]
         );
@@ -2666,10 +2668,23 @@ mod tests {
                 .id
         };
         // The name the summary marks, so no marked name lacks an object.
-        let town = location("Saltgate Quay", "town", "A smuggler town on a still estuary.").await;
+        let town = location(
+            "Saltgate Quay",
+            "town",
+            "A smuggler town on a still estuary.",
+        )
+        .await;
         let cellar = location("Bell Cellar", "cellar", "A damp cellar below the quay.").await;
-        let pool = location("The Stagnant Pool", "pool", "An oily pool beyond the cellar.").await;
-        for (name, from, to) in [("Path to Bell Cellar", town, cellar), ("Bell to Pool", cellar, pool)] {
+        let pool = location(
+            "The Stagnant Pool",
+            "pool",
+            "An oily pool beyond the cellar.",
+        )
+        .await;
+        for (name, from, to) in [
+            ("Path to Bell Cellar", town, cellar),
+            ("Bell to Pool", cellar, pool),
+        ] {
             store
                 .create_object(
                     world_id,
@@ -2687,13 +2702,13 @@ mod tests {
                 .unwrap();
         }
         // Six NPCs, each in a group of its own, as in the captured world.
-        for (name, at) in [
-            ("Ysolde Varn", town),
-            ("Tamsin Reed", town),
-            ("Captain Brannoch", cellar),
-            ("Old Pell", cellar),
-            ("Mother Wick", cellar),
-            ("Corrupt Official", town),
+        for (name, at, position) in [
+            ("Ysolde Varn", town, "on the quay steps"),
+            ("Tamsin Reed", town, "at the Guild desk on the quay"),
+            ("Captain Brannoch", cellar, "by the stacked cargo"),
+            ("Old Pell", cellar, "at the cellar stairs"),
+            ("Mother Wick", cellar, "beside the drowned bell"),
+            ("Corrupt Official", town, "by the quay gate"),
         ] {
             store
                 .create_object(
@@ -2702,7 +2717,7 @@ mod tests {
                     &Fields {
                         name: Some(name.into()),
                         location_id: Some(at),
-                        position: Some("near the quay".into()),
+                        position: Some(position.into()),
                         description: Some("A person of Saltgate.".into()),
                         background: Some("Born in Saltgate.".into()),
                         motive: Some("Get through the week.".into()),
@@ -2752,7 +2767,8 @@ mod tests {
                 .await
                 .unwrap();
             compact_history(&model, &store, agent, the_storytellers_fix_turn(), repeat).await;
-            let (_backend, game, world) = storyteller_game(&model, &store, member.world_id, repeat).await;
+            let (_backend, game, world) =
+                storyteller_game(&model, &store, member.world_id, repeat).await;
             // A turn that never settles on a reply (the chat's inference limit) is a failure to
             // count, not a reason to stop measuring. The game's own refusal of a cut-off call is
             // not a note the Storyteller wrote.
@@ -2778,9 +2794,15 @@ mod tests {
                 lengths.push(words);
             }
         }
-        let short = lengths.iter().filter(|words| (10..=60).contains(*words)).count();
+        let short = lengths
+            .iter()
+            .filter(|words| (10..=60).contains(*words))
+            .count();
         println!("CLOSING REPLY WORDS {lengths:?}: {short}/{repeats} of 10 to 60 words");
-        assert_eq!(short as u64, repeats, "the closing replies were not short notes");
+        assert_eq!(
+            short as u64, repeats,
+            "the closing replies were not short notes"
+        );
     }
 
     /// A game over the real model for one world, with the sampling seed moved by `repeat`.
@@ -2884,9 +2906,13 @@ mod tests {
             .unwrap_or(1);
         let mut mentions = 0;
         for repeat in 0..repeats {
-            let summary =
-                summarize_history(&model, "compaction-fix-turn", the_storytellers_fix_turn(), repeat)
-                    .await;
+            let summary = summarize_history(
+                &model,
+                "compaction-fix-turn",
+                the_storytellers_fix_turn(),
+                repeat,
+            )
+            .await;
             if summary.to_lowercase().contains("note") {
                 mentions += 1;
             }
