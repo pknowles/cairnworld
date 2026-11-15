@@ -79,6 +79,16 @@ Real model (dev-qwen35; 4096 context, compaction 2048, keep 8 raw messages unles
   and carried on from the question stage into creation.
 - E20. The reachability request ("These locations cannot be reached from …") has never been sent on the
   real model; the scripted test covers it.
+- E21. 2026-11-15, commit e89ca02, `a_world_is_generated_from_a_seed_by_the_real_model`: cargo reports
+  FAILED after 1022 s. The test's refused-output check listed three outputs: a `create_object` whose
+  `object` value was `connection>\n<parameter=from_id>\n1` (rejected as an unknown kind), a connection
+  create without `name`, and a `core_objects_created` refused with "Not yet reviewed: …" (inference 146).
+- E22. Same date and commit, `the_real_model_creates_and_reviews_core_objects_from_a_summary`: stopped by
+  hand at inference 97, so there is no cargo verdict. The recorded inferences show the Questioner repeating
+  one 8-inference sequence at least 8 times (`core_objects_created`, then `read_object` calls for
+  locations, connections, groups, NPCs and items), `core_objects_created` refused 10 times with "Not yet
+  reviewed: location Bell Cellar; location Guild Hall; …", and no mark-reviewed call in the sequence
+  inspected. This matches E7 and E17; neither is fixed.
 
 ### Guesses (not established)
 Each is a guess. The lead is the observation that suggested it.
