@@ -197,10 +197,7 @@ impl Store {
         }
         // Saying so lets the caller see its work is done instead of repeating it.
         if Self::describe_object(&mut transaction, world_id, kind, id).await? == before {
-            return reject(format!(
-                "{} {id} already has those values.",
-                kind.as_str()
-            ));
+            return reject(format!("{} {id} already has those values.", kind.as_str()));
         }
         Self::clear_review(&mut transaction, kind, id).await?;
         transaction

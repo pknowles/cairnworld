@@ -739,7 +739,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   (`store/editing.rs`); a delete only sets `deleted`, and the gameplay queries that enumerate characters,
   items, locations and connections skip deleted ones; Developer Mode lists them labelled. A result says
   only what that call created, changed or deleted; the Storyteller and the Questioner see which objects exist, and how many of each kind, in their
-  per-request context (the Storyteller's list also shows each group's location, `Store::group_locations`). The Questioner reviews (`review`, `store/review.rs`): `read_object` (one object, so the context never holds more than a few; an NPC shows its group, the group's location and its own position there),
+  per-request context (the Storyteller's list has no group lines: each NPC line shows its location, its position and who it interacts with, from `Store::group_locations`; the stats line has no group count, for either agent). The Questioner reviews (`review`, `store/review.rs`): `read_object` (one object, so the context never holds more than a few; an NPC shows its group, the group's location and its own position there),
   `mark_object_reviewed`, `ask_questions` (runs a Storyteller fix turn inside the call, `Game::objects_round`;
   the result lists the objects it added, changed or removed; Storyteller tools work in the object-creation and review stages)
   or the terminal `core_objects_created`. Reviewed flags are

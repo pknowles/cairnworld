@@ -182,10 +182,9 @@ fn describe_changes(before: &[ReviewEntry], after: &[ReviewEntry]) -> String {
 fn world_stats(entries: &[ReviewEntry]) -> String {
     let count = |kind: &str| entries.iter().filter(|entry| entry.kind == kind).count();
     format!(
-        "locations: {}, connections: {}, groups: {}, npcs: {}, item types: {}, items: {}",
+        "locations: {}, connections: {}, npcs: {}, item types: {}, items: {}",
         count("location"),
         count("connection"),
-        count("group"),
         count("npc"),
         count("item_type"),
         count("item"),
@@ -486,13 +485,31 @@ where
                     // A group has a location and nothing finer; each of its characters has
                     // its own position there.
                     let places = self.store.group_locations(world_id).await?;
+                    // Groups are implicit, so they are not objects to list: each NPC line
+                    // shows where it is, its position and who it interacts with.
                     let objects: String = entries
                         .iter()
+                        .filter(|entry| entry.kind != "group")
                         .map(|entry| {
                             let place = places
                                 .iter()
-                                .find(|(id, _)| entry.kind == "group" && *id == entry.id)
-                                .map(|(_, location)| format!(", at {location}"))
+                                .find(|(_, _, npc, _, _)| entry.kind == "npc" && *npc == entry.id)
+                                .map(|(group, location, _, _, position)| {
+                                    let others: Vec<String> = places
+                                        .iter()
+                                        .filter(|(g, _, npc, _, _)| g == group && *npc != entry.id)
+                                        .map(|(_, _, npc, name, _)| format!("npc {npc} {name}"))
+                                        .collect();
+                                    let with = if others.is_empty() {
+                                        "interacting with nobody".to_string()
+                                    } else {
+                                        format!("interacting with {}", others.join(", "))
+                                    };
+                                    format!(
+                                        ": at {location}, {}; {with}",
+                                        position.as_deref().unwrap_or("no position")
+                                    )
+                                })
                                 .unwrap_or_default();
                             format!("- {} {} {}{place}\n", entry.kind, entry.id, entry.name)
                         })
