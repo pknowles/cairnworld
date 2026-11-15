@@ -581,10 +581,9 @@ players are shown alike.
 
 TODO (needs unified game time, plans/unified-game-time.md): batch splits so that a party
 following one player is one split. The first split of a group schedules a pending split that the
-split call returns before it resolves; it resolves once every player's game time passes the
-first mover's move time plus a combat turn, and the GM sees the pending split meanwhile.
-A split may also name a pending group as its target, so a character leaves one group and
-joins another in one call. Until then a split resolves at once.
+split call returns before it resolves; it resolves once all characters of the source group
+catch up to the first mover's time, and the GM sees the pending split meanwhile.
+MoveToGroup may name the pending group so followers join it in one call.
 
 **Tool boundary.** Grouping tools produce a typed pending topology change in
 `ToolOutcome`; it is applied at the end of the current model-returned tool batch.
@@ -1519,7 +1518,7 @@ EndTurn, Attack, ReplaceActivity and AddEffect/RemoveEffect. These rules govern
 players and NPCs through the same action admission. There is no combat-mode
 boundary, moved/acted flag reset or authoritative global world clock. The word
 "short turn" below denotes the declared ten-second action opportunity, not an
-LLM chat-turn; the declaration still has an open turn/round terminology TODO.
+LLM chat-turn.
 
 Each character owns its current long activity, when present, and its end time,
 plus next-ready times for short movement, action and dialogue-initiation
@@ -1530,25 +1529,34 @@ its allowance; EndTurn also advances unused resources as specified above. Neithe
 a response opportunity, Interrupt/Never mind, nor starting/replacing a long
 activity resets those timestamps. The scheduler derives due work from character
 activity ends and resource availability, reusing existing world execution rather
-than adding a separate combat scheduler.
+than adding a separate combat scheduler. Actions advance the character times;
+the GM assigns durations and resolves effects, not clock advances. Generally
+offer the oldest eligible ready time the next action opportunity, keeping
+characters together. An active long activity does not become idle merely because
+a short resource is unused. The calculation must still admit responses and
+voluntary stopping before completion.
 
 Long activities begin observably on approval, with GM-assigned duration greater
 than the short interval. They are intentions, not pre-applied completed outcomes.
 At completion or interruption, GM resolves actual full, partial or absent effects
 from the activity and elapsed time. Store enough timing/source information to
-present that situation accurately. A long-activity start returns a started result;
+present that situation accurately. When all group members share an identical
+activity and end time, the GM resolves their effects together. A long-activity
+start returns a started result;
 it does not hold an unresolved model tool call or an active GM invocation for
 the duration. Later resolution uses the explicit activity identity and ordinary
 recorded GM execution, with no agent re-entry or automatic replay of earlier tools.
 
 Perceived events offer the existing player/NPC response opportunity without
 automatically ending the activity. DoNothing or a compatible response leaves it
-running. A conflicting short action, voluntary abandonment or circumstances
-making continuation impossible interrupts it. GM can impose a replacement such
+running and the character may choose to stop instead. Performing an incompatible
+action, voluntary abandonment or circumstances making continuation impossible
+interrupts it. GM can impose a replacement such
 as unconsciousness. Responses still obey resource readiness and character
 capability: being invited to respond is not permission for another attack.
-Dialogue initiation has a short resource cost; the exact initiation/reply boundary
-must be clarified before enforcing that cost. Compatibility with an activity is
+Dialogue initiation is an action with a short resource cost; a conversational
+reply is not itself another action. Discussing or promising an action does not
+perform it or replace the current activity. Compatibility with an activity is
 the GM's case-by-case judgment, not a fixed speech/activity classification that
 must be designed first. This timing mechanism does not promise conversations
 terminate.
@@ -1563,7 +1571,7 @@ Game-time scheduling, inference budgets and human-response wall-clock deadlines
 are separate concerns. Natural changes such as dusk use the same GM perception
 delivery as other observable events, including NPC recipients.
 
-### Decisions required before implementing dependent timing rules
+### Remaining timing implementation design
 
 - Define the timestamp used as a turn's "now" and the next-idle calculation from
   character state, including initial state, long activities with ready resources
@@ -1573,24 +1581,19 @@ delivery as other observable events, including NPC recipients.
   does not itself reset resources or cancel work already executing. No independent
   maximum-character-time world clock is authorized. Confirm time granularity/rounding and deterministic
   ordering when completion, effect expiry and an action share a timestamp.
-- Resolve the declaration's remaining "DEX save" versus initiative-roll wording:
-  roll/ranking, ties, when order is retained/rerolled, and changes in group
-  membership. Do not retain the old success/failure-first ordering as a default.
-- Specify short-resource/free/long-duration classification for generic attempts,
-  and the boundary between initiating dialogue and replying. Retain existing
-  response opportunities while these costs are unresolved.
-- Wait still mentions catching up to "world time". Use explicit-duration cases
-  for the plan; its default target needs clarification, not an invented clock.
-- The time section makes Travel a long activity, while its tool description
-  still says acceptance moves the group to the destination. The timed-travel
-  design below follows the new activity model; ask the user to reconcile the
-  tool declaration before implementing approval versus arrival semantics.
+- Specify ranking/ties, when initiative order is retained/rerolled, and changes
+  in group membership for the declared individual DEX initiative roll.
+- Implement GM-assigned duration/action costs for generic attempts through the
+  shared activity/resource path; a fixed classification of every request is not
+  a prerequisite. Preserve response opportunities and the initiation/reply distinction.
+- Use explicit-duration Wait. Catch-up waiting is an optional future default.
+- Travel approval starts an activity; GroupTravel performs the transition after
+  its end time. Reuse this lifecycle when implementing travel.
 
 Independent group drift by hours and jumps on merge remain exploratory. Cross-group
 travel must define causal ordering and handle outstanding activities/effects;
-do not silently complete them by changing a clock. Distant NPC action opportunities
-remain declared behaviour, but their cadence must use the agreed derived-time
-policy rather than an hourly tick from a removed global clock. Out-of-turn action
+do not silently complete them by changing a clock. NPC groups use the same
+derived-time action opportunities. Out-of-turn action
 queues, a combat-length Delay tool and new background simulation loops are not
 part of this design. See [the timing plan](plans/unified-game-time.md).
 

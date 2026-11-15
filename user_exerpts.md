@@ -1526,3 +1526,29 @@ From debugging the Storyteller's fix turn (plans/agent-tuning.md). User statemen
 
 Agent notes, not said by the user: a candidate `fix_request` wording and the NPC read (shows group,
 location and position) follow from this; the wording is not adopted until measured.
+
+## 2026-11-15: Action-driven time and activity responses
+
+User clarification while reviewing plans/unified-game-time.md:
+
+> GMs do not advance game time. game time advances because players make actions. the current time is loosly considered to be the player with the oldest ready time. the oldest ready time should generally act first to keep characters together.
+
+On hearing something during an activity:
+
+> no but it gives the character an opportunity to stop if they wish!! otherwise a donothing call continuse digging. trivial. is this not implied in the user decs?
+
+On conversation and replacement actions:
+
+> a conversation may result in performing another action, but until the other action is done it doesn't change the long running action
+
+> it has nothing to do with "short" interruptions that I can remember; pretty sure I don't distinguish this. it is definitely about compatibility, but more that a character can only do one thing at once. replying is not an action. initiating conversation IS.
+
+On waking:
+
+> gives opportunity; like hearing. in the case of waking, the GM could decide it wakes regardless and they'd have to go back to sleep but this distinction is minor
+
+Agent interpretation: use oldest eligible ready time as the general ordering rule;
+an active long activity does not become idle merely because a short resource is
+unused. A perceived event offers a decision without automatically stopping the
+activity. These clarifications supersede a blanket interpretation of the time
+section's earlier statement that short actions always interrupt long activities.
