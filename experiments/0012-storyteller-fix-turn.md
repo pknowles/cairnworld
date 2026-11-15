@@ -1,0 +1,146 @@
+# The Storyteller's fix turn: every run so far (2026-11-14)
+
+Observations only. Each row is one run, seed 0, Qwen3.5-4B Q4_K_M, context 4096, so it shows what
+happened once, not a rate. Logs were kept in `target/tmp/keep/` (untracked, can be lost; the numbers
+below are the record).
+
+Test: `the_storyteller_answers_questions_in_one_fix_turn` (ignored, GPU) on the Saltgate world,
+no compaction, no Questioner. Cases, in order: "where" = "Where exactly do the six groups
+congregate?"; "stats" = "What are the stats of each group?"; "five" = the five questions captured
+from a real Questioner. Each cell is calls that completed / reply words; "refused" counts calls the
+game refused.
+
+Wording names are defined in plans/agent-tuning.md: current = the committed `fix_request`;
+candidate = "First work out, for each question, an answer that fits this world. Then change the
+objects that do not yet tell those answers..."; variant = "For each question, say whether the objects
+already answer it for this world, or whether it makes sense for this world at all. Change objects only
+for the questions that remain..."; restored = "Use the tools for whatever the questions show is missing.
+Then reply ... Changing nothing is perfectly acceptable ... provided you give the reason."
+
+| Log | What was different | where | stats | five |
+|---|---|---|---|---|
+| candidate-1 | candidate wording; group locations not shown | 3 / 59 words; 1 refused (update that changes nothing) | 6 / 73; none refused | not run |
+| variant-1 | variant wording; no group locations | 1 / 805; 1 refused (update that changes nothing) | not run | not run |
+| locations-1 | group locations shown (an earlier form of the change; exact form not recorded) | 1 / 147; 3 refused (creates of locations that exist) | not run | not run |
+| real-locations | group locations shown | 1 / 147; 3 refused (creates of locations that exist) | 0 / 759; none refused | not run |
+| real-locations-fixed | group locations shown; test world's first location renamed to match the summary | 9 / 90; 1 refused (cut off) | 6 / 25; 7 refused (creates of NPCs that exist, an update with missing fields, cut off) | not run |
+| facts-plus-variant | variant wording + group locations shown | 0 / 52, "No changes are needed; the objects already answer the question"; 6 refused (`update_object` on groups) | not run | not run |
+| npc-view-current-wording | groups not listed; each NPC line shows its location and who it is with; current wording | 5 / 105; 2 refused (`group_npcs` for NPC 1, which does not exist; cut off) | 6 / 32; 1 refused (cut off) | 11 / 128; 5 refused (duplicates, connection id 5 does not exist, cut off) |
+| npc-view-variant-wording | same view; variant wording | 0 / 622; none refused | 1 / 49; none refused | 12 / 93; 16 refused (`update_object`: item_type fields, an NPC's position cannot change after creation, cut off) |
+| interacting-lines | group lines "interacting at X: members" (no kind, no ID); heading note: interacting = see or hear each other act, not a faction; `group_npcs` description says the same | 0 / 763; none refused | 6 / 72; 4 refused (creates of NPCs that exist, cut off) | 36 / 142; 12 refused (duplicates, connection ids that do not exist, a connection without a name, no-op updates) |
+| interacting-stats | as above + stats line "interacting groups: N" | 0 / 705; none refused | 4 / 42; 4 refused (an NPC's `location_id` cannot change, cut off) | 21 / 78; 5 refused (duplicates, `group_npcs` for NPC 9 that does not exist, cut off) |
+| restored-reply-wording | as above + restored wording (reply with changes and any question not acted on, with the reason; changing nothing acceptable) | 1 / 119; none refused; made a group "Guild and Corrupt Officials" | 6 / 148; none refused | 7 / 61; 3 refused (duplicates, cut off) |
+| role-output-wording | as above + `fix_request` says the Questioner does not want the answers and only tool calls change the world; `group_npcs_request` says "NPCs that start out interacting... A faction or other category is not a group."; `group_name` says "Unique short summary of what the NPCs are doing together" | 0 / 204; 23 refused: the same `group_npcs` call for NPC 1 (does not exist) repeated | 0 / 184; none refused; ended "No changes made", with its reason: "the available tools only allow defining stats for individual NPCs (`sheet`) and item types (`stats`), not for groups of NPCs" (that reason is incomplete: `update_object` can also change an NPC's background, motive, ambition, description and position, and a location's description) and "the current groupings are based on location and interaction" | 16 / 53; 15 refused (a location without location_kind, connections without name, duplicates, an item with a nonexistent item_type) |
+| bundle-1 | NPC lines "at X, position; interacting with nobody / with npc N" (no group lines, no group count in the stats); `fix_request` says the Questioner reads the reply, in 20 to 60 words; `name` required in the create schema; the rest as role-output-wording | 2 / 44; none refused; two `group_npcs` calls (Guild + Corrupt Official, smugglers + Mother Wick); reply says the "six groups" question "was unclear" | 2 / 33; none refused; reply: "I've grouped The Guild and The Smugglers as distinct factions", question "wasn't clear" | 9 / 60; 4 refused (duplicates, cut off); none for a missing name |
+| bundle-1, seeds 0 to 2 (bundle-1-seeds.log) | as bundle-1 | seed 0: 2 / 44, none refused. seed 1: 0 / 690, none. seed 2: 4 / 121, 2 refused (`group_npcs` for NPC 1, "Player Party") | seed 0: 2 / 33. seed 1: 0 / 70, "the question is based on a misunderstanding", no changes. seed 2: 0 / 76, "groups are not yet defined", no changes. None refused | seed 0: 9 / 60, 4 refused. seed 1: 1 / 120, 3 refused. seed 2: 9 / 84, 5 refused (duplicates, an NPC's `location_id` cannot change, `group_npcs` for NPC 8) |
+| bundle-2, seeds 0 to 2 (bundle-2-seeds.log) | bundle-1 + `create_object` says "Only for objects not in the list; change one that is with update_object" + `group_npcs` NPC IDs "of NPCs in the list. Player characters are not NPCs." | seed 0: 3 / 72, none. seed 1: 3 / 62, 7 refused (a location that exists, an NPC's `location_id` cannot change, cut off). seed 2: 3 / 59, none. Re-grouped NPCs in all three, naming groups like "Guild Enforcers" | seed 0: 0 / 80, declined with reason. seed 1: 2 / 36, grouped NPCs. seed 2: 2 / 56, grouped NPCs. None refused | seed 0: 3 / 53, 2 refused. seed 1: 6 / 77, 3 refused. seed 2: 9 / 54, 4 refused (duplicates "connection 2 already leads", "item_type 2 exists", a location without location_kind, cut off). No `group_npcs` for NPC 1 or 8 in any run |
+| bundle-3, seeds 0 to 2 (bundle-3-seeds.log) | bundle-2 + answer-first in `fix_request`: "For each question, first decide what answer would make sense for this world. Then use the tools only for the changes that make the objects tell that answer or make the setting more believable." | seed 0: 0 / 696, no calls, reasons aloud ("only one location where the six NPCs are present"). seed 1: 0 / 717, same. seed 2: 2 / 46, grouped NPCs | seed 0: 3 / 34, "grouped the NPCs into three factions". seed 1: 3 / 35, same wording. seed 2: 3 / 53, added combat stats to two NPCs and asked "Do you want the smugglers' boats to have specific stats too?". None refused | seed 0: 6 calls, error: 32 inferences without a reply, 35 refused. seed 1: 7 / 142, 4 refused. seed 2: 8 / 48, 16 refused (duplicates, missing name or location_kind, an NPC's position or location_id cannot change) |
+| bundle-3 + test world positions (bundle-3-positions-seeds.log) | as bundle-3, and each test-world NPC has a position that matches its location (before: all six had "near the quay", including the three at the Bell Cellar) | seed 0: 2 / 42, none refused. seed 1: 4 / 83, none (grouped them "at The Stagnant Pool", an unrelated place). seed 2: 3 / 71, none | seed 0: 2 / 78, 2 refused, the reply repeated the Questioner's message back. seed 1: 3 / 48, "three distinct factions". seed 2: 13 / 202, 11 refused ("I cannot retrieve group stats directly") | seed 0: 6 / 74, 4 refused. seed 1: 10 / 47, 4 refused. seed 2: 6 / 66, 11 refused (duplicates, missing location_kind, nonexistent location 4) |
+
+"Cut off" = the 1024-token output limit was reached in the middle of a call.
+
+Test passes (no refused call, reply of 10 to 60 words): bundle-1 seeds 2/9; bundle-2 3/9; bundle-3 4/9 (where 1, stats 3, five 0); bundle-3 with fixed positions 2/9 (where 1, stats 1, five 0).
+No-call replies of about 700 words in "where": bundle-1 seed 1 (690), bundle-3 seeds 0 and 1 (696, 717); none in bundle-3 with fixed positions. Every NPC had the position "near the quay" in the runs before the fixed positions, including NPCs at the Bell Cellar; one reply said all six NPCs were at Saltgate Quay.
+
+Group edits (`update_object` with `object: "group"`): 6 in facts-plus-variant, with the group listed
+as `- group 1 Name, at X`; none in any run that listed groups as NPC lines or as "interacting at X"
+lines. Several things changed between those runs.
+
+## End-to-end runs (`the_real_model_creates_and_reviews_core_objects_from_a_summary`)
+
+- new-wording: reached `ready=true` for the first time (33 inferences, 390 s); failed on refused calls
+  (duplicate creates, a connection without its ends, a cut-off create, `group_npcs` for an NPC that
+  does not exist, `update_object` on groups, `core_objects_created` called before everything was reviewed).
+  Also found a real bug: a waiting Adventurer was placed in a group that no longer existed (fixed, with
+  a test).
+- old-wording (original `fix_request`): killed before it finished; no result. In the part that ran, the
+  Questioner's `core_objects_created` was refused five times in a row and a request overflowed the
+  context after compaction ("requested 4097, kept 0 raw messages").
+
+## Other results of the day
+
+- Giving the Storyteller `read_object`: never called in 29 inferences (removed).
+- Seed 0 after compaction repeats one update 11 to 13 times.
+- The tool schema for `update_object` was printed and leaves `group` out of the `object` enum.
+
+## A Claude subagent's reading of the input (leads, not findings)
+
+A Claude subagent was given only the exact system and user messages of the first request of the
+"where" case from role-output-wording (no output, no theories) and asked what it found confusing. It is
+an LLM: it does not know the game or what the Storyteller model would do, and its points are guesses and
+leads. What it said, checked against the input only where noted:
+
+- Group meaning: the list shows six lines "interacting at X: one NPC", three NPCs at the Quay and three
+  at the Cellar on separate lines, which it read as contradicting "interacting = can see or hear each
+  other act". It could not tell whether NPCs at the same place share a group. (The list does show this;
+  the test world's NPCs each start in a group of their own.)
+- It cannot see what exists: the list has names only, with no NPC positions, group descriptions or
+  notes, so it said it could not honestly decide that "the objects already answer it" (the condition
+  under which changing nothing is allowed). (Checked: true of the list.) It also has no read tool.
+- "The Questioner does not want the answers" next to a question asking for an answer.
+- Who reads the reply and whether it gets another turn after tool results was not stated to it. It also
+  quoted the generic tool wrapper "If there is no function call available, answer the question like
+  normal ... do not tell the user about function calls" as sitting against "reply with a summary of the
+  changes".
+- The Corrupt Official and the Stagnant Pool are in the list but not in the summary; items: 0 while the
+  summary says players arrive with the writ. (Checked: true.)
+- What it said it would do first: merge same-place NPCs into groups with a position text.
+
+The recorded output of that same request (inference 1) called `group_npcs` for NPC 1 and the NPC "Corrupt
+Official", and its reasoning noted "there are only 6 *NPCs* listed as interacting, not 6 groups".
+
+## Ideas to try, per problem (2026-11-14)
+
+Each is a guess to test, not a known fix. Metrics: "where" and "stats" cases end with a short reply and
+no refused call, ideally changing nothing or only an NPC background/position; "five" has no refused calls.
+
+1. Six single-person "groups" read as contradicting "interacting".
+   a. Show each NPC as one line with where it is and who it is interacting with ("alone" if nobody);
+      no separate group lines at all.
+   b. Make the test world's NPCs grouped as its summary describes (what staged creation produces).
+   c. Drop the "interacting groups: N" count from the Storyteller's stats.
+2. It cannot see what already exists.
+   a. Show each NPC's position text on its line.
+   b. Show short descriptions (costs tokens in a 4096 context).
+   c. A read tool (tried before for another problem; never called).
+3. It does not know who reads its reply.
+   a. Say the Questioner reads the reply.
+   b. Put the 20 to 60 word range in the fix request, next to the reply instruction.
+4. Refused creates ("needs name", "needs location_kind").
+   a. Mark `name` required in the create schema (every kind needs it).
+   b. Leave as is; check whether the refusals come from batches cut off at the output limit.
+5. Repeating one refused call (23 times) and asking the Questioner questions.
+   a. Say the reply is not read as a conversation (3a covers part).
+   b. Answer-first step the user asked for (not yet in the wording).
+6. Storyteller notes are not available to it (declared, not built): an NPC's background text is the
+   current place for such information.
+
+## Wording tried and not kept in prompts.toml (2026-11-15)
+
+Left out of the commit because none of it has a result that shows it helps (see the runs above).
+
+`fix_request`, the answer-first version used in bundle 3 (the committed one asks for what changed or why nothing did):
+
+> The Questioner reviewed the world and asks:
+> {questions}
+> The Questioner does not want the answers; its questions only point at where the setting could be better. Only tool calls change the world; text you write changes nothing. For each question, first decide what answer would make sense for this world. Then use the tools only for the changes that make the objects tell that answer or make the setting more believable. Then reply to the Questioner, who reads it, in 20 to 60 words: a summary of the changes you made and any question you did not understand or did not act on, with the reason. Changing nothing is perfectly acceptable when a question does not make sense or the objects already answer it, provided you give the reason.
+
+`create_object` description, one added sentence after the field list: "Only for objects not in the list; change one that is with update_object." Duplicate creates of existing objects still happened in every run with it.
+
+`create_object` schema: `name` added to the required list beside `description` (committed code requires `description` only). Not measured. `ObjectKind::fields` (`src/store/authoring.rs`) already lists which fields each kind needs to be created; group has none.
+
+## What was verified when the tree was cleaned up (2026-11-15)
+
+Run on the tree that was committed: the stats line without a group count, the Storyteller's object list
+with no group lines (each NPC line shows location, position and who it interacts with), `group_locations`
+as a compile-time checked query, the "interacting, not a faction" wording of the `group_npcs` request, tool
+description and arguments, and the test-world NPC positions.
+
+- Full default test suite (`cargo test --bin cairnworld`): 280 passed, 0 failed, 25 ignored (the
+  real-model tests), 42.55 s of test time.
+- `a_world_is_generated_from_a_seed_into_reviewed_objects_and_then_opens_play` was changed to the new
+  stats text and the new NPC line, and passes.
+- Not run on this tree: any real-model test. The real-model runs above used earlier states of the same
+  list format and `group_npcs` wording together with the `fix_request` and `create_object` wording listed
+  above, which are not in this tree. No real-model result exists for the committed combination.
+- `cargo xtask quality` was not run for this change.
