@@ -1553,3 +1553,7 @@ unused. A perceived event offers a decision without automatically stopping the
 activity. Initiating conversation is an action and interrupts the initiator's
 long activity; the recipient may reply without stopping theirs. This is
 consistent with the declaration's interruption rule, not a replacement for it.
+
+On implementation order for parallel player actions:
+
+> leave the parallel actions for players until one of the last items. please update

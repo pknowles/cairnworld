@@ -1531,9 +1531,10 @@ activity resets those timestamps. The scheduler derives due work from character
 activity ends and resource availability, reusing existing world execution rather
 than adding a separate combat scheduler. Actions advance the character times;
 the GM assigns durations and resolves effects, not clock advances. Generally
-offer the oldest eligible ready time the next action opportunity, keeping
-characters together. An active long activity does not become idle merely because
-a short resource is unused. The calculation must still admit responses and
+offer the oldest eligible ready time within each group the next action
+opportunity, keeping characters together. Next idle time is the earliest ready
+time after current actions complete. An active long activity does not become idle
+merely because a short resource is unused. The calculation must still admit responses and
 voluntary stopping before completion.
 
 Long activities begin observably on approval, with GM-assigned duration greater
@@ -1556,8 +1557,10 @@ as unconsciousness. Responses still obey resource readiness and character
 capability: being invited to respond is not permission for another attack.
 Dialogue initiation is an action with a short resource cost; a conversational
 reply is not itself another action. Discussing or promising an action does not
-perform it or replace the current activity. Compatibility with an activity is
-the GM's case-by-case judgment, not a fixed speech/activity classification that
+perform it or replace the current activity. Combat moves, combat actions and
+dialogue initiation interrupt the actor's long activity as declared; the
+recipient's reply does not itself interrupt theirs. Compatibility with an activity
+is the GM's case-by-case judgment, not a fixed speech/activity classification that
 must be designed first. This timing mechanism does not promise conversations
 terminate.
 
@@ -1573,10 +1576,9 @@ delivery as other observable events, including NPC recipients.
 
 ### Remaining timing implementation design
 
-- Define the timestamp used as a turn's "now" and the next-idle calculation from
-  character state, including initial state, long activities with ready resources
-  and a response before the activity ends. A player must also be able to request
-  abandoning an activity without a new perceived event; select an explicit input
+- Implement the declared per-group next-idle calculation, specifying initial
+  state and admission of a response before the activity ends. A player must also
+  be able to request abandoning an activity without a new perceived event; select an explicit input
   route before disabling ordinary action input while busy. Making that request
   does not itself reset resources or cancel work already executing. No independent
   maximum-character-time world clock is authorized. Confirm time granularity/rounding and deterministic
@@ -1596,6 +1598,12 @@ do not silently complete them by changing a clock. NPC groups use the same
 derived-time action opportunities. Out-of-turn action
 queues, a combat-length Delay tool and new background simulation loops are not
 part of this design. See [the timing plan](plans/unified-game-time.md).
+
+Bounded parallel player actions are a later extension of this same timing path,
+scheduled near the end of todo.md at the user's request. One turn ahead is a
+proposed bound, not a selected policy. Sequential eligibility supplies the first
+implementation; it retains each character's independent short-action resources.
+See [the parallel-player plan](plans/parallel-player-actions.md).
 
 ## Character perceptions and NPC responses
 
