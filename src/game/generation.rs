@@ -133,6 +133,30 @@ fn bullets(items: &[String]) -> String {
     items.iter().map(|item| format!("- {item}\n")).collect()
 }
 
+/// The name of the tool the agent's turn ended with. `what` names the turn in the error.
+fn last_called_tool<'a>(settled: &'a Settled, what: &str) -> Result<&'a str> {
+    let Content::ToolCalls(calls) = &settled.response.content else {
+        bail!("the Questioner ended its {what} without calling a tool");
+    };
+    Ok(calls
+        .last()
+        .context("the Questioner made no tool call")?
+        .name
+        .as_str())
+}
+
+/// The seed and the one current summary, as the Storyteller is shown them.
+fn storyteller_world_state(
+    prompts: &prompts::Prompts,
+    seed: &str,
+    summary: &str,
+) -> Result<String> {
+    prompts::fill(
+        &prompts.storyteller.world_state,
+        &[("seed", seed), ("summary", summary)],
+    )
+}
+
 /// What an agent replied in plain text.
 fn reply_text(settled: &Settled) -> Result<&str> {
     match &settled.response.content {
@@ -396,104 +420,125 @@ where
         scope: &StepScope,
         generation: &Generation,
     ) -> Result<Advance> {
-        let prompts = prompts::current()?;
-        let questioner = &prompts.questioner;
-        let storyteller = &prompts.storyteller;
         match generation.stage {
-            GenerationStage::Meta => {
-                let (seed, _) = seed_and_summary(&prompts, generation);
-                let text = prompts::fill(
-                    &questioner.meta_request,
-                    &[
-                        ("seed", &seed),
-                        (
-                            "examples",
-                            &sampled_bullets(&questioner.example_questions, questioner.sample_size),
-                        ),
-                        (
-                            "questions",
-                            &sampled_bullets(&questioner.meta_questions, questioner.sample_size),
-                        ),
-                    ],
-                )?;
-                self.generation_turn(
-                    scope,
-                    Request::reply(generation.questioner, &questioner.role, text),
-                )
-                .await?;
-                Ok(Advance::MetaQuestionsAnswered)
-            }
-            GenerationStage::Ask => {
-                let settled = self
-                    .generation_turn(
-                        scope,
-                        Request {
-                            context: ContextKind::QuestionerSummary,
-                            tools: summary_tools(self, scope)?,
-                            terminal_reminder: Some(questioner.ask_reminder.clone()),
-                            ..Request::reply(
-                                generation.questioner,
-                                &questioner.role,
-                                questioner.ask_request.clone(),
-                            )
-                        },
-                    )
-                    .await?;
-                let Content::ToolCalls(calls) = &settled.response.content else {
-                    bail!("the Questioner ended its turn without calling a tool");
-                };
-                let call = calls.last().context("the Questioner made no tool call")?;
-                match call.name.as_str() {
-                    "world_summary_complete" => Ok(Advance::WorldSummaryComplete),
-                    other => bail!("the Questioner ended its turn with `{other}`"),
-                }
-            }
-            GenerationStage::Name => {
-                let settled = self
-                    .generation_turn(
-                        scope,
-                        self.storyteller_request(generation, storyteller.name_request.clone())?,
-                    )
-                    .await?;
-                Ok(Advance::Name(reply_text(&settled)?.to_string()))
-            }
+            GenerationStage::Meta => self.generate_meta(scope, generation).await,
+            GenerationStage::Ask => self.generate_ask(scope, generation).await,
+            GenerationStage::Name => self.generate_name(scope, generation).await,
             GenerationStage::CreateObjects => {
                 self.storyteller_creates_first_objects(scope).await?;
                 Ok(Advance::ObjectsCreated)
             }
-            GenerationStage::Review => {
-                let mut tools = vec![ask_questions_tool(self, scope, Round::Objects)?];
-                tools.extend(authoring::review_tools(&self.store, scope.world.id)?);
-                let settled = self
-                    .generation_turn(
-                        scope,
-                        Request {
-                            context: ContextKind::Review,
-                            tools,
-                            terminal_reminder: Some(questioner.review_reminder.clone()),
-                            ..Request::reply(
-                                generation.questioner,
-                                &questioner.role,
-                                questioner.review_request.clone(),
-                            )
-                        },
-                    )
-                    .await?;
-                let Content::ToolCalls(calls) = &settled.response.content else {
-                    bail!("the Questioner ended its review without calling a tool");
-                };
-                let call = calls.last().context("the Questioner made no tool call")?;
-                match call.name.as_str() {
-                    "core_objects_created" => Ok(Advance::CoreObjectsCreated),
-                    other => bail!("the Questioner ended its review with `{other}`"),
-                }
-            }
+            GenerationStage::Review => self.generate_review(scope, generation).await,
             stage @ (GenerationStage::Failed | GenerationStage::Complete) => {
                 bail!(
                     "world {} has no generation step at {stage:?}",
                     scope.world.id
                 )
             }
+        }
+    }
+
+    /// The Questioner answers the questions that open the world.
+    async fn generate_meta(
+        self: &Arc<Self>,
+        scope: &StepScope,
+        generation: &Generation,
+    ) -> Result<Advance> {
+        let prompts = prompts::current()?;
+        let questioner = &prompts.questioner;
+        let (seed, _) = seed_and_summary(&prompts, generation);
+        let text = prompts::fill(
+            &questioner.meta_request,
+            &[
+                ("seed", &seed),
+                (
+                    "examples",
+                    &sampled_bullets(&questioner.example_questions, questioner.sample_size),
+                ),
+                (
+                    "questions",
+                    &sampled_bullets(&questioner.meta_questions, questioner.sample_size),
+                ),
+            ],
+        )?;
+        self.generation_turn(
+            scope,
+            Request::reply(generation.questioner, &questioner.role, text),
+        )
+        .await?;
+        Ok(Advance::MetaQuestionsAnswered)
+    }
+
+    /// The Questioner asks the Storyteller questions until it says the world summary is complete.
+    async fn generate_ask(
+        self: &Arc<Self>,
+        scope: &StepScope,
+        generation: &Generation,
+    ) -> Result<Advance> {
+        let prompts = prompts::current()?;
+        let questioner = &prompts.questioner;
+        let settled = self
+            .generation_turn(
+                scope,
+                Request {
+                    context: ContextKind::QuestionerSummary,
+                    tools: summary_tools(self, scope)?,
+                    terminal_reminder: Some(questioner.ask_reminder.clone()),
+                    ..Request::reply(
+                        generation.questioner,
+                        &questioner.role,
+                        questioner.ask_request.clone(),
+                    )
+                },
+            )
+            .await?;
+        match last_called_tool(&settled, "turn")? {
+            "world_summary_complete" => Ok(Advance::WorldSummaryComplete),
+            other => bail!("the Questioner ended its turn with `{other}`"),
+        }
+    }
+
+    /// The Storyteller names the world.
+    async fn generate_name(
+        self: &Arc<Self>,
+        scope: &StepScope,
+        generation: &Generation,
+    ) -> Result<Advance> {
+        let request_text = prompts::current()?.storyteller.name_request.clone();
+        let settled = self
+            .generation_turn(scope, self.storyteller_request(generation, request_text)?)
+            .await?;
+        Ok(Advance::Name(reply_text(&settled)?.to_string()))
+    }
+
+    /// The Questioner reviews the objects until it says the core objects are created.
+    async fn generate_review(
+        self: &Arc<Self>,
+        scope: &StepScope,
+        generation: &Generation,
+    ) -> Result<Advance> {
+        let prompts = prompts::current()?;
+        let questioner = &prompts.questioner;
+        let mut tools = vec![ask_questions_tool(self, scope, Round::Objects)?];
+        tools.extend(authoring::review_tools(&self.store, scope.world.id)?);
+        let settled = self
+            .generation_turn(
+                scope,
+                Request {
+                    context: ContextKind::Review,
+                    tools,
+                    terminal_reminder: Some(questioner.review_reminder.clone()),
+                    ..Request::reply(
+                        generation.questioner,
+                        &questioner.role,
+                        questioner.review_request.clone(),
+                    )
+                },
+            )
+            .await?;
+        match last_called_tool(&settled, "review")? {
+            "core_objects_created" => Ok(Advance::CoreObjectsCreated),
+            other => bail!("the Questioner ended its review with `{other}`"),
         }
     }
 
@@ -519,50 +564,69 @@ where
         let generation = self.current_generation(scope).await?;
         let (seed, summary) = seed_and_summary(&prompts, &generation);
         let world_id = scope.world.id;
-        let mut texts = vec![];
-        match kind {
-            ContextKind::None => {}
-            ContextKind::Storyteller | ContextKind::StorytellerCreatingObjects => {
-                texts.push(prompts::fill(
-                    &prompts.storyteller.world_state,
-                    &[("seed", &seed), ("summary", &summary)],
-                )?);
-                if matches!(kind, ContextKind::StorytellerCreatingObjects) {
-                    // What already exists and how much, so it neither repeats
-                    // nor invents what is there and can see what is missing.
-                    let entries = self.store.review_list(world_id).await?;
-                    let places = self.store.group_locations(world_id).await?;
-                    let ends = self.store.connection_ends(world_id).await?;
-                    let objects = storyteller_objects(&entries, &places, &ends);
-                    texts.push(prompts::fill(
-                        &prompts.storyteller.objects_state,
-                        &[("stats", &world_stats(&entries)), ("objects", &objects)],
-                    )?);
-                }
+        Ok(match kind {
+            ContextKind::None => vec![],
+            ContextKind::Storyteller => vec![storyteller_world_state(&prompts, &seed, &summary)?],
+            ContextKind::StorytellerCreatingObjects => {
+                // What already exists and how much, so it neither repeats
+                // nor invents what is there and can see what is missing.
+                vec![
+                    storyteller_world_state(&prompts, &seed, &summary)?,
+                    self.storyteller_objects_state(&prompts, world_id).await?,
+                ]
             }
-            ContextKind::QuestionerSummary => texts.push(prompts::fill(
+            ContextKind::QuestionerSummary => vec![prompts::fill(
                 &prompts.questioner.summary_state,
                 &[("summary", &summary)],
-            )?),
+            )?],
             ContextKind::Review => {
-                let entries = self.store.review_list(world_id).await?;
-                let mut state = prompts::fill(
-                    &prompts.questioner.review_state,
-                    &[
-                        ("seed", &seed),
-                        ("summary", &summary),
-                        ("stats", &world_stats(&entries)),
-                        ("objects", &review_objects(&entries)),
-                    ],
-                )?;
-                if let Some(missing) = self.missing_note(world_id, &summary).await? {
-                    state.push('\n');
-                    state.push_str(&missing);
-                }
-                texts.push(state);
+                vec![
+                    self.review_state(&prompts, world_id, &seed, &summary)
+                        .await?,
+                ]
             }
+        })
+    }
+
+    /// The objects the Storyteller sees while it creates them.
+    async fn storyteller_objects_state(
+        &self,
+        prompts: &prompts::Prompts,
+        world_id: i64,
+    ) -> Result<String> {
+        let entries = self.store.review_list(world_id).await?;
+        let places = self.store.group_locations(world_id).await?;
+        let ends = self.store.connection_ends(world_id).await?;
+        let objects = storyteller_objects(&entries, &places, &ends);
+        prompts::fill(
+            &prompts.storyteller.objects_state,
+            &[("stats", &world_stats(&entries)), ("objects", &objects)],
+        )
+    }
+
+    /// The objects and what is missing, as the Questioner reviews them.
+    async fn review_state(
+        &self,
+        prompts: &prompts::Prompts,
+        world_id: i64,
+        seed: &str,
+        summary: &str,
+    ) -> Result<String> {
+        let entries = self.store.review_list(world_id).await?;
+        let mut state = prompts::fill(
+            &prompts.questioner.review_state,
+            &[
+                ("seed", seed),
+                ("summary", summary),
+                ("stats", &world_stats(&entries)),
+                ("objects", &review_objects(&entries)),
+            ],
+        )?;
+        if let Some(missing) = self.missing_note(world_id, summary).await? {
+            state.push('\n');
+            state.push_str(&missing);
         }
-        Ok(texts)
+        Ok(state)
     }
 
     /// The world's generation as it is now.
@@ -582,9 +646,27 @@ where
         scope: &StepScope,
         questions: &[String],
     ) -> Result<String> {
+        let generation = self.current_generation(scope).await?;
+        self.answer_questions(scope, &generation, questions).await?;
+        self.rewrite_summary(scope, &generation).await?;
+        // What the Questioner is told: the Storyteller's own account of the change.
+        let generation = self.current_generation(scope).await?;
+        let request_text = prompts::current()?.storyteller.summary_note_request.clone();
+        let note = self
+            .generation_aside(scope, self.storyteller_request(&generation, request_text)?)
+            .await?;
+        Ok(reply_text(&note)?.trim().to_string())
+    }
+
+    /// The Storyteller answers each question as a turn of its chat.
+    async fn answer_questions(
+        self: &Arc<Self>,
+        scope: &StepScope,
+        generation: &Generation,
+        questions: &[String],
+    ) -> Result<()> {
         let prompts = prompts::current()?;
         let storyteller = &prompts.storyteller;
-        let generation = self.current_generation(scope).await?;
         // Only the first round, before any summary exists, runs hot.
         let first_round = generation.summary.trim().is_empty();
         for (index, question) in questions.iter().enumerate() {
@@ -604,18 +686,24 @@ where
             };
             let request = Request {
                 temperature: first_round.then_some(storyteller.first_round_temperature),
-                ..self.storyteller_request(&generation, text)?
+                ..self.storyteller_request(generation, text)?
             };
             self.generation_turn(scope, request).await?;
         }
-        // A side inference: the new summary replaces the old one, so the
-        // request and reply stay out of the chat, and the Storyteller never
-        // has two versions in its context.
+        Ok(())
+    }
+
+    /// The Storyteller writes the new summary, which replaces the old one. It is a side
+    /// inference: the request and reply stay out of the chat, and the Storyteller never has two
+    /// versions in its context.
+    async fn rewrite_summary(
+        self: &Arc<Self>,
+        scope: &StepScope,
+        generation: &Generation,
+    ) -> Result<()> {
+        let request_text = prompts::current()?.storyteller.summary_request.clone();
         let settled = self
-            .generation_aside(
-                scope,
-                self.storyteller_request(&generation, storyteller.summary_request.clone())?,
-            )
+            .generation_aside(scope, self.storyteller_request(generation, request_text)?)
             .await?;
         let summary = reply_text(&settled)?.to_string();
         self.store
@@ -625,15 +713,7 @@ where
             sequence_id: None,
             inference_id: None,
         });
-        // What the Questioner is told: the Storyteller's own account of the change.
-        let generation = self.current_generation(scope).await?;
-        let note = self
-            .generation_aside(
-                scope,
-                self.storyteller_request(&generation, storyteller.summary_note_request.clone())?,
-            )
-            .await?;
-        Ok(reply_text(&note)?.trim().to_string())
+        Ok(())
     }
 
     /// The Storyteller changes the world to answer the Questioner's questions.
@@ -670,53 +750,60 @@ where
     /// NPCs one at a time for as long as the Storyteller says the world needs
     /// more, then the grouping of the NPCs, then the items.
     async fn storyteller_creates_first_objects(self: &Arc<Self>, scope: &StepScope) -> Result<()> {
+        self.create_locations_and_connections(scope).await?;
+        self.create_npcs_and_groups(scope).await?;
+        let request_text = prompts::current()?.storyteller.create_items_request.clone();
+        let text = self.with_uncreated_reminder(scope, request_text).await?;
+        self.storyteller_object_turn(scope, text).await?;
+        Ok(())
+    }
+
+    async fn create_locations_and_connections(self: &Arc<Self>, scope: &StepScope) -> Result<()> {
         let storyteller = &prompts::current()?.storyteller;
         let world_id = scope.world.id;
         self.storyteller_object_turn(scope, storyteller.create_locations_request.clone())
             .await?;
         // Every location must be reachable, which code can tell exactly.
         while let Some(problem) = self.store.unreachable_locations(world_id).await? {
-            let connections = self.connection_count(world_id).await?;
+            let connections = self.object_count(world_id, "connection").await?;
             let text = prompts::fill(
                 &storyteller.connect_locations_request,
                 &[("problem", &problem)],
             )?;
             self.storyteller_object_turn(scope, text).await?;
-            if self.connection_count(world_id).await? == connections {
+            if self.object_count(world_id, "connection").await? == connections {
                 break;
             }
         }
-        // It ends when a turn makes no NPC; a Storyteller that never stops is
-        // caught by the limit on inferences for the world.
-        let npcs = || async {
-            let entries = self.store.review_list(world_id).await?;
-            Ok::<_, anyhow::Error>(entries.iter().filter(|entry| entry.kind == "npc").count())
-        };
+        Ok(())
+    }
+
+    /// NPCs one at a time until a turn makes none (a Storyteller that never stops is caught by
+    /// the limit on inferences for the world), then their grouping.
+    async fn create_npcs_and_groups(self: &Arc<Self>, scope: &StepScope) -> Result<()> {
+        let storyteller = &prompts::current()?.storyteller;
+        let world_id = scope.world.id;
         loop {
-            let before = npcs().await?;
+            let before = self.object_count(world_id, "npc").await?;
             let text = self
                 .with_uncreated_reminder(scope, storyteller.next_npc_request.clone())
                 .await?;
             self.storyteller_object_turn(scope, text).await?;
-            if npcs().await? == before {
+            if self.object_count(world_id, "npc").await? == before {
                 break;
             }
         }
         // Every NPC starts in a group of its own; grouping is a follow-up.
-        if npcs().await? > 1 {
+        if self.object_count(world_id, "npc").await? > 1 {
             self.storyteller_object_turn(scope, storyteller.group_npcs_request.clone())
                 .await?;
         }
-        let text = self
-            .with_uncreated_reminder(scope, storyteller.create_items_request.clone())
-            .await?;
-        self.storyteller_object_turn(scope, text).await?;
         Ok(())
     }
 
-    async fn connection_count(&self, world_id: i64) -> Result<usize> {
+    async fn object_count(&self, world_id: i64, kind: &str) -> Result<usize> {
         let entries = self.store.review_list(world_id).await?;
-        Ok(entries.iter().filter(|e| e.kind == "connection").count())
+        Ok(entries.iter().filter(|entry| entry.kind == kind).count())
     }
 
     /// One Storyteller turn creating objects to fix what the Questioner's
