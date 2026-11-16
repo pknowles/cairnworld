@@ -159,8 +159,7 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|_| "warn,cairnworld=info".to_string());
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
-    let cli = Cli::parse();
-    match cli.command {
+    match Cli::parse().command {
         Command::ImportScenario {
             database,
             scenario,
@@ -181,21 +180,13 @@ async fn main() -> Result<()> {
             chat_template,
             allow_cpu,
         } => {
-            let settings = Settings::load()?;
-            let model = resolve_model(model.as_deref(), chat_template, &settings)?;
-            let mut sampling = settings.sampling(&model);
-            if let Some(temperature) = temperature {
-                sampling.temperature = temperature;
-            }
-            if let Some(enable_thinking) = enable_thinking {
-                sampling.enable_thinking = enable_thinking;
-            }
-            run_chat(
+            run_chat_command(
                 model,
-                sampling,
+                temperature,
+                enable_thinking,
                 system,
-                Path::new(&database),
-                settings.limits,
+                database,
+                chat_template,
                 allow_cpu,
             )
             .await
@@ -206,17 +197,7 @@ async fn main() -> Result<()> {
             chat_template,
             allow_cpu,
             inference_id,
-        } => {
-            let settings = Settings::load()?;
-            run_replay(
-                resolve_model(model.as_deref(), chat_template, &settings)?,
-                Path::new(&database),
-                inference_id,
-                settings.limits,
-                allow_cpu,
-            )
-            .await
-        }
+        } => run_replay_command(database, model, chat_template, allow_cpu, inference_id).await,
         Command::GenerateWorld {
             database,
             model,
@@ -226,170 +207,265 @@ async fn main() -> Result<()> {
             minutes,
             seed,
         } => {
-            let settings = Settings::load()?;
-            let store = Store::open(&database)
-                .await
-                .context("opening world database")?;
-            store
-                .close_interrupted_turns()
-                .await
-                .context("closing the turns a stopped server left open")?;
-            let model = resolve_model(model.as_deref(), None, &settings)?;
-            let mut sampling = settings.sampling(&model);
-            if let Some(temperature) = temperature {
-                sampling.temperature = temperature;
-            }
-            let owner = store
-                .find_or_create_user(&owner_email, "Maker")
-                .await
-                .context("creating the owner")?;
-            let unfinished = store
-                .owned_worlds(owner.id)
-                .await?
-                .into_iter()
-                .rev()
-                .find(|world| !world.ready && world.failure.is_none());
-            let world_id = match unfinished {
-                Some(world) => {
-                    println!("Continuing world {} \"{}\".", world.id, world.name);
-                    world.id
-                }
-                None => {
-                    store
-                        .create_world_to_generate(&owner, &seed)
-                        .await
-                        .context("creating the world")?
-                        .world_id
-                }
-            };
-            let worlds = world::World::load(&store).await?;
-            let backend =
-                load_game_backend(&store, &worlds, &model, settings.limits, allow_cpu).await?;
-            let mut events = world::World::get(&worlds, world_id)
-                .context("the world has no worker")?
-                .events
-                .subscribe();
-            let _game = game::Game::with_rules(
-                store.clone(),
-                worlds,
-                backend,
-                settings.limits,
-                model.path,
-                sampling,
-                settings.game,
-            );
-            let deadline = (minutes > 0).then(|| {
-                tokio::time::Instant::now() + std::time::Duration::from_secs(minutes * 60)
-            });
-            let mut shown = None;
-            let world = loop {
-                let world = store
-                    .world(world_id)
-                    .await?
-                    .context("the world disappeared")?;
-                let progress = store.generation_progress(world_id).await?;
-                let line = format!(
-                    "{} | {} inferences | objects: {}",
-                    progress.phase, progress.inferences, progress.objects
-                );
-                if shown.as_ref() != Some(&line) {
-                    println!("{line}");
-                    shown = Some(line);
-                }
-                if world.ready || world.failure.is_some() {
-                    break world;
-                }
-                let next = events.recv();
-                match deadline {
-                    Some(deadline) => {
-                        if tokio::time::timeout_at(deadline, next).await.is_err() {
-                            println!(
-                                "Stopped after {minutes} minutes. Run the same command again with --database {database} to continue."
-                            );
-                            std::process::exit(2);
-                        }
-                    }
-                    None => {
-                        let _ = next.await;
-                    }
-                }
-            };
-            println!(
-                "world {} \"{}\": ready={} failure={:?}",
-                world_id, world.name, world.ready, world.failure
-            );
-            for entry in store.review_list(world_id).await? {
-                println!(
-                    "  [{}] {} {} {}",
-                    if entry.reviewed { "x" } else { " " },
-                    entry.kind,
-                    entry.id,
-                    entry.name
-                );
-            }
-            println!(
-                "Open {database} with `serve --database {database}` to read it in Developer Mode."
-            );
-            Ok(())
+            run_generate_world(
+                database,
+                model,
+                temperature,
+                allow_cpu,
+                owner_email,
+                minutes,
+                seed,
+            )
+            .await
         }
         Command::Serve {
             database,
             model,
             chat_template,
             allow_cpu,
-        } => {
-            let settings = Settings::load()?;
-            let web = settings.web()?;
-            let store = Store::open(&database)
-                .await
-                .context("opening web database")?;
-            let model = resolve_model(model.as_deref(), chat_template, &settings)?;
-            let sampling = settings.sampling(&model);
-            let rules = settings.game;
-            store
-                .recover_presence()
-                .await
-                .context("recovering execution-host presence")?;
-            // A world that was being made when the server stopped simply carries on.
-            store
-                .close_interrupted_turns()
-                .await
-                .context("closing the turns a stopped server left open")?;
-            let game = web::GameLoad::loading(&store).await?;
-            let worlds = game.worlds();
-            let loading_game = game.clone();
-            let loading_store = store.clone();
-            let limits = settings.limits;
-            tokio::spawn(async move {
-                tracing::info!(model = %model.path, "starting game model load");
-                let result =
-                    load_game_backend(&loading_store, &worlds, &model, limits, allow_cpu).await;
-                loading_game
-                    .finish(|| {
-                        let result = result.map(|backend| {
-                            game::Game::with_rules(
-                                loading_store,
-                                worlds,
-                                backend,
-                                limits,
-                                model.path,
-                                sampling,
-                                rules,
-                            )
-                        });
-                        match &result {
-                            Ok(_) => tracing::info!("game model is ready"),
-                            Err(error) => {
-                                tracing::error!(error = %format!("{error:#}"), "game model failed to load")
-                            }
-                        }
-                        result
-                    })
-                    .await;
-            });
-            web::serve(store, web, settings.testing, game).await
+        } => run_serve(database, model, chat_template, allow_cpu).await,
+    }
+}
+
+async fn run_chat_command(
+    model: Option<String>,
+    temperature: Option<f32>,
+    enable_thinking: Option<bool>,
+    system: Option<String>,
+    database: String,
+    chat_template: Option<PathBuf>,
+    allow_cpu: bool,
+) -> Result<()> {
+    let settings = Settings::load()?;
+    let model = resolve_model(model.as_deref(), chat_template, &settings)?;
+    let mut sampling = settings.sampling(&model);
+    if let Some(temperature) = temperature {
+        sampling.temperature = temperature;
+    }
+    if let Some(enable_thinking) = enable_thinking {
+        sampling.enable_thinking = enable_thinking;
+    }
+    run_chat(
+        model,
+        sampling,
+        system,
+        Path::new(&database),
+        settings.limits,
+        allow_cpu,
+    )
+    .await
+}
+
+async fn run_replay_command(
+    database: String,
+    model: Option<String>,
+    chat_template: Option<PathBuf>,
+    allow_cpu: bool,
+    inference_id: i64,
+) -> Result<()> {
+    let settings = Settings::load()?;
+    run_replay(
+        resolve_model(model.as_deref(), chat_template, &settings)?,
+        Path::new(&database),
+        inference_id,
+        settings.limits,
+        allow_cpu,
+    )
+    .await
+}
+
+/// Generate a world with the real model and the real world worker, printing its progress and
+/// then what was made.
+async fn run_generate_world(
+    database: String,
+    model: Option<String>,
+    temperature: Option<f32>,
+    allow_cpu: bool,
+    owner_email: String,
+    minutes: u64,
+    seed: String,
+) -> Result<()> {
+    let settings = Settings::load()?;
+    let store = Store::open(&database)
+        .await
+        .context("opening world database")?;
+    store
+        .close_interrupted_turns()
+        .await
+        .context("closing the turns a stopped server left open")?;
+    let model = resolve_model(model.as_deref(), None, &settings)?;
+    let mut sampling = settings.sampling(&model);
+    if let Some(temperature) = temperature {
+        sampling.temperature = temperature;
+    }
+    let owner = store
+        .find_or_create_user(&owner_email, "Maker")
+        .await
+        .context("creating the owner")?;
+    let world_id = unfinished_or_new_world(&store, &owner, &seed).await?;
+    let worlds = world::World::load(&store).await?;
+    let backend = load_game_backend(&store, &worlds, &model, settings.limits, allow_cpu).await?;
+    let mut events = world::World::get(&worlds, world_id)
+        .context("the world has no worker")?
+        .events
+        .subscribe();
+    let _game = game::Game::with_rules(
+        store.clone(),
+        worlds,
+        backend,
+        settings.limits,
+        model.path,
+        sampling,
+        settings.game,
+    );
+    wait_for_world(&store, &mut events, world_id, minutes, &database).await?;
+    print_generated_world(&store, world_id, &database).await
+}
+
+/// The owner's world that is still being made, which is continued, or a new one from the seed.
+async fn unfinished_or_new_world(store: &Store, owner: &store::User, seed: &str) -> Result<i64> {
+    let unfinished = store
+        .owned_worlds(owner.id)
+        .await?
+        .into_iter()
+        .rev()
+        .find(|world| !world.ready && world.failure.is_none());
+    match unfinished {
+        Some(world) => {
+            println!("Continuing world {} \"{}\".", world.id, world.name);
+            Ok(world.id)
+        }
+        None => Ok(store
+            .create_world_to_generate(owner, seed)
+            .await
+            .context("creating the world")?
+            .world_id),
+    }
+}
+
+/// Print the world's progress as it changes until it is ready or has failed. After `minutes`
+/// (0 is no limit) it stops the program, leaving the world to continue the next run.
+async fn wait_for_world(
+    store: &Store,
+    events: &mut tokio::sync::broadcast::Receiver<inspection::DevEvent>,
+    world_id: i64,
+    minutes: u64,
+    database: &str,
+) -> Result<()> {
+    let deadline = (minutes > 0)
+        .then(|| tokio::time::Instant::now() + std::time::Duration::from_secs(minutes * 60));
+    let mut shown = None;
+    loop {
+        let world = store
+            .world(world_id)
+            .await?
+            .context("the world disappeared")?;
+        let progress = store.generation_progress(world_id).await?;
+        let line = format!(
+            "{} | {} inferences | objects: {}",
+            progress.phase, progress.inferences, progress.objects
+        );
+        if shown.as_ref() != Some(&line) {
+            println!("{line}");
+            shown = Some(line);
+        }
+        if world.ready || world.failure.is_some() {
+            return Ok(());
+        }
+        let next = events.recv();
+        match deadline {
+            Some(deadline) => {
+                if tokio::time::timeout_at(deadline, next).await.is_err() {
+                    println!(
+                        "Stopped after {minutes} minutes. Run the same command again with --database {database} to continue."
+                    );
+                    std::process::exit(2);
+                }
+            }
+            None => {
+                let _ = next.await;
+            }
         }
     }
+}
+
+async fn print_generated_world(store: &Store, world_id: i64, database: &str) -> Result<()> {
+    let world = store
+        .world(world_id)
+        .await?
+        .context("the world disappeared")?;
+    println!(
+        "world {} \"{}\": ready={} failure={:?}",
+        world_id, world.name, world.ready, world.failure
+    );
+    for entry in store.review_list(world_id).await? {
+        println!(
+            "  [{}] {} {} {}",
+            if entry.reviewed { "x" } else { " " },
+            entry.kind,
+            entry.id,
+            entry.name
+        );
+    }
+    println!("Open {database} with `serve --database {database}` to read it in Developer Mode.");
+    Ok(())
+}
+
+async fn run_serve(
+    database: String,
+    model: Option<String>,
+    chat_template: Option<PathBuf>,
+    allow_cpu: bool,
+) -> Result<()> {
+    let settings = Settings::load()?;
+    let web = settings.web()?;
+    let store = Store::open(&database)
+        .await
+        .context("opening web database")?;
+    let model = resolve_model(model.as_deref(), chat_template, &settings)?;
+    let sampling = settings.sampling(&model);
+    let rules = settings.game;
+    store
+        .recover_presence()
+        .await
+        .context("recovering execution-host presence")?;
+    // A world that was being made when the server stopped simply carries on.
+    store
+        .close_interrupted_turns()
+        .await
+        .context("closing the turns a stopped server left open")?;
+    let game = web::GameLoad::loading(&store).await?;
+    let worlds = game.worlds();
+    let loading_game = game.clone();
+    let loading_store = store.clone();
+    let limits = settings.limits;
+    tokio::spawn(async move {
+        tracing::info!(model = %model.path, "starting game model load");
+        let result = load_game_backend(&loading_store, &worlds, &model, limits, allow_cpu).await;
+        loading_game
+            .finish(|| {
+                let result = result.map(|backend| {
+                    game::Game::with_rules(
+                        loading_store,
+                        worlds,
+                        backend,
+                        limits,
+                        model.path,
+                        sampling,
+                        rules,
+                    )
+                });
+                match &result {
+                    Ok(_) => tracing::info!("game model is ready"),
+                    Err(error) => {
+                        tracing::error!(error = %format!("{error:#}"), "game model failed to load")
+                    }
+                }
+                result
+            })
+            .await;
+    });
+    web::serve(store, web, settings.testing, game).await
 }
 
 async fn run_import_scenario(
@@ -516,68 +592,75 @@ async fn run_chat(
         .context("creating chat sandbox agent")?;
     let worlds = world::World::load(&store).await?;
     let events = world::World::get(&worlds, world)?.events.clone();
-    let scheduler = InferenceScheduler::new(backend(&model, limits, allow_cpu).await?, limits)
-        .context("configuring inference scheduling")?;
-    scheduler
-        .resume(&store, &worlds)
-        .await
-        .context("resuming deferred compactions")?;
-    let backend = scheduler.foreground();
+    let backend = load_game_backend(&store, &worlds, &model, limits, allow_cpu).await?;
     eprintln!("Model loaded. Type a message, or /quit to exit.");
-
-    let static_messages = system
-        .into_iter()
-        .map(|content| Message::text(Role::System, content))
-        .collect::<Vec<_>>();
-    let tools: [tools::Tool; 0] = [];
     let branch = store.agent_branch(agent).await?;
-
+    let chat = Chat {
+        store,
+        agent,
+        branch,
+        events,
+        backend,
+        static_messages: system
+            .into_iter()
+            .map(|content| Message::text(Role::System, content))
+            .collect(),
+        sampling,
+        model,
+        limits,
+    };
     let mut editor = DefaultEditor::new().context("starting chat line editor")?;
-    loop {
-        let line = match editor.readline("> ") {
-            Ok(line) => line,
-            Err(ReadlineError::Interrupted | ReadlineError::Eof) => break,
-            Err(error) => return Err(error).context("reading chat message"),
-        };
-        let text = line.as_str();
-        if text.is_empty() {
-            continue;
-        }
-        if text == "/quit" {
-            break;
-        }
-        editor
-            .add_history_entry(text)
-            .context("saving chat input in line-editor history")?;
+    while let Some(text) = next_chat_message(&mut editor)? {
+        chat.say(&text).await?;
+    }
+    Ok(())
+}
 
+/// A conversation with the model in a sandbox world, recorded like any other chat.
+struct Chat {
+    store: Store,
+    agent: i64,
+    branch: store::AgentBranch,
+    events: tokio::sync::broadcast::Sender<inspection::DevEvent>,
+    backend: ScheduledBackend<MistralRsBackend>,
+    static_messages: Vec<Message>,
+    sampling: Sampling,
+    model: settings::Model,
+    limits: settings::Limits,
+}
+
+impl Chat {
+    /// Answer one message from the user, streaming the reply.
+    async fn say(&self, text: &str) -> Result<()> {
+        let tools: [tools::Tool; 0] = [];
         // Do this before appending the next user row: an earlier compaction
         // must never see a newer chat message in the history it summarizes.
-        backend
-            .before_agent(&store, branch, &events)
+        self.backend
+            .before_agent(&self.store, self.branch, &self.events)
             .await
             .context("finishing earlier deferred work for this chat")?;
 
-        store
-            .append_message(agent, &Message::text(Role::User, text))
+        self.store
+            .append_message(self.agent, &Message::text(Role::User, text))
             .await
             .context("storing chat message")?;
 
         eprintln!("[model active]");
         // Each REPL turn is one external trigger, so it gets its own budget.
-        let budget = agent::Budget::new(limits);
+        let budget = agent::Budget::new(self.limits);
         let response = agent::complete(
-            &store,
-            &backend,
+            &self.store,
+            &self.backend,
             &budget,
             agent::Turn {
-                events: events.clone(),
-                branch,
-                static_messages: &static_messages,
+                events: self.events.clone(),
+                branch: self.branch,
+                static_messages: &self.static_messages,
                 dynamic_context: agent::DynamicContext::Fixed(&[]),
                 tools: &tools,
                 terminal_reminder: None,
-                sampling: sampling.clone(),
-                model: &model.path,
+                sampling: self.sampling.clone(),
+                model: &self.model.path,
                 perceiver: None,
             },
             |token| {
@@ -594,9 +677,29 @@ async fn run_chat(
             anyhow::bail!("agent loop returned tool calls as its final response");
         };
         println!();
+        Ok(())
     }
+}
 
-    Ok(())
+/// The next message the user types, or None when they quit.
+fn next_chat_message(editor: &mut DefaultEditor) -> Result<Option<String>> {
+    loop {
+        let line = match editor.readline("> ") {
+            Ok(line) => line,
+            Err(ReadlineError::Interrupted | ReadlineError::Eof) => return Ok(None),
+            Err(error) => return Err(error).context("reading chat message"),
+        };
+        if line.is_empty() {
+            continue;
+        }
+        if line == "/quit" {
+            return Ok(None);
+        }
+        editor
+            .add_history_entry(line.as_str())
+            .context("saving chat input in line-editor history")?;
+        return Ok(Some(line));
+    }
 }
 
 async fn run_replay(
@@ -613,6 +716,18 @@ async fn run_replay(
         .reconstruct_inference(inference_id)
         .await
         .with_context(|| format!("reconstructing inference {inference_id}"))?;
+    print_recorded_inference(&recorded)?;
+    println!("Replayed output:");
+    let backend = backend(&model, limits, allow_cpu).await?;
+    let response = replay_detached(&store, &backend, &recorded, &model.path).await?;
+    println!(
+        "\nReplay usage: {} input tokens, {} output tokens",
+        response.usage.input_tokens, response.usage.output_tokens
+    );
+    Ok(())
+}
+
+fn print_recorded_inference(recorded: &store::RecordedInference) -> Result<()> {
     println!(
         "Recorded request:\n{}",
         serde_json::to_string_pretty(&recorded.request)?
@@ -628,17 +743,22 @@ async fn run_replay(
         RecordedOutcome::Error(error) => println!("Recorded error:\n{error}"),
         RecordedOutcome::Running => println!("Inference has not finished."),
     }
-    println!("Replayed output:");
-    let backend = backend(&model, limits, allow_cpu).await?;
-    // Detached replay records only the outcome, with no message or
-    // compaction side effect (design.md: "Detached replay writes only the
-    // outcome"), so it runs the shared recipe step and finishes it through
-    // the plain outcome-only `finish_inference` rather than
-    // `finish_chat_inference`. It still needs its own throwaway
-    // sequence/invocation to satisfy `inference.invocation_id` - every
-    // inference belongs to one - but this invocation is never finished as
-    // part of a live turn; it exists only to give the replayed inference a
-    // valid parent.
+    Ok(())
+}
+
+/// Run the recorded inference again, streaming its output. Detached replay records only the
+/// outcome, with no message or compaction side effect (design.md: "Detached replay writes only
+/// the outcome"), so it runs the shared recipe step and finishes it through the plain
+/// outcome-only `finish_inference` rather than `finish_chat_inference`. It still needs its own
+/// throwaway sequence/invocation to satisfy `inference.invocation_id` - every inference belongs
+/// to one - but this invocation is never finished as part of a live turn; it exists only to
+/// give the replayed inference a valid parent.
+async fn replay_detached(
+    store: &Store,
+    backend: &MistralRsBackend,
+    recorded: &store::RecordedInference,
+    model_path: &str,
+) -> Result<llm::Response> {
     let branch = store
         .history_branch(recorded.branch_id)
         .await
@@ -652,16 +772,16 @@ async fn run_replay(
         .await
         .context("starting detached replay invocation")?;
     let run = context::run_recipe(
-        &store,
-        &backend,
+        store,
+        backend,
         context::RecipeCompletion {
             events: tokio::sync::broadcast::channel(256).0,
             agent_id: recorded.agent_id,
             sequence_id: Some(sequence.id),
             invocation_id,
             segments: &recorded.segments,
-            sampling: recorded.request.sampling,
-            model: &model.path,
+            sampling: recorded.request.sampling.clone(),
+            model: model_path,
         },
         |token| {
             print!("{token}");
@@ -671,7 +791,7 @@ async fn run_replay(
     .await
     .context("replaying recorded inference")?;
     run.inference
-        .finish(&store, run.outcome, run.duration_ms)
+        .finish(store, run.outcome, run.duration_ms)
         .await
         .context("recording replayed inference outcome")?;
     let outcome = if run.result.is_ok() {
@@ -694,10 +814,5 @@ async fn run_replay(
         )
         .await
         .context("finishing detached replay sequence")?;
-    let response = run.result.context("running inference")?;
-    println!(
-        "\nReplay usage: {} input tokens, {} output tokens",
-        response.usage.input_tokens, response.usage.output_tokens
-    );
-    Ok(())
+    run.result.context("running inference")
 }

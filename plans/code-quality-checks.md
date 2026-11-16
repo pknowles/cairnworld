@@ -36,8 +36,11 @@ functions over 15. Slices, in order, each re-measured when done (the full list i
   install_scenario 22, export_scenario 21, finish_chat_inference 21, reconstruct_inference 19,
   resolve_raw_history_entry 17): done 2026-11-16; production findings 19 to 12.
 - World generation (`game/generation.rs`: generate 26, context_texts 19, summary_round 17,
-  storyteller_creates_first_objects 21).
-- Program entry (`main.rs`: main 46, run_chat 22, run_replay 17).
+  storyteller_creates_first_objects 21): done 2026-11-16, one method per generation stage and per
+  step; production findings 12 to 8.
+- Program entry (`main.rs`: main 46, run_chat 22, run_replay 17): done 2026-11-16, one function per
+  command; run `replay`, `chat` and `generate-world` (twice, to continue) by hand; production
+  findings 8 to 5.
 - Inspector UI (`ui.rs`: from_location 18, write_to_location 26, an anonymous closure 23/33,
   InferenceCard 17, RawHistoryEntryRow 21). The group-per-GM plan replaces this inspector code, so
   it is cleared there unless the user wants it done first.
