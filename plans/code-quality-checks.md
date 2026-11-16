@@ -34,7 +34,7 @@ functions over 15. Slices, in order, each re-measured when done (the full list i
   NPCs' groups, choosing the destination, and moving them); production findings 24 to 19.
 - Store history and scenarios (`store.rs`: request_for_segments 34, resolve_pending_action 30,
   install_scenario 22, export_scenario 21, finish_chat_inference 21, reconstruct_inference 19,
-  resolve_raw_history_entry 17).
+  resolve_raw_history_entry 17): done 2026-11-16; production findings 19 to 12.
 - World generation (`game/generation.rs`: generate 26, context_texts 19, summary_round 17,
   storyteller_creates_first_objects 21).
 - Program entry (`main.rs`: main 46, run_chat 22, run_replay 17).
