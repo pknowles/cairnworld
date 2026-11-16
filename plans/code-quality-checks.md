@@ -21,7 +21,29 @@ not flagged); the plants were removed.
   over 15. Worst: `complete_with_call_context` (cyclomatic 50, cognitive 56), `process_world`
   (45, 53), `arbitrate_request` (45, 13) and its closures, `main`, `Store::apply_split`.
 
-Remaining: correct the duplication and complexity findings, then record the final results.
+## Remaining (2026-11-16, commit 485985c)
+
+`cargo xtask quality`: architecture passes (0 forbidden dependencies); duplication passes (51 files,
+53,557 lines, 2,543 duplicated = 4.75%, 234 clones); complexity fails: 24 production and 5 test
+functions over 15. Slices, in order, each re-measured when done (the full list is in
+`target/quality/complexity.txt` after a run):
+
+- Object editing (`store/authoring.rs` create_object 47, `store/editing.rs` update_object 36,
+  delete_object 32, group_npcs 25, `store/review.rs` describe_object 17): per-kind branching that
+  `ObjectKind::fields` already describes as data.
+- Store history and scenarios (`store.rs`: request_for_segments 34, resolve_pending_action 30,
+  install_scenario 22, export_scenario 21, finish_chat_inference 21, reconstruct_inference 19,
+  resolve_raw_history_entry 17).
+- World generation (`game/generation.rs`: generate 26, context_texts 19, summary_round 17,
+  storyteller_creates_first_objects 21).
+- Program entry (`main.rs`: main 46, run_chat 22, run_replay 17).
+- Inspector UI (`ui.rs`: from_location 18, write_to_location 26, an anonymous closure 23/33,
+  InferenceCard 17, RawHistoryEntryRow 21). The group-per-GM plan replaces this inspector code, so
+  it is cleared there unless the user wants it done first.
+- The 5 test functions in `game.rs`.
+- Pre-commit gate (the user's 2026-11-16 request): a tracked hook that runs `scripts/check-quality.sh`
+  so a commit that fails any check is refused. Enabled only once the checks pass, so it does not
+  block every commit meanwhile.
 
 ## Corrections made, by root cause
 
