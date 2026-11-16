@@ -8,8 +8,8 @@ Completed and verified 2026-11-16. Kept as the record of the checks and how they
 module dependencies; duplication 4.64% (limit 5%), 236 clones; complexity 0 production and 0 test
 functions over 15, from 48 production and 5 test functions over 15 and 5.54% duplication at the first
 measurement on 2026-11-09. `scripts/check-quality.sh` (formatting, SQL metadata, server and WASM
-clippy, the three checks) passes in about two minutes with a warm build; the pre-commit hook runs it
-and the default tests (281 pass). Every refactor was checked by the default suite and clippy; the UI by
+clippy, the three checks) passes in about two minutes with a warm build, `cargo xtask quality` alone in
+about ten seconds; the default tests pass (281). Every refactor was checked by the default suite and clippy; the UI by
 the wasm clippy and `npm run test:hydration`; the command line by running `replay`, `chat` and
 `generate-world` by hand; the real-model tests were each run once and report as before. The group-per-GM
 plan's step 4 still replaces the group-specific inspector code. Detection of each check was proven on
@@ -64,10 +64,10 @@ functions over 15. Slices, in order, each re-measured when done (the full list i
 - The 5 test functions in `game.rs`: done 2026-11-16, each split into its scripted replies, its
   waiting, its per-case run and its assertions or database reads. The CPU one passes; the four
   real-model ones were each run once and report as before (model-choice failures only).
-- Pre-commit gate (the user's 2026-11-16 request): done, `.githooks/pre-commit` runs
-  `scripts/pre-commit.ps1` (the quality script, then the default tests; skipped for a commit of
-  documents alone), enabled with `git config core.hooksPath .githooks`. A deliberately mis-formatted
-  change was refused by it.
+- Pre-commit gate (the user's 2026-11-16 request): done as an optional quick hook,
+  `.githooks/pre-commit`: `cargo fmt --check` and `cargo xtask quality`, enabled with
+  `git config core.hooksPath .githooks`; the full checks are `scripts/check-quality.sh` and
+  `scripts/run-tests.sh`.
 
 ## Corrections made, by root cause
 
