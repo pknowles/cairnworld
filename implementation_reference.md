@@ -12,6 +12,9 @@ checks module boundaries (archaven rules in `xtask/src/main.rs`), duplicated lin
 most 5%) and function complexity (big-code-analysis, at most 15) over `src` and `scripts`, with
 reports in `target/quality`
 ([design](design.md#code-quality-boundaries)).
+`.githooks/pre-commit` (enabled with `git config core.hooksPath .githooks`) runs `scripts/pre-commit.ps1`, which loads the ARM64
+Visual Studio Developer environment if needed and runs `scripts/check-quality.sh` and the default tests, skipping both for a commit of
+documents alone.
 
 ## Current alignment boundary
 

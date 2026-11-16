@@ -6,11 +6,6 @@ checklist for each complete slice. In particular, checks like "Check the order
 of implementation works and that the plan doesn't require features that aren't
 there yet". Remove and archive only verified completions.
 
-- [Code quality checks](code-quality-checks.md): measure and enforce module
-  boundaries, function complexity and duplication; correct the reported problems. DO NOT SKIP THIS - secodnd attempt after the first was "verified complete" spuriously.
-  Code that a later item here will rewrite is cleared by that item, which must pass
-  `cargo xtask quality` when it lands; this item closes after the last of them, once the
-  whole gate passes.
 - [One GM agent per group](gm-per-group.md): fixes a design mistake (one GM
   agent holding a chat per group); each group owns its GM agent/chat, with
   inherited split/merge context, a group graph and history navigation. Moved

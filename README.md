@@ -184,7 +184,7 @@ scripts/check-quality.sh
 ```
 
 A pre-commit hook runs that script and then the default tests, and refuses the commit if
-either fails. It loads the ARM64 Visual Studio Developer environment itself, so it works from
+either fails (it skips both when only documents are staged). It loads the ARM64 Visual Studio Developer environment itself, so it works from
 any shell (about two minutes for the script with a warm build, plus the tests). Enable it once
 per clone, and `git commit --no-verify` skips it when a commit really must go in:
 

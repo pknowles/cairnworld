@@ -49,7 +49,7 @@ duplicated lines for fragments of at least 5 lines and 50 tokens, and 15 for eac
 complexity measure. Correct violations through coherent ownership and behaviour
 preserving refactoring. Report tool coverage gaps and disputed findings rather
 than silently changing the scope or limits. The
-[code-quality checks plan](plans/code-quality-checks.md) specifies measurement,
+[code-quality checks plan](plans/archive/code-quality-checks.md) specifies measurement,
 verification and implementation order, under the user's
 [scope clarification](user_exerpts.md#2026-10-22-code-quality-checks).
 

@@ -1,6 +1,19 @@
 # Modularity, complexity and duplication
 
-Pending implementation and verification.
+Completed and verified 2026-11-16. Kept as the record of the checks and how they were met.
+
+## Final results (2026-11-16)
+
+`cargo xtask quality` over 51 files and 54,403 lines (tests included): architecture 0 forbidden
+module dependencies; duplication 4.64% (limit 5%), 236 clones; complexity 0 production and 0 test
+functions over 15, from 48 production and 5 test functions over 15 and 5.54% duplication at the first
+measurement on 2026-11-09. `scripts/check-quality.sh` (formatting, SQL metadata, server and WASM
+clippy, the three checks) passes in about two minutes with a warm build; the pre-commit hook runs it
+and the default tests (281 pass). Every refactor was checked by the default suite and clippy; the UI by
+the wasm clippy and `npm run test:hydration`; the command line by running `replay`, `chat` and
+`generate-world` by hand; the real-model tests were each run once and report as before. The group-per-GM
+plan's step 4 still replaces the group-specific inspector code. Detection of each check was proven on
+2026-11-09 with planted violations (see Measurements).
 
 ## Measurements so far (2026-11-09, commit 791332e)
 
@@ -51,9 +64,10 @@ functions over 15. Slices, in order, each re-measured when done (the full list i
 - The 5 test functions in `game.rs`: done 2026-11-16, each split into its scripted replies, its
   waiting, its per-case run and its assertions or database reads. The CPU one passes; the four
   real-model ones were each run once and report as before (model-choice failures only).
-- Pre-commit gate (the user's 2026-11-16 request): a tracked hook that runs `scripts/check-quality.sh`
-  so a commit that fails any check is refused. Enabled only once the checks pass, so it does not
-  block every commit meanwhile.
+- Pre-commit gate (the user's 2026-11-16 request): done, `.githooks/pre-commit` runs
+  `scripts/pre-commit.ps1` (the quality script, then the default tests; skipped for a commit of
+  documents alone), enabled with `git config core.hooksPath .githooks`. A deliberately mis-formatted
+  change was refused by it.
 
 ## Corrections made, by root cause
 
