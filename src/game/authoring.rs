@@ -71,11 +71,11 @@ pub(super) fn storyteller_tools(store: &Store, world: &Arc<World>) -> Result<Vec
         serde_json::to_value(schema_for!(CreateObject)).expect("object schema should serialize"),
     )?;
     drop_null_types(&mut create.schema);
-    // Every kind it creates has a description, so the schema can say it is needed.
+    // Every kind it creates has a name and a description, so the schema can say they are needed.
     create.schema["required"]
         .as_array_mut()
         .expect("the schema lists what is required")
-        .push("description".into());
+        .extend(["name".into(), "description".into()]);
     remove_group_kind(&mut create.schema);
     list.push(changer::<CreateObject>(
         world,
