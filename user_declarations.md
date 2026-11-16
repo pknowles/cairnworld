@@ -1078,12 +1078,17 @@ Many actions, such as Look/Investigate/Open/Ask, require the GM to return how
 much time until that action would end.
 
 There is no explicit global game time. The code instead keeps track of the next
-idle time of all characters and runs inference or waits for players to do
-something. Thus, the end-time and next-ready times implicitly drive time. Game
-time progresses as players make actions and NPCs run inference to keep up. To
-stop one player blocking gameplay a timeout will be built in where they
-automatically do nothing/skip their turn. They may be logged out for being AFK
-after some number of timeouts pass.
+idle time (i.e. earliest ready-time after any current actions are completed) of
+all characters within each group and runs inference or waits for players to do
+something in order. Thus, the end-time and next-ready times implicitly drive
+time. Game time progresses as players make actions and NPCs run inference to
+keep up. To stop one player blocking gameplay a timeout will be built in where
+they automatically do nothing/skip their turn. They may be logged out for being
+AFK after some number of timeouts pass.
+
+I would like players in particular to be able to make actions in parallel, but
+one player shouldn't be allowed to keep doing things indefinitely. One idea is
+to allow a single turn ahead in parallel before forcing players to catch up.
 
 It would be interesting to allow groups of characters to get a few in-game hours
 out of sync. This would mean we could delay processing NPC groups until players

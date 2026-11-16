@@ -35,9 +35,10 @@ do not reopen them as undecided requirements:
   with no explicit global game clock. Short turns last ten seconds; long
   activities last longer and receive their duration from the GM. Actions advance
   those times; the GM assigns durations and resolves effects, not clock advances.
-  Generally offer the oldest eligible ready time the next action opportunity to
-  keep characters together. A busy character's unused short resource does not
-  make it idle before its activity ends; perceived events can still offer a
+  Within each group, generally offer the oldest eligible ready time the next
+  action opportunity to keep characters together. Next idle time is the earliest
+  ready time after current actions complete. A busy character's unused short
+  resource does not make it idle before its activity ends; perceived events can still offer a
   response or a choice to stop. See the latest timing clarification in
   [user_exerpts.md](../user_exerpts.md#2026-11-15-action-driven-time-and-activity-responses).
 - Initiative is an individual DEX roll when group members first begin short
@@ -57,17 +58,19 @@ do not reopen them as undecided requirements:
   the activity. Replying in conversation is not itself another action; initiating
   conversation is. A promise or discussion of another action does not perform it.
   Actually performing an incompatible action interrupts the current activity;
-  the character cannot do both. The GM can also impose an interruption.
+  the character cannot do both. Combat moves, combat actions and initiating
+  conversation interrupt the actor's long activity as declared; a recipient's
+  reply does not itself interrupt theirs. The GM can also impose an interruption.
 - Travel approval starts an activity. The GM calls GroupTravel after its end
   time to move the group to the destination. Travel remains a dependent feature,
   but there is no remaining approval-versus-arrival contradiction to resolve.
 
-Specify the derived next-opportunity calculation, including initial state,
-long activities with ready short resources and responses before completion.
+Implement the declared per-group next-idle calculation, specifying initial state
+and how it admits responses before an activity completes.
 Detail initiative roll/ranking, ties, lifetime and membership changes, and
-ordering when an action, activity end
-and effect expiry share a timestamp. These details still need concrete design;
-they are not evidence that the established rules above are missing. Check the
+ordering when an action, activity end and effect expiry share a timestamp.
+These details still need concrete design; they are not evidence that the
+established rules above are missing. Check the
 algorithm with concrete timelines and update design before coding. Ask the user
 only for remaining gameplay choices that the declarations do not determine,
 presenting the observable alternatives rather than treating every implementation
@@ -99,8 +102,9 @@ turn_time + 10)` update and immediate tool-call order as declared constraints.
   repeatedly wake a character solely because it left Move unused. Waiting and
   long-activity state must participate in the agreed calculation.
 - Apply readiness checks at submission and application for player actions, NPC
-  follow-ups and intervention actions. A perceived event or browser Interrupt
-  offers consideration, not renewed resource allowance. Consume the resource
+  follow-ups and intervention actions that consume a short resource. A
+  conversational reply is not a new dialogue-initiation action. A perceived event
+  or browser Interrupt offers consideration, not renewed resource allowance. Consume the resource
   with its approved action effect in the same transaction. Rejected actions
   retain existing error semantics; no automatic retry or guessed action.
 - Add EndTurn to character tools. It advances every short resource to at least
@@ -189,6 +193,11 @@ time-ordering algorithm. Preserve departure perception before the split resolves
 - Retain natural conversation stopping as user-owned tuning; a dialogue-initiation
   cost does not prove replies terminate. Group drift by hours, time jumps on
   merge, combat-length Delay and out-of-turn action queues remain exploratory.
+- Bounded parallel player actions are scheduled separately near the end of
+  [todo.md](todo.md), in [their own plan](parallel-player-actions.md), at the
+  user's request. Implement sequential per-group eligibility here. This does
+  not remove the independent movement/action allowances of one character's
+  short turn. The parallel-player feature is not required to complete this plan.
 
 ## Verification and completion
 
@@ -206,8 +215,8 @@ world or count an inference as proof that the intended outcome happened.
 | Optional and forced interruption | Hearing a line and choosing DoNothing/compatible response preserves the activity. The player can request abandonment without an external event. An incompatible action, abandonment or imposed unconsciousness resolves interruption without a later full completion. Actual partial progress remains. |
 | Explicit waiting and idle players | Wait has the agreed duration; EndTurn advances a short opportunity. An inactive human receives the configured deadline and skips without blocking indefinitely; replies reset the AFK count. Wall-clock delay does not alter game duration. |
 | Timed effects and current context | A real effect reaches GM state immediately, remains before expiry and leaves active context at expiry/explicit removal, with its recorded evidence intact. Same-time effects/completion follow the agreed order. |
-| Ordering and scope | The oldest eligible ready time generally acts first; initiative orders equal-time short opportunities. An unused resource on a busy character does not stall progression. Activity ends and effects are processed as action-driven time reaches them, including an NPC choosing a response before its previous activity ends. Unrelated groups do not receive private content or invented actions. |
-| Response during an activity | Hearing something offers a response or voluntary-stop choice. DoNothing or a conversational reply preserves the activity; agreeing to another action does not perform it. Performing an incompatible action resolves interruption, and an imposed interruption can happen regardless of the character's choice. |
+| Ordering and scope | Within each group, next idle time accounts for current action completion and resource readiness; the oldest eligible time generally acts first. Verify initiative against the specified ranking/tie policy. An unused resource on a busy character does not stall progression. Activity ends and effects are processed as action-driven time reaches them, including an NPC choosing a response before its previous activity ends. Unrelated groups do not receive private content or invented actions. |
+| Response during an activity | Hearing something offers a response or voluntary-stop choice. DoNothing or a conversational reply preserves the activity; agreeing to another action does not perform it. Combat movement, a combat action or conversation initiation interrupts the actor's long activity, while the recipient may ignore or reply. An imposed interruption can happen regardless of the character's choice. |
 | Batched splits | PC and NPC followers catch up to the first mover's timestamp and join one pending group. It resolves without an extra short turn, preserves departure perception and rejects stale requests appropriately. |
 | NPC progression and daylight | NPC groups use the shared timing path. Crossing a daylight boundary updates GM conditions and produces the declared narration, rather than merely updating an inspection field. |
 

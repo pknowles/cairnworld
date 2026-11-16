@@ -49,6 +49,9 @@ there yet". Remove and archive only verified completions.
   depend on exist.
 - [Campaign completion](campaign-completion.md): event-driven ending,
   talk-only epilogue choices, final account and closed play.
+- [Bounded parallel player actions](parallel-player-actions.md): allow players
+  to act in parallel without letting one run indefinitely ahead. Deliberately
+  late, at the user's request; a one-turn lead is a proposed bound to evaluate.
 - [Model context size](llm-context-size.md): parked by the user until the rest is built. Tool
   definitions are about 59% of a GM request; two optional chat templates are measured, and the
   text form needs its regression understood before use.
