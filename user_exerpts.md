@@ -1510,7 +1510,7 @@ request.
 
 ## 2026-11-14: a Questioner question during object creation may need no change; a group has only a location
 
-From debugging the Storyteller's fix turn (plans/agent-tuning.md). User statements:
+From debugging the Storyteller's response to the Questioner's questions (plans/agent-tuning.md). User statements:
 
 > "Where exactly do the six groups congregate?" this is a question for developing the world summary;
 > or maybe NPC backgrounds. when asked during object creation, what about prompting the storyteller
@@ -1557,3 +1557,47 @@ consistent with the declaration's interruption rule, not a replacement for it.
 On implementation order for parallel player actions:
 
 > leave the parallel actions for players until one of the last items. please update
+
+## 2026-11-15: what a group is, what the Storyteller's response may be, how results are recorded
+
+From debugging the Storyteller's response to the Questioner's questions and the Questioner's review
+(experiments/0012-storyteller-response-to-questioner-questions.md). User statements:
+
+> Give groups a description? why? that would add confusion when it doesn't satisfy the occupants.
+> groups are about interaction. maybe you didnt imply why groups are a thing to the storyteller?
+> they do not group categories of characters for example
+
+> no. interact. talking may be impossible at distance but you can still see or hear interaction
+
+> my expectation is the storyteller should probably add some description to an npc's background or a
+> location at most; it could toss it back to the questioner saying it doesn't have any updates worth
+> making. the bug was that the storyteller kept trying to do something dumb in response to a dumb
+> question. it needs to be able to handle bad questions.
+
+> say the question doesn't make sense / don't order it to do this; make it clear that it's a
+> perfectly acceptable response
+
+> what text describes the role of the questioner to the storyteller - that it is NOT asking literal
+> questions but that the questions asked are purely to improve the quality of the setting. the
+> questioner doesn't personally want the answer.
+
+> does it understand that the response is only tool calls and a summary of what it did; that
+> non-tool calls have absolutely no effect on the game?
+
+> world creation needs storyteller notes, but maybe you haven't implemented it yet. it must have NPC
+> background text though, that defines most of what the npc actually is
+
+> all objects don't need a description. there should ideally be a way to enforce it only for the
+> objects that require it.
+
+Process statements:
+
+> make sure you do not try to definitively say why something happens or state things you hypothesize
+> as fact. list only specific experimental results. do not jump to conclusions
+
+> The database should have the results, NOT the logs.
+
+> stop focusing on passing tests. focus on the underlying issues and bugs.
+
+Agent notes, not said by the user: a test is passing or failing only as cargo reports it; counts from
+runs are taken from the recorded inferences in the test database.
