@@ -4,6 +4,12 @@
 # See README.md, "Quality checks".
 Set-Location (git rev-parse --show-toplevel)
 $root = (Get-Location).Path
+# The checks look at code, so a commit of documents alone needs none of them.
+$staged = git diff --cached --name-only
+if ($staged -and -not ($staged | Where-Object { $_ -notmatch '\.md$' })) {
+    Write-Host "Only documents are staged: the checks are skipped."
+    exit 0
+}
 if (-not $env:VSCMD_VER) {
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     $install = & $vswhere -latest -property installationPath
