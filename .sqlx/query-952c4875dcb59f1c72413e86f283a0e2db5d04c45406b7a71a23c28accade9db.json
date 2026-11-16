@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT segments FROM inference WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "segments",
+        "ordinal": 0,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "952c4875dcb59f1c72413e86f283a0e2db5d04c45406b7a71a23c28accade9db"
+}
