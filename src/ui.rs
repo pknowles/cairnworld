@@ -155,47 +155,51 @@ pub enum InspectSelection {
 impl InspectSelection {
     fn from_location() -> Result<Option<Self>, String> {
         let window = web_sys::window().ok_or("no browser window is available")?;
+        Self::from_query(&Self::location_query(&window)?)
+    }
+
+    /// The parameters of the page URL.
+    fn location_query(window: &web_sys::Window) -> Result<web_sys::UrlSearchParams, String> {
         let search = window
             .location()
             .search()
             .map_err(|error| format!("could not read the page URL: {error:?}"))?;
-        let query = web_sys::UrlSearchParams::new_with_str(&search)
-            .map_err(|error| format!("could not read inspect URL parameters: {error:?}"))?;
+        web_sys::UrlSearchParams::new_with_str(&search)
+            .map_err(|error| format!("could not read inspect URL parameters: {error:?}"))
+    }
+
+    /// The selection the parameters name, if any.
+    fn from_query(query: &web_sys::UrlSearchParams) -> Result<Option<Self>, String> {
         let Some(kind) = query.get("inspect") else {
             return Ok(None);
         };
-        let id = |name: &str| {
+        let required = |name: &str| {
             query
                 .get(name)
                 .ok_or_else(|| format!("inspect={kind} needs {name}"))?
                 .parse::<i64>()
                 .map_err(|_| format!("inspect={kind} has an invalid {name}"))
         };
-        match kind.as_str() {
-            "turn" => Ok(Some(Self::Sequence {
-                id: id("id")?,
-                entry_id: query
-                    .get("entry")
-                    .map(|value| value.parse())
-                    .transpose()
-                    .map_err(|_| "inspect=turn has an invalid entry")?,
-            })),
-            "inference" => Ok(Some(Self::Inference(id("id")?))),
-            "history" => Ok(Some(Self::AgentHistory {
-                agent_id: id("agent")?,
-                branch_id: query
-                    .get("branch")
-                    .map(|value| value.parse())
-                    .transpose()
-                    .map_err(|_| "inspect=history has an invalid branch")?,
-                entry_id: query
-                    .get("entry")
-                    .map(|value| value.parse())
-                    .transpose()
-                    .map_err(|_| "inspect=history has an invalid entry")?,
-            })),
-            "agents" => Ok(Some(Self::Agents)),
-            "objects" => Ok(Some(Self::Objects {
+        let optional = |name: &str| {
+            query
+                .get(name)
+                .map(|value| value.parse())
+                .transpose()
+                .map_err(|_| format!("inspect={kind} has an invalid {name}"))
+        };
+        Ok(Some(match kind.as_str() {
+            "turn" => Self::Sequence {
+                id: required("id")?,
+                entry_id: optional("entry")?,
+            },
+            "inference" => Self::Inference(required("id")?),
+            "history" => Self::AgentHistory {
+                agent_id: required("agent")?,
+                branch_id: optional("branch")?,
+                entry_id: optional("entry")?,
+            },
+            "agents" => Self::Agents,
+            "objects" => Self::Objects {
                 object_type: query
                     .get("type")
                     .map(|value| {
@@ -203,24 +207,15 @@ impl InspectSelection {
                             .ok_or_else(|| format!("inspect=objects has an invalid type {value:?}"))
                     })
                     .transpose()?,
-                id: query
-                    .get("id")
-                    .map(|value| value.parse())
-                    .transpose()
-                    .map_err(|_| "inspect=objects has an invalid id")?,
-            })),
-            _ => Err(format!("unknown inspect view {kind:?}")),
-        }
+                id: optional("id")?,
+            },
+            _ => return Err(format!("unknown inspect view {kind:?}")),
+        }))
     }
 
     fn write_to_location(selection: Option<Self>) -> Result<(), String> {
         let window = web_sys::window().ok_or("no browser window is available")?;
-        let location = window.location();
-        let search = location
-            .search()
-            .map_err(|error| format!("could not read the page URL: {error:?}"))?;
-        let query = web_sys::UrlSearchParams::new_with_str(&search)
-            .map_err(|error| format!("could not read inspect URL parameters: {error:?}"))?;
+        let query = Self::location_query(&window)?;
         if selection.is_some() && Self::from_location()? == selection {
             return Ok(());
         }
@@ -231,44 +226,55 @@ impl InspectSelection {
             query.delete(name);
         }
         if let Some(selection) = selection {
-            match selection {
-                Self::Sequence { id, entry_id } => {
-                    query.set("inspect", "turn");
+            selection.set_query(&query);
+        }
+        Self::push_url(&window, &query)
+    }
+
+    /// Put the selection into the parameters.
+    fn set_query(self, query: &web_sys::UrlSearchParams) {
+        match self {
+            Self::Sequence { id, entry_id } => {
+                query.set("inspect", "turn");
+                query.set("id", &id.to_string());
+                if let Some(entry_id) = entry_id {
+                    query.set("entry", &entry_id.to_string());
+                }
+            }
+            Self::Inference(id) => {
+                query.set("inspect", "inference");
+                query.set("id", &id.to_string());
+            }
+            Self::AgentHistory {
+                agent_id,
+                branch_id,
+                entry_id,
+            } => {
+                query.set("inspect", "history");
+                query.set("agent", &agent_id.to_string());
+                if let Some(branch_id) = branch_id {
+                    query.set("branch", &branch_id.to_string());
+                }
+                if let Some(entry_id) = entry_id {
+                    query.set("entry", &entry_id.to_string());
+                }
+            }
+            Self::Agents => query.set("inspect", "agents"),
+            Self::Objects { object_type, id } => {
+                query.set("inspect", "objects");
+                if let Some(object_type) = object_type {
+                    query.set("type", object_type.as_str());
+                }
+                if let Some(id) = id {
                     query.set("id", &id.to_string());
-                    if let Some(entry_id) = entry_id {
-                        query.set("entry", &entry_id.to_string());
-                    }
-                }
-                Self::Inference(id) => {
-                    query.set("inspect", "inference");
-                    query.set("id", &id.to_string());
-                }
-                Self::AgentHistory {
-                    agent_id,
-                    branch_id,
-                    entry_id,
-                } => {
-                    query.set("inspect", "history");
-                    query.set("agent", &agent_id.to_string());
-                    if let Some(branch_id) = branch_id {
-                        query.set("branch", &branch_id.to_string());
-                    }
-                    if let Some(entry_id) = entry_id {
-                        query.set("entry", &entry_id.to_string());
-                    }
-                }
-                Self::Agents => query.set("inspect", "agents"),
-                Self::Objects { object_type, id } => {
-                    query.set("inspect", "objects");
-                    if let Some(object_type) = object_type {
-                        query.set("type", object_type.as_str());
-                    }
-                    if let Some(id) = id {
-                        query.set("id", &id.to_string());
-                    }
                 }
             }
         }
+    }
+
+    /// Make the page URL carry the parameters, as a new history entry.
+    fn push_url(window: &web_sys::Window, query: &web_sys::UrlSearchParams) -> Result<(), String> {
+        let location = window.location();
         let query = query
             .to_string()
             .as_string()
