@@ -89,6 +89,13 @@ Real model (dev-qwen35; 4096 context, compaction 2048, keep 8 raw messages unles
   locations, connections, groups, NPCs and items), `core_objects_created` refused 10 times with "Not yet
   reviewed: location Bell Cellar; location Guild Hall; …", and no mark-reviewed call in the sequence
   inspected. This matches E7 and E17; neither is fixed.
+- E23. Same date, commit 64dfed5 (`review_request` says to review one object at a time; the Storyteller's
+  list shows each connection's two locations; `fix_request` says only tool calls change the world), same
+  test: the Questioner read and marked objects one after another and called `core_objects_created` at
+  inference 89 after its refusal at 76 listed the unreviewed objects. cargo still reports FAILED, on 8
+  refused outputs, 7 of them in creation (a connection without `name` twice, a creation cut off at the
+  length limit, three creates of objects that exist, a `group_npcs` on a non-existent NPC). The four runs
+  that led here are in experiments/0012-storyteller-response-to-questioner-questions.md.
 
 ### Guesses (not established)
 Each is a guess. The lead is the observation that suggested it.
