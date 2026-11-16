@@ -199,3 +199,20 @@ Test: a temporary test (since removed) sent that exact recorded request to the r
 | `name` required | 6 of 46 | 6 of 18 |
 
 Three of the eight seeds still left `name` out of every connection call. `ObjectKind::fields` lists `name` as needed for every kind that can be created. The default suite passes (280) with the change.
+
+## Summary instruction without "keep the facts" (2026-11-15)
+
+Bug: the summaries an agent writes to replace its old chat listed the world's objects with ids that did not
+match the live list (12 of 12 Storyteller summaries listed objects, 11 with ids). Change: in
+`[compaction] summary_request`, "keep the facts, decisions and open questions that still matter" became
+"keep the decisions and open questions that still matter", and the sentence dropping standing instructions,
+tools and "the current state of the world" was removed (it named things the model writing the summary
+cannot see).
+
+Result on the same 12 recorded requests, three seeds per request: 1 of 12 summaries listed objects, none
+with ids. Direct checks: `a_summary_of_a_stuck_tool_loop_keeps_the_task_in_progress` passes before and after;
+`a_summary_of_the_storytellers_response_to_questions_mentions_a_note` is 0 of 1 before and after. The
+default suite passes (280).
+
+Not measured: summaries of the Game Master and NPC agents, which use the same instruction, and the wrong
+status lines copied from an earlier summary (5 to 8 of 12, unchanged by this).

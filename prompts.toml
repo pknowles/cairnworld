@@ -377,10 +377,8 @@ summary_request = """\
     The conversation above is your own history. Replace it with a summary your \
     next turn will read in its place, in under 150 words because your context is \
     small. Begin with the last request you were given and what is still left to do \
-    for it. Then keep the facts, decisions and open questions that still matter, and \
-    anything that was refused. Drop small talk, anything your standing \
-    instructions or tools already provide, and the current state of the world, \
-    which is shown again, up to date, with every request.\
+    for it. Then keep the decisions and open questions that still matter, and \
+    anything that was refused.\
     """
 
 # ---------------------------------------------------------------------------
