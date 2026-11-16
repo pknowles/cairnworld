@@ -8,9 +8,10 @@ A multiplayer text adventure RPG with AI storytelling
 
 The server runs its language model in-process on one GPU of the machine it runs
 on. The inference backend is a fixed dependency (`mistralrs` with its `cuda`
-feature), so building needs a CUDA toolkit. The platform built and tested so far
-is Windows ARM64, so the steps below are for it; other platforms are not
-exercised.
+feature), so building needs a CUDA toolkit. The project is not tied to one
+platform: notes below that name a platform (Windows ARM64 is one development
+machine) apply only to it, and elsewhere the same dependencies are installed in
+the ordinary way for that platform.
 
 Development tools are installed by the developer in their normal user
 locations. Keep Cargo's ordinary `target` layout; do not install toolchains,

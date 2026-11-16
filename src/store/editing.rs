@@ -414,7 +414,17 @@ impl Store {
             .with_context(|| format!("deleting an object in world {world_id}"))?;
         Self::ensure_stage(&mut transaction, world_id, &["create_objects", "review"]).await?;
         Self::ensure_exists(&mut transaction, world_id, kind, id).await?;
-        Self::delete_of_kind(&mut transaction, kind, id).await?;
+        let deleted = match kind {
+            ObjectKind::Location => Self::delete_location(&mut transaction, id).await,
+            ObjectKind::Connection => Self::flag_deleted(&mut transaction, kind, id).await,
+            ObjectKind::Item => Self::delete_item(&mut transaction, id).await,
+            ObjectKind::Group => {
+                reject("A group is deleted along with its last character; delete or move them.")
+            }
+            ObjectKind::Npc => Self::delete_npc(&mut transaction, id).await,
+            ObjectKind::ItemType => Self::delete_item_type(&mut transaction, id).await,
+        };
+        deleted?;
         transaction
             .commit()
             .await
@@ -426,25 +436,10 @@ impl Store {
         })
     }
 
-    /// Flag the object of the kind as deleted unless something depends on it.
-    async fn delete_of_kind(
-        transaction: &mut Transaction<'_, Sqlite>,
-        kind: ObjectKind,
-        id: i64,
-    ) -> Result<()> {
-        match kind {
-            ObjectKind::Location => Self::delete_location(transaction, id).await,
-            ObjectKind::Connection => Self::flag_deleted(transaction, kind, id).await,
-            ObjectKind::Item => {
-                Self::clear_holder_review(transaction, id).await?;
-                Self::flag_deleted(transaction, kind, id).await
-            }
-            ObjectKind::Group => {
-                reject("A group is deleted along with its last character; delete or move them.")
-            }
-            ObjectKind::Npc => Self::delete_npc(transaction, id).await,
-            ObjectKind::ItemType => Self::delete_item_type(transaction, id).await,
-        }
+    /// Whoever held the item changed with it.
+    async fn delete_item(transaction: &mut Transaction<'_, Sqlite>, id: i64) -> Result<()> {
+        Self::clear_holder_review(transaction, id).await?;
+        Self::flag_deleted(transaction, ObjectKind::Item, id).await
     }
 
     /// A location with items or groups in it is not deleted; its connections go with it.
