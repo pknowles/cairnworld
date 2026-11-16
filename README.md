@@ -183,6 +183,15 @@ Run the reproducible Rust quality gate before committing:
 scripts/check-quality.sh
 ```
 
+A pre-commit hook runs that script and then the default tests, and refuses the commit if
+either fails. It loads the ARM64 Visual Studio Developer environment itself, so it works from
+any shell (about two minutes for the script with a warm build, plus the tests). Enable it once
+per clone, and `git commit --no-verify` skips it when a commit really must go in:
+
+```sh
+git config core.hooksPath .githooks
+```
+
 It checks formatting and treats warnings as errors for both the server and the
 hydrated WASM library, checks SQL against migrations using the matching
 SQLx Cargo tool, and runs `cargo xtask quality` (below):
