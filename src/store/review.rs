@@ -197,141 +197,177 @@ impl Store {
         Self::ensure_exists(transaction, world_id, kind, id).await?;
         let transaction = &mut **transaction;
         let mut object = match kind {
-            ObjectKind::Location => {
-                let row = sqlx::query!(
-                    "SELECT name, kind, description FROM location WHERE id = ?",
-                    id,
-                )
-                .fetch_one(&mut *transaction)
-                .await
-                .context("reading a location")?;
-                let leads_to: Vec<String> = sqlx::query_scalar!(
-                    "SELECT target.name || ' (' || connection.travel_time || ')' AS \"leads_to!: String\" \
-                     FROM connection JOIN location AS target ON target.id = connection.to_location_id \
-                     WHERE connection.from_location_id = ? AND connection.deleted = 0",
-                    id,
-                )
-                .fetch_all(&mut *transaction)
-                .await
-                .context("reading a location's connections")?;
-                serde_json::json!({
-                    "name": row.name, "kind": row.kind, "description": row.description,
-                    "leads_to": leads_to,
-                })
-            }
-            ObjectKind::Connection => {
-                let row = sqlx::query!(
-                    "SELECT connection.name, origin.name AS origin, target.name AS target, connection.travel_time, connection.description \
-                     FROM connection \
-                     JOIN location AS origin ON origin.id = connection.from_location_id \
-                     JOIN location AS target ON target.id = connection.to_location_id \
-                     WHERE connection.id = ?",
-                    id,
-                )
-                .fetch_one(&mut *transaction)
-                .await
-                .context("reading a connection")?;
-                serde_json::json!({
-                    "name": row.name, "from": row.origin, "to": row.target,
-                    "travel_time": row.travel_time, "description": row.description,
-                })
-            }
-            ObjectKind::Group => {
-                let row = sqlx::query!(
-                    "SELECT \"group\".name, location.name AS location \
-                     FROM \"group\" JOIN location ON location.id = \"group\".location_id \
-                     WHERE \"group\".id = ?",
-                    id,
-                )
-                .fetch_one(&mut *transaction)
-                .await
-                .context("reading a group")?;
-                let members: Vec<String> = sqlx::query_scalar!(
-                    "SELECT character.name FROM character_group \
-                     JOIN character ON character.id = character_group.character_id \
-                     WHERE character_group.group_id = ? AND character.deleted = 0",
-                    id,
-                )
-                .fetch_all(&mut *transaction)
-                .await
-                .context("reading a group's members")?;
-                serde_json::json!({
-                    "name": row.name, "location": row.location, "members": members,
-                })
-            }
-            ObjectKind::Npc => {
-                let row = sqlx::query!(
-                    "SELECT character.name, character.description, character.background, \
-                            character.motive, character.ambition, character.sheet, \
-                            \"group\".name AS \"group_name?\", location.name AS \"location?\", \
-                            character_group.description AS \"position?\" \
-                     FROM character \
-                     LEFT JOIN character_group ON character_group.character_id = character.id \
-                     LEFT JOIN \"group\" ON \"group\".id = character_group.group_id \
-                     LEFT JOIN location ON location.id = \"group\".location_id \
-                     WHERE character.id = ?",
-                    id,
-                )
-                .fetch_one(&mut *transaction)
-                .await
-                .context("reading an NPC")?;
-                let items: Vec<String> = sqlx::query_scalar!(
-                    "SELECT item.name FROM item_character \
-                     JOIN item ON item.id = item_character.item_id \
-                     WHERE item_character.character_id = ? AND item.deleted = 0",
-                    id,
-                )
-                .fetch_all(&mut *transaction)
-                .await
-                .context("reading an NPC's items")?;
-                serde_json::json!({
-                    "name": row.name, "group": row.group_name, "location": row.location,
-                    "position": row.position, "description": row.description,
-                    "background": row.background, "motive": row.motive,
-                    "ambition": row.ambition,
-                    "sheet": serde_json::from_str::<serde_json::Value>(&row.sheet)
-                        .context("decoding an NPC sheet")?,
-                    "items": items,
-                })
-            }
-            ObjectKind::ItemType => {
-                let row = sqlx::query!(
-                    "SELECT name, description, stats FROM item_type WHERE id = ?",
-                    id,
-                )
-                .fetch_one(&mut *transaction)
-                .await
-                .context("reading an item type")?;
-                serde_json::json!({
-                    "name": row.name, "description": row.description,
-                    "stats": serde_json::from_str::<serde_json::Value>(&row.stats)
-                        .context("decoding item type stats")?,
-                })
-            }
-            ObjectKind::Item => {
-                let row = sqlx::query!(
-                    "SELECT item.name, item.description, item_type.name AS item_type, \
-                            location.name AS \"location?\", holder.name AS \"held_by?\" \
-                     FROM item JOIN item_type ON item_type.id = item.item_type_id \
-                     LEFT JOIN item_location ON item_location.item_id = item.id \
-                     LEFT JOIN location ON location.id = item_location.location_id \
-                     LEFT JOIN item_character ON item_character.item_id = item.id \
-                     LEFT JOIN character AS holder ON holder.id = item_character.character_id \
-                     WHERE item.id = ?",
-                    id,
-                )
-                .fetch_one(&mut *transaction)
-                .await
-                .context("reading an item")?;
-                serde_json::json!({
-                    "name": row.name, "item_type": row.item_type,
-                    "location": row.location, "held_by": row.held_by,
-                    "description": row.description,
-                })
-            }
+            ObjectKind::Location => Self::describe_location(transaction, id).await?,
+            ObjectKind::Connection => Self::describe_connection(transaction, id).await?,
+            ObjectKind::Group => Self::describe_group(transaction, id).await?,
+            ObjectKind::Npc => Self::describe_npc(transaction, id).await?,
+            ObjectKind::ItemType => Self::describe_item_type(transaction, id).await?,
+            ObjectKind::Item => Self::describe_item(transaction, id).await?,
         };
         crate::prompts::drop_blanks(&mut object);
         serde_json::to_string_pretty(&object).context("encoding an object")
+    }
+
+    /// A location with where it leads.
+    async fn describe_location(
+        transaction: &mut sqlx::SqliteConnection,
+        id: i64,
+    ) -> Result<serde_json::Value> {
+        let row = sqlx::query!(
+            "SELECT name, kind, description FROM location WHERE id = ?",
+            id,
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .context("reading a location")?;
+        let leads_to: Vec<String> = sqlx::query_scalar!(
+            "SELECT target.name || ' (' || connection.travel_time || ')' AS \"leads_to!: String\" \
+             FROM connection JOIN location AS target ON target.id = connection.to_location_id \
+             WHERE connection.from_location_id = ? AND connection.deleted = 0",
+            id,
+        )
+        .fetch_all(&mut *transaction)
+        .await
+        .context("reading a location's connections")?;
+        Ok(serde_json::json!({
+            "name": row.name, "kind": row.kind, "description": row.description,
+            "leads_to": leads_to,
+        }))
+    }
+
+    /// A connection with the names of the locations it joins.
+    async fn describe_connection(
+        transaction: &mut sqlx::SqliteConnection,
+        id: i64,
+    ) -> Result<serde_json::Value> {
+        let row = sqlx::query!(
+            "SELECT connection.name, origin.name AS origin, target.name AS target, connection.travel_time, connection.description \
+             FROM connection \
+             JOIN location AS origin ON origin.id = connection.from_location_id \
+             JOIN location AS target ON target.id = connection.to_location_id \
+             WHERE connection.id = ?",
+            id,
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .context("reading a connection")?;
+        Ok(serde_json::json!({
+            "name": row.name, "from": row.origin, "to": row.target,
+            "travel_time": row.travel_time, "description": row.description,
+        }))
+    }
+
+    /// A group with its location and members.
+    async fn describe_group(
+        transaction: &mut sqlx::SqliteConnection,
+        id: i64,
+    ) -> Result<serde_json::Value> {
+        let row = sqlx::query!(
+            "SELECT \"group\".name, location.name AS location \
+             FROM \"group\" JOIN location ON location.id = \"group\".location_id \
+             WHERE \"group\".id = ?",
+            id,
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .context("reading a group")?;
+        let members: Vec<String> = sqlx::query_scalar!(
+            "SELECT character.name FROM character_group \
+             JOIN character ON character.id = character_group.character_id \
+             WHERE character_group.group_id = ? AND character.deleted = 0",
+            id,
+        )
+        .fetch_all(&mut *transaction)
+        .await
+        .context("reading a group's members")?;
+        Ok(serde_json::json!({
+            "name": row.name, "location": row.location, "members": members,
+        }))
+    }
+
+    /// An NPC with its group, where it is and what it carries.
+    async fn describe_npc(
+        transaction: &mut sqlx::SqliteConnection,
+        id: i64,
+    ) -> Result<serde_json::Value> {
+        let row = sqlx::query!(
+            "SELECT character.name, character.description, character.background, \
+                    character.motive, character.ambition, character.sheet, \
+                    \"group\".name AS \"group_name?\", location.name AS \"location?\", \
+                    character_group.description AS \"position?\" \
+             FROM character \
+             LEFT JOIN character_group ON character_group.character_id = character.id \
+             LEFT JOIN \"group\" ON \"group\".id = character_group.group_id \
+             LEFT JOIN location ON location.id = \"group\".location_id \
+             WHERE character.id = ?",
+            id,
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .context("reading an NPC")?;
+        let items: Vec<String> = sqlx::query_scalar!(
+            "SELECT item.name FROM item_character \
+             JOIN item ON item.id = item_character.item_id \
+             WHERE item_character.character_id = ? AND item.deleted = 0",
+            id,
+        )
+        .fetch_all(&mut *transaction)
+        .await
+        .context("reading an NPC's items")?;
+        Ok(serde_json::json!({
+            "name": row.name, "group": row.group_name, "location": row.location,
+            "position": row.position, "description": row.description,
+            "background": row.background, "motive": row.motive,
+            "ambition": row.ambition,
+            "sheet": serde_json::from_str::<serde_json::Value>(&row.sheet)
+                .context("decoding an NPC sheet")?,
+            "items": items,
+        }))
+    }
+
+    /// An item type with its stats.
+    async fn describe_item_type(
+        transaction: &mut sqlx::SqliteConnection,
+        id: i64,
+    ) -> Result<serde_json::Value> {
+        let row = sqlx::query!(
+            "SELECT name, description, stats FROM item_type WHERE id = ?",
+            id,
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .context("reading an item type")?;
+        Ok(serde_json::json!({
+            "name": row.name, "description": row.description,
+            "stats": serde_json::from_str::<serde_json::Value>(&row.stats)
+                .context("decoding item type stats")?,
+        }))
+    }
+
+    /// An item with where it lies or who holds it.
+    async fn describe_item(
+        transaction: &mut sqlx::SqliteConnection,
+        id: i64,
+    ) -> Result<serde_json::Value> {
+        let row = sqlx::query!(
+            "SELECT item.name, item.description, item_type.name AS item_type, \
+                    location.name AS \"location?\", holder.name AS \"held_by?\" \
+             FROM item JOIN item_type ON item_type.id = item.item_type_id \
+             LEFT JOIN item_location ON item_location.item_id = item.id \
+             LEFT JOIN location ON location.id = item_location.location_id \
+             LEFT JOIN item_character ON item_character.item_id = item.id \
+             LEFT JOIN character AS holder ON holder.id = item_character.character_id \
+             WHERE item.id = ?",
+            id,
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .context("reading an item")?;
+        Ok(serde_json::json!({
+            "name": row.name, "item_type": row.item_type,
+            "location": row.location, "held_by": row.held_by,
+            "description": row.description,
+        }))
     }
 
     /// Why the core objects cannot yet end the world's creation: empty when
