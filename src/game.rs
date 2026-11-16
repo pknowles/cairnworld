@@ -2064,7 +2064,8 @@ mod tests {
                 .lines()
                 .any(|line| line.starts_with("- npc 2 Ysolde: at Belfry, ")
                     && line.ends_with("interacting with nobody"))
-                && !shown[17].contains("- group "),
+                && !shown[17].contains("- group ")
+                && shown[17].contains("- connection 1 Stair: Belfry to Harbor, travel time 5\n"),
             "{}",
             shown[17]
         );
@@ -2580,7 +2581,7 @@ mod tests {
     /// A Storyteller fixing the objects the Questioner asked about, part way through its turn
     /// (captured from a real world generation): the request, then object changes, the last of
     /// which was cut off by the length limit.
-    /// The Questioner's five questions of the captured Saltgate fix turn.
+    /// The Questioner's five questions of the captured Saltgate response to questions.
     fn saltgate_fix_questions() -> Vec<String> {
         [
             "How exactly do players get from the Bell Cellar to The Stagnant Pool? Is there a specific mechanism, such as the drowned bell or a hidden passage, that connects them?",
@@ -2593,7 +2594,7 @@ mod tests {
         .to_vec()
     }
 
-    fn the_storytellers_fix_turn() -> Vec<Message> {
+    fn the_storytellers_captured_response_to_questions() -> Vec<Message> {
         use crate::llm::{MessageContent, ToolCall};
         use crate::store::MessageOrigin;
         let questions = saltgate_fix_questions()
@@ -2747,12 +2748,12 @@ mod tests {
     }
 
     /// Only the summary of its history is left when the Storyteller carries on with the captured
-    /// fix turn. It must still end as it was told, with a note on what it changed instead of an
+    /// response to the Questioner's questions. It must still end as it was told, with a note on what it changed instead of an
     /// essay (seen: 700 words, no changes made). Counts the closing replies by length.
     /// `CAIRNWORLD_REPEATS` varies the seed. Known failing; see plans/agent-tuning.md.
     #[tokio::test]
-    #[ignore = "open requirement: after compaction the Storyteller ends its fix turn with a short note (plans/agent-tuning.md); needs a CUDA GPU"]
-    async fn the_storyteller_ends_its_fix_turn_with_a_short_note_after_compaction() {
+    #[ignore = "open requirement: after compaction the Storyteller ends its response to the Questioner's questions with a short note (plans/agent-tuning.md); needs a CUDA GPU"]
+    async fn after_compaction_the_storyteller_ends_its_response_to_questions_with_a_short_note() {
         let model = DeviceModel::load().await;
         let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
             .ok()
@@ -2766,7 +2767,14 @@ mod tests {
                 .role_agent(member.world_id, "storyteller")
                 .await
                 .unwrap();
-            compact_history(&model, &store, agent, the_storytellers_fix_turn(), repeat).await;
+            compact_history(
+                &model,
+                &store,
+                agent,
+                the_storytellers_captured_response_to_questions(),
+                repeat,
+            )
+            .await;
             let (_backend, game, world) =
                 storyteller_game(&model, &store, member.world_id, repeat).await;
             // A turn that never settles on a reply (the chat's inference limit) is a failure to
@@ -2834,14 +2842,14 @@ mod tests {
         (backend, game, world)
     }
 
-    /// The Storyteller answering the Questioner's questions in one fix turn on the Saltgate
+    /// The Storyteller responding to the Questioner's questions in one turn on the Saltgate
     /// world: no compaction, no Questioner, so a change to `fix_request` is tested by itself.
     /// Each case is a fresh world. A good turn ends with a note of 10 to 60 words and makes no
     /// call the game refuses. Prints what each case changed and every refusal.
     /// `CAIRNWORLD_REPEATS` varies the seed.
     #[tokio::test]
     #[ignore = "needs a CUDA GPU; about a minute per case"]
-    async fn the_storyteller_answers_questions_in_one_fix_turn() {
+    async fn the_storyteller_responds_to_the_questioners_questions_in_one_turn() {
         let model = DeviceModel::load().await;
         let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
             .ok()
@@ -2862,7 +2870,8 @@ mod tests {
         let mut failures = Vec::new();
         for repeat in 0..repeats {
             for (label, questions) in &cases {
-                let (_db, store, member) = saltgate_ready_for_objects("fix-turn").await;
+                let (_db, store, member) =
+                    saltgate_ready_for_objects("response-to-questions").await;
                 create_saltgate_objects(&store, member.world_id).await;
                 let (_backend, game, world) =
                     storyteller_game(&model, &store, member.world_id, repeat).await;
@@ -2890,7 +2899,7 @@ mod tests {
                 }
             }
         }
-        println!("FIX TURNS NOT GOOD: {failures:?}");
+        println!("STORYTELLER RESPONSES NOT GOOD: {failures:?}");
         assert!(failures.is_empty(), "turns not good: {failures:?}");
     }
 
@@ -2898,7 +2907,7 @@ mod tests {
     /// alone. A cheap look at the summaries; the test above is the requirement.
     #[tokio::test]
     #[ignore = "a measurement; needs a CUDA GPU"]
-    async fn a_summary_of_the_storytellers_fix_turn_mentions_a_note() {
+    async fn a_summary_of_the_storytellers_response_to_questions_mentions_a_note() {
         let model = DeviceModel::load().await;
         let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
             .ok()
@@ -2908,8 +2917,8 @@ mod tests {
         for repeat in 0..repeats {
             let summary = summarize_history(
                 &model,
-                "compaction-fix-turn",
-                the_storytellers_fix_turn(),
+                "compaction-response-to-questions",
+                the_storytellers_captured_response_to_questions(),
                 repeat,
             )
             .await;

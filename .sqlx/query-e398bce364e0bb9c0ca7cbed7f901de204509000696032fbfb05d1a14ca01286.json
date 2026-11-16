@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT connection.id AS \"id!: i64\", from_location.name AS \"from_name!: String\", to_location.name AS \"to_name!: String\", connection.travel_time AS \"travel_time!: i64\" FROM connection JOIN location AS from_location ON from_location.id = connection.from_location_id JOIN location AS to_location ON to_location.id = connection.to_location_id WHERE connection.world_id = ? AND connection.deleted = 0 ORDER BY connection.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "from_name!: String",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "to_name!: String",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "travel_time!: i64",
+        "ordinal": 3,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "e398bce364e0bb9c0ca7cbed7f901de204509000696032fbfb05d1a14ca01286"
+}

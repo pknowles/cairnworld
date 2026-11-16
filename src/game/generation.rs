@@ -191,6 +191,55 @@ fn world_stats(entries: &[ReviewEntry]) -> String {
     )
 }
 
+/// One row of `Store::group_locations`: group ID, its location, then a character in it
+/// (ID, name, position).
+type GroupMember = (i64, String, i64, String, Option<String>);
+
+/// The Storyteller's objects, one per line, with what it needs to tell what exists. Groups
+/// are implicit, so they are not listed: an NPC line shows where it is, its position and
+/// who it interacts with, and a connection line the two locations it joins.
+fn storyteller_objects(
+    entries: &[ReviewEntry],
+    places: &[GroupMember],
+    ends: &[(i64, String, String, i64)],
+) -> String {
+    let detail = |entry: &ReviewEntry| match entry.kind.as_str() {
+        "npc" => npc_detail(entry.id, places),
+        "connection" => ends
+            .iter()
+            .find(|(id, ..)| *id == entry.id)
+            .map(|(_, from, to, time)| format!("{from} to {to}, travel time {time}")),
+        _ => None,
+    };
+    entries
+        .iter()
+        .filter(|entry| entry.kind != "group")
+        .map(|entry| match detail(entry) {
+            Some(detail) => format!("- {} {} {}: {detail}\n", entry.kind, entry.id, entry.name),
+            None => format!("- {} {} {}\n", entry.kind, entry.id, entry.name),
+        })
+        .collect()
+}
+
+/// Where an NPC is, its position there and who it interacts with.
+fn npc_detail(npc_id: i64, places: &[GroupMember]) -> Option<String> {
+    let (group, location, _, _, position) = places.iter().find(|place| place.2 == npc_id)?;
+    let others: Vec<String> = places
+        .iter()
+        .filter(|place| place.0 == *group && place.2 != npc_id)
+        .map(|(_, _, id, name, _)| format!("npc {id} {name}"))
+        .collect();
+    let with = if others.is_empty() {
+        "nobody".to_string()
+    } else {
+        others.join(", ")
+    };
+    Some(format!(
+        "at {location}, {}; interacting with {with}",
+        position.as_deref().unwrap_or("no position")
+    ))
+}
+
 /// The world's objects, one per line, each marked once the Questioner reviewed
 /// it and it has not changed since.
 fn review_objects(entries: &[ReviewEntry]) -> String {
@@ -482,38 +531,9 @@ where
                     // What already exists and how much, so it neither repeats
                     // nor invents what is there and can see what is missing.
                     let entries = self.store.review_list(world_id).await?;
-                    // A group has a location and nothing finer; each of its characters has
-                    // its own position there.
                     let places = self.store.group_locations(world_id).await?;
-                    // Groups are implicit, so they are not objects to list: each NPC line
-                    // shows where it is, its position and who it interacts with.
-                    let objects: String = entries
-                        .iter()
-                        .filter(|entry| entry.kind != "group")
-                        .map(|entry| {
-                            let place = places
-                                .iter()
-                                .find(|(_, _, npc, _, _)| entry.kind == "npc" && *npc == entry.id)
-                                .map(|(group, location, _, _, position)| {
-                                    let others: Vec<String> = places
-                                        .iter()
-                                        .filter(|(g, _, npc, _, _)| g == group && *npc != entry.id)
-                                        .map(|(_, _, npc, name, _)| format!("npc {npc} {name}"))
-                                        .collect();
-                                    let with = if others.is_empty() {
-                                        "interacting with nobody".to_string()
-                                    } else {
-                                        format!("interacting with {}", others.join(", "))
-                                    };
-                                    format!(
-                                        ": at {location}, {}; {with}",
-                                        position.as_deref().unwrap_or("no position")
-                                    )
-                                })
-                                .unwrap_or_default();
-                            format!("- {} {} {}{place}\n", entry.kind, entry.id, entry.name)
-                        })
-                        .collect();
+                    let ends = self.store.connection_ends(world_id).await?;
+                    let objects = storyteller_objects(&entries, &places, &ends);
                     texts.push(prompts::fill(
                         &prompts.storyteller.objects_state,
                         &[("stats", &world_stats(&entries)), ("objects", &objects)],
@@ -827,7 +847,8 @@ where
         Ok(reply_text(&settled)?.to_string())
     }
 
-    /// One fix turn for the given questions, as the Questioner's `ask_questions` runs it.
+    /// The Storyteller's one turn responding to the given questions, as the Questioner's
+    /// `ask_questions` runs it.
     /// Returns the Storyteller's closing reply.
     #[cfg(test)]
     pub(super) async fn storyteller_answers(

@@ -474,7 +474,7 @@ review_state = """\
 # Added to the review state when the summary marks names that no object has. {names}
 review_missing = "The summary marks these names but no object has them yet: {names}."
 
-review_request = "Review the objects the Storyteller created against the summary. Read the ones you have not reviewed and mark each once it is ready for play. If something is missing or wrong, call ask_questions with questions that lead the Storyteller to fix it. Call core_objects_created once every object is reviewed and nothing is missing."
+review_request = "Review the objects the Storyteller created against the summary, one object at a time because your context is small: read an object you have not reviewed, then mark it once it is ready for play, before reading the next. If something is missing or wrong, call ask_questions with questions that lead the Storyteller to fix it. Call core_objects_created once every object is reviewed and nothing is missing."
 
 review_reminder = "End your turn by calling ask_questions or core_objects_created."
 
@@ -589,7 +589,7 @@ create_items_request = "Use create_object to create the item types and items the
 fix_request = """\
     The Questioner reviewed the world and asks:
 {questions}
-    Use the tools to add what is missing. Then reply with a short note: what you changed or, if you changed nothing, why - for example the questions were unclear, you disagree, or you could not do it.\
+    The Questioner does not want the answers; its questions only point at where the setting could be better. Only tool calls change the world, so use the tools to add what is missing. Then reply to the Questioner with a short note: what you changed or, if you changed nothing, why - for example the questions were unclear, you disagree, or you could not do it.\
     """
 
 # What exists in the world and how much, shown with every create-objects request. {stats} {objects}

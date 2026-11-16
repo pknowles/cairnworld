@@ -99,6 +99,27 @@ impl Store {
             .collect())
     }
 
+    /// Each connection with the names of the locations it joins: (connection ID,
+    /// from, to, travel time).
+    pub async fn connection_ends(&self, world_id: i64) -> Result<Vec<(i64, String, String, i64)>> {
+        let rows = sqlx::query!(
+            "SELECT connection.id AS \"id!: i64\", from_location.name AS \"from_name!: String\", \
+                    to_location.name AS \"to_name!: String\", connection.travel_time AS \"travel_time!: i64\" \
+             FROM connection \
+             JOIN location AS from_location ON from_location.id = connection.from_location_id \
+             JOIN location AS to_location ON to_location.id = connection.to_location_id \
+             WHERE connection.world_id = ? AND connection.deleted = 0 ORDER BY connection.id",
+            world_id,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .with_context(|| format!("listing the connections of world {world_id}"))?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.id, row.from_name, row.to_name, row.travel_time))
+            .collect())
+    }
+
     /// The names of the world's objects, for matching names mentioned in text.
     pub async fn object_names(&self, world_id: i64) -> Result<Vec<String>> {
         sqlx::query_scalar!(
