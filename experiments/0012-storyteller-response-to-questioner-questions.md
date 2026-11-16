@@ -216,3 +216,16 @@ default suite passes (280).
 
 Not measured: summaries of the Game Master and NPC agents, which use the same instruction, and the wrong
 status lines copied from an earlier summary (5 to 8 of 12, unchanged by this).
+
+## Summarising with the agent's own normal system message and tools (2026-11-15)
+
+`user_declarations.md` (Chat compaction) says the inference that writes a summary is made by the same agent,
+with its same normal system prompt. The code sends only the old chat and the summarise instruction.
+
+A temporary test (since removed) added a recorded normal request's system message and tools in front of the
+five recorded summarise requests, with the current wording (no "keep the facts"), three seeds each:
+- Storyteller (inferences 8, 11, 15, 19; system message and tools from the recorded request 12): 12 of 12
+  came back as text, none as tool calls. 4 of 12 listed objects with ids (the same wrong ids as before),
+  8 of 12 still said Tamsin Reed and Captain Brannoch lack objects.
+- Questioner (inference 73; system message and tools from the recorded request 74): the engine refused the
+  request: "model request needs 4097 tokens but the fixed context capacity is 4096".
