@@ -42,8 +42,12 @@ functions over 15. Slices, in order, each re-measured when done (the full list i
   command; run `replay`, `chat` and `generate-world` (twice, to continue) by hand; production
   findings 8 to 5.
 - Inspector UI (`ui.rs`: from_location 18, write_to_location 26, an anonymous closure 23/33,
-  InferenceCard 17, RawHistoryEntryRow 21). The group-per-GM plan replaces this inspector code, so
-  it is cleared there unless the user wants it done first.
+  InferenceCard 17, RawHistoryEntryRow 21): done 2026-11-16, ahead of the group-per-GM plan at the
+  user's request: the URL mapping apart from the browser plumbing, the card and the history row as
+  components per part, the live-event handler as a `LiveInspector` with one method per event (and the
+  three helper functions nested in `inspect_pane` moved to module level); production findings 5 to 0.
+  Checked with wasm clippy and `npm run test:hydration`. Step 4 of the group-per-GM plan replaces
+  the group-specific parts of this code.
 - The 5 test functions in `game.rs`.
 - Pre-commit gate (the user's 2026-11-16 request): a tracked hook that runs `scripts/check-quality.sh`
   so a commit that fails any check is refused. Enabled only once the checks pass, so it does not

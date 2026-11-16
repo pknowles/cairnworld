@@ -562,6 +562,398 @@ impl Inspector {
     }
 }
 
+/// Fetches the view for `selected`, tagging the request with `generation`
+/// so a response arriving after the pane has moved to a different
+/// selection is silently dropped instead of overwriting newer state.
+#[cfg(feature = "hydrate")]
+fn fetch_selection(
+    world_id: i64,
+    selected: InspectSelection,
+    for_generation: u64,
+    state: FetchState,
+) {
+    state.invalidated_during_fetch.set(false);
+    state.in_flight.set(true);
+    let apply = move |result: InspectData| {
+        // Stale: the pane has since moved to a different selection.
+        if state.generation.get_untracked() != for_generation {
+            return;
+        }
+        state.in_flight.set(false);
+        state.data.set(Some(result));
+        // A Changed event for this exact target arrived while this
+        // fetch was in flight - the snapshot that just landed may
+        // already be behind it, so reload once more.
+        if state.invalidated_during_fetch.get_untracked() {
+            fetch_selection(world_id, selected, for_generation, state);
+        }
+    };
+    match selected {
+        InspectSelection::Sequence {
+            id: sequence_id, ..
+        } => fetch_json(
+            format!("/world/{world_id}/inspect/sequences/{sequence_id}"),
+            "turn view",
+            move |inspection: SequenceInspection| {
+                apply(InspectData::Sequence {
+                    id: sequence_id,
+                    trigger: inspection.trigger,
+                    caused_by: inspection.caused_by,
+                    nodes: inspection.nodes,
+                })
+            },
+            state.error,
+        ),
+        InspectSelection::Inference(inference_id) => fetch_json(
+            format!("/world/{world_id}/inspect/inferences/{inference_id}"),
+            "inference view",
+            move |inference| apply(InspectData::Inference(inference)),
+            state.error,
+        ),
+        InspectSelection::AgentHistory {
+            agent_id,
+            branch_id,
+            entry_id,
+        } => fetch_json(
+            format!("/world/{world_id}/inspect/agents/{agent_id}/branches"),
+            "agent branch graph",
+            move |nodes: Vec<BranchNode>| {
+                fetch_branch_sections(
+                    world_id,
+                    agent_id,
+                    branch_id,
+                    entry_id,
+                    nodes,
+                    apply,
+                    state.error,
+                );
+            },
+            state.error,
+        ),
+        InspectSelection::Agents => fetch_json(
+            format!("/world/{world_id}/inspect/agents"),
+            "agent list",
+            move |agents| apply(InspectData::Agents(agents)),
+            state.error,
+        ),
+        InspectSelection::Objects { object_type, id } => fetch_json(
+            format!(
+                "/world/{world_id}/inspect/objects{}{}",
+                object_type
+                    .map(|value| format!("?type={}", value.as_str()))
+                    .unwrap_or_default(),
+                id.map(|value| format!(
+                    "{}id={value}",
+                    if object_type.is_some() { "&" } else { "?" }
+                ))
+                .unwrap_or_default()
+            ),
+            "world objects",
+            move |objects| apply(InspectData::Objects(objects)),
+            state.error,
+        ),
+    }
+}
+
+/// Fetches every branch's own first history page and combines them into
+/// one `InspectData::AgentHistory` once all have arrived - a single
+/// linear agent has exactly one node here, so this costs one extra small
+/// unpaged request over the old direct history fetch, not an extra round
+/// trip for the common case (both requests fire in parallel).
+#[cfg(feature = "hydrate")]
+fn fetch_branch_sections(
+    world_id: i64,
+    agent_id: i64,
+    selected_branch: Option<i64>,
+    selected_entry: Option<i64>,
+    nodes: Vec<BranchNode>,
+    apply: impl Fn(InspectData) + Clone + 'static,
+    error: RwSignal<Option<String>>,
+) {
+    let remaining = Rc::new(RefCell::new(nodes.len()));
+    let sections: Rc<RefCell<Vec<Option<BranchSection>>>> =
+        Rc::new(RefCell::new(vec![None; nodes.len()]));
+    for (index, node) in nodes.into_iter().enumerate() {
+        let remaining = remaining.clone();
+        let sections = sections.clone();
+        let apply = apply.clone();
+        let BranchNode {
+            branch_id,
+            parents,
+            head,
+        } = node;
+        let entry = (selected_branch == Some(branch_id))
+            .then_some(selected_entry)
+            .flatten();
+        fetch_json(
+            format!(
+                "/world/{world_id}/inspect/agents/{agent_id}/history?branch={branch_id}{}",
+                entry
+                    .map(|entry| format!("&entry={entry}"))
+                    .unwrap_or_default()
+            ),
+            "agent chat history",
+            move |page: RawHistoryPageResponse| {
+                sections.borrow_mut()[index] = Some(BranchSection {
+                    branch_id,
+                    parents: parents.clone(),
+                    head: head.clone(),
+                    entries: page.entries,
+                    cursor: page.cursor,
+                    earlier: page.earlier,
+                });
+                *remaining.borrow_mut() -= 1;
+                if *remaining.borrow() == 0 {
+                    let branches = sections
+                        .borrow_mut()
+                        .iter_mut()
+                        .map(|section| section.take().expect("every branch section was filled"))
+                        .collect();
+                    apply(InspectData::AgentHistory { agent_id, branches });
+                }
+            },
+            error,
+        );
+    }
+}
+
+/// Whether an already-loaded `data` targets the same durable record a
+/// `Changed` event names, so an unrelated turn/inference completing
+/// elsewhere in the world does not trigger a refetch here.
+#[cfg(feature = "hydrate")]
+fn changed_matches(
+    data: &InspectData,
+    sequence_id: Option<i64>,
+    inference_id: Option<i64>,
+) -> bool {
+    match data {
+        InspectData::Sequence { nodes, .. } => {
+            sequence_id.is_some_and(|id| {
+                nodes
+                    .iter()
+                    .any(|node| node.inference.sequence_id == Some(id))
+            }) || inference_id.is_some_and(|id| nodes.iter().any(|node| node.inference.id == id))
+        }
+        InspectData::Inference(inference) => inference_id == Some(inference.id),
+        // A history page is a durable timeline for this world. Changed
+        // events do not carry every affected branch, so refresh an open
+        // history for any committed world change rather than leaving it
+        // stale until the developer reopens it.
+        InspectData::AgentHistory { .. } => true,
+        InspectData::Objects(_) => true,
+        InspectData::Agents(_) => false,
+    }
+}
+
+/// What a live event does to the open inspector view.
+#[cfg(feature = "hydrate")]
+#[derive(Clone, Copy)]
+struct LiveInspector {
+    world_id: i64,
+    selection: RwSignal<Option<InspectSelection>>,
+    live_tokens: RwSignal<std::collections::HashMap<i64, String>>,
+    resync_notice: RwSignal<Option<String>>,
+    fetch: FetchState,
+}
+
+#[cfg(feature = "hydrate")]
+impl LiveInspector {
+    fn handle(self, event: DevEvent) {
+        match event {
+            DevEvent::Token {
+                inference_id,
+                offset,
+                text,
+            } => self.on_token(inference_id, offset, &text),
+            DevEvent::InferenceStarted {
+                inference_id,
+                agent_id,
+                sequence_id,
+                parent_inference_id,
+            } => {
+                self.on_inference_started(inference_id, agent_id, sequence_id, parent_inference_id)
+            }
+            DevEvent::InferenceCompleted { inference_id, .. } => {
+                self.on_inference_completed(inference_id)
+            }
+            DevEvent::Changed {
+                sequence_id,
+                inference_id,
+            } => self.on_changed(sequence_id, inference_id),
+            DevEvent::ResyncRequired { skipped } => self.on_resync(skipped),
+            DevEvent::DeveloperModeChanged { enabled } => self.on_developer_mode(enabled),
+            DevEvent::AccessChanged => {}
+        }
+    }
+
+    /// Fetch `selected` again for the current generation.
+    fn refetch(self, selected: InspectSelection) {
+        let for_generation = self.fetch.generation.get_untracked();
+        fetch_selection(self.world_id, selected, for_generation, self.fetch);
+    }
+
+    fn on_token(self, inference_id: i64, offset: usize, text: &str) {
+        self.live_tokens.update(|tokens| {
+            let accumulated = tokens.entry(inference_id).or_default();
+            // A gap between what this viewer has accumulated and the
+            // server's offset means earlier chunks were dropped
+            // (broadcast lag): mark the loss visibly instead of
+            // silently rendering a short prefix as if it were whole.
+            if accumulated.len() < offset && !accumulated.ends_with("…missing…") {
+                accumulated.push_str("…missing…");
+            }
+            accumulated.push_str(text);
+        });
+    }
+
+    fn on_inference_started(
+        self,
+        inference_id: i64,
+        agent_id: i64,
+        sequence_id: Option<i64>,
+        parent_inference_id: Option<i64>,
+    ) {
+        if let Some(InspectSelection::AgentHistory {
+            agent_id: open_agent_id,
+            ..
+        }) = self.selection.get_untracked()
+            && open_agent_id == agent_id
+            && let Some(selected) = self.selection.get_untracked()
+        {
+            self.refetch(selected);
+            return;
+        }
+        let Some(InspectSelection::Sequence {
+            id: open_sequence_id,
+            ..
+        }) = self.selection.get_untracked()
+        else {
+            return;
+        };
+        if sequence_id != Some(open_sequence_id) {
+            return;
+        }
+        self.fetch.data.update(|data| {
+            if let Some(InspectData::Sequence { nodes, .. }) = data
+                && !nodes.iter().any(|node| node.inference.id == inference_id)
+            {
+                nodes.push(running_sequence_node(
+                    inference_id,
+                    agent_id,
+                    sequence_id,
+                    parent_inference_id,
+                ));
+            }
+        });
+    }
+
+    fn on_inference_completed(self, inference_id: i64) {
+        self.live_tokens.update(|tokens| {
+            tokens.remove(&inference_id);
+        });
+        // The recorded outcome (exact text, reasoning, usage) only
+        // exists once finish_inference's write commits; re-fetch
+        // this node's real data rather than guessing it from tokens.
+        // Completion also refreshes a standalone inference view
+        // opened on this same inference (design.md: "Inference
+        // completion refreshes either a selected turn or that
+        // standalone inference").
+        match self.selection.get_untracked() {
+            Some(InspectSelection::Sequence {
+                id: sequence_id, ..
+            }) => self.refetch(InspectSelection::Sequence {
+                id: sequence_id,
+                entry_id: None,
+            }),
+            Some(InspectSelection::Inference(selected_id)) if selected_id == inference_id => {
+                self.refetch(InspectSelection::Inference(inference_id));
+            }
+            _ => {}
+        }
+    }
+
+    fn on_changed(self, sequence_id: Option<i64>, inference_id: Option<i64>) {
+        let Some(selected) = self.selection.get_untracked() else {
+            return;
+        };
+        let matches = self.fetch.data.with_untracked(|data| {
+            data.as_ref()
+                .is_some_and(|data| changed_matches(data, sequence_id, inference_id))
+        });
+        if !matches {
+            return;
+        }
+        // A fetch for the current generation is already in flight:
+        // record the invalidation so `fetch_selection` refetches
+        // once more after that response lands, rather than racing
+        // a second concurrent fetch against the first.
+        if self.fetch.in_flight.get_untracked() {
+            self.fetch.invalidated_during_fetch.set(true);
+        } else {
+            self.refetch(selected);
+        }
+    }
+
+    fn on_resync(self, skipped: u64) {
+        self.resync_notice.set(Some(format!(
+            "{skipped} earlier live update{} were missed; reloaded the current view.",
+            if skipped == 1 { "" } else { "s" },
+        )));
+        self.live_tokens.set(std::collections::HashMap::new());
+        if let Some(selected) = self.selection.get_untracked() {
+            self.refetch(selected);
+        }
+    }
+
+    fn on_developer_mode(self, enabled: bool) {
+        // A disabled mode must clear all private pane data
+        // client-side, not just hide it - the pane is about to
+        // disappear (developer_mode gates its mount in PlayerChat),
+        // but stale data must not linger for a later re-enable.
+        if !enabled {
+            self.fetch.data.set(None);
+            self.fetch.error.set(None);
+            self.resync_notice.set(None);
+            self.live_tokens.set(std::collections::HashMap::new());
+            self.selection.set(None);
+        }
+    }
+}
+
+/// A turn's node for an inference that has started and has no record yet.
+#[cfg(feature = "hydrate")]
+fn running_sequence_node(
+    inference_id: i64,
+    agent_id: i64,
+    sequence_id: Option<i64>,
+    parent_inference_id: Option<i64>,
+) -> SequenceNode {
+    SequenceNode {
+        inference: RecordedInference {
+            id: inference_id,
+            agent_id,
+            branch_id: 0,
+            history_entry_id: 0,
+            sequence_id,
+            parent_inference_id,
+            cause_inference_id: None,
+            segments: Vec::new(),
+            request: Request {
+                messages: Vec::new(),
+                tools: Vec::new(),
+                sampling: Default::default(),
+            },
+            model_prompt: None,
+            prompt_evidence: None,
+            outcome: RecordedOutcome::Running,
+            model: String::new(),
+            duration_ms: None,
+        },
+        messages: Vec::new(),
+        actions: Vec::new(),
+    }
+}
+
 /// The pane is owned by the chat island, so switching views only changes
 /// this local state; the mounted chat and its websocket stay intact
 /// (user_declarations.md: "Links between views are important for
@@ -643,161 +1035,6 @@ fn inspect_pane(
         in_flight: fetch_in_flight,
     };
 
-    /// Fetches the view for `selected`, tagging the request with `generation`
-    /// so a response arriving after the pane has moved to a different
-    /// selection is silently dropped instead of overwriting newer state.
-    #[cfg(feature = "hydrate")]
-    fn fetch_selection(
-        world_id: i64,
-        selected: InspectSelection,
-        for_generation: u64,
-        state: FetchState,
-    ) {
-        state.invalidated_during_fetch.set(false);
-        state.in_flight.set(true);
-        let apply = move |result: InspectData| {
-            // Stale: the pane has since moved to a different selection.
-            if state.generation.get_untracked() != for_generation {
-                return;
-            }
-            state.in_flight.set(false);
-            state.data.set(Some(result));
-            // A Changed event for this exact target arrived while this
-            // fetch was in flight - the snapshot that just landed may
-            // already be behind it, so reload once more.
-            if state.invalidated_during_fetch.get_untracked() {
-                fetch_selection(world_id, selected, for_generation, state);
-            }
-        };
-        match selected {
-            InspectSelection::Sequence {
-                id: sequence_id, ..
-            } => fetch_json(
-                format!("/world/{world_id}/inspect/sequences/{sequence_id}"),
-                "turn view",
-                move |inspection: SequenceInspection| {
-                    apply(InspectData::Sequence {
-                        id: sequence_id,
-                        trigger: inspection.trigger,
-                        caused_by: inspection.caused_by,
-                        nodes: inspection.nodes,
-                    })
-                },
-                state.error,
-            ),
-            InspectSelection::Inference(inference_id) => fetch_json(
-                format!("/world/{world_id}/inspect/inferences/{inference_id}"),
-                "inference view",
-                move |inference| apply(InspectData::Inference(inference)),
-                state.error,
-            ),
-            InspectSelection::AgentHistory {
-                agent_id,
-                branch_id,
-                entry_id,
-            } => fetch_json(
-                format!("/world/{world_id}/inspect/agents/{agent_id}/branches"),
-                "agent branch graph",
-                move |nodes: Vec<BranchNode>| {
-                    fetch_branch_sections(
-                        world_id,
-                        agent_id,
-                        branch_id,
-                        entry_id,
-                        nodes,
-                        apply,
-                        state.error,
-                    );
-                },
-                state.error,
-            ),
-            InspectSelection::Agents => fetch_json(
-                format!("/world/{world_id}/inspect/agents"),
-                "agent list",
-                move |agents| apply(InspectData::Agents(agents)),
-                state.error,
-            ),
-            InspectSelection::Objects { object_type, id } => fetch_json(
-                format!(
-                    "/world/{world_id}/inspect/objects{}{}",
-                    object_type
-                        .map(|value| format!("?type={}", value.as_str()))
-                        .unwrap_or_default(),
-                    id.map(|value| format!(
-                        "{}id={value}",
-                        if object_type.is_some() { "&" } else { "?" }
-                    ))
-                    .unwrap_or_default()
-                ),
-                "world objects",
-                move |objects| apply(InspectData::Objects(objects)),
-                state.error,
-            ),
-        }
-    }
-
-    /// Fetches every branch's own first history page and combines them into
-    /// one `InspectData::AgentHistory` once all have arrived - a single
-    /// linear agent has exactly one node here, so this costs one extra small
-    /// unpaged request over the old direct history fetch, not an extra round
-    /// trip for the common case (both requests fire in parallel).
-    #[cfg(feature = "hydrate")]
-    fn fetch_branch_sections(
-        world_id: i64,
-        agent_id: i64,
-        selected_branch: Option<i64>,
-        selected_entry: Option<i64>,
-        nodes: Vec<BranchNode>,
-        apply: impl Fn(InspectData) + Clone + 'static,
-        error: RwSignal<Option<String>>,
-    ) {
-        let remaining = Rc::new(RefCell::new(nodes.len()));
-        let sections: Rc<RefCell<Vec<Option<BranchSection>>>> =
-            Rc::new(RefCell::new(vec![None; nodes.len()]));
-        for (index, node) in nodes.into_iter().enumerate() {
-            let remaining = remaining.clone();
-            let sections = sections.clone();
-            let apply = apply.clone();
-            let BranchNode {
-                branch_id,
-                parents,
-                head,
-            } = node;
-            let entry = (selected_branch == Some(branch_id))
-                .then_some(selected_entry)
-                .flatten();
-            fetch_json(
-                format!(
-                    "/world/{world_id}/inspect/agents/{agent_id}/history?branch={branch_id}{}",
-                    entry
-                        .map(|entry| format!("&entry={entry}"))
-                        .unwrap_or_default()
-                ),
-                "agent chat history",
-                move |page: RawHistoryPageResponse| {
-                    sections.borrow_mut()[index] = Some(BranchSection {
-                        branch_id,
-                        parents: parents.clone(),
-                        head: head.clone(),
-                        entries: page.entries,
-                        cursor: page.cursor,
-                        earlier: page.earlier,
-                    });
-                    *remaining.borrow_mut() -= 1;
-                    if *remaining.borrow() == 0 {
-                        let branches = sections
-                            .borrow_mut()
-                            .iter_mut()
-                            .map(|section| section.take().expect("every branch section was filled"))
-                            .collect();
-                        apply(InspectData::AgentHistory { agent_id, branches });
-                    }
-                },
-                error,
-            );
-        }
-    }
-
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
         let Some(selected) = selection.get() else {
@@ -848,208 +1085,21 @@ fn inspect_pane(
         }
     });
 
-    /// Whether an already-loaded `data` targets the same durable record a
-    /// `Changed` event names, so an unrelated turn/inference completing
-    /// elsewhere in the world does not trigger a refetch here.
     #[cfg(feature = "hydrate")]
-    fn changed_matches(
-        data: &InspectData,
-        sequence_id: Option<i64>,
-        inference_id: Option<i64>,
-    ) -> bool {
-        match data {
-            InspectData::Sequence { nodes, .. } => {
-                sequence_id.is_some_and(|id| {
-                    nodes
-                        .iter()
-                        .any(|node| node.inference.sequence_id == Some(id))
-                }) || inference_id
-                    .is_some_and(|id| nodes.iter().any(|node| node.inference.id == id))
-            }
-            InspectData::Inference(inference) => inference_id == Some(inference.id),
-            // A history page is a durable timeline for this world. Changed
-            // events do not carry every affected branch, so refresh an open
-            // history for any committed world change rather than leaving it
-            // stale until the developer reopens it.
-            InspectData::AgentHistory { .. } => true,
-            InspectData::Objects(_) => true,
-            InspectData::Agents(_) => false,
-        }
-    }
-
-    #[cfg(feature = "hydrate")]
-    Effect::new(move |_| {
-        let Some(event) = dev_events.get() else {
-            return;
+    {
+        let live = LiveInspector {
+            world_id,
+            selection,
+            live_tokens,
+            resync_notice,
+            fetch: fetch_state,
         };
-        match event {
-            DevEvent::Token {
-                inference_id,
-                offset,
-                text,
-            } => {
-                live_tokens.update(|tokens| {
-                    let accumulated = tokens.entry(inference_id).or_default();
-                    // A gap between what this viewer has accumulated and the
-                    // server's offset means earlier chunks were dropped
-                    // (broadcast lag): mark the loss visibly instead of
-                    // silently rendering a short prefix as if it were whole.
-                    if accumulated.len() < offset && !accumulated.ends_with("…missing…") {
-                        accumulated.push_str("…missing…");
-                    }
-                    accumulated.push_str(&text);
-                });
+        Effect::new(move |_| {
+            if let Some(event) = dev_events.get() {
+                live.handle(event);
             }
-            DevEvent::InferenceStarted {
-                inference_id,
-                agent_id,
-                sequence_id,
-                parent_inference_id,
-            } => {
-                if let Some(InspectSelection::AgentHistory {
-                    agent_id: open_agent_id,
-                    ..
-                }) = selection.get_untracked()
-                    && open_agent_id == agent_id
-                    && let Some(selected) = selection.get_untracked()
-                {
-                    let for_generation = generation.get_untracked();
-                    fetch_selection(world_id, selected, for_generation, fetch_state);
-                    return;
-                }
-                let Some(InspectSelection::Sequence {
-                    id: open_sequence_id,
-                    ..
-                }) = selection.get_untracked()
-                else {
-                    return;
-                };
-                if sequence_id != Some(open_sequence_id) {
-                    return;
-                }
-                data.update(|data| {
-                    if let Some(InspectData::Sequence { nodes, .. }) = data
-                        && !nodes.iter().any(|node| node.inference.id == inference_id)
-                    {
-                        nodes.push(SequenceNode {
-                            inference: RecordedInference {
-                                id: inference_id,
-                                agent_id,
-                                branch_id: 0,
-                                history_entry_id: 0,
-                                sequence_id,
-                                parent_inference_id,
-                                cause_inference_id: None,
-                                segments: Vec::new(),
-                                request: Request {
-                                    messages: Vec::new(),
-                                    tools: Vec::new(),
-                                    sampling: Default::default(),
-                                },
-                                model_prompt: None,
-                                prompt_evidence: None,
-                                outcome: RecordedOutcome::Running,
-                                model: String::new(),
-                                duration_ms: None,
-                            },
-                            messages: Vec::new(),
-                            actions: Vec::new(),
-                        });
-                    }
-                });
-            }
-            DevEvent::InferenceCompleted { inference_id, .. } => {
-                live_tokens.update(|tokens| {
-                    tokens.remove(&inference_id);
-                });
-                // The recorded outcome (exact text, reasoning, usage) only
-                // exists once finish_inference's write commits; re-fetch
-                // this node's real data rather than guessing it from tokens.
-                // Completion also refreshes a standalone inference view
-                // opened on this same inference (design.md: "Inference
-                // completion refreshes either a selected turn or that
-                // standalone inference").
-                match selection.get_untracked() {
-                    Some(InspectSelection::Sequence {
-                        id: sequence_id, ..
-                    }) => {
-                        let for_generation = generation.get_untracked();
-                        fetch_selection(
-                            world_id,
-                            InspectSelection::Sequence {
-                                id: sequence_id,
-                                entry_id: None,
-                            },
-                            for_generation,
-                            fetch_state,
-                        );
-                    }
-                    Some(InspectSelection::Inference(selected_id))
-                        if selected_id == inference_id =>
-                    {
-                        let for_generation = generation.get_untracked();
-                        fetch_selection(
-                            world_id,
-                            InspectSelection::Inference(inference_id),
-                            for_generation,
-                            fetch_state,
-                        );
-                    }
-                    _ => {}
-                }
-            }
-            DevEvent::Changed {
-                sequence_id,
-                inference_id,
-            } => {
-                let Some(selected) = selection.get_untracked() else {
-                    return;
-                };
-                let matches = data.with_untracked(|data| {
-                    data.as_ref()
-                        .is_some_and(|data| changed_matches(data, sequence_id, inference_id))
-                });
-                if !matches {
-                    return;
-                }
-                // A fetch for the current generation is already in flight:
-                // record the invalidation so `fetch_selection` refetches
-                // once more after that response lands, rather than racing
-                // a second concurrent fetch against the first.
-                if fetch_in_flight.get_untracked() {
-                    invalidated_during_fetch.set(true);
-                } else {
-                    let for_generation = generation.get_untracked();
-                    fetch_selection(world_id, selected, for_generation, fetch_state);
-                }
-            }
-            DevEvent::ResyncRequired { skipped } => {
-                resync_notice.set(Some(format!(
-                    "{skipped} earlier live update{} were missed; reloaded the current view.",
-                    if skipped == 1 { "" } else { "s" },
-                )));
-                live_tokens.set(std::collections::HashMap::new());
-                if let Some(selected) = selection.get_untracked() {
-                    let for_generation = generation.get_untracked();
-                    fetch_selection(world_id, selected, for_generation, fetch_state);
-                }
-            }
-            DevEvent::DeveloperModeChanged { enabled } => {
-                // A disabled mode must clear all private pane data
-                // client-side, not just hide it - the pane is about to
-                // disappear (developer_mode gates its mount in PlayerChat),
-                // but stale data must not linger for a later re-enable.
-                if !enabled {
-                    data.set(None);
-                    error.set(None);
-                    resync_notice.set(None);
-                    live_tokens.set(std::collections::HashMap::new());
-                    selection.set(None);
-                }
-            }
-            DevEvent::AccessChanged => {}
-        }
-    });
+        });
+    }
 
     #[cfg(feature = "hydrate")]
     let _ = developer_mode;
@@ -1655,7 +1705,55 @@ fn InferenceCard(
     live_tokens: RwSignal<std::collections::HashMap<i64, String>>,
 ) -> impl IntoView {
     let is_running = matches!(inference.outcome, RecordedOutcome::Running);
-    let (outcome_text, outcome_content, reasoning, usage) = match inference.outcome {
+    let (outcome_text, outcome_content, reasoning, usage) = outcome_parts(inference.outcome);
+    view! {
+        <div class="flex flex-col gap-2">
+            <InferenceHeader
+                agent_id=inference.agent_id
+                branch_id=inference.branch_id
+                history_entry_id=inference.history_entry_id
+                sequence_id=inference.sequence_id
+                parent_inference_id=inference.parent_inference_id
+                selection
+                agents
+                model=inference.model
+                duration_ms=inference.duration_ms
+                usage
+                prompt_verified=inference.prompt_evidence.is_some()
+                model_prompt=inference.model_prompt
+            />
+            <InferenceTools tools=inference.request.tools/>
+            <InferenceInput messages=inference.request.messages agent_id=inference.agent_id agents/>
+            <InferenceOutput
+                is_running
+                inference_id=inference.id
+                live_tokens
+                outcome_content
+                outcome_text
+            />
+            {(!reasoning.is_empty()).then(|| view! {
+                <details class="border-t border-base-300 pt-1">
+                    <summary class="cursor-pointer select-none">"Model working text (not sent to the player)"</summary>
+                    <p class="mt-1 whitespace-pre-wrap text-base-content/60">{reasoning}</p>
+                </details>
+            })}
+        </div>
+    }
+    .into_any()
+}
+
+/// What a recorded outcome shows: the text (an error shows as text), the tool calls, the
+/// model's working text and its token use.
+#[cfg(feature = "hydrate")]
+fn outcome_parts(
+    outcome: RecordedOutcome,
+) -> (
+    Option<String>,
+    Option<Content>,
+    String,
+    Option<crate::inspection::Usage>,
+) {
+    match outcome {
         RecordedOutcome::Running => (None, None, String::new(), None),
         RecordedOutcome::Error(error) => {
             (Some(format!("error: {error}")), None, String::new(), None)
@@ -1674,128 +1772,164 @@ fn InferenceCard(
                 Some(response.usage),
             ),
         },
-    };
-    let request_messages = inference.request.messages;
-    let request_tools = inference.request.tools;
-    let model_prompt = inference.model_prompt;
-    let inference_id = inference.id;
-    let agent_id = inference.agent_id;
-    let branch_id = inference.branch_id;
-    let history_entry_id = inference.history_entry_id;
-    let sequence_id = inference.sequence_id;
-    let output_for_copy = outcome_text.clone();
+    }
+}
+
+/// The inference's agent, the links to its parent and turn, and its technical details.
+#[cfg(feature = "hydrate")]
+#[component]
+fn InferenceHeader(
+    agent_id: i64,
+    branch_id: i64,
+    history_entry_id: i64,
+    sequence_id: Option<i64>,
+    parent_inference_id: Option<i64>,
+    selection: RwSignal<Option<InspectSelection>>,
+    agents: RwSignal<Vec<AgentInfo>>,
+    model: String,
+    duration_ms: Option<u64>,
+    usage: Option<crate::inspection::Usage>,
+    prompt_verified: bool,
+    model_prompt: Option<String>,
+) -> impl IntoView {
     view! {
-        <div class="flex flex-col gap-2">
-            <div class="flex flex-wrap items-center gap-2">
-                <h3 class="text-sm font-semibold">"Inference"</h3>
-                <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::AgentHistory { agent_id, branch_id: Some(branch_id), entry_id: Some(history_entry_id) }))>
-                    {move || agent_label(agent_id, agents)}
+        <div class="flex flex-wrap items-center gap-2">
+            <h3 class="text-sm font-semibold">"Inference"</h3>
+            <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::AgentHistory { agent_id, branch_id: Some(branch_id), entry_id: Some(history_entry_id) }))>
+                {move || agent_label(agent_id, agents)}
+            </button>
+            {parent_inference_id.map(|parent| view! {
+                <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Inference(parent)))>
+                    "Parent inference"
                 </button>
-                {inference.parent_inference_id.map(|parent| view! {
-                    <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Inference(parent)))>
-                        "Parent inference"
-                    </button>
-                })}
-                {sequence_id.map(|sequence_id| view! {
-                    <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Sequence { id: sequence_id, entry_id: None }))>
-                        "View turn"
-                    </button>
-                })}
-                <details class="dropdown dropdown-end ml-auto text-xs text-base-content/60">
-                    <summary class="btn btn-ghost btn-xs btn-square" aria-label="Technical details" title="Technical details">"…"</summary>
-                    <div class="dropdown-content z-10 mt-1 w-96 max-w-[80vw] rounded-box border border-base-300 bg-base-100 p-3 shadow">
-                        <span>{format!("Model: {}", inference.model)}</span>
-                        {inference.duration_ms.map(|ms| view! { <span class="block">{format!("Inference time: {ms}ms")}</span> })}
-                        {usage.map(|usage| view! { <span class="block">{format!("Token use: {} input + {} output", usage.input_tokens, usage.output_tokens)}</span> })}
-                        {inference.prompt_evidence.map(|_| view! { <span class="block">"Prompt reconstruction verified against generation evidence."</span> })}
-                        {model_prompt.map(|prompt| view! {
-                            <details class="mt-2 border-t border-base-300 pt-2">
-                                <summary class="cursor-pointer select-none">"Exact formatted prompt"</summary>
-                                <p class="mt-1 whitespace-pre-wrap font-mono text-xs">{prompt.clone()}</p>
-                                <CopyButton text=prompt/>
+            })}
+            {sequence_id.map(|sequence_id| view! {
+                <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Sequence { id: sequence_id, entry_id: None }))>
+                    "View turn"
+                </button>
+            })}
+            <details class="dropdown dropdown-end ml-auto text-xs text-base-content/60">
+                <summary class="btn btn-ghost btn-xs btn-square" aria-label="Technical details" title="Technical details">"…"</summary>
+                <div class="dropdown-content z-10 mt-1 w-96 max-w-[80vw] rounded-box border border-base-300 bg-base-100 p-3 shadow">
+                    <span>{format!("Model: {model}")}</span>
+                    {duration_ms.map(|ms| view! { <span class="block">{format!("Inference time: {ms}ms")}</span> })}
+                    {usage.map(|usage| view! { <span class="block">{format!("Token use: {} input + {} output", usage.input_tokens, usage.output_tokens)}</span> })}
+                    {prompt_verified.then(|| view! { <span class="block">"Prompt reconstruction verified against generation evidence."</span> })}
+                    {model_prompt.map(|prompt| view! {
+                        <details class="mt-2 border-t border-base-300 pt-2">
+                            <summary class="cursor-pointer select-none">"Exact formatted prompt"</summary>
+                            <p class="mt-1 whitespace-pre-wrap font-mono text-xs">{prompt.clone()}</p>
+                            <CopyButton text=prompt/>
+                        </details>
+                    })}
+                </div>
+            </details>
+        </div>
+    }
+}
+
+/// The tools the model was given, when it was given any.
+#[cfg(feature = "hydrate")]
+#[component]
+fn InferenceTools(tools: Vec<crate::inspection::ToolDefinition>) -> impl IntoView {
+    (!tools.is_empty()).then(|| view! {
+        <section class="border-t border-base-300 pt-1">
+            <details>
+                <summary class="cursor-pointer select-none font-semibold">{format!("Tools ({})", tools.len())}</summary>
+                <ul class="mt-1 space-y-1">
+                    {tools.into_iter().map(|tool| {
+                        let schema = serde_json::to_string_pretty(&tool.schema).unwrap_or_default();
+                        view! {
+                            <li>
+                                <details>
+                                    <summary class="cursor-pointer select-none"><span class="font-mono">{tool.name}</span></summary>
+                                    <p class="mt-1 whitespace-pre-wrap">{tool.description}</p>
+                                    <pre class="mt-1 overflow-x-auto whitespace-pre-wrap font-mono text-xs">{schema}</pre>
+                                </details>
+                            </li>
+                        }
+                    }).collect_view()}
+                </ul>
+            </details>
+        </section>
+    })
+}
+
+/// The messages the model was given.
+#[cfg(feature = "hydrate")]
+#[component]
+fn InferenceInput(
+    messages: Vec<crate::inspection::Message>,
+    agent_id: i64,
+    agents: RwSignal<Vec<AgentInfo>>,
+) -> impl IntoView {
+    view! {
+        <section class="border-t border-base-300 pt-1">
+            <h4 class="font-semibold">"Input"</h4>
+            <ul class="mt-1 space-y-1">
+                {messages.into_iter().map(|message| { let (role, origin) = (message.role.clone(), message.origin.clone()); view! {
+                    <li>
+                        <span class="font-semibold">{move || message_label(role.clone(), origin.clone(), agent_id, agents)}</span>
+                        <ContentBlock content=message.content/>
+                        {(!message.reasoning.is_empty()).then(|| view! {
+                            <details class="text-base-content/60">
+                                <summary class="cursor-pointer select-none">"Model working text (not sent to the player)"</summary>
+                                <p class="mt-1 whitespace-pre-wrap">{message.reasoning}</p>
                             </details>
                         })}
+                    </li>
+                }}).collect_view()}
+            </ul>
+        </section>
+    }
+}
+
+/// What the model produced: its tool calls, its text so far while it runs, or its text.
+#[cfg(feature = "hydrate")]
+#[component]
+fn InferenceOutput(
+    is_running: bool,
+    inference_id: i64,
+    live_tokens: RwSignal<std::collections::HashMap<i64, String>>,
+    outcome_content: Option<Content>,
+    outcome_text: Option<String>,
+) -> impl IntoView {
+    view! {
+        <section class="border-t border-base-300 pt-1">
+            <h4 class="font-semibold">"Output"</h4>
+            {outcome_content.map(|content| view! { <ResponseContentBlock content/> })}
+            {if is_running {
+                view! {
+                    <div class="flex items-start gap-1">
+                        <p class="whitespace-pre-wrap">{move || running_text(inference_id, live_tokens)}</p>
+                        <span class="text-xs text-base-content/60">"Streaming…"</span>
+                        {move || view! { <CopyButton text=running_text(inference_id, live_tokens)/> }}
                     </div>
-                </details>
-            </div>
-            {(!request_tools.is_empty()).then(|| view! {
-                <section class="border-t border-base-300 pt-1">
-                    <details>
-                        <summary class="cursor-pointer select-none font-semibold">{format!("Tools ({})", request_tools.len())}</summary>
-                        <ul class="mt-1 space-y-1">
-                            {request_tools.into_iter().map(|tool| {
-                                let schema = serde_json::to_string_pretty(&tool.schema).unwrap_or_default();
-                                view! {
-                                    <li>
-                                        <details>
-                                            <summary class="cursor-pointer select-none"><span class="font-mono">{tool.name}</span></summary>
-                                            <p class="mt-1 whitespace-pre-wrap">{tool.description}</p>
-                                            <pre class="mt-1 overflow-x-auto whitespace-pre-wrap font-mono text-xs">{schema}</pre>
-                                        </details>
-                                    </li>
-                                }
-                            }).collect_view()}
-                        </ul>
-                    </details>
-                </section>
-            })}
-            <section class="border-t border-base-300 pt-1">
-                <h4 class="font-semibold">"Input"</h4>
-                <ul class="mt-1 space-y-1">
-                    {request_messages.into_iter().map(|message| { let (role, origin) = (message.role.clone(), message.origin.clone()); view! {
-                        <li>
-                            <span class="font-semibold">{move || message_label(role.clone(), origin.clone(), agent_id, agents)}</span>
-                            <ContentBlock content=message.content/>
-                            {(!message.reasoning.is_empty()).then(|| view! {
-                                <details class="text-base-content/60">
-                                    <summary class="cursor-pointer select-none">"Model working text (not sent to the player)"</summary>
-                                    <p class="mt-1 whitespace-pre-wrap">{message.reasoning}</p>
-                                </details>
-                            })}
-                        </li>
-                    }}).collect_view()}
-                </ul>
-            </section>
-            <section class="border-t border-base-300 pt-1">
-                <h4 class="font-semibold">"Output"</h4>
-                {outcome_content.map(|content| view! { <ResponseContentBlock content/> })}
-                {if is_running {
-                    fn running_text(
-                        inference_id: i64,
-                        live_tokens: RwSignal<std::collections::HashMap<i64, String>>,
-                    ) -> String {
-                        live_tokens
-                            .get()
-                            .get(&inference_id)
-                            .cloned()
-                            .unwrap_or_else(|| "Running…".to_string())
-                    }
-                    view! {
-                        <div class="flex items-start gap-1">
-                            <p class="whitespace-pre-wrap">{move || live_tokens.get().get(&inference_id).cloned().unwrap_or_else(|| "Running…".to_string())}</p>
-                            <span class="text-xs text-base-content/60">"Streaming…"</span>
-                            {move || view! { <CopyButton text=running_text(inference_id, live_tokens)/> }}
-                        </div>
-                    }.into_any()
+                }.into_any()
             } else {
-                output_for_copy.map(|text| {
+                outcome_text.map(|text| {
                     if text.is_empty() {
                         view! { <EmptyResponse/> }.into_any()
                     } else {
                         view! { <CopyableText text/> }.into_any()
                     }
                 }).into_any()
-                }}
-            </section>
-            {(!reasoning.is_empty()).then(|| view! {
-                <details class="border-t border-base-300 pt-1">
-                    <summary class="cursor-pointer select-none">"Model working text (not sent to the player)"</summary>
-                    <p class="mt-1 whitespace-pre-wrap text-base-content/60">{reasoning}</p>
-                </details>
-            })}
-        </div>
+            }}
+        </section>
     }
-    .into_any()
+}
+
+/// The text a running inference has produced so far.
+#[cfg(feature = "hydrate")]
+fn running_text(
+    inference_id: i64,
+    live_tokens: RwSignal<std::collections::HashMap<i64, String>>,
+) -> String {
+    live_tokens
+        .get()
+        .get(&inference_id)
+        .cloned()
+        .unwrap_or_else(|| "Running…".to_string())
 }
 
 /// The agent chat history view: linear raw messages, with compaction
@@ -1993,81 +2127,116 @@ fn RawHistoryEntryRow(
     selection: RwSignal<Option<InspectSelection>>,
 ) -> impl IntoView {
     match entry {
-        RawHistoryEntry::Message { id, role, origin, content, reasoning, source_inference_id, answers_tool_execution_id, output_rejected } => {
-            let silent_assistant_response = role == Role::Assistant
-                && matches!(&content, MessageContent::Text(text) if text.is_empty());
-            let empty_tool_result = matches!(&content, MessageContent::ToolResult { content, .. } if content.is_empty());
-            if empty_tool_result {
-                return ().into_any();
-            }
-            view! {
-            <li id=format!("history-entry-{id}") class=move || history_entry_class(id, selection)>
-                <div class="flex flex-wrap items-center gap-2">
-                    <span class="badge badge-ghost badge-sm">{format!("message {id}")}</span>
-                    <span class="font-semibold">{move || message_label(role.clone(), origin.clone(), agent_id, agents)}</span>
-                    {output_rejected.then(|| view! { <span class="badge badge-error badge-sm">"Invalid output rejected - investigate"</span> })}
-                    {source_inference_id.filter(|_| answers_tool_execution_id.is_none()).map(|inference_id| view! {
-                        <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Inference(inference_id)))>
-                            "View inference"
-                        </button>
-                    })}
-                </div>
-                {if silent_assistant_response {
-                    view! { <EmptyResponse/> }.into_any()
-                } else {
-                    view! { <ContentBlock content/> }.into_any()
-                }}
-                {(!reasoning.is_empty()).then(|| view! {
-                    <details class="text-base-content/60">
-                        <summary class="cursor-pointer select-none">"Model working text (not sent to the player)"</summary>
-                        <p class="mt-1 whitespace-pre-wrap">{reasoning}</p>
-                    </details>
-                })}
-            </li>
-        }.into_any()
-        },
+        RawHistoryEntry::Message { id, role, origin, content, reasoning, source_inference_id, answers_tool_execution_id, output_rejected } => view! {
+            <HistoryMessageRow id role origin content reasoning source_inference_id answers_tool_execution_id output_rejected agent_id agents selection/>
+        }.into_any(),
         RawHistoryEntry::Summary { id, covered_ranges, inference_id, text, reason, retained_messages, cause_inference_id } => view! {
             <li id=format!("history-entry-{id}") class=move || history_entry_class(id, selection)>
                 <CompactionCard inference_id cause_inference_id text covered_ranges selection reason retained_messages/>
             </li>
         }.into_any(),
-        RawHistoryEntry::Inference { id, history_entry_id, error, aside, running } => {
-            if running {
-                return view! {
-                    <li class="flex items-center gap-2 text-sm text-base-content/60" role="status">
-                        <span class="loading loading-dots loading-sm" aria-hidden="true"></span>
-                        <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Inference(id)))>
-                            "View inference"
-                        </button>
-                    </li>
-                }.into_any();
-            }
-            if let Some(content) = aside {
-                return view! {
-                <li class=move || format!("rounded border border-dashed border-warning p-2 {}", if history_entry_selected(history_entry_id, selection) { "ring-2 ring-primary" } else { "" })>
-                    <div class="flex flex-wrap items-center gap-2">
-                        <span class="badge badge-warning badge-sm" title="Not part of this agent's chat: the agent does not see it in later calls.">"Side inference - not in chat"</span>
-                        <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Inference(id)))>
-                            "View inference"
-                        </button>
-                    </div>
-                    <ContentBlock content/>
-                </li>
-                }.into_any();
-            }
-            let Some(error) = error else {
-                return ().into_any();
-            };
-            view! {
-            <li class=move || format!("alert alert-error text-sm {}", if history_entry_selected(history_entry_id, selection) { "ring-2 ring-primary" } else { "" })>
+        RawHistoryEntry::Inference { id, history_entry_id, error, aside, running } => view! {
+            <HistoryInferenceRow id history_entry_id error aside running selection/>
+        }.into_any(),
+    }
+}
+
+/// A message of the chat. A tool result with nothing in it shows nothing.
+#[cfg(feature = "hydrate")]
+#[component]
+fn HistoryMessageRow(
+    id: i64,
+    role: Role,
+    origin: MessageOrigin,
+    content: MessageContent,
+    reasoning: String,
+    source_inference_id: Option<i64>,
+    answers_tool_execution_id: Option<i64>,
+    output_rejected: bool,
+    agent_id: i64,
+    agents: RwSignal<Vec<AgentInfo>>,
+    selection: RwSignal<Option<InspectSelection>>,
+) -> impl IntoView {
+    let silent_assistant_response = role == Role::Assistant
+        && matches!(&content, MessageContent::Text(text) if text.is_empty());
+    let empty_tool_result =
+        matches!(&content, MessageContent::ToolResult { content, .. } if content.is_empty());
+    if empty_tool_result {
+        return ().into_any();
+    }
+    view! {
+        <li id=format!("history-entry-{id}") class=move || history_entry_class(id, selection)>
+            <div class="flex flex-wrap items-center gap-2">
+                <span class="badge badge-ghost badge-sm">{format!("message {id}")}</span>
+                <span class="font-semibold">{move || message_label(role.clone(), origin.clone(), agent_id, agents)}</span>
+                {output_rejected.then(|| view! { <span class="badge badge-error badge-sm">"Invalid output rejected - investigate"</span> })}
+                {source_inference_id.filter(|_| answers_tool_execution_id.is_none()).map(|inference_id| view! {
+                    <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Inference(inference_id)))>
+                        "View inference"
+                    </button>
+                })}
+            </div>
+            {if silent_assistant_response {
+                view! { <EmptyResponse/> }.into_any()
+            } else {
+                view! { <ContentBlock content/> }.into_any()
+            }}
+            {(!reasoning.is_empty()).then(|| view! {
+                <details class="text-base-content/60">
+                    <summary class="cursor-pointer select-none">"Model working text (not sent to the player)"</summary>
+                    <p class="mt-1 whitespace-pre-wrap">{reasoning}</p>
+                </details>
+            })}
+        </li>
+    }.into_any()
+}
+
+/// An inference started in the chat: while it runs, a side inference whose reply never entered
+/// the chat, or a failure. A finished one that did enter the chat shows nothing here.
+#[cfg(feature = "hydrate")]
+#[component]
+fn HistoryInferenceRow(
+    id: i64,
+    history_entry_id: i64,
+    error: Option<String>,
+    aside: Option<MessageContent>,
+    running: bool,
+    selection: RwSignal<Option<InspectSelection>>,
+) -> impl IntoView {
+    if running {
+        return view! {
+            <li class="flex items-center gap-2 text-sm text-base-content/60" role="status">
+                <span class="loading loading-dots loading-sm" aria-hidden="true"></span>
                 <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Inference(id)))>
                     "View inference"
                 </button>
-                <span>{error}</span>
             </li>
-            }.into_any()
-        },
+        }.into_any();
     }
+    if let Some(content) = aside {
+        return view! {
+            <li class=move || format!("rounded border border-dashed border-warning p-2 {}", if history_entry_selected(history_entry_id, selection) { "ring-2 ring-primary" } else { "" })>
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="badge badge-warning badge-sm" title="Not part of this agent's chat: the agent does not see it in later calls.">"Side inference - not in chat"</span>
+                    <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Inference(id)))>
+                        "View inference"
+                    </button>
+                </div>
+                <ContentBlock content/>
+            </li>
+        }.into_any();
+    }
+    let Some(error) = error else {
+        return ().into_any();
+    };
+    view! {
+        <li class=move || format!("alert alert-error text-sm {}", if history_entry_selected(history_entry_id, selection) { "ring-2 ring-primary" } else { "" })>
+            <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Inference(id)))>
+                "View inference"
+            </button>
+            <span>{error}</span>
+        </li>
+    }.into_any()
 }
 
 #[cfg(feature = "hydrate")]
