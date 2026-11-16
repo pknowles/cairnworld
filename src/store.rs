@@ -5006,6 +5006,31 @@ impl Store {
             .context("committing compaction abandonment")
     }
 
+    /// The parts of an inference's recipe that stand in front of the chat and tell the agent
+    /// what is expected of it: its system text and the per-request context. Its tools are
+    /// not among them.
+    pub async fn standing_segments(&self, inference_id: i64) -> Result<Vec<Segment>> {
+        let segments =
+            sqlx::query_scalar!("SELECT segments FROM inference WHERE id = ?", inference_id)
+                .fetch_one(&self.pool)
+                .await
+                .with_context(|| format!("loading the recipe of inference {inference_id}"))?;
+        let segments: Vec<Segment> =
+            serde_json::from_str(&segments).context("deserializing inference segments")?;
+        Ok(segments
+            .into_iter()
+            .filter(|segment| {
+                matches!(
+                    segment,
+                    Segment::Text {
+                        role: Role::System,
+                        ..
+                    } | Segment::Context { .. }
+                )
+            })
+            .collect())
+    }
+
     pub async fn reconstruct_inference(&self, id: i64) -> Result<RecordedInference> {
         let row = sqlx::query_as!(
             InferenceRow,

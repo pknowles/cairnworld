@@ -229,3 +229,28 @@ five recorded summarise requests, with the current wording (no "keep the facts")
   8 of 12 still said Tamsin Reed and Captain Brannoch lack objects.
 - Questioner (inference 73; system message and tools from the recorded request 74): the engine refused the
   request: "model request needs 4097 tokens but the fixed context capacity is 4096".
+
+## Compaction as the declared design: the agent's system text and state in the summarising request (2026-11-15)
+
+Change: the message that makes an agent write its summary now starts with the system text and per-request
+context of the inference that made the compaction due (`Store::standing_segments`). A CPU test checks that
+the request starts with those and carries no tools.
+
+Observed in `the_real_model_creates_and_reviews_core_objects_from_a_summary`:
+- With the tools included as well, the run failed after 324 s: the Questioner called a tool instead of
+  writing the summary ("compaction inference returned tool calls instead of summary text"). The Storyteller
+  had not done this on the recorded requests. The tools were left out.
+- One run with the tools left out, rebuilt and run to the end: 61 inferences, 6 summaries, 17 reads, 18
+  marks, `core_objects_created` accepted on its second call, 296 s, and cargo FAILED on 6 refused outputs: a
+  connection without `name` three times, a create of an item type and an item that exist ("Guild Writ"), and
+  the early `core_objects_created`. The Storyteller's summary #9 listed all five NPCs as created, matching the
+  objects. The run before this change had 90 inferences and 8 refused outputs, including creates of NPCs that
+  exist, `group_npcs` with NPC id 1 and a creation cut off at the length limit; none of those three appeared.
+  One run each.
+- The Questioner's request sometimes needed 4097 tokens with the system text added; the compaction retried with
+  one more raw message each time, as declared.
+
+Review wording tried and not kept: on the recorded request at the Questioner's second step (it had read
+Location 1 and then read Location 2 instead of marking Location 1), 4 of 8 seeds read on with the committed
+wording and 6 of 8 with "read an object, then before reading the next either mark it … or ask_questions …".
+The model's recorded reasoning at that step says Location 1's description lacks the tide and the bell, and "Let's review the next object".

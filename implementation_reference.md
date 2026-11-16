@@ -208,7 +208,9 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   marks a capacity recovery, whose `cause_inference_id` is the rejected inference
   (`context::RejectedInference`), shown as a link on the compaction entry. The compaction inference and summary carry the job's `sequence_id`, so
   a summary links back to the reply that queued it. The input
-  is the previous summary and that raw range, closed by the compaction
+  is the system text and per-request context of the inference that made the job due
+  (`Store::standing_segments`; not its tools, since the summary must be text; none for a
+  merge-time job), then the previous summary and that raw range, closed by the compaction
   instruction as a user-role message. If that request is rejected for capacity,
   it retains one more raw row and tries the real summary request again. If no
   older row remains on a threshold pass, it retires the no-op job; if recovering

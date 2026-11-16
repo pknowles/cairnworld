@@ -813,6 +813,11 @@ chats that are compacted (summary_0, chat_0 through chat_n). I.e. for the
 compaction operation, the LLM should not see newer chats than those being
 compacted.
 
+The actual summary message creation inference must of course be made by the same
+agent (i.e. its chat history) with its same normal system prompt so that it can
+see what is typically expected of it. It must be aware of what will be compacted
+and lost and what will not. Basically be direct and honest with the instruction.
+
 The Before/After examples above is what the model sees, not what is stored or
 replaced. Nothing is deleted or moved: the database keeps every message forever
 and a summary only changes which of them are selected for future context. For

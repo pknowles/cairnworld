@@ -106,7 +106,13 @@ impl<B: Backend> Compaction<'_, B> {
     async fn run(&self) -> Result<()> {
         let mut raw = self.initial_raw().await?;
         loop {
-            let input = summary_input(self.store, self.job.branch.branch_id(), raw.keep).await?;
+            let input = summary_input(
+                self.store,
+                self.job.branch.branch_id(),
+                raw.keep,
+                self.job.cause_inference_id,
+            )
+            .await?;
             if input.nothing_to_summarize() {
                 if raw.halve_to_fit(self.job, self.limits.keep_raw_messages) {
                     continue;
@@ -264,6 +270,7 @@ async fn summary_input(
     store: &Store,
     branch_id: i64,
     keep_raw_messages: usize,
+    cause_inference_id: Option<i64>,
 ) -> Result<SummaryInput> {
     let previous = store.latest_summary_for_branch(branch_id).await?;
     let covered = previous.as_ref().map_or(-1, |summary| {
@@ -279,14 +286,16 @@ async fn summary_input(
         .store_prompt_text(&crate::prompts::current()?.compaction.summary_request)
         .await
         .context("storing compaction prompt")?;
-    // The agent writes its own summary from the history to replace and the
-    // summary request alone. Its tools stay out because, measured on the real
-    // model, an agent given its tools answers by calling one
-    // (a_summary_of_a_stuck_tool_loop_keeps_the_task_in_progress). Its role
-    // stays out because a role such as the Storyteller's, given a history with
-    // little in it, is followed instead: the summary became an invented story
-    // that every later summary then repeated.
-    let mut segments: Vec<Segment> = Vec::new();
+    // The agent writes its own summary with the system text and context it was last given
+    // (user_declarations.md, "Chat compaction"), so it sees what is typically expected of it
+    // and the current state it will be shown again. They come from the inference that made
+    // the job due; a merge-time job has none. Its tools stay out: the summary has to be
+    // text, and the Questioner given its tools called one instead
+    // (the_real_model_creates_and_reviews_core_objects_from_a_summary).
+    let mut segments: Vec<Segment> = match cause_inference_id {
+        Some(cause) => store.standing_segments(cause).await?,
+        None => Vec::new(),
+    };
     if let Some(summary) = previous {
         segments.push(Segment::Summary {
             summary: summary.id,
@@ -390,10 +399,23 @@ mod tests {
         limits: Limits,
         static_messages: &[Message],
     ) {
+        complete_turn_with(store, backend, agent_id, limits, static_messages, &[], &[]).await;
+    }
+
+    async fn complete_turn_with<B: Backend>(
+        store: &Store,
+        backend: &B,
+        agent_id: i64,
+        limits: Limits,
+        static_messages: &[Message],
+        dynamic_context: &[&str],
+        tools: &[crate::llm::ToolDefinition],
+    ) {
         let branch = store.agent_branch(agent_id).await.unwrap();
-        let segments = context::segments(store, branch, static_messages, &[], &[], None)
-            .await
-            .unwrap();
+        let segments =
+            context::segments(store, branch, static_messages, dynamic_context, tools, None)
+                .await
+                .unwrap();
         let invocation_id = store
             .start_invocation(None, branch, None, None)
             .await
@@ -486,6 +508,76 @@ mod tests {
             merge_branch_messages: 64,
             presence_departure_seconds: 60,
         }
+    }
+
+    #[tokio::test]
+    async fn the_agent_writes_its_summary_with_the_system_text_and_state_but_not_the_tools_of_the_turn_that_made_it_due()
+     {
+        let db = database();
+        let store = Store::open(db.path()).await.unwrap();
+        let agent = agent_with_history(&store).await;
+        let backend = ScriptedBackend {
+            responses: Mutex::new(VecDeque::from([
+                response_with_usage("reply", 50, 50),
+                response("the summary"),
+            ])),
+            requests: Mutex::new(Vec::new()),
+        };
+        let limits = limits(1);
+        let role = Message::text(Role::System, "You are the standing role.");
+        let tool = crate::llm::ToolDefinition {
+            name: "a_tool".into(),
+            description: "Does something.".into(),
+            schema: serde_json::json!({"type": "object", "properties": {}}),
+        };
+        complete_turn_with(
+            &store,
+            &backend,
+            agent,
+            limits,
+            std::slice::from_ref(&role),
+            &["The state now."],
+            &[tool],
+        )
+        .await;
+        let job = store
+            .pending_compaction_for_branch(store.agent_branch(agent).await.unwrap().branch_id())
+            .await
+            .unwrap()
+            .unwrap();
+        run(
+            &store,
+            &backend,
+            &job,
+            limits,
+            tokio::sync::broadcast::channel(256).0,
+        )
+        .await
+        .unwrap();
+
+        let requests = backend.requests.lock().unwrap();
+        let summary_request = requests.last().unwrap();
+        assert_eq!(
+            summary_request.messages.first(),
+            Some(&Message::text(
+                Role::System,
+                "You are the standing role.\n\nThe state now."
+            ))
+        );
+        assert!(summary_request.tools.is_empty());
+        assert_eq!(
+            summary_request
+                .messages
+                .last()
+                .map(|message| &message.content),
+            Some(&MessageContent::Text(
+                crate::prompts::current()
+                    .unwrap()
+                    .compaction
+                    .summary_request
+                    .clone()
+            ))
+        );
     }
 
     #[tokio::test]
