@@ -194,6 +194,9 @@ pub struct Changed {
     pub group: Option<i64>,
 }
 
+/// The ID of a created object and the group made for it, if it made one.
+type Created = (i64, Option<i64>);
+
 /// Where an item is: exactly one of these.
 #[derive(Clone, Copy)]
 pub(super) enum Holder {
@@ -451,106 +454,7 @@ impl Store {
             .await
             .with_context(|| format!("creating an object in world {world_id}"))?;
         Self::ensure_stage(&mut transaction, world_id, &["create_objects", "review"]).await?;
-        let notes = Notes::default();
-        let mut made_group = None;
-        let id = match kind {
-            ObjectKind::Location => {
-                let name = need(&fields.name, "name")?;
-                Self::ensure_unused(&mut transaction, world_id, kind, &name).await?;
-                let location = Location {
-                    name,
-                    kind: need(&fields.location_kind, "location_kind")?,
-                    description: need(&fields.description, "description")?,
-                    notes,
-                };
-                Self::insert_location(&mut transaction, world_id, &location).await?
-            }
-            ObjectKind::Connection => {
-                let name = need(&fields.name, "name")?;
-                let from = need(&fields.from_id, "from_id")?;
-                let to = need(&fields.to_id, "to_id")?;
-                let travel_time = need(&fields.travel_time, "travel_time")?;
-                if travel_time < 0 {
-                    return reject("A connection's travel time cannot be negative.");
-                }
-                Self::ensure_ends(&mut transaction, world_id, from, to, None).await?;
-                Self::ensure_unused(&mut transaction, world_id, kind, &name).await?;
-                // The ends are given as IDs, so the names in the record stay empty.
-                let connection = Connection {
-                    name,
-                    from: String::new(),
-                    to: String::new(),
-                    travel_time,
-                    description: need(&fields.description, "description")?,
-                    notes,
-                };
-                Self::insert_connection(&mut transaction, world_id, from, to, &connection).await?
-            }
-            ObjectKind::Group => unreachable!("a group is refused before it is made"),
-            ObjectKind::Npc => {
-                let name = need(&fields.name, "name")?;
-                Self::ensure_unused(&mut transaction, world_id, kind, &name).await?;
-                let location_id = need(&fields.location_id, "location_id")?;
-                let group_id =
-                    Self::start_group(&mut transaction, world_id, &name, location_id).await?;
-                made_group = Some(group_id);
-                let npc = Npc {
-                    name,
-                    group: String::new(),
-                    position: need_text(&fields.position, "position")?,
-                    description: need(&fields.description, "description")?,
-                    background: need(&fields.background, "background")?,
-                    motive: need(&fields.motive, "motive")?,
-                    ambition: fields.ambition.clone().unwrap_or_default(),
-                    sheet: fields
-                        .sheet
-                        .clone()
-                        .unwrap_or_else(|| serde_json::json!({})),
-                    notes,
-                };
-                Self::insert_npc(&mut transaction, world_id, group_id, &npc).await?
-            }
-            ObjectKind::ItemType => {
-                let name = need(&fields.name, "name")?;
-                Self::ensure_unused(&mut transaction, world_id, kind, &name).await?;
-                let item_type = ItemType {
-                    name,
-                    description: need(&fields.description, "description")?,
-                    stats: fields
-                        .stats
-                        .clone()
-                        .unwrap_or_else(|| serde_json::json!({})),
-                    notes,
-                };
-                Self::insert_item_type(&mut transaction, world_id, &item_type).await?
-            }
-            ObjectKind::Item => {
-                let name = need(&fields.name, "name")?;
-                Self::ensure_unused(&mut transaction, world_id, kind, &name).await?;
-                let item_type_id = need(&fields.item_type_id, "item_type_id")?;
-                Self::ensure_exists(
-                    &mut transaction,
-                    world_id,
-                    ObjectKind::ItemType,
-                    item_type_id,
-                )
-                .await?;
-                let location = need(&fields.location_id, "location_id")?;
-                Self::ensure_exists(&mut transaction, world_id, ObjectKind::Location, location)
-                    .await?;
-                let holder = Holder::Location(location);
-                Self::insert_item(
-                    &mut transaction,
-                    world_id,
-                    item_type_id,
-                    holder,
-                    &name,
-                    &need(&fields.description, "description")?,
-                    &notes,
-                )
-                .await?
-            }
-        };
+        let (id, group) = Self::create_of_kind(&mut transaction, world_id, kind, fields).await?;
         transaction
             .commit()
             .await
@@ -558,8 +462,142 @@ impl Store {
         Ok(Changed {
             kind: kind.as_str(),
             id,
-            group: made_group,
+            group,
         })
+    }
+
+    /// Make the object of the kind, which has been checked to have the fields it needs.
+    async fn create_of_kind(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+        kind: ObjectKind,
+        fields: &Fields,
+    ) -> Result<Created> {
+        match kind {
+            ObjectKind::Location => Self::create_location(transaction, world_id, fields).await,
+            ObjectKind::Connection => Self::create_connection(transaction, world_id, fields).await,
+            ObjectKind::Group => unreachable!("a group is refused before it is made"),
+            ObjectKind::Npc => Self::create_npc(transaction, world_id, fields).await,
+            ObjectKind::ItemType => Self::create_item_type(transaction, world_id, fields).await,
+            ObjectKind::Item => Self::create_item(transaction, world_id, fields).await,
+        }
+    }
+
+    async fn create_location(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+        fields: &Fields,
+    ) -> Result<Created> {
+        let name = need(&fields.name, "name")?;
+        Self::ensure_unused(transaction, world_id, ObjectKind::Location, &name).await?;
+        let location = Location {
+            name,
+            kind: need(&fields.location_kind, "location_kind")?,
+            description: need(&fields.description, "description")?,
+            notes: Notes::default(),
+        };
+        let id = Self::insert_location(transaction, world_id, &location).await?;
+        Ok((id, None))
+    }
+
+    async fn create_connection(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+        fields: &Fields,
+    ) -> Result<Created> {
+        let name = need(&fields.name, "name")?;
+        let from = need(&fields.from_id, "from_id")?;
+        let to = need(&fields.to_id, "to_id")?;
+        let travel_time = need(&fields.travel_time, "travel_time")?;
+        if travel_time < 0 {
+            return reject("A connection's travel time cannot be negative.");
+        }
+        Self::ensure_ends(transaction, world_id, from, to, None).await?;
+        Self::ensure_unused(transaction, world_id, ObjectKind::Connection, &name).await?;
+        // The ends are given as IDs, so the names in the record stay empty.
+        let connection = Connection {
+            name,
+            from: String::new(),
+            to: String::new(),
+            travel_time,
+            description: need(&fields.description, "description")?,
+            notes: Notes::default(),
+        };
+        let id = Self::insert_connection(transaction, world_id, from, to, &connection).await?;
+        Ok((id, None))
+    }
+
+    /// An NPC starts in a group of its own, which is made with it.
+    async fn create_npc(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+        fields: &Fields,
+    ) -> Result<Created> {
+        let name = need(&fields.name, "name")?;
+        Self::ensure_unused(transaction, world_id, ObjectKind::Npc, &name).await?;
+        let location_id = need(&fields.location_id, "location_id")?;
+        let group_id = Self::start_group(transaction, world_id, &name, location_id).await?;
+        let npc = Npc {
+            name,
+            group: String::new(),
+            position: need_text(&fields.position, "position")?,
+            description: need(&fields.description, "description")?,
+            background: need(&fields.background, "background")?,
+            motive: need(&fields.motive, "motive")?,
+            ambition: fields.ambition.clone().unwrap_or_default(),
+            sheet: fields
+                .sheet
+                .clone()
+                .unwrap_or_else(|| serde_json::json!({})),
+            notes: Notes::default(),
+        };
+        let id = Self::insert_npc(transaction, world_id, group_id, &npc).await?;
+        Ok((id, Some(group_id)))
+    }
+
+    async fn create_item_type(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+        fields: &Fields,
+    ) -> Result<Created> {
+        let name = need(&fields.name, "name")?;
+        Self::ensure_unused(transaction, world_id, ObjectKind::ItemType, &name).await?;
+        let item_type = ItemType {
+            name,
+            description: need(&fields.description, "description")?,
+            stats: fields
+                .stats
+                .clone()
+                .unwrap_or_else(|| serde_json::json!({})),
+            notes: Notes::default(),
+        };
+        let id = Self::insert_item_type(transaction, world_id, &item_type).await?;
+        Ok((id, None))
+    }
+
+    /// An item is made lying at a location; `give_item` picks it up.
+    async fn create_item(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+        fields: &Fields,
+    ) -> Result<Created> {
+        let name = need(&fields.name, "name")?;
+        Self::ensure_unused(transaction, world_id, ObjectKind::Item, &name).await?;
+        let item_type_id = need(&fields.item_type_id, "item_type_id")?;
+        Self::ensure_exists(transaction, world_id, ObjectKind::ItemType, item_type_id).await?;
+        let location = need(&fields.location_id, "location_id")?;
+        Self::ensure_exists(transaction, world_id, ObjectKind::Location, location).await?;
+        let id = Self::insert_item(
+            transaction,
+            world_id,
+            item_type_id,
+            Holder::Location(location),
+            &name,
+            &need(&fields.description, "description")?,
+            &Notes::default(),
+        )
+        .await?;
+        Ok((id, None))
     }
 
     /// The group a new NPC starts in on its own, so a group never exists

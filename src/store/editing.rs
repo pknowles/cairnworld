@@ -75,130 +75,7 @@ impl Store {
         if let Some(name) = &fields.name {
             Self::ensure_name_free(&mut transaction, world_id, kind, name, id).await?;
         }
-        let before = Self::describe_object(&mut transaction, world_id, kind, id).await?;
-        match kind {
-            ObjectKind::Location => {
-                sqlx::query!(
-                    "UPDATE location SET name = COALESCE(?, name), kind = COALESCE(?, kind), \
-                     description = COALESCE(?, description) WHERE id = ?",
-                    fields.name,
-                    fields.location_kind,
-                    fields.description,
-                    id,
-                )
-                .execute(&mut *transaction)
-                .await
-                .context("updating a location")?;
-            }
-            ObjectKind::Connection => {
-                if fields.travel_time.is_some_and(|time| time < 0) {
-                    return reject("A connection's travel time cannot be negative.");
-                }
-                let ends = sqlx::query!(
-                    "SELECT from_location_id, to_location_id FROM connection WHERE id = ?",
-                    id,
-                )
-                .fetch_one(&mut *transaction)
-                .await
-                .context("reading a connection's ends")?;
-                let from = fields.from_id.unwrap_or(ends.from_location_id);
-                let to = fields.to_id.unwrap_or(ends.to_location_id);
-                Self::ensure_ends(&mut transaction, world_id, from, to, Some(id)).await?;
-                sqlx::query!(
-                    "UPDATE connection SET name = COALESCE(?, name), from_location_id = ?, \
-                     to_location_id = ?, travel_time = COALESCE(?, travel_time), \
-                     description = COALESCE(?, description) WHERE id = ?",
-                    fields.name,
-                    from,
-                    to,
-                    fields.travel_time,
-                    fields.description,
-                    id,
-                )
-                .execute(&mut *transaction)
-                .await
-                .context("updating a connection")?;
-            }
-            ObjectKind::Group => unreachable!("a group is refused before it is changed"),
-            ObjectKind::Npc => {
-                let sheet = fields
-                    .sheet
-                    .as_ref()
-                    .map(serde_json::to_string)
-                    .transpose()
-                    .context("encoding an NPC sheet")?;
-                sqlx::query!(
-                    "UPDATE character SET name = COALESCE(?, name), \
-                     description = COALESCE(?, description), background = COALESCE(?, background), \
-                     motive = COALESCE(?, motive), ambition = COALESCE(?, ambition), \
-                     sheet = COALESCE(?, sheet) WHERE id = ?",
-                    fields.name,
-                    fields.description,
-                    fields.background,
-                    fields.motive,
-                    fields.ambition,
-                    sheet,
-                    id,
-                )
-                .execute(&mut *transaction)
-                .await
-                .context("updating an NPC")?;
-            }
-            ObjectKind::ItemType => {
-                let stats = fields
-                    .stats
-                    .as_ref()
-                    .map(serde_json::to_string)
-                    .transpose()
-                    .context("encoding item type stats")?;
-                sqlx::query!(
-                    "UPDATE item_type SET name = COALESCE(?, name), \
-                     description = COALESCE(?, description), stats = COALESCE(?, stats) WHERE id = ?",
-                    fields.name,
-                    fields.description,
-                    stats,
-                    id,
-                )
-                .execute(&mut *transaction)
-                .await
-                .context("updating an item type")?;
-            }
-            ObjectKind::Item => {
-                if let Some(item_type) = fields.item_type_id {
-                    Self::ensure_exists(
-                        &mut transaction,
-                        world_id,
-                        ObjectKind::ItemType,
-                        item_type,
-                    )
-                    .await?;
-                }
-                sqlx::query!(
-                    "UPDATE item SET name = COALESCE(?, name), \
-                     item_type_id = COALESCE(?, item_type_id), \
-                     description = COALESCE(?, description) WHERE id = ?",
-                    fields.name,
-                    fields.item_type_id,
-                    fields.description,
-                    id,
-                )
-                .execute(&mut *transaction)
-                .await
-                .context("updating an item")?;
-                // Whoever held the item, and whoever holds it now, changed with it.
-                Self::clear_holder_review(&mut transaction, id).await?;
-                if let Some(location) = fields.location_id {
-                    Self::ensure_exists(&mut transaction, world_id, ObjectKind::Location, location)
-                        .await?;
-                    Self::move_item(&mut transaction, id, Holder::Location(location)).await?;
-                    Self::clear_holder_review(&mut transaction, id).await?;
-                }
-            }
-        }
-        // Saying so lets the caller see its work is done instead of repeating it.
-        if Self::describe_object(&mut transaction, world_id, kind, id).await? == before {
-            return reject(format!("{} {id} already has those values.", kind.as_str()));
-        }
+        Self::apply_update(&mut transaction, world_id, kind, id, fields).await?;
         Self::clear_review(&mut transaction, kind, id).await?;
         transaction
             .commit()
@@ -209,6 +86,173 @@ impl Store {
             id,
             group: None,
         })
+    }
+
+    /// Replace the fields, refusing a change that leaves the object as it was.
+    async fn apply_update(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+        kind: ObjectKind,
+        id: i64,
+        fields: &Fields,
+    ) -> Result<()> {
+        let before = Self::describe_object(transaction, world_id, kind, id).await?;
+        match kind {
+            ObjectKind::Location => Self::update_location(transaction, id, fields).await?,
+            ObjectKind::Connection => {
+                Self::update_connection(transaction, world_id, id, fields).await?
+            }
+            ObjectKind::Group => unreachable!("a group is refused before it is changed"),
+            ObjectKind::Npc => Self::update_npc(transaction, id, fields).await?,
+            ObjectKind::ItemType => Self::update_item_type(transaction, id, fields).await?,
+            ObjectKind::Item => Self::update_item(transaction, world_id, id, fields).await?,
+        }
+        // Saying so lets the caller see its work is done instead of repeating it.
+        if Self::describe_object(transaction, world_id, kind, id).await? == before {
+            return reject(format!("{} {id} already has those values.", kind.as_str()));
+        }
+        Ok(())
+    }
+
+    async fn update_location(
+        transaction: &mut Transaction<'_, Sqlite>,
+        id: i64,
+        fields: &Fields,
+    ) -> Result<()> {
+        sqlx::query!(
+            "UPDATE location SET name = COALESCE(?, name), kind = COALESCE(?, kind), \
+             description = COALESCE(?, description) WHERE id = ?",
+            fields.name,
+            fields.location_kind,
+            fields.description,
+            id,
+        )
+        .execute(&mut **transaction)
+        .await
+        .context("updating a location")?;
+        Ok(())
+    }
+
+    async fn update_connection(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+        id: i64,
+        fields: &Fields,
+    ) -> Result<()> {
+        if fields.travel_time.is_some_and(|time| time < 0) {
+            return reject("A connection's travel time cannot be negative.");
+        }
+        let ends = sqlx::query!(
+            "SELECT from_location_id, to_location_id FROM connection WHERE id = ?",
+            id,
+        )
+        .fetch_one(&mut **transaction)
+        .await
+        .context("reading a connection's ends")?;
+        let from = fields.from_id.unwrap_or(ends.from_location_id);
+        let to = fields.to_id.unwrap_or(ends.to_location_id);
+        Self::ensure_ends(transaction, world_id, from, to, Some(id)).await?;
+        sqlx::query!(
+            "UPDATE connection SET name = COALESCE(?, name), from_location_id = ?, \
+             to_location_id = ?, travel_time = COALESCE(?, travel_time), \
+             description = COALESCE(?, description) WHERE id = ?",
+            fields.name,
+            from,
+            to,
+            fields.travel_time,
+            fields.description,
+            id,
+        )
+        .execute(&mut **transaction)
+        .await
+        .context("updating a connection")?;
+        Ok(())
+    }
+
+    async fn update_npc(
+        transaction: &mut Transaction<'_, Sqlite>,
+        id: i64,
+        fields: &Fields,
+    ) -> Result<()> {
+        let sheet = fields
+            .sheet
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .context("encoding an NPC sheet")?;
+        sqlx::query!(
+            "UPDATE character SET name = COALESCE(?, name), \
+             description = COALESCE(?, description), background = COALESCE(?, background), \
+             motive = COALESCE(?, motive), ambition = COALESCE(?, ambition), \
+             sheet = COALESCE(?, sheet) WHERE id = ?",
+            fields.name,
+            fields.description,
+            fields.background,
+            fields.motive,
+            fields.ambition,
+            sheet,
+            id,
+        )
+        .execute(&mut **transaction)
+        .await
+        .context("updating an NPC")?;
+        Ok(())
+    }
+
+    async fn update_item_type(
+        transaction: &mut Transaction<'_, Sqlite>,
+        id: i64,
+        fields: &Fields,
+    ) -> Result<()> {
+        let stats = fields
+            .stats
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .context("encoding item type stats")?;
+        sqlx::query!(
+            "UPDATE item_type SET name = COALESCE(?, name), \
+             description = COALESCE(?, description), stats = COALESCE(?, stats) WHERE id = ?",
+            fields.name,
+            fields.description,
+            stats,
+            id,
+        )
+        .execute(&mut **transaction)
+        .await
+        .context("updating an item type")?;
+        Ok(())
+    }
+
+    async fn update_item(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+        id: i64,
+        fields: &Fields,
+    ) -> Result<()> {
+        if let Some(item_type) = fields.item_type_id {
+            Self::ensure_exists(transaction, world_id, ObjectKind::ItemType, item_type).await?;
+        }
+        sqlx::query!(
+            "UPDATE item SET name = COALESCE(?, name), \
+             item_type_id = COALESCE(?, item_type_id), \
+             description = COALESCE(?, description) WHERE id = ?",
+            fields.name,
+            fields.item_type_id,
+            fields.description,
+            id,
+        )
+        .execute(&mut **transaction)
+        .await
+        .context("updating an item")?;
+        // Whoever held the item, and whoever holds it now, changed with it.
+        Self::clear_holder_review(transaction, id).await?;
+        if let Some(location) = fields.location_id {
+            Self::ensure_exists(transaction, world_id, ObjectKind::Location, location).await?;
+            Self::move_item(transaction, id, Holder::Location(location)).await?;
+            Self::clear_holder_review(transaction, id).await?;
+        }
+        Ok(())
     }
 
     /// Put NPCs together in a group at a location, writing where in the
@@ -245,6 +289,22 @@ impl Store {
             location_id,
         )
         .await?;
+        let current = Self::groups_of(&mut transaction, npc_ids).await?;
+        let new_group =
+            Self::group_to_join(&mut transaction, world_id, name, location_id, &current).await?;
+        Self::move_npcs(&mut transaction, npc_ids, &current, new_group, description).await?;
+        transaction
+            .commit()
+            .await
+            .with_context(|| format!("committing grouping in world {world_id}"))?;
+        Ok(new_group)
+    }
+
+    /// The group each NPC is in now, in the order given.
+    async fn groups_of(
+        transaction: &mut Transaction<'_, Sqlite>,
+        npc_ids: &[i64],
+    ) -> Result<Vec<i64>> {
         let mut current = Vec::new();
         for &npc in npc_ids {
             current.push(
@@ -252,20 +312,24 @@ impl Store {
                     "SELECT group_id FROM character_group WHERE character_id = ?",
                     npc,
                 )
-                .fetch_one(&mut *transaction)
+                .fetch_one(&mut **transaction)
                 .await
                 .context("finding an NPC's group")?,
             );
         }
-        let new_group = match Self::find_by_name(
-            &mut transaction,
-            world_id,
-            ObjectKind::Group,
-            name,
-            true,
-        )
-        .await?
-        {
+        Ok(current)
+    }
+
+    /// The group the NPCs are put in: a new one, or the one of that name one of them is
+    /// already in, moved to the location.
+    async fn group_to_join(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+        name: &str,
+        location_id: i64,
+        current: &[i64],
+    ) -> Result<i64> {
+        match Self::find_by_name(transaction, world_id, ObjectKind::Group, name, true).await? {
             // One of them is in it: keep it, which leaves no group by that name behind.
             Some(existing) if current.contains(&existing) => {
                 sqlx::query!(
@@ -273,46 +337,50 @@ impl Store {
                     location_id,
                     existing,
                 )
-                .execute(&mut *transaction)
+                .execute(&mut **transaction)
                 .await
                 .context("moving a group")?;
-                existing
+                Ok(existing)
             }
-            Some(existing) => {
-                return reject(format!(
-                    "Group {existing} is already called `{name}`; name the new group something else."
-                ));
-            }
+            Some(existing) => reject(format!(
+                "Group {existing} is already called `{name}`; name the new group something else."
+            )),
             None => {
                 let group = Group {
                     name: name.to_string(),
                     location: String::new(),
                     notes: Notes::default(),
                 };
-                Self::insert_group(&mut transaction, world_id, location_id, &group).await?
+                Self::insert_group(transaction, world_id, location_id, &group).await
             }
-        };
-        for (&npc, &old) in npc_ids.iter().zip(&current) {
+        }
+    }
+
+    /// Move the NPCs into the group, writing where in the location each is. A group goes with
+    /// its last character.
+    async fn move_npcs(
+        transaction: &mut Transaction<'_, Sqlite>,
+        npc_ids: &[i64],
+        current: &[i64],
+        new_group: i64,
+        description: &str,
+    ) -> Result<()> {
+        for (&npc, &old) in npc_ids.iter().zip(current) {
             sqlx::query!(
                 "UPDATE character_group SET group_id = ?, description = ? WHERE character_id = ?",
                 new_group,
                 description,
                 npc,
             )
-            .execute(&mut *transaction)
+            .execute(&mut **transaction)
             .await
             .context("moving an NPC to another group")?;
-            // A group goes with its last character.
-            if old != new_group && Self::active_members(&mut transaction, old).await? == 0 {
-                Self::flag_deleted(&mut transaction, ObjectKind::Group, old).await?;
+            if old != new_group && Self::active_members(transaction, old).await? == 0 {
+                Self::flag_deleted(transaction, ObjectKind::Group, old).await?;
             }
-            Self::clear_review(&mut transaction, ObjectKind::Npc, npc).await?;
+            Self::clear_review(transaction, ObjectKind::Npc, npc).await?;
         }
-        transaction
-            .commit()
-            .await
-            .with_context(|| format!("committing grouping in world {world_id}"))?;
-        Ok(new_group)
+        Ok(())
     }
 
     /// An NPC picks the item up, wherever it was.
@@ -346,121 +414,7 @@ impl Store {
             .with_context(|| format!("deleting an object in world {world_id}"))?;
         Self::ensure_stage(&mut transaction, world_id, &["create_objects", "review"]).await?;
         Self::ensure_exists(&mut transaction, world_id, kind, id).await?;
-        match kind {
-            ObjectKind::Location => {
-                let lying_here = sqlx::query_scalar!(
-                    "SELECT item.name FROM item_location JOIN item ON item.id = item_location.item_id \
-                     WHERE item_location.location_id = ? AND item.deleted = 0",
-                    id,
-                )
-                .fetch_all(&mut *transaction)
-                .await
-                .context("finding the items at a location")?;
-                if !lying_here.is_empty() {
-                    return reject(format!(
-                        "These items lie at location {id}: {}. Move or delete them first.",
-                        lying_here.join(", ")
-                    ));
-                }
-                let groups = sqlx::query!(
-                    "SELECT id, name FROM \"group\" WHERE location_id = ? AND deleted = 0",
-                    id,
-                )
-                .fetch_all(&mut *transaction)
-                .await
-                .context("finding the groups at a location")?;
-                // A group is never empty, so one here still has characters.
-                if !groups.is_empty() {
-                    return reject(format!(
-                        "These groups are at location {id}: {}. Move or delete their NPCs first.",
-                        groups
-                            .iter()
-                            .map(|group| format!("{} ({})", group.name, group.id))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ));
-                }
-                let connections = sqlx::query_scalar!(
-                    "SELECT id FROM connection \
-                     WHERE (from_location_id = ?1 OR to_location_id = ?1) AND deleted = 0",
-                    id,
-                )
-                .fetch_all(&mut *transaction)
-                .await
-                .context("finding the connections of a location")?;
-                for connection in connections {
-                    Self::flag_deleted(&mut transaction, ObjectKind::Connection, connection)
-                        .await?;
-                }
-                Self::flag_deleted(&mut transaction, ObjectKind::Location, id).await?;
-            }
-            ObjectKind::Connection | ObjectKind::Item => {
-                if kind == ObjectKind::Item {
-                    Self::clear_holder_review(&mut transaction, id).await?;
-                }
-                Self::flag_deleted(&mut transaction, kind, id).await?;
-            }
-            ObjectKind::Group => {
-                return reject(
-                    "A group is deleted along with its last character; delete or move them.",
-                );
-            }
-            ObjectKind::Npc => {
-                let carried = sqlx::query!(
-                    "SELECT item.id, item.name FROM item_character \
-                     JOIN item ON item.id = item_character.item_id \
-                     WHERE item_character.character_id = ? AND item.deleted = 0",
-                    id,
-                )
-                .fetch_all(&mut *transaction)
-                .await
-                .context("finding what an NPC carries")?;
-                if !carried.is_empty() {
-                    return reject(format!(
-                        "NPC {id} carries {}. Move or delete them first.",
-                        carried
-                            .iter()
-                            .map(|item| format!("{} ({})", item.name, item.id))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ));
-                }
-                let group = sqlx::query_scalar!(
-                    "SELECT group_id FROM character_group WHERE character_id = ?",
-                    id,
-                )
-                .fetch_optional(&mut *transaction)
-                .await
-                .context("finding an NPC's group")?;
-                Self::flag_deleted(&mut transaction, ObjectKind::Npc, id).await?;
-                // A group goes with its last character.
-                if let Some(group) = group
-                    && Self::active_members(&mut transaction, group).await? == 0
-                {
-                    Self::flag_deleted(&mut transaction, ObjectKind::Group, group).await?;
-                }
-            }
-            ObjectKind::ItemType => {
-                let using = sqlx::query!(
-                    "SELECT id, name FROM item WHERE item_type_id = ? AND deleted = 0",
-                    id,
-                )
-                .fetch_all(&mut *transaction)
-                .await
-                .context("finding the items of an item type")?;
-                if !using.is_empty() {
-                    return reject(format!(
-                        "These items are of item type {id}: {}. Delete them first.",
-                        using
-                            .iter()
-                            .map(|item| format!("{} ({})", item.name, item.id))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ));
-                }
-                Self::flag_deleted(&mut transaction, ObjectKind::ItemType, id).await?;
-            }
-        }
+        Self::delete_of_kind(&mut transaction, kind, id).await?;
         transaction
             .commit()
             .await
@@ -470,6 +424,134 @@ impl Store {
             id,
             group: None,
         })
+    }
+
+    /// Flag the object of the kind as deleted unless something depends on it.
+    async fn delete_of_kind(
+        transaction: &mut Transaction<'_, Sqlite>,
+        kind: ObjectKind,
+        id: i64,
+    ) -> Result<()> {
+        match kind {
+            ObjectKind::Location => Self::delete_location(transaction, id).await,
+            ObjectKind::Connection => Self::flag_deleted(transaction, kind, id).await,
+            ObjectKind::Item => {
+                Self::clear_holder_review(transaction, id).await?;
+                Self::flag_deleted(transaction, kind, id).await
+            }
+            ObjectKind::Group => {
+                reject("A group is deleted along with its last character; delete or move them.")
+            }
+            ObjectKind::Npc => Self::delete_npc(transaction, id).await,
+            ObjectKind::ItemType => Self::delete_item_type(transaction, id).await,
+        }
+    }
+
+    /// A location with items or groups in it is not deleted; its connections go with it.
+    async fn delete_location(transaction: &mut Transaction<'_, Sqlite>, id: i64) -> Result<()> {
+        let lying_here = sqlx::query_scalar!(
+            "SELECT item.name FROM item_location JOIN item ON item.id = item_location.item_id \
+             WHERE item_location.location_id = ? AND item.deleted = 0",
+            id,
+        )
+        .fetch_all(&mut **transaction)
+        .await
+        .context("finding the items at a location")?;
+        if !lying_here.is_empty() {
+            return reject(format!(
+                "These items lie at location {id}: {}. Move or delete them first.",
+                lying_here.join(", ")
+            ));
+        }
+        let groups = sqlx::query!(
+            "SELECT id, name FROM \"group\" WHERE location_id = ? AND deleted = 0",
+            id,
+        )
+        .fetch_all(&mut **transaction)
+        .await
+        .context("finding the groups at a location")?;
+        // A group is never empty, so one here still has characters.
+        if !groups.is_empty() {
+            return reject(format!(
+                "These groups are at location {id}: {}. Move or delete their NPCs first.",
+                groups
+                    .iter()
+                    .map(|group| format!("{} ({})", group.name, group.id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        let connections = sqlx::query_scalar!(
+            "SELECT id FROM connection \
+             WHERE (from_location_id = ?1 OR to_location_id = ?1) AND deleted = 0",
+            id,
+        )
+        .fetch_all(&mut **transaction)
+        .await
+        .context("finding the connections of a location")?;
+        for connection in connections {
+            Self::flag_deleted(transaction, ObjectKind::Connection, connection).await?;
+        }
+        Self::flag_deleted(transaction, ObjectKind::Location, id).await
+    }
+
+    /// An NPC carrying items is not deleted; its group goes with its last character.
+    async fn delete_npc(transaction: &mut Transaction<'_, Sqlite>, id: i64) -> Result<()> {
+        let carried = sqlx::query!(
+            "SELECT item.id, item.name FROM item_character \
+             JOIN item ON item.id = item_character.item_id \
+             WHERE item_character.character_id = ? AND item.deleted = 0",
+            id,
+        )
+        .fetch_all(&mut **transaction)
+        .await
+        .context("finding what an NPC carries")?;
+        if !carried.is_empty() {
+            return reject(format!(
+                "NPC {id} carries {}. Move or delete them first.",
+                carried
+                    .iter()
+                    .map(|item| format!("{} ({})", item.name, item.id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        let group = sqlx::query_scalar!(
+            "SELECT group_id FROM character_group WHERE character_id = ?",
+            id,
+        )
+        .fetch_optional(&mut **transaction)
+        .await
+        .context("finding an NPC's group")?;
+        Self::flag_deleted(transaction, ObjectKind::Npc, id).await?;
+        if let Some(group) = group
+            && Self::active_members(transaction, group).await? == 0
+        {
+            Self::flag_deleted(transaction, ObjectKind::Group, group).await?;
+        }
+        Ok(())
+    }
+
+    /// An item type with items of it is not deleted.
+    async fn delete_item_type(transaction: &mut Transaction<'_, Sqlite>, id: i64) -> Result<()> {
+        let using = sqlx::query!(
+            "SELECT id, name FROM item WHERE item_type_id = ? AND deleted = 0",
+            id,
+        )
+        .fetch_all(&mut **transaction)
+        .await
+        .context("finding the items of an item type")?;
+        if !using.is_empty() {
+            return reject(format!(
+                "These items are of item type {id}: {}. Delete them first.",
+                using
+                    .iter()
+                    .map(|item| format!("{} ({})", item.name, item.id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        Self::flag_deleted(transaction, ObjectKind::ItemType, id).await
     }
 
     /// Refuse a name another object of the kind already has.

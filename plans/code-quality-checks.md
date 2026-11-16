@@ -29,8 +29,9 @@ functions over 15. Slices, in order, each re-measured when done (the full list i
 `target/quality/complexity.txt` after a run):
 
 - Object editing (`store/authoring.rs` create_object 47, `store/editing.rs` update_object 36,
-  delete_object 32, group_npcs 25, `store/review.rs` describe_object 17): per-kind branching that
-  `ObjectKind::fields` already describes as data.
+  delete_object 32, group_npcs 25, `store/review.rs` describe_object 17): done 2026-11-16, each
+  function now the shared envelope plus one method per kind (and grouping split into finding the
+  NPCs' groups, choosing the destination, and moving them); production findings 24 to 19.
 - Store history and scenarios (`store.rs`: request_for_segments 34, resolve_pending_action 30,
   install_scenario 22, export_scenario 21, finish_chat_inference 21, reconstruct_inference 19,
   resolve_raw_history_entry 17).
