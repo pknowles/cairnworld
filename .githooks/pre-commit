@@ -1,0 +1,4 @@
+#!/bin/sh
+# Refuses a commit that fails the quality checks or the default tests (README.md, "Quality
+# checks"). Enable it once per clone with: git config core.hooksPath .githooks
+exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(git rev-parse --show-toplevel)/scripts/pre-commit.ps1"
