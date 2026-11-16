@@ -159,3 +159,30 @@ calls `ask_questions`.
 | D | C plus `fix_request` saying the Questioner does not want the answers and that only tool calls change the world | cargo FAILED (the test's check for refused model output). 90 inferences, 20 reads, 15 marks, 7 `ask_questions`. Responses to questions at inferences 25 to 49 made calls; at 55 and 62 the Storyteller replied "I cannot create a new group or update existing NPC groupings using the available tools" to questions about groups. At 65 to 71 the Questioner read 5 NPCs, an item type and an item without marking any (input 4007 tokens), the next request was refused for size, then after a summary it marked the item type and the item and called `core_objects_created` (inference 76, refused, listing the unreviewed locations and NPCs); it then read and marked those and called `core_objects_created` again at inference 89. cargo reports 12558 s for the test. The 8 refused outputs: connection created without `name` (twice, inference 1), an NPC create cut off at the length limit (5), creates of NPC 3, NPC 4 and item type 1 that already exist (12, 13, 20), `group_npcs` with NPC id 1 which does not exist (16), and the early `core_objects_created` (76). |
 
 Run D is the committed combination.
+
+## Wrong world facts in the Storyteller's and Questioner's summaries (2026-11-15)
+
+Run D's failed creation steps were examined from the exact recorded inputs. Four subagents each read one
+input and one output (leads only; I then checked the quotes below against the inputs myself).
+
+Observed in the inputs:
+- Input 1 (connection created without `name`): `create_object`'s `required` list is `object` and `description`; `name` is described only as "Unique name."; the request says "Give every field a value."
+- Inputs 12 and 16 (NPC create for an NPC that exists; `group_npcs` with NPC id 1): the first message is a model-written summary saying "Missing Objects: Tamsin Reed, Captain Brannoch" and "NPCs Created: Ysolde Varn (1), Old Pell (2)", while the object list in the same request shows npc 2 to 6 including both. The refused calls used the summary's ids and names.
+- Input 70 (Questioner reading seven objects without marking): its summary says "Bell Cellar: Reviewed" while the list marks it `[ ]`.
+- The summary request contains only the history being summarised and the summary instruction (no system text, no tools), as in `user_declarations.md`'s "Chat compaction" section and the comment in `src/compaction.rs`. The instruction says "keep the facts" and "drop … the current state of the world, which is shown again".
+- Summaries 8, 11, 15 and 19 of the Storyteller's creation chat came 12 inferences apart or less; the requests before them were 3809, 3882, 3490 and 3293 input tokens.
+
+Experiment (a temporary test, since removed, that re-sent five recorded summary requests to the real model:
+inferences 8, 11, 15, 19 of the Storyteller and 73 of the Questioner, three seeds each; at the recorded seed
+the unchanged request reproduced the recorded summary word for word):
+
+| Summary instruction / extra input | Storyteller summaries (12) that list objects with ids | Storyteller summaries (12) saying Tamsin Reed and Captain Brannoch lack objects (text match) | Questioner summaries (3) |
+|---|---|---|---|
+| unchanged | 12 (11 with ids) | 5 | all say objects "Reviewed" |
+| names state, instructions and tools as shown again | 12 (11 with ids); added "Standing Instructions" and "Tools" sections, some tools invented | not counted | not run |
+| no mention of facts, state, instructions or tools | 1 (0 with ids); one summary leaked its own reasoning | 3 | all say objects "Reviewed" |
+| unchanged, plus the request's state (summary and object list) as a system message | 12 | 7 | 1 correct ("NPCs (2-6) and Item (1) are pending review"), others say "All reviewed" |
+| no mention of facts etc., plus state | 0 | 7 | the summary read said NPCs reviewed |
+| "which objects exist and which are reviewed is listed above … so the summary leaves it out", plus state | 0, an "Existing Objects" line instead | 8 | lists remaining tasks instead of saying all reviewed |
+
+No variant stopped the earlier summary's wrong status line being carried into the next summary.
