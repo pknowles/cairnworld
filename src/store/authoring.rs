@@ -454,7 +454,19 @@ impl Store {
             .await
             .with_context(|| format!("creating an object in world {world_id}"))?;
         Self::ensure_stage(&mut transaction, world_id, &["create_objects", "review"]).await?;
-        let (id, group) = Self::create_of_kind(&mut transaction, world_id, kind, fields).await?;
+        let created = match kind {
+            ObjectKind::Location => Self::create_location(&mut transaction, world_id, fields).await,
+            ObjectKind::Connection => {
+                Self::create_connection(&mut transaction, world_id, fields).await
+            }
+            ObjectKind::Group => unreachable!("a group is refused before it is made"),
+            ObjectKind::Npc => Self::create_npc(&mut transaction, world_id, fields).await,
+            ObjectKind::ItemType => {
+                Self::create_item_type(&mut transaction, world_id, fields).await
+            }
+            ObjectKind::Item => Self::create_item(&mut transaction, world_id, fields).await,
+        };
+        let (id, group) = created?;
         transaction
             .commit()
             .await
@@ -464,23 +476,6 @@ impl Store {
             id,
             group,
         })
-    }
-
-    /// Make the object of the kind, which has been checked to have the fields it needs.
-    async fn create_of_kind(
-        transaction: &mut Transaction<'_, Sqlite>,
-        world_id: i64,
-        kind: ObjectKind,
-        fields: &Fields,
-    ) -> Result<Created> {
-        match kind {
-            ObjectKind::Location => Self::create_location(transaction, world_id, fields).await,
-            ObjectKind::Connection => Self::create_connection(transaction, world_id, fields).await,
-            ObjectKind::Group => unreachable!("a group is refused before it is made"),
-            ObjectKind::Npc => Self::create_npc(transaction, world_id, fields).await,
-            ObjectKind::ItemType => Self::create_item_type(transaction, world_id, fields).await,
-            ObjectKind::Item => Self::create_item(transaction, world_id, fields).await,
-        }
     }
 
     async fn create_location(
