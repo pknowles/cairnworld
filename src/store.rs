@@ -1677,104 +1677,11 @@ impl Store {
             .begin()
             .await
             .with_context(|| format!("starting scenario transaction for {}", owner.email))?;
-        let gm_notes = Json(&scenario.notes.gm);
-        let storyteller_notes = Json(&scenario.notes.storyteller);
-        let world_id = sqlx::query!(
-            "INSERT INTO world (name, initial_prompt, storyteller_summary, gm_notes, storyteller_notes) \
-             VALUES (?, ?, ?, ?, ?)",
-            scenario.name,
-            scenario.initial_prompt,
-            scenario.storyteller_summary,
-            gm_notes,
-            storyteller_notes,
-        )
-            .execute(&mut *transaction)
-            .await
-            .context("creating scenario world")?
-            .last_insert_rowid();
-        sqlx::query!(
-            "INSERT INTO world_owner (world_id, user_id) VALUES (?, ?)",
-            world_id,
-            owner.id,
-        )
-        .execute(&mut *transaction)
-        .await
-        .with_context(|| format!("recording owner for world {world_id}"))?;
-
-        let mut locations = HashMap::new();
-        for location in &scenario.locations {
-            let location_id = Self::insert_location(&mut transaction, world_id, location).await?;
-            locations.insert(location.name.as_str(), location_id);
-        }
-        for connection in &scenario.connections {
-            Self::insert_connection(
-                &mut transaction,
-                world_id,
-                locations[connection.from.as_str()],
-                locations[connection.to.as_str()],
-                connection,
-            )
+        let world_id = Self::insert_scenario_world(&mut transaction, owner, scenario).await?;
+        let (locations, groups) =
+            Self::insert_scenario_places(&mut transaction, world_id, scenario).await?;
+        Self::insert_scenario_contents(&mut transaction, world_id, scenario, &locations, &groups)
             .await?;
-        }
-        let mut groups = HashMap::new();
-        for group in &scenario.groups {
-            let group_id = Self::insert_group(
-                &mut transaction,
-                world_id,
-                locations[group.location.as_str()],
-                group,
-            )
-            .await?;
-            groups.insert(group.name.as_str(), group_id);
-        }
-        let mut item_types = HashMap::new();
-        for item_type in &scenario.item_types {
-            let item_type_id =
-                Self::insert_item_type(&mut transaction, world_id, item_type).await?;
-            item_types.insert(item_type.name.as_str(), item_type_id);
-        }
-        for spell_type in &scenario.spell_types {
-            let stats = Json(&spell_type.stats);
-            let gm_notes = Json(&spell_type.notes.gm);
-            let storyteller_notes = Json(&spell_type.notes.storyteller);
-            sqlx::query!(
-                "INSERT INTO spell_type (world_id, name, description, stats, gm_notes, storyteller_notes) VALUES (?, ?, ?, ?, ?, ?)",
-                world_id,
-                spell_type.name,
-                spell_type.description,
-                stats,
-                gm_notes,
-                storyteller_notes,
-            )
-            .execute(&mut *transaction)
-            .await
-            .with_context(|| format!("creating spell type {}", spell_type.name))?;
-        }
-        for item in &scenario.items {
-            Self::insert_item(
-                &mut transaction,
-                world_id,
-                item_types[item.item_type.as_str()],
-                Holder::Location(locations[item.location.as_str()]),
-                &item.name,
-                &item.description,
-                &item.notes,
-            )
-            .await?;
-        }
-        for npc in &scenario.npcs {
-            Self::insert_npc(&mut transaction, world_id, groups[npc.group.as_str()], npc).await?;
-        }
-
-        sqlx::query!(
-            "INSERT INTO world_starting_location (world_id, location_id) VALUES (?, ?)",
-            world_id,
-            locations[scenario.starting_location.as_str()],
-        )
-        .execute(&mut *transaction)
-        .await
-        .with_context(|| format!("recording starting location for world {world_id}"))?;
-
         let member = Self::join_world(
             &mut transaction,
             owner,
@@ -1800,6 +1707,130 @@ impl Store {
                 agent_id: member.agent_id,
             },
         })
+    }
+
+    /// The world row and its owner.
+    async fn insert_scenario_world(
+        transaction: &mut Transaction<'_, Sqlite>,
+        owner: &User,
+        scenario: &Scenario,
+    ) -> Result<i64> {
+        let gm_notes = Json(&scenario.notes.gm);
+        let storyteller_notes = Json(&scenario.notes.storyteller);
+        let world_id = sqlx::query!(
+            "INSERT INTO world (name, initial_prompt, storyteller_summary, gm_notes, storyteller_notes) \
+             VALUES (?, ?, ?, ?, ?)",
+            scenario.name,
+            scenario.initial_prompt,
+            scenario.storyteller_summary,
+            gm_notes,
+            storyteller_notes,
+        )
+        .execute(&mut **transaction)
+        .await
+        .context("creating scenario world")?
+        .last_insert_rowid();
+        sqlx::query!(
+            "INSERT INTO world_owner (world_id, user_id) VALUES (?, ?)",
+            world_id,
+            owner.id,
+        )
+        .execute(&mut **transaction)
+        .await
+        .with_context(|| format!("recording owner for world {world_id}"))?;
+        Ok(world_id)
+    }
+
+    /// The scenario's locations, the connections between them and its groups, with the IDs
+    /// they were given by name.
+    async fn insert_scenario_places<'a>(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+        scenario: &'a Scenario,
+    ) -> Result<(HashMap<&'a str, i64>, HashMap<&'a str, i64>)> {
+        let mut locations = HashMap::new();
+        for location in &scenario.locations {
+            let location_id = Self::insert_location(transaction, world_id, location).await?;
+            locations.insert(location.name.as_str(), location_id);
+        }
+        for connection in &scenario.connections {
+            Self::insert_connection(
+                transaction,
+                world_id,
+                locations[connection.from.as_str()],
+                locations[connection.to.as_str()],
+                connection,
+            )
+            .await?;
+        }
+        let mut groups = HashMap::new();
+        for group in &scenario.groups {
+            let group_id = Self::insert_group(
+                transaction,
+                world_id,
+                locations[group.location.as_str()],
+                group,
+            )
+            .await?;
+            groups.insert(group.name.as_str(), group_id);
+        }
+        Ok((locations, groups))
+    }
+
+    /// What is in the places: item types, spell types, items, NPCs, and where the world starts.
+    async fn insert_scenario_contents(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+        scenario: &Scenario,
+        locations: &HashMap<&str, i64>,
+        groups: &HashMap<&str, i64>,
+    ) -> Result<()> {
+        let mut item_types = HashMap::new();
+        for item_type in &scenario.item_types {
+            let item_type_id = Self::insert_item_type(transaction, world_id, item_type).await?;
+            item_types.insert(item_type.name.as_str(), item_type_id);
+        }
+        for spell_type in &scenario.spell_types {
+            let stats = Json(&spell_type.stats);
+            let gm_notes = Json(&spell_type.notes.gm);
+            let storyteller_notes = Json(&spell_type.notes.storyteller);
+            sqlx::query!(
+                "INSERT INTO spell_type (world_id, name, description, stats, gm_notes, storyteller_notes) VALUES (?, ?, ?, ?, ?, ?)",
+                world_id,
+                spell_type.name,
+                spell_type.description,
+                stats,
+                gm_notes,
+                storyteller_notes,
+            )
+            .execute(&mut **transaction)
+            .await
+            .with_context(|| format!("creating spell type {}", spell_type.name))?;
+        }
+        for item in &scenario.items {
+            Self::insert_item(
+                transaction,
+                world_id,
+                item_types[item.item_type.as_str()],
+                Holder::Location(locations[item.location.as_str()]),
+                &item.name,
+                &item.description,
+                &item.notes,
+            )
+            .await?;
+        }
+        for npc in &scenario.npcs {
+            Self::insert_npc(transaction, world_id, groups[npc.group.as_str()], npc).await?;
+        }
+        sqlx::query!(
+            "INSERT INTO world_starting_location (world_id, location_id) VALUES (?, ?)",
+            world_id,
+            locations[scenario.starting_location.as_str()],
+        )
+        .execute(&mut **transaction)
+        .await
+        .with_context(|| format!("recording starting location for world {world_id}"))?;
+        Ok(())
     }
 
     /// The single access lookup used before a member may read or affect a world.
@@ -3254,102 +3285,22 @@ impl Store {
         .context("loading pending action for group GM")?
         .map(Into::into);
         let Some(action) = pending else {
-            // Not pending: either this GM already resolved it (return the
-            // recorded outcome verbatim, without re-executing anything) or
-            // the action_id was never valid for this world (fail loudly).
-            // Only the decision and result reference are needed here, so
-            // this reads the settled `action` row directly rather than
-            // re-deriving tool/args/character_id through the original call.
-            let resolved: Option<(bool, i64)> = sqlx::query!(
-                "SELECT action.approved AS \"approved: bool\", action.result_content_id \
-                 FROM action \
-                 JOIN sequence ON sequence.id = action.sequence_id \
-                 JOIN tool_execution AS approving_tool_execution \
-                     ON approving_tool_execution.id = action.approving_tool_execution_id \
-                 JOIN inference AS approving_inference \
-                     ON approving_inference.id = approving_tool_execution.inference_id \
-                 WHERE sequence.world_id = ? AND action.pending_action_id = ? \
-                   AND approving_inference.agent_id = ?",
-                world_id,
-                action_id,
-                gm_agent_id,
-            )
-            .map(|row| (row.approved, row.result_content_id))
-            .fetch_optional(&mut **transaction)
-            .await
-            .context("checking for an already-resolved action")?;
-            let (approved, result_content_id) = resolved.with_context(|| {
-                format!(
-                    "action {action_id} is not pending for group GM {gm_agent_id} in world {world_id}"
-                )
-            })?;
-            let MessageContent::Text(text) =
-                Self::content_in_transaction(transaction, result_content_id).await?
-            else {
-                anyhow::bail!("recorded result of action {action_id} is not text");
-            };
-            return Ok(ResolvedAction {
-                id: action_id,
-                outcome: ActionOutcome::from_record(approved, text),
-                result_content_id,
-                heard_by: Vec::new(),
-            });
+            return Self::already_resolved_action(transaction, world_id, gm_agent_id, action_id)
+                .await;
         };
-        let mut speech = None;
-        let outcome = if result == "approved"
-            && !Self::character_may_act(transaction, action.character_id).await?
-        {
-            ActionOutcome::Failed("the character no longer has an active player".to_string())
-        } else if result == "approved" && action.tool == "speak" {
-            match Self::plan_speech(transaction, &action, hearing).await? {
-                Ok(plan) => {
-                    let words = plan.words().to_string();
-                    speech = Some(plan);
-                    ActionOutcome::Applied(words)
-                }
-                Err(reason) => ActionOutcome::Failed(reason),
-            }
-        } else if result == "approved" {
-            match Self::execute_approved_action(transaction, &action).await? {
-                Ok(text) => ActionOutcome::Applied(text),
-                Err(reason) => ActionOutcome::Failed(reason),
-            }
-        } else {
-            ActionOutcome::Rejected(result.to_string())
-        };
+        let (outcome, speech) = Self::decide_outcome(transaction, &action, result, hearing).await?;
         if action.tool == "take" && matches!(outcome, ActionOutcome::Applied(_)) {
             let group_id = Self::character_group_in(transaction, action.character_id).await?;
             Self::advance_scene_revision(transaction, group_id).await?;
         }
-        let (approved, result_text) = outcome.record();
-        let result_content_id =
-            Self::content_in(transaction, &MessageContent::Text(result_text), "").await?;
-        let recorded_action_id = sqlx::query_scalar!(
-            "INSERT INTO action \
-             (sequence_id, requesting_tool_execution_id, approving_tool_execution_id, result_content_id, approved, pending_action_id) \
-             VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
-            action.sequence_id,
-            action.requesting_tool_execution_id,
+        let (result_content_id, heard_by) = Self::record_resolution(
+            transaction,
+            &action,
             approving_tool_execution_id,
-            result_content_id,
-            approved,
-            action.id,
+            &outcome,
+            speech.as_ref(),
         )
-        .fetch_one(&mut **transaction)
-        .await
-        .with_context(|| format!("recording resolved action {action_id}"))?;
-        let mut heard_by = Vec::new();
-        if let Some(plan) = &speech {
-            Self::commit_speech(
-                transaction,
-                plan,
-                action.sequence_id,
-                recorded_action_id,
-                result_content_id,
-            )
-            .await?;
-            heard_by = plan.hearer_names();
-        }
+        .await?;
         let deleted = sqlx::query!(
             "DELETE FROM pending_action WHERE world_id = ? AND id = ? AND gm_agent_id = ?",
             world_id,
@@ -3375,6 +3326,127 @@ impl Store {
             .await
             .with_context(|| format!("committing resolved action {action_id}"))?;
         Ok(resolved)
+    }
+
+    /// The recorded outcome of an action this GM already resolved, returned verbatim without
+    /// re-executing anything. An `action_id` that was never valid for this world fails loudly.
+    /// Only the decision and result reference are needed here, so this reads the settled
+    /// `action` row directly rather than re-deriving tool/args/character_id through the
+    /// original call.
+    async fn already_resolved_action(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+        gm_agent_id: i64,
+        action_id: i64,
+    ) -> Result<ResolvedAction> {
+        let resolved: Option<(bool, i64)> = sqlx::query!(
+            "SELECT action.approved AS \"approved: bool\", action.result_content_id \
+             FROM action \
+             JOIN sequence ON sequence.id = action.sequence_id \
+             JOIN tool_execution AS approving_tool_execution \
+                 ON approving_tool_execution.id = action.approving_tool_execution_id \
+             JOIN inference AS approving_inference \
+                 ON approving_inference.id = approving_tool_execution.inference_id \
+             WHERE sequence.world_id = ? AND action.pending_action_id = ? \
+               AND approving_inference.agent_id = ?",
+            world_id,
+            action_id,
+            gm_agent_id,
+        )
+        .map(|row| (row.approved, row.result_content_id))
+        .fetch_optional(&mut **transaction)
+        .await
+        .context("checking for an already-resolved action")?;
+        let (approved, result_content_id) = resolved.with_context(|| {
+            format!(
+                "action {action_id} is not pending for group GM {gm_agent_id} in world {world_id}"
+            )
+        })?;
+        let MessageContent::Text(text) =
+            Self::content_in_transaction(transaction, result_content_id).await?
+        else {
+            anyhow::bail!("recorded result of action {action_id} is not text");
+        };
+        Ok(ResolvedAction {
+            id: action_id,
+            outcome: ActionOutcome::from_record(approved, text),
+            result_content_id,
+            heard_by: Vec::new(),
+        })
+    }
+
+    /// What becomes of a pending action given the GM's decision: applied, rejected, or failed
+    /// to apply. An approved speech action also yields the speech to deliver.
+    async fn decide_outcome(
+        transaction: &mut Transaction<'_, Sqlite>,
+        action: &PendingAction,
+        result: &str,
+        hearing: &Hearing,
+    ) -> Result<(ActionOutcome, Option<speech::SpeechPlan>)> {
+        if result != "approved" {
+            return Ok((ActionOutcome::Rejected(result.to_string()), None));
+        }
+        if !Self::character_may_act(transaction, action.character_id).await? {
+            return Ok((
+                ActionOutcome::Failed("the character no longer has an active player".to_string()),
+                None,
+            ));
+        }
+        if action.tool == "speak" {
+            return Ok(
+                match Self::plan_speech(transaction, action, hearing).await? {
+                    Ok(plan) => (ActionOutcome::Applied(plan.words().to_string()), Some(plan)),
+                    Err(reason) => (ActionOutcome::Failed(reason), None),
+                },
+            );
+        }
+        Ok(
+            match Self::execute_approved_action(transaction, action).await? {
+                Ok(text) => (ActionOutcome::Applied(text), None),
+                Err(reason) => (ActionOutcome::Failed(reason), None),
+            },
+        )
+    }
+
+    /// Record the resolved action and deliver its speech. Returns the recorded result and who
+    /// heard the speech.
+    async fn record_resolution(
+        transaction: &mut Transaction<'_, Sqlite>,
+        action: &PendingAction,
+        approving_tool_execution_id: i64,
+        outcome: &ActionOutcome,
+        speech: Option<&speech::SpeechPlan>,
+    ) -> Result<(i64, Vec<String>)> {
+        let (approved, result_text) = outcome.record();
+        let result_content_id =
+            Self::content_in(transaction, &MessageContent::Text(result_text), "").await?;
+        let recorded_action_id = sqlx::query_scalar!(
+            "INSERT INTO action \
+             (sequence_id, requesting_tool_execution_id, approving_tool_execution_id, result_content_id, approved, pending_action_id) \
+             VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+            action.sequence_id,
+            action.requesting_tool_execution_id,
+            approving_tool_execution_id,
+            result_content_id,
+            approved,
+            action.id,
+        )
+        .fetch_one(&mut **transaction)
+        .await
+        .with_context(|| format!("recording resolved action {}", action.id))?;
+        let mut heard_by = Vec::new();
+        if let Some(plan) = speech {
+            Self::commit_speech(
+                transaction,
+                plan,
+                action.sequence_id,
+                recorded_action_id,
+                result_content_id,
+            )
+            .await?;
+            heard_by = plan.hearer_names();
+        }
+        Ok((result_content_id, heard_by))
     }
 
     /// Why an action requested by this tool call was approved but could not be
@@ -3519,35 +3591,61 @@ impl Store {
         ).fetch_optional(&self.pool).await.context("loading scenario world")?
             .with_context(|| format!("world {world_id} does not exist"))?;
         let notes = decode_notes(&world.gm_notes, &world.storyteller_notes)?;
-        let locations = sqlx::query!(
+        let (starting_group, starting_location, starting_position) =
+            self.scenario_start(world_id).await?;
+        Ok(Scenario {
+            name: world.name,
+            initial_prompt: world.initial_prompt,
+            storyteller_summary: world.storyteller_summary,
+            notes,
+            starting_location,
+            starting_group,
+            starting_position,
+            locations: self.export_locations(world_id).await?,
+            connections: self.export_connections(world_id).await?,
+            groups: self.export_groups(world_id).await?,
+            npcs: self.export_npcs(world_id).await?,
+            item_types: self.export_item_types("item_type", world_id).await?,
+            spell_types: self.export_item_types("spell_type", world_id).await?,
+            items: self.export_items(world_id).await?,
+        })
+    }
+
+    /// Where the owner's Adventurer starts: its group, that group's location and its position.
+    async fn scenario_start(&self, world_id: i64) -> Result<(String, String, String)> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .context("acquiring scenario start connection")?;
+        let (group_id, position) = Self::owner_start(&mut connection, world_id)
+            .await
+            .context("loading scenario start location")?
+            .context("scenario world has no owner Adventurer location")?;
+        let start = sqlx::query!(
+            "SELECT \"group\".name AS group_name, location.name AS location_name FROM \"group\" \
+             JOIN location ON location.id = \"group\".location_id WHERE \"group\".id = ?",
+            group_id,
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .context("loading scenario starting group and location")?;
+        Ok((start.group_name, start.location_name, position))
+    }
+
+    async fn export_locations(&self, world_id: i64) -> Result<Vec<Location>> {
+        sqlx::query!(
             "SELECT name, kind, description, gm_notes, storyteller_notes FROM location WHERE world_id = ? AND deleted = 0 ORDER BY id",
             world_id,
         ).fetch_all(&self.pool).await.context("loading scenario locations")?.into_iter()
             .map(|row| Ok(Location {
                 name: row.name, kind: row.kind, description: row.description,
                 notes: decode_notes(&row.gm_notes, &row.storyteller_notes)?,
-            })).collect::<Result<_>>()?;
-        let (starting_group, starting_location, starting_position): (String, String, String) = {
-            let mut connection = self
-                .pool
-                .acquire()
-                .await
-                .context("acquiring scenario start connection")?;
-            let (group_id, position) = Self::owner_start(&mut connection, world_id)
-                .await
-                .context("loading scenario start location")?
-                .context("scenario world has no owner Adventurer location")?;
-            let start = sqlx::query!(
-                "SELECT \"group\".name AS group_name, location.name AS location_name FROM \"group\" \
-                 JOIN location ON location.id = \"group\".location_id WHERE \"group\".id = ?",
-                group_id,
-            )
-            .fetch_one(&mut *connection)
-            .await
-            .context("loading scenario starting group and location")?;
-            (start.group_name, start.location_name, position)
-        };
-        let connections = sqlx::query!(
+            })).collect()
+    }
+
+    async fn export_connections(&self, world_id: i64) -> Result<Vec<ScenarioConnection>> {
+        sqlx::query!(
             "SELECT connection.name, from_location.name AS from_name, to_location.name AS to_name, connection.travel_time, connection.description, connection.gm_notes, connection.storyteller_notes \
              FROM connection JOIN location AS from_location ON from_location.id = connection.from_location_id \
              JOIN location AS to_location ON to_location.id = connection.to_location_id WHERE connection.world_id = ? AND connection.deleted = 0 ORDER BY connection.id",
@@ -3556,8 +3654,11 @@ impl Store {
             .map(|row| Ok(ScenarioConnection {
                 name: row.name, from: row.from_name, to: row.to_name, travel_time: row.travel_time, description: row.description,
                 notes: decode_notes(&row.gm_notes, &row.storyteller_notes)?,
-            })).collect::<Result<_>>()?;
-        let groups = sqlx::query!(
+            })).collect()
+    }
+
+    async fn export_groups(&self, world_id: i64) -> Result<Vec<ScenarioGroup>> {
+        sqlx::query!(
             "SELECT \"group\".name, location.name AS location_name, \"group\".gm_notes, \"group\".storyteller_notes \
              FROM \"group\" JOIN location ON location.id = \"group\".location_id WHERE \"group\".world_id = ? AND \"group\".deleted = 0 ORDER BY \"group\".id",
             world_id,
@@ -3565,8 +3666,11 @@ impl Store {
             .map(|row| Ok(ScenarioGroup {
                 name: row.name, location: row.location_name,
                 notes: decode_notes(&row.gm_notes, &row.storyteller_notes)?,
-            })).collect::<Result<_>>()?;
-        let npcs = sqlx::query!(
+            })).collect()
+    }
+
+    async fn export_npcs(&self, world_id: i64) -> Result<Vec<Npc>> {
+        sqlx::query!(
             "SELECT character.name, \"group\".name AS group_name, character_group.description AS position, character.description, character.background, character.motive, character.ambition, character.sheet, character.gm_notes, character.storyteller_notes \
              FROM character JOIN character_group ON character_group.character_id = character.id \
              JOIN \"group\" ON \"group\".id = character_group.group_id WHERE character.world_id = ? AND character.role = 'npc' AND character.deleted = 0 ORDER BY character.id",
@@ -3577,10 +3681,11 @@ impl Store {
                 motive: row.motive, ambition: row.ambition,
                 sheet: serde_json::from_str(&row.sheet).context("decoding NPC sheet")?,
                 notes: decode_notes(&row.gm_notes, &row.storyteller_notes)?,
-            })).collect::<Result<_>>()?;
-        let item_types = self.export_item_types("item_type", world_id).await?;
-        let spell_types = self.export_item_types("spell_type", world_id).await?;
-        let items = sqlx::query!(
+            })).collect()
+    }
+
+    async fn export_items(&self, world_id: i64) -> Result<Vec<Item>> {
+        sqlx::query!(
             "SELECT item.name, item_type.name AS item_type, location.name AS location_name, item.description, item.gm_notes, item.storyteller_notes \
              FROM item JOIN item_type ON item_type.id = item.item_type_id JOIN item_location ON item_location.item_id = item.id \
              JOIN location ON location.id = item_location.location_id WHERE item.world_id = ? AND item.deleted = 0 ORDER BY item.id",
@@ -3589,23 +3694,7 @@ impl Store {
             .map(|row| Ok(Item {
                 name: row.name, item_type: row.item_type, location: row.location_name, description: row.description,
                 notes: decode_notes(&row.gm_notes, &row.storyteller_notes)?,
-            })).collect::<Result<_>>()?;
-        Ok(Scenario {
-            name: world.name,
-            initial_prompt: world.initial_prompt,
-            storyteller_summary: world.storyteller_summary,
-            notes,
-            starting_location,
-            starting_group,
-            starting_position,
-            locations,
-            connections,
-            groups,
-            npcs,
-            item_types,
-            spell_types,
-            items,
-        })
+            })).collect()
     }
 
     async fn export_item_types(&self, table: &str, world_id: i64) -> Result<Vec<ItemType>> {
@@ -4375,162 +4464,208 @@ impl Store {
         let mut messages = Vec::new();
         let mut tools = Vec::new();
         for segment in segments {
-            match segment {
-                Segment::Provenance { provenance } => {
-                    messages.push(Message::text(Role::User, self.text(*provenance).await?));
-                }
-                Segment::Text { text, role } => {
-                    messages.push(Message::text(role.clone(), self.text(*text).await?));
-                }
-                Segment::Context { context } => {
-                    let context = self.text(*context).await?;
-                    match messages.first_mut() {
-                        Some(Message {
-                            role: Role::System,
-                            content: MessageContent::Text(system),
-                            ..
-                        }) => {
-                            system.push_str("\n\n");
-                            system.push_str(&context);
-                        }
-                        _ => messages.insert(0, Message::text(Role::System, context)),
-                    }
-                }
-                Segment::Tools { text } => {
-                    let definitions: Vec<ToolDefinition> =
-                        serde_json::from_str(&self.text(*text).await?)
-                            .context("deserializing tool definitions")?;
-                    tools.extend(definitions);
-                }
-                Segment::Summary { summary } => {
-                    let row = sqlx::query_as!(
-                        SummaryRow,
-                        "SELECT summary.id, summary.history_entry_id, summary.agent_id, summary.covered_ranges, \
-                                json_extract(summary.body, '$.content.value') AS \"content?: _\", summary.inference_id, summary.reason, summary.retained_messages \
-                         FROM summary_content AS summary WHERE summary.id = ?",
-                        summary,
-                    )
-                    .fetch_optional(&self.pool)
-                    .await
-                    .context("loading summary")?
-                    .with_context(|| format!("inference references missing summary {summary}"))?;
-                    let summary = Summary::try_from(row)?;
-                    ensure!(
-                        chats.iter().any(|(_, owner)| *owner == summary.agent_id),
-                        "inference for agent {agent_id} references summary {} from agent {}, whose chat it does not continue",
-                        summary.id,
-                        summary.agent_id
-                    );
-                    // The summary stands in for the oldest messages, which began
-                    // with the task, so it is a user turn: whatever messages are
-                    // kept after it, the conversation still has the user turn
-                    // that chat templates require.
-                    messages.push(Message::text(
-                        Role::User,
-                        crate::prompts::fill(
-                            &crate::prompts::current()?.compaction.summary_message,
-                            &[("summary", &summary.content)],
-                        )?,
-                    ));
-                }
-                Segment::Messages { messages: range } => {
-                    ensure!(
-                        chats.iter().any(|(chat, _)| *chat == range.branch_id),
-                        "inference for agent {agent_id} references messages from branch {}, which it does not continue",
-                        range.branch_id
-                    );
-                    ensure!(
-                        range.first_position <= range.last_position,
-                        "message range {}..={} is invalid",
-                        range.first_position,
-                        range.last_position
-                    );
-                    // The range is a span of the branch's unified position
-                    // index, not a contiguous run of messages: an inference
-                    // start or summary activation between two
-                    // messages occupies a position in range without being a
-                    // message row. Only every message-kind entry in range
-                    // missing its message row is real corruption.
-                    let rows = sqlx::query_as!(
-                        MessageRow,
-                        "SELECT message.id, message.role, message.origin, message.content, \
-                                message.reply_rejected AS \"reply_rejected: bool\" FROM message \
-                         JOIN history_entry ON history_entry.id = message.id \
-                         WHERE history_entry.branch_id = ? AND history_entry.position BETWEEN ? AND ? \
-                         ORDER BY history_entry.position",
-                        range.branch_id,
-                        range.first_position,
-                        range.last_position,
-                    )
-                    .fetch_all(&self.pool)
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "loading messages {}..={} on branch {}",
-                            range.first_position, range.last_position, range.branch_id
-                        )
-                    })?;
-                    let expected: i64 = sqlx::query_scalar!(
-                        "SELECT COUNT(*) FROM history_entry \
-                         WHERE branch_id = ? AND position BETWEEN ? AND ? AND kind = 'message'",
-                        range.branch_id,
-                        range.first_position,
-                        range.last_position,
-                    )
-                    .fetch_one(&self.pool)
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "counting message entries {}..={} on branch {}",
-                            range.first_position, range.last_position, range.branch_id
-                        )
-                    })?;
-                    ensure!(
-                        i64::try_from(rows.len())
-                            .context("message row count exceeds SQLite range")?
-                            == expected,
-                        "message range {}..={} on branch {} has missing rows",
-                        range.first_position,
-                        range.last_position,
-                        range.branch_id
-                    );
-                    for row in rows {
-                        let role: Role = serde_json::from_str(&row.role).with_context(|| {
-                            format!("deserializing role for message {}", row.id)
-                        })?;
-                        let content = if role == Role::Speech {
-                            self.speech_content(row.id).await?
-                        } else {
-                            self.recorded_content(row.content).await?.0
-                        };
-                        let content = match content {
-                            // The record keeps the whole reply; the model is shown its start.
-                            MessageContent::Text(text)
-                                if row.reply_rejected
-                                    && text.chars().count() > REFUSED_REPLY_SHOWN_CHARS =>
-                            {
-                                let shown: String =
-                                    text.chars().take(REFUSED_REPLY_SHOWN_CHARS).collect();
-                                MessageContent::Text(
-                                    shown + &crate::prompts::current()?.history.refused_reply_cut,
-                                )
-                            }
-                            content => content,
-                        };
-                        messages.push(Message {
-                            role,
-                            origin: row.origin.parse().map_err(anyhow::Error::msg)?,
-                            content,
-                            reasoning: String::new(),
-                        });
-                    }
-                }
+            self.add_segment(agent_id, &chats, segment, &mut messages, &mut tools)
+                .await?;
+        }
+        Self::ensure_one_system_message_first(agent_id, &messages)?;
+        Ok(Request {
+            messages,
+            tools,
+            sampling,
+        })
+    }
+
+    /// Add what one segment of a recipe stands for to the request being assembled.
+    async fn add_segment(
+        &self,
+        agent_id: i64,
+        chats: &[(i64, i64)],
+        segment: &Segment,
+        messages: &mut Vec<Message>,
+        tools: &mut Vec<ToolDefinition>,
+    ) -> Result<()> {
+        match segment {
+            Segment::Provenance { provenance } => {
+                messages.push(Message::text(Role::User, self.text(*provenance).await?));
+            }
+            Segment::Text { text, role } => {
+                messages.push(Message::text(role.clone(), self.text(*text).await?));
+            }
+            Segment::Context { context } => {
+                Self::add_context(messages, self.text(*context).await?);
+            }
+            Segment::Tools { text } => {
+                let definitions: Vec<ToolDefinition> =
+                    serde_json::from_str(&self.text(*text).await?)
+                        .context("deserializing tool definitions")?;
+                tools.extend(definitions);
+            }
+            Segment::Summary { summary } => {
+                messages.push(self.summary_message(agent_id, chats, *summary).await?);
+            }
+            Segment::Messages { messages: range } => {
+                messages.extend(self.range_messages(agent_id, chats, range).await?);
             }
         }
-        // A well-formed conversation for any chat model: at most one system
-        // message, and only in first place.
-        // Strict templates (Qwen3.5) reject anything else outright; lenient
-        // ones hide the malformed input.
+        Ok(())
+    }
+
+    /// Current state folded into the leading system message, which it starts if there is none.
+    fn add_context(messages: &mut Vec<Message>, context: String) {
+        match messages.first_mut() {
+            Some(Message {
+                role: Role::System,
+                content: MessageContent::Text(system),
+                ..
+            }) => {
+                system.push_str("\n\n");
+                system.push_str(&context);
+            }
+            _ => messages.insert(0, Message::text(Role::System, context)),
+        }
+    }
+
+    /// The message a summary stands in as. `chats` are the (chat, agent) pairs the agent
+    /// continues.
+    async fn summary_message(
+        &self,
+        agent_id: i64,
+        chats: &[(i64, i64)],
+        summary: i64,
+    ) -> Result<Message> {
+        let row = sqlx::query_as!(
+            SummaryRow,
+            "SELECT summary.id, summary.history_entry_id, summary.agent_id, summary.covered_ranges, \
+                    json_extract(summary.body, '$.content.value') AS \"content?: _\", summary.inference_id, summary.reason, summary.retained_messages \
+             FROM summary_content AS summary WHERE summary.id = ?",
+            summary,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .context("loading summary")?
+        .with_context(|| format!("inference references missing summary {summary}"))?;
+        let summary = Summary::try_from(row)?;
+        ensure!(
+            chats.iter().any(|(_, owner)| *owner == summary.agent_id),
+            "inference for agent {agent_id} references summary {} from agent {}, whose chat it does not continue",
+            summary.id,
+            summary.agent_id
+        );
+        // The summary stands in for the oldest messages, which began
+        // with the task, so it is a user turn: whatever messages are
+        // kept after it, the conversation still has the user turn
+        // that chat templates require.
+        Ok(Message::text(
+            Role::User,
+            crate::prompts::fill(
+                &crate::prompts::current()?.compaction.summary_message,
+                &[("summary", &summary.content)],
+            )?,
+        ))
+    }
+
+    /// The messages in a range of a chat the agent continues. The range is a span of the
+    /// branch's unified position index, not a contiguous run of messages: an inference
+    /// start or summary activation between two messages occupies a position in range without
+    /// being a message row. Only every message-kind entry in range missing its message row is
+    /// real corruption.
+    async fn range_messages(
+        &self,
+        agent_id: i64,
+        chats: &[(i64, i64)],
+        range: &PositionRange,
+    ) -> Result<Vec<Message>> {
+        ensure!(
+            chats.iter().any(|(chat, _)| *chat == range.branch_id),
+            "inference for agent {agent_id} references messages from branch {}, which it does not continue",
+            range.branch_id
+        );
+        ensure!(
+            range.first_position <= range.last_position,
+            "message range {}..={} is invalid",
+            range.first_position,
+            range.last_position
+        );
+        let rows = sqlx::query_as!(
+            MessageRow,
+            "SELECT message.id, message.role, message.origin, message.content, \
+                    message.reply_rejected AS \"reply_rejected: bool\" FROM message \
+             JOIN history_entry ON history_entry.id = message.id \
+             WHERE history_entry.branch_id = ? AND history_entry.position BETWEEN ? AND ? \
+             ORDER BY history_entry.position",
+            range.branch_id,
+            range.first_position,
+            range.last_position,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .with_context(|| {
+            format!(
+                "loading messages {}..={} on branch {}",
+                range.first_position, range.last_position, range.branch_id
+            )
+        })?;
+        let expected: i64 = sqlx::query_scalar!(
+            "SELECT COUNT(*) FROM history_entry \
+             WHERE branch_id = ? AND position BETWEEN ? AND ? AND kind = 'message'",
+            range.branch_id,
+            range.first_position,
+            range.last_position,
+        )
+        .fetch_one(&self.pool)
+        .await
+        .with_context(|| {
+            format!(
+                "counting message entries {}..={} on branch {}",
+                range.first_position, range.last_position, range.branch_id
+            )
+        })?;
+        ensure!(
+            i64::try_from(rows.len()).context("message row count exceeds SQLite range")?
+                == expected,
+            "message range {}..={} on branch {} has missing rows",
+            range.first_position,
+            range.last_position,
+            range.branch_id
+        );
+        let mut messages = Vec::new();
+        for row in rows {
+            messages.push(self.recorded_message(row).await?);
+        }
+        Ok(messages)
+    }
+
+    /// A stored message as the model is shown it.
+    async fn recorded_message(&self, row: MessageRow) -> Result<Message> {
+        let role: Role = serde_json::from_str(&row.role)
+            .with_context(|| format!("deserializing role for message {}", row.id))?;
+        let content = if role == Role::Speech {
+            self.speech_content(row.id).await?
+        } else {
+            self.recorded_content(row.content).await?.0
+        };
+        let content = match content {
+            // The record keeps the whole reply; the model is shown its start.
+            MessageContent::Text(text)
+                if row.reply_rejected && text.chars().count() > REFUSED_REPLY_SHOWN_CHARS =>
+            {
+                let shown: String = text.chars().take(REFUSED_REPLY_SHOWN_CHARS).collect();
+                MessageContent::Text(shown + &crate::prompts::current()?.history.refused_reply_cut)
+            }
+            content => content,
+        };
+        Ok(Message {
+            role,
+            origin: row.origin.parse().map_err(anyhow::Error::msg)?,
+            content,
+            reasoning: String::new(),
+        })
+    }
+
+    /// A well-formed conversation for any chat model: at most one system message, and only in
+    /// first place. Strict templates (Qwen3.5) reject anything else outright; lenient ones hide
+    /// the malformed input.
+    fn ensure_one_system_message_first(agent_id: i64, messages: &[Message]) -> Result<()> {
         let system_positions = messages
             .iter()
             .enumerate()
@@ -4541,11 +4676,7 @@ impl Store {
             system_positions.is_empty() || system_positions == [0],
             "assembled request for agent {agent_id} has system messages at {system_positions:?}, not only first"
         );
-        Ok(Request {
-            messages,
-            tools,
-            sampling,
-        })
+        Ok(())
     }
 
     /// Create one `unexecuted` tool_execution row per call in a returned batch,
@@ -4793,25 +4924,7 @@ impl Store {
             .begin()
             .await
             .context("starting chat inference completion")?;
-        let next_input_tokens = match &outcome {
-            InferenceOutcome::Response(response)
-                if match &response.content {
-                    Content::Text(_) => true,
-                    Content::ToolCalls(calls) => {
-                        matches!(calls.as_slice(), [call] if policy.ending_tools.contains(&call.name))
-                    }
-                } =>
-            {
-                Some(
-                    response
-                        .usage
-                        .input_tokens
-                        .checked_add(response.usage.output_tokens)
-                        .context("completed inference input plus output token count overflowed")?,
-                )
-            }
-            _ => None,
-        };
+        let next_input_tokens = Self::next_context_size(&outcome, &policy)?;
         let is_error = matches!(outcome, InferenceOutcome::Error(_));
         let (output, error, input_tokens, output_tokens) =
             Self::completion_columns(&mut transaction, outcome).await?;
@@ -4857,21 +4970,12 @@ impl Store {
             if let Some(next_input_tokens) = next_input_tokens
                 && next_input_tokens >= policy.compact_before_next_input_tokens
             {
-                let sampling_json = serde_json::to_string(policy.sampling)
-                    .context("serializing compaction sampling")?;
-                let next_input_tokens = i64::try_from(next_input_tokens)
-                    .context("next-input token count is too large")?;
-                sqlx::query!(
-                    "INSERT INTO pending_compaction (branch_id, position, sequence_id, cause_inference_id, next_input_tokens, sampling, model) VALUES (?, (SELECT position FROM history_entry WHERE id = ?), ?, ?, ?, ?, ?) ON CONFLICT(branch_id) DO NOTHING",
-                    branch_id,
-                    message_id,
-                    policy.sequence_id,
-                    id,
+                Self::enqueue_threshold_compaction(
+                    &mut transaction,
+                    (branch_id, message_id, id),
                     next_input_tokens,
-                    sampling_json,
-                    policy.model,
+                    &policy,
                 )
-                .execute(&mut *transaction)
                 .await
                 .with_context(|| format!("enqueueing compaction for agent {agent_id}"))?;
             }
@@ -4880,6 +4984,59 @@ impl Store {
             .commit()
             .await
             .context("committing chat inference completion")?;
+        Ok(())
+    }
+
+    /// The exact size of the context after a reply that ends the turn: its input plus its
+    /// output, with no re-tokenizing. None for an error or a reply that does not end the turn.
+    fn next_context_size(
+        outcome: &InferenceOutcome,
+        policy: &CompactionPolicy<'_>,
+    ) -> Result<Option<usize>> {
+        let InferenceOutcome::Response(response) = outcome else {
+            return Ok(None);
+        };
+        let ends_the_turn = match &response.content {
+            Content::Text(_) => true,
+            Content::ToolCalls(calls) => {
+                matches!(calls.as_slice(), [call] if policy.ending_tools.contains(&call.name))
+            }
+        };
+        if !ends_the_turn {
+            return Ok(None);
+        }
+        response
+            .usage
+            .input_tokens
+            .checked_add(response.usage.output_tokens)
+            .map(Some)
+            .context("completed inference input plus output token count overflowed")
+    }
+
+    /// Queue a compaction of the branch, caused by the inference whose reply is the message
+    /// `(branch, message, inference)`, unless one is queued already.
+    async fn enqueue_threshold_compaction(
+        transaction: &mut Transaction<'_, Sqlite>,
+        (branch_id, message_id, inference_id): (i64, i64, i64),
+        next_input_tokens: usize,
+        policy: &CompactionPolicy<'_>,
+    ) -> Result<()> {
+        let sampling_json =
+            serde_json::to_string(policy.sampling).context("serializing compaction sampling")?;
+        let next_input_tokens =
+            i64::try_from(next_input_tokens).context("next-input token count is too large")?;
+        sqlx::query!(
+            "INSERT INTO pending_compaction (branch_id, position, sequence_id, cause_inference_id, next_input_tokens, sampling, model) VALUES (?, (SELECT position FROM history_entry WHERE id = ?), ?, ?, ?, ?, ?) ON CONFLICT(branch_id) DO NOTHING",
+            branch_id,
+            message_id,
+            policy.sequence_id,
+            inference_id,
+            next_input_tokens,
+            sampling_json,
+            policy.model,
+        )
+        .execute(&mut **transaction)
+        .await?;
         Ok(())
     }
 
@@ -5055,35 +5212,15 @@ impl Store {
             "inference {} reconstructed input does not match its hash",
             row.id
         );
-        let outcome = match (row.output, row.error, row.input_tokens, row.output_tokens) {
-            (Some(output), None, Some(input_tokens), Some(output_tokens)) => {
-                let (content, reasoning) = self.recorded_content(output).await?;
-                let content = match content {
-                    MessageContent::Text(text) => crate::llm::Content::Text(text),
-                    MessageContent::ToolCalls(calls) => crate::llm::Content::ToolCalls(calls),
-                    MessageContent::ToolResult { .. } | MessageContent::Speech(_) => {
-                        anyhow::bail!("inference {} output is not a model reply", row.id)
-                    }
-                };
-                let response = Response {
-                    content,
-                    reasoning,
-                    usage: Usage {
-                        input_tokens: usize::try_from(input_tokens)
-                            .context("negative input token count")?,
-                        output_tokens: usize::try_from(output_tokens)
-                            .context("negative output token count")?,
-                    },
-                };
-                RecordedOutcome::Response(response)
-            }
-            (None, Some(error), None, None) => RecordedOutcome::Error(error),
-            (None, None, None, None) => RecordedOutcome::Running,
-            _ => anyhow::bail!(
-                "inference {} has an invalid success or failure outcome",
-                row.id
-            ),
-        };
+        let outcome = self
+            .recorded_outcome(
+                row.id,
+                row.output,
+                row.error,
+                row.input_tokens,
+                row.output_tokens,
+            )
+            .await?;
         let prompt_evidence = self.prompt_evidence(id).await?;
         let model_prompt = self
             .reconstruct_model_prompt(id, &request, prompt_evidence.as_ref())
@@ -5110,6 +5247,56 @@ impl Store {
                 .map(u64::try_from)
                 .transpose()
                 .context("recorded inference duration is negative")?,
+        })
+    }
+
+    /// How a recorded inference ended: the response, the error, or still running. Anything
+    /// else is a corrupt record.
+    async fn recorded_outcome(
+        &self,
+        id: i64,
+        output: Option<i64>,
+        error: Option<String>,
+        input_tokens: Option<i64>,
+        output_tokens: Option<i64>,
+    ) -> Result<RecordedOutcome> {
+        match (output, error, input_tokens, output_tokens) {
+            (Some(output), None, Some(input_tokens), Some(output_tokens)) => {
+                Ok(RecordedOutcome::Response(
+                    self.recorded_response(id, output, input_tokens, output_tokens)
+                        .await?,
+                ))
+            }
+            (None, Some(error), None, None) => Ok(RecordedOutcome::Error(error)),
+            (None, None, None, None) => Ok(RecordedOutcome::Running),
+            _ => anyhow::bail!("inference {id} has an invalid success or failure outcome"),
+        }
+    }
+
+    async fn recorded_response(
+        &self,
+        id: i64,
+        output: i64,
+        input_tokens: i64,
+        output_tokens: i64,
+    ) -> Result<Response> {
+        let (content, reasoning) = self.recorded_content(output).await?;
+        let content = match content {
+            MessageContent::Text(text) => crate::llm::Content::Text(text),
+            MessageContent::ToolCalls(calls) => crate::llm::Content::ToolCalls(calls),
+            MessageContent::ToolResult { .. } | MessageContent::Speech(_) => {
+                anyhow::bail!("inference {id} output is not a model reply")
+            }
+        };
+        Ok(Response {
+            content,
+            reasoning,
+            usage: Usage {
+                input_tokens: usize::try_from(input_tokens)
+                    .context("negative input token count")?,
+                output_tokens: usize::try_from(output_tokens)
+                    .context("negative output token count")?,
+            },
         })
     }
 
@@ -5536,91 +5723,99 @@ impl Store {
         entry: history::HistoryEntry,
     ) -> Result<RawHistoryEntry> {
         Ok(match entry.kind {
-            history::EntryKind::Message => {
-                let row: RawMessageRow = sqlx::query_as!(
-                    RawMessageRow,
-                    "SELECT message.id, message.role, message.origin, message.content, message.source_inference_id, message.source_tool_execution_id,                             (COALESCE(tool_execution.status = 'rejected', 0) OR message.reply_rejected) AS \"output_rejected!: bool\"                      FROM message LEFT JOIN tool_execution ON tool_execution.id = message.source_tool_execution_id                      WHERE message.id = ?",
-                    entry.id,
-                )
-                .fetch_one(&self.pool)
-                .await
-                .with_context(|| format!("loading raw history message {}", entry.id))?;
-                let (mut content, reasoning) = self.recorded_content(row.content).await?;
-                let role: Role =
-                    serde_json::from_str(&row.role).context("decoding raw message role")?;
-                if role == Role::Speech {
-                    content = self.speech_content(row.id).await?;
-                }
-                RawHistoryEntry::Message {
-                    id: row.id,
-                    role,
-                    origin: row
-                        .origin
-                        .parse::<MessageOrigin>()
-                        .map_err(anyhow::Error::msg)
-                        .context("decoding raw message origin")?,
-                    content,
-                    reasoning,
-                    source_inference_id: row.source_inference_id,
-                    answers_tool_execution_id: row.source_tool_execution_id,
-                    output_rejected: row.output_rejected,
-                }
-            }
-            history::EntryKind::Summary => {
-                let row: RawSummaryRow = sqlx::query_as!(
-                    RawSummaryRow,
-                    "SELECT summary.id, summary.covered_ranges, summary.inference_id, summary.reason, summary.retained_messages, \
-                            (SELECT invocation.cause_inference_id FROM inference \
-                             JOIN invocation ON invocation.id = inference.invocation_id \
-                             WHERE inference.id = summary.inference_id) AS cause_inference_id, \
-                            json_extract(summary.body, '$.content.value') AS \"content?: _\" \
-                     FROM summary_content AS summary WHERE summary.history_entry_id = ?",
-                    entry.id,
-                )
-                .fetch_one(&self.pool)
-                .await
-                .with_context(|| format!("loading raw history summary {}", entry.id))?;
-                RawHistoryEntry::Summary {
-                    id: row.id,
-                    covered_ranges: serde_json::from_str(&row.covered_ranges)
-                        .context("decoding raw history summary covered ranges")?,
-                    inference_id: row.inference_id,
-                    text: row
-                        .content
-                        .with_context(|| format!("summary {} has no text content", row.id))?,
-                    reason: row.reason,
-                    retained_messages: row.retained_messages,
-                    cause_inference_id: row.cause_inference_id,
-                }
-            }
-            history::EntryKind::Inference => {
-                // A successful inference that wrote no message and no summary
-                // is a side inference: its reply never entered this chat.
-                let row = sqlx::query!(
-                    "SELECT inference.id, inference.error, \
-                            (inference.output IS NULL AND inference.error IS NULL AND inference.finished_at IS NULL) AS \"running!: bool\", \
-                            CASE WHEN inference.output IS NOT NULL \
-                                  AND NOT EXISTS (SELECT 1 FROM message WHERE message.source_inference_id = inference.id) \
-                                  AND NOT EXISTS (SELECT 1 FROM summary WHERE summary.inference_id = inference.id) \
-                                 THEN inference.output END AS \"aside_content?: i64\" \
-                     FROM inference WHERE inference.history_entry_id = ?",
-                    entry.id
-                )
-                .fetch_one(&self.pool)
-                .await
-                .with_context(|| format!("loading raw history inference {}", entry.id))?;
-                let aside = match row.aside_content {
-                    Some(content) => Some(self.recorded_content(content).await?.0),
-                    None => None,
-                };
-                RawHistoryEntry::Inference {
-                    id: row.id,
-                    history_entry_id: entry.id,
-                    error: row.error,
-                    aside,
-                    running: row.running,
-                }
-            }
+            history::EntryKind::Message => self.raw_message_entry(entry).await?,
+            history::EntryKind::Summary => self.raw_summary_entry(entry).await?,
+            history::EntryKind::Inference => self.raw_inference_entry(entry).await?,
+        })
+    }
+
+    /// A message of a chat as the inspector shows it.
+    async fn raw_message_entry(&self, entry: history::HistoryEntry) -> Result<RawHistoryEntry> {
+        let row: RawMessageRow = sqlx::query_as!(
+            RawMessageRow,
+            "SELECT message.id, message.role, message.origin, message.content, message.source_inference_id, message.source_tool_execution_id,                             (COALESCE(tool_execution.status = 'rejected', 0) OR message.reply_rejected) AS \"output_rejected!: bool\"                      FROM message LEFT JOIN tool_execution ON tool_execution.id = message.source_tool_execution_id                      WHERE message.id = ?",
+            entry.id,
+        )
+        .fetch_one(&self.pool)
+        .await
+        .with_context(|| format!("loading raw history message {}", entry.id))?;
+        let (mut content, reasoning) = self.recorded_content(row.content).await?;
+        let role: Role = serde_json::from_str(&row.role).context("decoding raw message role")?;
+        if role == Role::Speech {
+            content = self.speech_content(row.id).await?;
+        }
+        Ok(RawHistoryEntry::Message {
+            id: row.id,
+            role,
+            origin: row
+                .origin
+                .parse::<MessageOrigin>()
+                .map_err(anyhow::Error::msg)
+                .context("decoding raw message origin")?,
+            content,
+            reasoning,
+            source_inference_id: row.source_inference_id,
+            answers_tool_execution_id: row.source_tool_execution_id,
+            output_rejected: row.output_rejected,
+        })
+    }
+
+    /// A summary activation of a chat as the inspector shows it.
+    async fn raw_summary_entry(&self, entry: history::HistoryEntry) -> Result<RawHistoryEntry> {
+        let row: RawSummaryRow = sqlx::query_as!(
+            RawSummaryRow,
+            "SELECT summary.id, summary.covered_ranges, summary.inference_id, summary.reason, summary.retained_messages, \
+                    (SELECT invocation.cause_inference_id FROM inference \
+                     JOIN invocation ON invocation.id = inference.invocation_id \
+                     WHERE inference.id = summary.inference_id) AS cause_inference_id, \
+                    json_extract(summary.body, '$.content.value') AS \"content?: _\" \
+             FROM summary_content AS summary WHERE summary.history_entry_id = ?",
+            entry.id,
+        )
+        .fetch_one(&self.pool)
+        .await
+        .with_context(|| format!("loading raw history summary {}", entry.id))?;
+        Ok(RawHistoryEntry::Summary {
+            id: row.id,
+            covered_ranges: serde_json::from_str(&row.covered_ranges)
+                .context("decoding raw history summary covered ranges")?,
+            inference_id: row.inference_id,
+            text: row
+                .content
+                .with_context(|| format!("summary {} has no text content", row.id))?,
+            reason: row.reason,
+            retained_messages: row.retained_messages,
+            cause_inference_id: row.cause_inference_id,
+        })
+    }
+
+    /// An inference start of a chat as the inspector shows it.
+    async fn raw_inference_entry(&self, entry: history::HistoryEntry) -> Result<RawHistoryEntry> {
+        // A successful inference that wrote no message and no summary
+        // is a side inference: its reply never entered this chat.
+        let row = sqlx::query!(
+            "SELECT inference.id, inference.error, \
+                    (inference.output IS NULL AND inference.error IS NULL AND inference.finished_at IS NULL) AS \"running!: bool\", \
+                    CASE WHEN inference.output IS NOT NULL \
+                          AND NOT EXISTS (SELECT 1 FROM message WHERE message.source_inference_id = inference.id) \
+                          AND NOT EXISTS (SELECT 1 FROM summary WHERE summary.inference_id = inference.id) \
+                         THEN inference.output END AS \"aside_content?: i64\" \
+             FROM inference WHERE inference.history_entry_id = ?",
+            entry.id
+        )
+        .fetch_one(&self.pool)
+        .await
+        .with_context(|| format!("loading raw history inference {}", entry.id))?;
+        let aside = match row.aside_content {
+            Some(content) => Some(self.recorded_content(content).await?.0),
+            None => None,
+        };
+        Ok(RawHistoryEntry::Inference {
+            id: row.id,
+            history_entry_id: entry.id,
+            error: row.error,
+            aside,
+            running: row.running,
         })
     }
 
