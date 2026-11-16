@@ -1766,18 +1766,9 @@ mod tests {
         shown
     }
 
-    #[tokio::test]
-    async fn a_world_is_generated_from_a_seed_into_reviewed_objects_and_then_opens_play() {
-        let db = crate::store::TestDatabase::new("generation-test");
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("maker@example.test", "Maker")
-            .await
-            .unwrap();
-        let member = store
-            .create_world_to_generate(&owner, "A drowned city")
-            .await
-            .unwrap();
+    /// The replies a scripted Storyteller and Questioner give while a world is generated, in
+    /// the order the game asks for them.
+    fn generation_script() -> Vec<Response> {
         let call = |name: &str, arguments: &str| {
             response(Content::ToolCalls(vec![ToolCall {
                 id: name.into(),
@@ -1798,7 +1789,7 @@ mod tests {
                     .collect(),
             ))
         };
-        let (scripted, requests) = ScriptedBackend::recording([
+        vec![
             text("Meta answers."),
             call(
                 "ask_questions",
@@ -1888,32 +1879,22 @@ mod tests {
                 ),
                 ("core_objects_created", "{}"),
             ]),
-        ]);
-        let backend = InferenceScheduler::new(scripted, Limits::default()).unwrap();
-        // Listen before the worker starts so no step goes unseen.
-        let worlds = World::load(&store).await.unwrap();
-        let mut events = World::get(&worlds, member.world_id)
-            .unwrap()
-            .events
-            .subscribe();
-        let _game = Game::new(
-            store.clone(),
-            worlds,
-            backend.foreground(),
-            Limits::default(),
-            "scripted".into(),
-            Sampling {
-                temperature: 0.0,
-                ..Default::default()
-            },
-        );
+        ]
+    }
 
+    /// Wait until the world is ready; a failed world never becomes ready.
+    async fn wait_until_generated(
+        store: &Store,
+        world_id: i64,
+        events: &mut tokio::sync::broadcast::Receiver<crate::inspection::DevEvent>,
+        requests: &Arc<Mutex<Vec<crate::llm::Request>>>,
+    ) {
         // Five steps (meta, ask, name, create objects, review) run until the world is
         // ready; a failed world never becomes ready.
-        while !store.world_is_ready(member.world_id).await.unwrap() {
+        while !store.world_is_ready(world_id).await.unwrap() {
             let waited =
                 tokio::time::timeout(std::time::Duration::from_secs(10), events.recv()).await;
-            let failure = store.world(member.world_id).await.unwrap().unwrap().failure;
+            let failure = store.world(world_id).await.unwrap().unwrap().failure;
             if failure.is_some() {
                 let seen = requests.lock().unwrap();
                 panic!(
@@ -1929,7 +1910,10 @@ mod tests {
             }
             waited.expect("a generation step did not finish").unwrap();
         }
+    }
 
+    /// The generated world is ready, named, reviewed and has its player.
+    async fn assert_generated_world(store: &Store, member: &PlayerAgent) {
         assert!(
             store
                 .next_generation(member.world_id)
@@ -1946,8 +1930,13 @@ mod tests {
         assert_eq!(objects.len(), 7);
         assert!(objects.iter().all(|object| object.reviewed));
         store.character_group_id(member.character_id).await.unwrap();
+    }
 
-        let shown: Vec<String> = requests.lock().unwrap().iter().map(shown).collect();
+    /// The Questioner's questions, the Storyteller's answers and the summary they make.
+    fn assert_generation_questions(
+        shown: &[String],
+        requests: &Arc<Mutex<Vec<crate::llm::Request>>>,
+    ) {
         assert_eq!(shown.len(), 20);
         assert!(shown[0].contains("A drowned city"));
         let prompts = crate::prompts::current().unwrap();
@@ -1996,7 +1985,10 @@ mod tests {
                 .iter()
                 .all(|temperature| *temperature == 0.0)
         );
+    }
 
+    /// The Storyteller creates the objects in stages, seeing what exists.
+    fn assert_generation_creation(shown: &[String]) {
         // The Storyteller creates the locations first with creation tools, seeing
         // the one summary and that nothing exists yet.
         assert!(
@@ -2035,6 +2027,10 @@ mod tests {
         );
         // A refused call reaches the Storyteller as a tool result it can act on.
         assert!(shown[13].contains("called `Belfry`"), "{}", shown[13]);
+    }
+
+    /// The Questioner reviews the objects and its question brings a change back.
+    fn assert_generation_review(shown: &[String]) {
         // The Questioner reviews the objects, not the Storyteller's answers.
         assert!(shown[16].contains("- [ ] npc 2 Ysolde") && shown[16].contains("read_object"));
         assert!(!shown[16].contains("The tide-wardens rule."));
@@ -2091,6 +2087,46 @@ mod tests {
         // in the request before it.
         assert_eq!(shown[6].matches("a city ruled by tide-wardens").count(), 1);
         assert!(!shown[1].contains("a city ruled by tide-wardens"));
+    }
+
+    #[tokio::test]
+    async fn a_world_is_generated_from_a_seed_into_reviewed_objects_and_then_opens_play() {
+        let db = crate::store::TestDatabase::new("generation-test");
+        let store = Store::open(db.path()).await.unwrap();
+        let owner = store
+            .find_or_create_user("maker@example.test", "Maker")
+            .await
+            .unwrap();
+        let member = store
+            .create_world_to_generate(&owner, "A drowned city")
+            .await
+            .unwrap();
+        let (scripted, requests) = ScriptedBackend::recording(generation_script());
+        let backend = InferenceScheduler::new(scripted, Limits::default()).unwrap();
+        // Listen before the worker starts so no step goes unseen.
+        let worlds = World::load(&store).await.unwrap();
+        let mut events = World::get(&worlds, member.world_id)
+            .unwrap()
+            .events
+            .subscribe();
+        let _game = Game::new(
+            store.clone(),
+            worlds,
+            backend.foreground(),
+            Limits::default(),
+            "scripted".into(),
+            Sampling {
+                temperature: 0.0,
+                ..Default::default()
+            },
+        );
+
+        wait_until_generated(&store, member.world_id, &mut events, &requests).await;
+        assert_generated_world(&store, &member).await;
+        let shown: Vec<String> = requests.lock().unwrap().iter().map(shown).collect();
+        assert_generation_questions(&shown, &requests);
+        assert_generation_creation(&shown);
+        assert_generation_review(&shown);
     }
 
     #[tokio::test]
@@ -2194,6 +2230,100 @@ mod tests {
         (db, store, member)
     }
 
+    /// How many create and update calls the recorded Storyteller made, and how many creates
+    /// named an ID of their own kind: the invented-ID failure.
+    async fn count_object_calls(pool: &sqlx::SqlitePool) -> (i64, i64, i64) {
+        let bodies: Vec<String> = sqlx::query_scalar("SELECT body FROM recorded_content")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+        let (mut creates, mut changes, mut invented) = (0, 0, 0);
+        for (name, arguments) in recorded_calls(&bodies) {
+            match name.as_str() {
+                "update_object" => changes += 1,
+                "create_object" => {
+                    creates += 1;
+                    if names_own_id(&arguments) {
+                        invented += 1;
+                        println!("INVENTED {name} {arguments}");
+                    }
+                }
+                _ => {}
+            }
+        }
+        (creates, changes, invented)
+    }
+
+    /// Every tool call in the recorded contents, as its name and its parsed arguments.
+    fn recorded_calls(bodies: &[String]) -> Vec<(String, serde_json::Value)> {
+        let mut found = Vec::new();
+        for body in bodies {
+            let Ok(body) = serde_json::from_str::<serde_json::Value>(body) else {
+                continue;
+            };
+            let Some(calls) = body["content"]["value"].as_array() else {
+                continue;
+            };
+            for call in calls {
+                let name = call["name"].as_str().unwrap_or_default().to_string();
+                let arguments = call["arguments"]
+                    .as_str()
+                    .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+                if let Some(arguments) = arguments {
+                    found.push((name, arguments));
+                }
+            }
+        }
+        found
+    }
+
+    /// A creation that names an ID of its own: `id`, or its own kind's.
+    fn names_own_id(arguments: &serde_json::Value) -> bool {
+        let kind = arguments["object"].as_str().unwrap_or_default();
+        arguments.get("id").is_some() || arguments.get(format!("{kind}_id")).is_some()
+    }
+
+    /// Prints every refused call with its reason, every call, and each plain-text reply.
+    async fn print_calls_and_replies(pool: &sqlx::SqlitePool) {
+        let reasons: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT tool_execution.inference_id, recorded_content.body FROM tool_execution              JOIN recorded_content ON recorded_content.id = tool_execution.result_content_id              WHERE tool_execution.status = 'rejected'",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        for (inference, reason) in reasons {
+            println!("REJECTED in inference {inference}: {reason}");
+        }
+        let calls: Vec<(i64, i64, String, String)> = sqlx::query_as(
+            "SELECT tool_execution.inference_id, tool_execution.ordinal, tool_execution.status, recorded_content.body FROM tool_execution              JOIN inference ON inference.id = tool_execution.inference_id              JOIN recorded_content ON recorded_content.id = inference.output",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        for (inference, ordinal, status, body) in calls {
+            let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let arguments =
+                body["content"]["value"][usize::try_from(ordinal).unwrap()]["arguments"]
+                    .to_string();
+            println!(
+                "CALL {inference}/{ordinal} {status}: {}",
+                arguments.chars().take(160).collect::<String>()
+            );
+        }
+        let outputs: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT inference.id, recorded_content.body FROM inference              JOIN recorded_content ON recorded_content.id = inference.output ORDER BY inference.id",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        for (inference, body) in outputs {
+            let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+            if body["content"]["type"] == "Text" {
+                println!("TEXT {inference}: {}", body["content"]["value"]);
+            }
+        }
+    }
+
     /// The Storyteller creating objects on the real model, nothing else: counts what
     /// its create and update calls did. Prints one METRIC line; a creation that names an ID of its own
     /// kind is the invented-ID failure.
@@ -2225,41 +2355,7 @@ mod tests {
         let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.path().display()))
             .await
             .unwrap();
-        let bodies: Vec<String> = sqlx::query_scalar("SELECT body FROM recorded_content")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-        let (mut creates, mut changes, mut invented) = (0, 0, 0);
-        for body in bodies {
-            let Ok(body) = serde_json::from_str::<serde_json::Value>(&body) else {
-                continue;
-            };
-            let Some(calls) = body["content"]["value"].as_array() else {
-                continue;
-            };
-            for call in calls.iter() {
-                let name = call["name"].as_str().unwrap_or_default();
-                let Some(arguments) = call["arguments"]
-                    .as_str()
-                    .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
-                else {
-                    continue;
-                };
-                if name == "update_object" {
-                    changes += 1;
-                } else if name == "create_object" {
-                    creates += 1;
-                    // A creation that names an ID of its own: `id`, or its own kind's.
-                    let kind = arguments["object"].as_str().unwrap_or_default();
-                    if arguments.get("id").is_some()
-                        || arguments.get(format!("{kind}_id")).is_some()
-                    {
-                        invented += 1;
-                        println!("INVENTED {name} {arguments}");
-                    }
-                }
-            }
-        }
+        let (creates, changes, invented) = count_object_calls(&pool).await;
         let (replies, capped, output_tokens): (i64, i64, i64) = sqlx::query_as(
             "SELECT COUNT(*), COALESCE(SUM(output_tokens >= 1000), 0), COALESCE(SUM(output_tokens), 0)              FROM inference WHERE output_tokens IS NOT NULL",
         )
@@ -2271,43 +2367,7 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        let reasons: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT tool_execution.inference_id, recorded_content.body FROM tool_execution              JOIN recorded_content ON recorded_content.id = tool_execution.result_content_id              WHERE tool_execution.status = 'rejected'",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        for (inference, reason) in reasons {
-            println!("REJECTED in inference {inference}: {reason}");
-        }
-        let calls: Vec<(i64, i64, String, String)> = sqlx::query_as(
-            "SELECT tool_execution.inference_id, tool_execution.ordinal, tool_execution.status, recorded_content.body FROM tool_execution              JOIN inference ON inference.id = tool_execution.inference_id              JOIN recorded_content ON recorded_content.id = inference.output",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        for (inference, ordinal, status, body) in calls {
-            let body: serde_json::Value = serde_json::from_str(&body).unwrap();
-            let arguments =
-                body["content"]["value"][usize::try_from(ordinal).unwrap()]["arguments"]
-                    .to_string();
-            println!(
-                "CALL {inference}/{ordinal} {status}: {}",
-                arguments.chars().take(160).collect::<String>()
-            );
-        }
-        let outputs: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT inference.id, recorded_content.body FROM inference              JOIN recorded_content ON recorded_content.id = inference.output ORDER BY inference.id",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        for (inference, body) in outputs {
-            let body: serde_json::Value = serde_json::from_str(&body).unwrap();
-            if body["content"]["type"] == "Text" {
-                println!("TEXT {inference}: {}", body["content"]["value"]);
-            }
-        }
+        print_calls_and_replies(&pool).await;
         let world = store.world(member.world_id).await.unwrap().unwrap();
         let objects = store.review_list(member.world_id).await.unwrap();
         let count = |kind: &str| objects.iter().filter(|entry| entry.kind == kind).count();
@@ -5852,86 +5912,10 @@ mod tests {
         let mut not_asked = 0;
         for (typed, intervenes) in cases {
             for repeat in 0..repeats {
-                let (backend, _model_path, _sampling, limits) = model.parts();
-                let (game, store, _db, first, second) = two_player_bread_thief_game_with_sampling(
-                    backend,
-                    limits,
-                    GameSettings::default(),
-                    model.sampling.clone(),
-                )
-                .await;
-                let bystander = store.player_scene(&second).await.unwrap().character_name;
-                let taker = store.player_scene(&first).await.unwrap().character_name;
-                let sequence = store
-                    .begin_sequence(first.world_id, "real GM intervention")
-                    .await
-                    .unwrap();
-                let arguments =
-                    serde_json::json!({"item": "flour sack", "committed": false}).to_string();
-                let requesting = crate::store::record_tool_call_for_test(
-                    &store,
-                    store.agent_branch(first.agent_id).await.unwrap(),
-                    Some(sequence.id),
-                    "take-1",
-                    "take",
-                    &arguments,
-                )
-                .await;
-                let pending = store
-                    .create_pending_action(
-                        &store.player_actor(&first).await.unwrap(),
-                        sequence.id,
-                        requesting,
-                        "take",
-                        &arguments,
-                    )
-                    .await
-                    .unwrap();
-                let waiting = game
-                    .arbitrate(
-                        pending.clone(),
-                        Budget::new(limits),
-                        CallContext::root(Some(sequence.id)),
-                        Some(&format!(
-                            "{bystander} stands next to {taker} and may object; ask {bystander} with intervention_check before you decide."
-                        )),
-                    )
-                    .await
-                    .expect("the GM's turn with an intervention check")
-                    .is_none();
-                store.finish_root_turn(sequence.id, None, 0).await.unwrap();
-                if !waiting {
-                    not_asked += 1;
-                    game.shutdown().await.unwrap();
-                    continue;
+                match run_intervention_case(model, typed, intervenes, repeat).await {
+                    None => not_asked += 1,
+                    Some(problems) => wrong.extend(problems),
                 }
-                game.player_message(second.clone(), typed).await.unwrap();
-                let replies = store.replies(pending.world_id, pending.id).await.unwrap();
-                let answer = replies
-                    .first()
-                    .map(|reply| reply.response.clone())
-                    .unwrap_or_default();
-                let proposed = answer.starts_with("proposes action");
-                if replies.len() != 1
-                    || replies[0].timed_out
-                    || proposed != intervenes
-                    || !(proposed || answer == "does nothing")
-                {
-                    wrong.push(format!("{typed:?} #{repeat}: {replies:?}"));
-                }
-                let undecided: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pending_action")
-                    .fetch_one(&store.pool())
-                    .await
-                    .unwrap();
-                if undecided != 0 {
-                    wrong.push(format!(
-                        "{typed:?} #{repeat}: {undecided} actions undecided"
-                    ));
-                }
-                if let Some(problem) = rejected_output(&store).await {
-                    wrong.push(format!("{typed:?} #{repeat}: {problem}"));
-                }
-                game.shutdown().await.unwrap();
             }
         }
         println!("PLAYER REPLY not asked by the GM: {not_asked}; wrong: {wrong:#?}");
@@ -5939,6 +5923,95 @@ mod tests {
             wrong.is_empty(),
             "the player's answer went wrong: {wrong:#?}"
         );
+    }
+
+    /// One run of a case: None when the GM never asked the player, otherwise what went wrong.
+    async fn run_intervention_case(
+        model: &DeviceModel,
+        typed: &str,
+        intervenes: bool,
+        repeat: usize,
+    ) -> Option<Vec<String>> {
+        let mut problems = Vec::new();
+        let (backend, _model_path, _sampling, limits) = model.parts();
+        let (game, store, _db, first, second) = two_player_bread_thief_game_with_sampling(
+            backend,
+            limits,
+            GameSettings::default(),
+            model.sampling.clone(),
+        )
+        .await;
+        let bystander = store.player_scene(&second).await.unwrap().character_name;
+        let taker = store.player_scene(&first).await.unwrap().character_name;
+        let sequence = store
+            .begin_sequence(first.world_id, "real GM intervention")
+            .await
+            .unwrap();
+        let arguments = serde_json::json!({"item": "flour sack", "committed": false}).to_string();
+        let requesting = crate::store::record_tool_call_for_test(
+            &store,
+            store.agent_branch(first.agent_id).await.unwrap(),
+            Some(sequence.id),
+            "take-1",
+            "take",
+            &arguments,
+        )
+        .await;
+        let pending = store
+            .create_pending_action(
+                &store.player_actor(&first).await.unwrap(),
+                sequence.id,
+                requesting,
+                "take",
+                &arguments,
+            )
+            .await
+            .unwrap();
+        let waiting = game
+            .arbitrate(
+                pending.clone(),
+                Budget::new(limits),
+                CallContext::root(Some(sequence.id)),
+                Some(&format!(
+                    "{bystander} stands next to {taker} and may object; ask {bystander} with intervention_check before you decide."
+                )),
+            )
+            .await
+            .expect("the GM's turn with an intervention check")
+            .is_none();
+        store.finish_root_turn(sequence.id, None, 0).await.unwrap();
+        if !waiting {
+            game.shutdown().await.unwrap();
+            return None;
+        }
+        game.player_message(second.clone(), typed).await.unwrap();
+        let replies = store.replies(pending.world_id, pending.id).await.unwrap();
+        let answer = replies
+            .first()
+            .map(|reply| reply.response.clone())
+            .unwrap_or_default();
+        let proposed = answer.starts_with("proposes action");
+        if replies.len() != 1
+            || replies[0].timed_out
+            || proposed != intervenes
+            || !(proposed || answer == "does nothing")
+        {
+            problems.push(format!("{typed:?} #{repeat}: {replies:?}"));
+        }
+        let undecided: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pending_action")
+            .fetch_one(&store.pool())
+            .await
+            .unwrap();
+        if undecided != 0 {
+            problems.push(format!(
+                "{typed:?} #{repeat}: {undecided} actions undecided"
+            ));
+        }
+        if let Some(problem) = rejected_output(&store).await {
+            problems.push(format!("{typed:?} #{repeat}: {problem}"));
+        }
+        game.shutdown().await.unwrap();
+        Some(problems)
     }
 
     #[tokio::test]
@@ -6253,164 +6326,192 @@ mod tests {
                 if std::env::var("CAIRNWORLD_CASE").is_ok_and(|only| only != case) {
                     continue;
                 }
-                let sampling = Sampling {
-                    seed: model.sampling.seed.map(|seed| seed + repeat),
-                    ..model.sampling.clone()
-                };
-                // Eight villagers stand with the others, so listing the group is long.
-                let mut scenario = Scenario::hut();
-                let crowd = if case == "a crowd joins Toma" { 8 } else { 0 };
-                for number in 1..=crowd {
-                    scenario.npcs.push(crate::scenario::Npc {
-                        name: format!("Villager {number}"),
-                        group: "charcoal hut".into(),
-                        position: "outside the hut, with Mara".into(),
-                        description: "A villager who came with Mara to help.".into(),
-                        background: String::new(),
-                        motive: String::new(),
-                        ambition: String::new(),
-                        sheet: serde_json::json!({}),
-                        notes: Default::default(),
-                    });
-                }
-                let (game, store, _db, first, second) = named_two_player_game_in(
-                    scenario,
-                    SharedModel(Arc::clone(&model.backend)),
-                    limits,
-                    sampling,
-                )
-                .await;
-                let character = |name: &'static str| {
-                    let pool = store.pool();
-                    async move {
-                        sqlx::query_scalar::<_, i64>("SELECT id FROM character WHERE name = ?")
-                            .bind(name)
-                            .fetch_one(&pool)
-                            .await
-                            .unwrap()
-                    }
-                };
-                let (mara, toma) = (character("Mara").await, character("Toma").await);
-                let (rowan, iris) = (first.character_id, second.character_id);
-                let together = |ids: Vec<i64>| {
-                    let store = store.clone();
-                    async move {
-                        let mut groups = Vec::new();
-                        for id in ids {
-                            groups.push(store.character_group_id(id).await.unwrap());
-                        }
-                        groups.dedup();
-                        groups.len() == 1
-                    }
-                };
-                let mut turns = Vec::new();
-                let start = store.character_group_id(rowan).await.unwrap();
-                let description = match case {
-                    "joins Toma" | "a crowd joins Toma" => {
-                        store
-                            .split_group_for_test(
-                                start,
-                                None,
-                                vec![toma],
-                                ("Rowan and others by the hut", "Toma in the hut"),
-                            )
-                            .await
-                            .unwrap();
-                        if case == "joins Toma" {
-                            "I climb through the rear window into the hut to join Toma."
-                        } else {
-                            "I lead Iris, Mara and all eight villagers through the rear window into the hut to join Toma."
-                        }
-                    }
-                    "walks off" => {
-                        "I walk off down the path to the stream, out of sight and hearing of everyone."
-                    }
-                    _ => {
-                        store
-                            .split_group_for_test(
-                                start,
-                                None,
-                                vec![rowan],
-                                ("Mara, Toma and Iris at the hut", "Rowan down the path"),
-                            )
-                            .await
-                            .unwrap();
-                        "I walk back to the hut and stand with the others."
-                    }
-                };
-                turns.push(
-                    gm_resolves_action(
-                        &game,
-                        &store,
-                        &first,
-                        limits,
-                        ("move", serde_json::json!({"description": description})),
-                    )
-                    .await,
-                );
-                let right = match case {
-                    "joins Toma" => {
-                        together(vec![rowan, toma]).await
-                            && !together(vec![rowan, iris]).await
-                            && together(vec![iris, mara]).await
-                    }
-                    "a crowd joins Toma" => {
-                        let everyone = sqlx::query_scalar::<_, i64>("SELECT id FROM character")
-                            .fetch_all(&store.pool())
-                            .await
-                            .unwrap();
-                        together(everyone).await
-                    }
-                    "walks off" => {
-                        !together(vec![rowan, iris]).await
-                            && !together(vec![rowan, mara]).await
-                            && !together(vec![rowan, toma]).await
-                            && together(vec![iris, mara, toma]).await
-                    }
-                    _ => together(vec![rowan, iris, mara, toma]).await,
-                };
-                let calls: Vec<String> = sqlx::query_scalar(
-                    "SELECT json_extract(value, '$.name') || ' ' || json_extract(value, '$.arguments') \
-                     FROM recorded_content, json_each(json_extract(recorded_content.body, '$.content.value')) \
-                     WHERE json_extract(recorded_content.body, '$.content.type') = 'ToolCalls' \
-                     ORDER BY recorded_content.id",
-                )
-                .fetch_all(&store.pool())
-                .await
-                .unwrap();
-                let calls: Vec<&String> = calls
-                    .iter()
-                    .filter(|call| {
-                        ["split_group", "move_to_group"]
-                            .iter()
-                            .any(|name| call.starts_with(name))
-                    })
-                    .collect();
-                println!(
-                    "GM GROUPS #{repeat} {case}: {} | group calls: {calls:?}",
-                    if right { "ok" } else { "WRONG" },
-                );
-                println!(
-                    "GM NARRATION #{repeat} {case}: Rowan {:?} | Iris {:?}",
-                    narrations(&store, &first).await,
-                    narrations(&store, &second).await
-                );
-                for result in turns {
-                    if let Err(error) = result {
-                        failures.push(format!("#{repeat} {case}: {error}"));
-                    }
-                }
-                if !right {
-                    failures.push(format!("#{repeat} {case}: the groups are wrong afterwards"));
-                }
-                if let Some(problem) = rejected_output(&store).await {
-                    failures.push(format!("#{repeat} {case}: {problem}"));
-                }
-                game.shutdown().await.unwrap();
+                failures.extend(run_regroup_case(model, limits, case, repeat).await);
             }
         }
         println!("GM GROUPS runs={repeats} failures={}", failures.len());
         assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// One case on the real GM: what went wrong, if anything.
+    async fn run_regroup_case(
+        model: &DeviceModel,
+        limits: Limits,
+        case: &str,
+        repeat: u64,
+    ) -> Vec<String> {
+        let sampling = Sampling {
+            seed: model.sampling.seed.map(|seed| seed + repeat),
+            ..model.sampling.clone()
+        };
+        let (game, store, _db, first, second) = named_two_player_game_in(
+            regroup_scenario(case),
+            SharedModel(Arc::clone(&model.backend)),
+            limits,
+            sampling,
+        )
+        .await;
+        let (mara, toma) = (
+            character_named(&store, "Mara").await,
+            character_named(&store, "Toma").await,
+        );
+        let (rowan, iris) = (first.character_id, second.character_id);
+        let description = regroup_start(case, &store, rowan, toma).await;
+        let turn = gm_resolves_action(
+            &game,
+            &store,
+            &first,
+            limits,
+            ("move", serde_json::json!({"description": description})),
+        )
+        .await;
+        let right = regrouped_rightly(case, &store, [rowan, iris, mara, toma]).await;
+        let calls = recorded_group_calls(&store).await;
+        println!(
+            "GM GROUPS #{repeat} {case}: {} | group calls: {calls:?}",
+            if right { "ok" } else { "WRONG" },
+        );
+        println!(
+            "GM NARRATION #{repeat} {case}: Rowan {:?} | Iris {:?}",
+            narrations(&store, &first).await,
+            narrations(&store, &second).await
+        );
+        let mut failures = Vec::new();
+        if let Err(error) = turn {
+            failures.push(format!("#{repeat} {case}: {error}"));
+        }
+        if !right {
+            failures.push(format!("#{repeat} {case}: the groups are wrong afterwards"));
+        }
+        if let Some(problem) = rejected_output(&store).await {
+            failures.push(format!("#{repeat} {case}: {problem}"));
+        }
+        game.shutdown().await.unwrap();
+        failures
+    }
+
+    /// The hut scenario; the crowd case adds eight villagers standing with Mara, so listing the
+    /// group is long.
+    fn regroup_scenario(case: &str) -> Scenario {
+        let mut scenario = Scenario::hut();
+        let crowd = if case == "a crowd joins Toma" { 8 } else { 0 };
+        for number in 1..=crowd {
+            scenario.npcs.push(crate::scenario::Npc {
+                name: format!("Villager {number}"),
+                group: "charcoal hut".into(),
+                position: "outside the hut, with Mara".into(),
+                description: "A villager who came with Mara to help.".into(),
+                background: String::new(),
+                motive: String::new(),
+                ambition: String::new(),
+                sheet: serde_json::json!({}),
+                notes: Default::default(),
+            });
+        }
+        scenario
+    }
+
+    async fn character_named(store: &Store, name: &str) -> i64 {
+        sqlx::query_scalar::<_, i64>("SELECT id FROM character WHERE name = ?")
+            .bind(name)
+            .fetch_one(&store.pool())
+            .await
+            .unwrap()
+    }
+
+    /// Whether all the characters are in one group.
+    async fn together(store: &Store, ids: Vec<i64>) -> bool {
+        let mut groups = Vec::new();
+        for id in ids {
+            groups.push(store.character_group_id(id).await.unwrap());
+        }
+        groups.dedup();
+        groups.len() == 1
+    }
+
+    /// Put the characters where the case starts, and say what Rowan does.
+    async fn regroup_start(case: &str, store: &Store, rowan: i64, toma: i64) -> &'static str {
+        let start = store.character_group_id(rowan).await.unwrap();
+        match case {
+            "joins Toma" | "a crowd joins Toma" => {
+                store
+                    .split_group_for_test(
+                        start,
+                        None,
+                        vec![toma],
+                        ("Rowan and others by the hut", "Toma in the hut"),
+                    )
+                    .await
+                    .unwrap();
+                if case == "joins Toma" {
+                    "I climb through the rear window into the hut to join Toma."
+                } else {
+                    "I lead Iris, Mara and all eight villagers through the rear window into the hut to join Toma."
+                }
+            }
+            "walks off" => {
+                "I walk off down the path to the stream, out of sight and hearing of everyone."
+            }
+            _ => {
+                store
+                    .split_group_for_test(
+                        start,
+                        None,
+                        vec![rowan],
+                        ("Mara, Toma and Iris at the hut", "Rowan down the path"),
+                    )
+                    .await
+                    .unwrap();
+                "I walk back to the hut and stand with the others."
+            }
+        }
+    }
+
+    /// Whether the groups are as the case should leave them.
+    async fn regrouped_rightly(case: &str, store: &Store, ids: [i64; 4]) -> bool {
+        let [rowan, iris, mara, toma] = ids;
+        match case {
+            "joins Toma" => {
+                together(store, vec![rowan, toma]).await
+                    && !together(store, vec![rowan, iris]).await
+                    && together(store, vec![iris, mara]).await
+            }
+            "a crowd joins Toma" => {
+                let everyone = sqlx::query_scalar::<_, i64>("SELECT id FROM character")
+                    .fetch_all(&store.pool())
+                    .await
+                    .unwrap();
+                together(store, everyone).await
+            }
+            "walks off" => {
+                !together(store, vec![rowan, iris]).await
+                    && !together(store, vec![rowan, mara]).await
+                    && !together(store, vec![rowan, toma]).await
+                    && together(store, vec![iris, mara, toma]).await
+            }
+            _ => together(store, vec![rowan, iris, mara, toma]).await,
+        }
+    }
+
+    /// The group calls the GM made, each as its name and arguments.
+    async fn recorded_group_calls(store: &Store) -> Vec<String> {
+        let calls: Vec<String> = sqlx::query_scalar(
+            "SELECT json_extract(value, '$.name') || ' ' || json_extract(value, '$.arguments') \
+             FROM recorded_content, json_each(json_extract(recorded_content.body, '$.content.value')) \
+             WHERE json_extract(recorded_content.body, '$.content.type') = 'ToolCalls' \
+             ORDER BY recorded_content.id",
+        )
+        .fetch_all(&store.pool())
+        .await
+        .unwrap();
+        calls
+            .into_iter()
+            .filter(|call| {
+                ["split_group", "move_to_group"]
+                    .iter()
+                    .any(|name| call.starts_with(name))
+            })
+            .collect()
     }
 
     #[tokio::test]
@@ -12755,29 +12856,7 @@ mod tests {
                 {
                     continue;
                 }
-                let mut request = base.clone();
-                request.sampling = model.sampling.clone();
-                // Only the agent's standing instructions: its earlier conversation would
-                // pull the choice toward what that conversation was about.
-                request
-                    .messages
-                    .retain(|message| message.role == Role::System);
-                request.messages.push(Message::text(
-                    Role::User,
-                    format!(
-                        "Call the `{}` tool now ({}). Action 1 is presented, and groups 1 and 2 are at this location.",
-                        tool.name, tool.description
-                    ),
-                ));
-                let response = model
-                    .backend
-                    .complete(request, |_| {})
-                    .await
-                    .expect("the model answers");
-                let called: Vec<String> = match response.content {
-                    Content::ToolCalls(calls) => calls.into_iter().map(|call| call.name).collect(),
-                    Content::Text(_) => vec![],
-                };
+                let called = tools_called_when_asked_for(model, base, tool).await;
                 if called.first() != Some(&tool.name) {
                     wrong.push(format!("{kind} {}: called {called:?}", tool.name));
                 }
@@ -12788,6 +12867,51 @@ mod tests {
             .find(|(kind, _)| *kind == "asked player")
             .expect("the asked player's request")
             .1;
+        let chose = tool_chosen_by_asked_player(model, asked).await;
+        if chose.as_deref() != Some("do_nothing") {
+            wrong.push(format!(
+                "asked player who does not mind: chose {chose:?}, not do_nothing"
+            ));
+        }
+        assert!(wrong.is_empty(), "tool calls went wrong: {wrong:#?}");
+    }
+
+    /// The tools the model calls when told to call this one, in the agent's own context.
+    async fn tools_called_when_asked_for(
+        model: &DeviceModel,
+        base: &crate::llm::Request,
+        tool: &crate::llm::ToolDefinition,
+    ) -> Vec<String> {
+        let mut request = base.clone();
+        request.sampling = model.sampling.clone();
+        // Only the agent's standing instructions: its earlier conversation would
+        // pull the choice toward what that conversation was about.
+        request
+            .messages
+            .retain(|message| message.role == Role::System);
+        request.messages.push(Message::text(
+            Role::User,
+            format!(
+                "Call the `{}` tool now ({}). Action 1 is presented, and groups 1 and 2 are at this location.",
+                tool.name, tool.description
+            ),
+        ));
+        let response = model
+            .backend
+            .complete(request, |_| {})
+            .await
+            .expect("the model answers");
+        match response.content {
+            Content::ToolCalls(calls) => calls.into_iter().map(|call| call.name).collect(),
+            Content::Text(_) => vec![],
+        }
+    }
+
+    /// The tool an asked player picks when they say they do not mind.
+    async fn tool_chosen_by_asked_player(
+        model: &DeviceModel,
+        asked: &crate::llm::Request,
+    ) -> Option<String> {
         let mut request = asked.clone();
         request.sampling = model.sampling.clone();
         request
@@ -12798,16 +12922,10 @@ mod tests {
             .complete(request, |_| {})
             .await
             .expect("the model answers");
-        let chose = match response.content {
+        match response.content {
             Content::ToolCalls(calls) => calls.first().map(|call| call.name.clone()),
             Content::Text(_) => None,
-        };
-        if chose.as_deref() != Some("do_nothing") {
-            wrong.push(format!(
-                "asked player who does not mind: chose {chose:?}, not do_nothing"
-            ));
         }
-        assert!(wrong.is_empty(), "tool calls went wrong: {wrong:#?}");
     }
 
     #[tokio::test]

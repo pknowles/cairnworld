@@ -48,7 +48,9 @@ functions over 15. Slices, in order, each re-measured when done (the full list i
   three helper functions nested in `inspect_pane` moved to module level); production findings 5 to 0.
   Checked with wasm clippy and `npm run test:hydration`. Step 4 of the group-per-GM plan replaces
   the group-specific parts of this code.
-- The 5 test functions in `game.rs`.
+- The 5 test functions in `game.rs`: done 2026-11-16, each split into its scripted replies, its
+  waiting, its per-case run and its assertions or database reads. The CPU one passes; the four
+  real-model ones were each run once and report as before (model-choice failures only).
 - Pre-commit gate (the user's 2026-11-16 request): a tracked hook that runs `scripts/check-quality.sh`
   so a commit that fails any check is refused. Enabled only once the checks pass, so it does not
   block every commit meanwhile.
