@@ -186,3 +186,16 @@ the unchanged request reproduced the recorded summary word for word):
 | "which objects exist and which are reviewed is listed above … so the summary leaves it out", plus state | 0, an "Existing Objects" line instead | 8 | lists remaining tasks instead of saying all reviewed |
 
 No variant stopped the earlier summary's wrong status line being carried into the next summary.
+
+## `name` in `create_object`'s required list (2026-11-15)
+
+Bug: the Storyteller creates connections without `name`, which the game refuses ("Not created. A connection needs name."). In the recorded input of inference 1 the schema's `required` list was `object` and `description`.
+
+Test: a temporary test (since removed) sent that exact recorded request to the real model with the recorded seed plus 0 to 7, and counted `create_object` calls without `name`.
+
+| `create_object` schema | Calls without `name` | Connection calls without `name` |
+|---|---|---|
+| `name` not required (as committed) | 16 of 46 | 16 of 16 |
+| `name` required | 6 of 46 | 6 of 18 |
+
+Three of the eight seeds still left `name` out of every connection call. `ObjectKind::fields` lists `name` as needed for every kind that can be created. The default suite passes (280) with the change.
