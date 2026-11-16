@@ -78,7 +78,7 @@ takes its own instruction ("Summarize the conversation") for the last request.
 
 Measured on the real model with the captured turn (`CAIRNWORLD_REPEATS`): after the history is
 summarised, the Storyteller carries on from the summary alone and its closing reply is counted
-(`the_storyteller_ends_its_fix_turn_with_a_short_note_after_compaction`, known failing; the world
+(`after_compaction_the_storyteller_ends_its_response_to_questions_with_a_short_note`, known failing; the world
 has the captured world's NPCs and groups; a reply that never settles or is cut off counts as a
 failure). Reading the real input showed the role text said "Replies are cut off after about 600
 words" (essays came out at about 600 words) and the instruction to reply with a note lived only in
@@ -93,7 +93,7 @@ the request, which the summary replaces.
 - Tried alone and not kept (summary wording, 5 seeds, on an earlier world that lacked NPCs, so only
   roughly comparable): the next turn sees only the summary and no "open questions" 1/5; the
   summary framed as the agent's own 1/5.
-- What a summary mentions (`a_summary_of_the_storytellers_fix_turn_mentions_a_note`, 10 seeds):
+- What a summary mentions (`a_summary_of_the_storytellers_response_to_questions_mentions_a_note`, 10 seeds):
   current 0/10 (150 words); "the last request in its own words, including how it says to finish"
   8/10 but 318 words (the model copies the whole request); one sentence plus how to finish 2/10;
   reordering `fix_request` 0/10. Replaying a recorded compaction cannot test a summary prompt: replay
@@ -125,7 +125,7 @@ the request, which the summary replaces.
   answers. A question the objects already answer, or that makes no sense for this world, needs no
   change." with the standing note ending "on what you changed, or why you changed nothing". The
   current `fix_request` still says "a short note", which breaks the numeric-range rule.
-- Targeted test `the_storyteller_answers_questions_in_one_fix_turn` (the real fix turn on the Saltgate
+- Targeted test `the_storyteller_responds_to_the_questioners_questions_in_one_turn` (the real response to the questions on the Saltgate
   world, fixed questions, no compaction or Questioner; about a minute a case; one seed). Case "where
   groups are" ("Where exactly do the six groups congregate?"), each row one run:
   - candidate wording, no group locations shown: created a "Saltgate Quay" location and answered "all
@@ -161,9 +161,9 @@ the request, which the summary replaces.
   the stats line said "groups: 6" for both agents; `group_npcs_request` said "NPCs that belong together";
   the `group_name` argument said "Unique name of the new group" (one run named a group "Guild and
   Corrupt Officials"). Absent from the input: any statement that the Questioner does not want the
-  answers, or that only tool calls change the world; the fix turn said the Questioner "asks".
+  answers, or that only tool calls change the world; the Storyteller's request said the Questioner "asks".
 - Every targeted run of the day, all three cases, with refused calls, is in
-  experiments/0012-storyteller-fix-turn.md. The summary below is only the "where groups are" case
+  experiments/0012-storyteller-response-to-questioner-questions.md. The summary below is only the "where groups are" case
   (logs were in `target/tmp/keep`, not tracked):
   - groups shown only through their NPCs ("at X, together with npc 3"), current wording: no group edits;
     re-grouped NPCs with `group_npcs` (105-word reply) and grouped an NPC that does not exist.

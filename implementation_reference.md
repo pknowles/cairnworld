@@ -740,7 +740,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   items, locations and connections skip deleted ones; Developer Mode lists them labelled. A result says
   only what that call created, changed or deleted; the Storyteller and the Questioner see which objects exist, and how many of each kind, in their
   per-request context (the Storyteller's list has no group lines: each NPC line shows its location, its position and who it interacts with, from `Store::group_locations`; the stats line has no group count, for either agent). The Questioner reviews (`review`, `store/review.rs`): `read_object` (one object, so the context never holds more than a few; an NPC shows its group, the group's location and its own position there),
-  `mark_object_reviewed`, `ask_questions` (runs a Storyteller fix turn inside the call, `Game::objects_round`;
+  `mark_object_reviewed`, `ask_questions` (runs the Storyteller's response to the questions inside the call, `Game::objects_round`;
   the result lists the objects it added, changed or removed; Storyteller tools work in the object-creation and review stages)
   or the terminal `core_objects_created`. Reviewed flags are
   `object_reviewed` rows, cleared when an object or what it holds changes. `Store::core_object_problems`
@@ -762,9 +762,9 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   runs the whole flow from a seed to a ready world; `a_summary_of_a_stuck_tool_loop_keeps_the_task_in_progress`
   and `the_real_model_questioner_catches_what_the_storyteller_left_out` cover the summary and the review;
   `the_real_storyteller_creates_objects_without_naming_ids_of_its_own` runs only the Storyteller creating objects
-  and prints counts of replies, rejected calls and objects made, `a_summary_of_the_storytellers_fix_turn_keeps_how_to_answer`
+  and prints counts of replies, rejected calls and objects made, `a_summary_of_the_storytellers_response_to_questions_mentions_a_note`
   measures what a compaction summary keeps (known failing, plans/agent-tuning.md),
-  `the_storyteller_answers_questions_in_one_fix_turn` runs one real fix turn (`Game::storyteller_answers`, the
+  `the_storyteller_responds_to_the_questioners_questions_in_one_turn` runs one real response to the questions (`Game::storyteller_answers`, the
   `ask_questions` path without the Questioner) on fixed questions and fails on a refused call or a note outside
   10 to 60 words (open requirement); the generation tests step the
   world by calling `run_generation_step` themselves (`run_generation_by_hand`), with no worker or waiting; and `cairnworld generate-world` runs the real

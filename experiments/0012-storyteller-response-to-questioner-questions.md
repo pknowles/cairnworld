@@ -1,10 +1,10 @@
-# The Storyteller's fix turn: every run so far (2026-11-14)
+# The Storyteller's response to the Questioner's questions: every run so far (2026-11-14)
 
 Observations only. Each row is one run, seed 0, Qwen3.5-4B Q4_K_M, context 4096, so it shows what
 happened once, not a rate. Logs were kept in `target/tmp/keep/` (untracked, can be lost; the numbers
 below are the record).
 
-Test: `the_storyteller_answers_questions_in_one_fix_turn` (ignored, GPU) on the Saltgate world,
+Test: `the_storyteller_responds_to_the_questioners_questions_in_one_turn` (ignored, GPU) on the Saltgate world,
 no compaction, no Questioner. Cases, in order: "where" = "Where exactly do the six groups
 congregate?"; "stats" = "What are the stats of each group?"; "five" = the five questions captured
 from a real Questioner. Each cell is calls that completed / reply words; "refused" counts calls the
@@ -144,3 +144,18 @@ description and arguments, and the test-world NPC positions.
   list format and `group_npcs` wording together with the `fix_request` and `create_object` wording listed
   above, which are not in this tree. No real-model result exists for the committed combination.
 - `cargo xtask quality` was not run for this change.
+
+## Questioner review, `the_real_model_creates_and_reviews_core_objects_from_a_summary` (2026-11-15)
+
+Facts from the inferences recorded in the test database, one run per row. "Marks" are
+`mark_object_reviewed` calls. The Storyteller's "response to questions" is its turn after the Questioner
+calls `ask_questions`.
+
+| Run | What was different | Observed |
+|---|---|---|
+| A | commit 53e8482, `review_request` unchanged | Stopped by hand at inference 97. 140 `read_object`, 0 marks, 10 `core_objects_created` (all refused: "Not yet reviewed: …" listing all 14 objects). The engine refused the next request at inferences 28, 33, 41 and 49 with "model request needs 4097 tokens but the fixed context capacity is 4096"; the next chat began with a summary saying "All reviewed objects … are complete … Action: Call `core_objects_created` … Refused: None" above an object list with all 14 objects unreviewed. |
+| B | `review_request` says to review one object at a time, reading then marking before the next | Stopped by hand at inference 349: 17 reads, 40 marks, 27 `core_objects_created` (refused), 77 `ask_questions`. The Questioner asked "Is connection 4 between The Bell Cellar and The Tide Chamber?" in identical form at inferences 336, 339 and 342, and the Storyteller answered "Yes, connection 4 is between …" in text with no tool call each time. `core_objects_created` was refused with "These locations cannot be reached from Bell Cellar: The Tide Chamber". Connection 4, named "Cellar to Tide Chamber", ended at location 5 (The Drowned Bell); The Tide Chamber is location 6. The Storyteller's object list showed connections by name only. |
+| C | B plus each connection's two locations and travel time in the Storyteller's object list | Stopped by hand at inference 93: 13 reads, 11 marks. Responses to questions at inferences 43 to 73 each made `update_object` or `create_object` calls and then replied. At inferences 80, 87, 90 and 93 the Storyteller replied "I've updated Mother Wick's description …", "I've updated the Bell Cellar's description …" and so on with no tool call. |
+| D | C plus `fix_request` saying the Questioner does not want the answers and that only tool calls change the world | cargo FAILED (the test's check for refused model output). 90 inferences, 20 reads, 15 marks, 7 `ask_questions`. Responses to questions at inferences 25 to 49 made calls; at 55 and 62 the Storyteller replied "I cannot create a new group or update existing NPC groupings using the available tools" to questions about groups. At 65 to 71 the Questioner read 5 NPCs, an item type and an item without marking any (input 4007 tokens), the next request was refused for size, then after a summary it marked the item type and the item and called `core_objects_created` (inference 76, refused, listing the unreviewed locations and NPCs); it then read and marked those and called `core_objects_created` again at inference 89. cargo reports 12558 s for the test. The 8 refused outputs: connection created without `name` (twice, inference 1), an NPC create cut off at the length limit (5), creates of NPC 3, NPC 4 and item type 1 that already exist (12, 13, 20), `group_npcs` with NPC id 1 which does not exist (16), and the early `core_objects_created` (76). |
+
+Run D is the committed combination.
