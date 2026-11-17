@@ -23,22 +23,22 @@ pub struct ToolCallContext<'a> {
 type ToolExecution = dyn Fn(ToolCallContext<'_>) -> ToolFuture + Send + Sync;
 pub type AfterToolResult = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 
-/// A characters-leave-their-group proposal, made by a grouping tool call. Never applied at the
+/// A characters-leave-their-interaction-group proposal, made by a grouping tool call. Never applied at the
 /// point the tool executes - the turn collects these in call order, checks each, and applies
 /// them all in one transaction when the turn ends (design.md's "Tool boundary"), after the GM has
-/// narrated to the group as it was.
+/// narrated to the interaction group as it was.
 #[derive(Clone)]
 pub struct TopologyChange<G = i64> {
-    pub group_id: G,
-    /// An existing group at the same location for the characters to join.
-    pub target_group_id: Option<G>,
-    pub split: SplitGroup,
+    pub interaction_group_id: G,
+    /// An existing interaction group at the same location for the characters to join.
+    pub target_interaction_group_id: Option<G>,
+    pub split: SplitInteractionGroup,
 }
 
-/// The characters leaving the GM's group, and the names of the group they leave and the group
+/// The characters leaving the GM's interaction group, and the names of the interaction group they leave and the interaction group
 /// they go to.
 #[derive(Clone)]
-pub struct SplitGroup {
+pub struct SplitInteractionGroup {
     pub character_ids: Vec<i64>,
     pub current_name: String,
     pub target_name: String,

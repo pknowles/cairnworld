@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE interaction_group SET retired_at = CURRENT_TIMESTAMP, name = name || ' (retired ' || id || ')' WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "3393f1194c23b7d37113b15ef1eba8d17bd191e084f49db76bdecab42297eb31"
+}

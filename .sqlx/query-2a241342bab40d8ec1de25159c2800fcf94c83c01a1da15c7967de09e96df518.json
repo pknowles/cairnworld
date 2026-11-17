@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE presence_narration SET due_at = datetime(CURRENT_TIMESTAMP, ? || ' seconds'), waiting_for_return = 0, generation = generation + 1 WHERE interaction_group_id = ? AND generation = ? RETURNING generation",
+  "describe": {
+    "columns": [
+      {
+        "name": "generation",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2a241342bab40d8ec1de25159c2800fcf94c83c01a1da15c7967de09e96df518"
+}

@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT npc_response_collection.id, npc_response_collection.root_sequence_id, npc_response_collection.interaction_group_id, npc_response_collection.state, npc_response_collection.scene_revision, interaction_group.scene_revision AS current_revision FROM npc_response_collection JOIN interaction_group ON interaction_group.id = npc_response_collection.interaction_group_id JOIN npc_discussion ON npc_discussion.root_sequence_id = npc_response_collection.root_sequence_id WHERE interaction_group.world_id = ? AND interaction_group.retired_at IS NULL AND npc_response_collection.interaction_group_id NOT IN (SELECT value FROM json_each(?)) AND npc_response_collection.state IN ('collecting', 'selected') AND npc_discussion.state = 'ready'                AND (npc_response_collection.state = 'selected' OR NOT EXISTS (                    SELECT 1 FROM npc_response_collection AS earlier                    WHERE earlier.interaction_group_id = npc_response_collection.interaction_group_id                      AND earlier.state IN ('selected', 'executing'))) AND NOT EXISTS ( SELECT 1 FROM npc_response_source JOIN message ON message.id = npc_response_source.message_id LEFT JOIN inference ON inference.id = message.source_inference_id JOIN sequence ON sequence.id = COALESCE(message.trigger_sequence_id, inference.sequence_id) WHERE npc_response_source.collection_id = npc_response_collection.id AND (sequence.finished_at IS NULL OR sequence.error IS NOT NULL)) ORDER BY npc_response_collection.id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "root_sequence_id",
+        "ordinal": 1,
+        "type_info": "Integer"
+      },
+      {
+        "name": "interaction_group_id",
+        "ordinal": 2,
+        "type_info": "Integer"
+      },
+      {
+        "name": "state",
+        "ordinal": 3,
+        "type_info": "Text"
+      },
+      {
+        "name": "scene_revision",
+        "ordinal": 4,
+        "type_info": "Integer"
+      },
+      {
+        "name": "current_revision",
+        "ordinal": 5,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "df0bfd371074f7b771f9070e4e8b830e9fe845e46a33145030f67b36bda1f5df"
+}

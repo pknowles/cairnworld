@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT name AS \"name!: String\" FROM location WHERE world_id = ?1 AND deleted = 0 UNION SELECT name FROM interaction_group WHERE world_id = ?1 AND deleted = 0 UNION SELECT name FROM character WHERE world_id = ?1 AND role = 'npc' AND deleted = 0 UNION SELECT name FROM item_type WHERE world_id = ?1 AND deleted = 0 UNION SELECT name FROM item WHERE world_id = ?1 AND deleted = 0",
+  "describe": {
+    "columns": [
+      {
+        "name": "name!: String",
+        "ordinal": 0,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3b53c57b01c91cec01bf97321be16b10ddf8640b2feab1a65005c141b79abbb7"
+}

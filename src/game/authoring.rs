@@ -3,9 +3,9 @@
 //! Questioner reads them, marks them reviewed and says when they are whole.
 //! `create_object` and `update_object` take the kind as an argument; creating
 //! requires a description, which every kind has, and changing carries no field
-//! text of its own, so each field is described once. There is no tool for a
-//! group: every NPC starts in one of its own, `group_npcs` puts NPCs together,
-//! and a group goes with its last NPC.
+//! text of its own, so each field is described once. There is no tool for an
+//! interaction group: every NPC starts in one of its own, `group_npcs` puts NPCs together,
+//! and an interaction group goes with its last NPC.
 //! Every tool is built for one world, so a call can only touch that world.
 
 use std::sync::Arc;
@@ -39,9 +39,10 @@ struct UpdateObject {
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct GroupNpcs {
+struct InteractionGroupNpcs {
     npc_ids: Vec<i64>,
-    group_name: String,
+    #[serde(rename = "group_name")]
+    interaction_group_name: String,
     location_id: i64,
     description: String,
 }
@@ -76,7 +77,7 @@ pub(super) fn storyteller_tools(store: &Store, world: &Arc<World>) -> Result<Vec
         .as_array_mut()
         .expect("the schema lists what is required")
         .extend(["name".into(), "description".into()]);
-    remove_group_kind(&mut create.schema);
+    remove_interaction_group_kind(&mut create.schema);
     list.push(changer::<CreateObject>(
         world,
         create,
@@ -95,7 +96,7 @@ pub(super) fn storyteller_tools(store: &Store, world: &Arc<World>) -> Result<Vec
         serde_json::to_value(schema_for!(UpdateObject)).expect("object schema should serialize"),
     )?;
     drop_null_types(&mut update.schema);
-    remove_group_kind(&mut update.schema);
+    remove_interaction_group_kind(&mut update.schema);
     list.push(changer::<UpdateObject>(
         world,
         update,
@@ -115,7 +116,7 @@ pub(super) fn storyteller_tools(store: &Store, world: &Arc<World>) -> Result<Vec
         serde_json::to_value(schema_for!(DeleteObject)).expect("object schema should serialize"),
     )?;
     drop_null_types(&mut delete.schema);
-    remove_group_kind(&mut delete.schema);
+    remove_interaction_group_kind(&mut delete.schema);
     list.push(give_item_tool(
         world,
         tools.tool(
@@ -123,11 +124,12 @@ pub(super) fn storyteller_tools(store: &Store, world: &Arc<World>) -> Result<Vec
             serde_json::to_value(schema_for!(GiveItem)).expect("schema should serialize"),
         )?,
     ));
-    list.push(group_npcs_tool(
+    list.push(interaction_group_npcs_tool(
         world,
         tools.tool(
             "group_npcs",
-            serde_json::to_value(schema_for!(GroupNpcs)).expect("schema should serialize"),
+            serde_json::to_value(schema_for!(InteractionGroupNpcs))
+                .expect("schema should serialize"),
         )?,
     ));
     list.push(changer::<DeleteObject>(
@@ -142,9 +144,9 @@ pub(super) fn storyteller_tools(store: &Store, world: &Arc<World>) -> Result<Vec
     Ok(list)
 }
 
-/// A group is not created, changed or deleted through these tools, so they do
+/// An interaction group is not created, changed or deleted through these tools, so they do
 /// not offer it as a kind.
-fn remove_group_kind(schema: &mut serde_json::Value) {
+fn remove_interaction_group_kind(schema: &mut serde_json::Value) {
     if let Some(kinds) = schema["properties"]["object"]["enum"].as_array_mut() {
         kinds.retain(|kind| kind != "group");
     }
@@ -186,8 +188,11 @@ fn give_item_tool((store, world): (&Store, &Arc<World>), definition: ToolDefinit
     })
 }
 
-/// Puts NPCs in one group; the result says which group they are in.
-fn group_npcs_tool((store, world): (&Store, &Arc<World>), mut definition: ToolDefinition) -> Tool {
+/// Puts NPCs in one interaction group; the result says which interaction group they are in.
+fn interaction_group_npcs_tool(
+    (store, world): (&Store, &Arc<World>),
+    mut definition: ToolDefinition,
+) -> Tool {
     drop_null_types(&mut definition.schema);
     let store = store.clone();
     let world = Arc::clone(world);
@@ -199,27 +204,27 @@ fn group_npcs_tool((store, world): (&Store, &Arc<World>), mut definition: ToolDe
             let allowed = ["npc_ids", "group_name", "location_id", "description"]
                 .map(String::from)
                 .to_vec();
-            let call: GroupNpcs = match parse(&arguments, &allowed) {
+            let call: InteractionGroupNpcs = match parse(&arguments, &allowed) {
                 Ok(call) => call,
                 Err(error) => return Ok(ToolOutcome::rejected(error)),
             };
             match store
-                .group_npcs(
+                .interaction_group_npcs(
                     world.id,
                     &call.npc_ids,
-                    &call.group_name,
+                    &call.interaction_group_name,
                     call.location_id,
                     &call.description,
                 )
                 .await
             {
-                Ok(group) => {
+                Ok(interaction_group) => {
                     world.publish(DevEvent::Changed {
                         sequence_id: None,
                         inference_id: None,
                     });
                     Ok(ToolOutcome::Completed(format!(
-                        "Grouped in new group {group}."
+                        "Grouped in new group {interaction_group}."
                     )))
                 }
                 Err(error) => match rejection_or_failure(error)? {
@@ -266,12 +271,12 @@ where
                         sequence_id: None,
                         inference_id: None,
                     });
-                    let group = changed
-                        .group
-                        .map(|group| format!(" in new group {group}"))
+                    let interaction_group = changed
+                        .interaction_group
+                        .map(|interaction_group| format!(" in new group {interaction_group}"))
                         .unwrap_or_default();
                     Ok(ToolOutcome::Completed(format!(
-                        "{done} {} {}{group}.",
+                        "{done} {} {}{interaction_group}.",
                         changed.kind, changed.id
                     )))
                 }

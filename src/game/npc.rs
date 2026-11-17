@@ -38,7 +38,7 @@ where
         };
         let Err(error) = result else { return };
         let message = format!("{error:#}");
-        tracing::error!(world_id = world.id, collection_id = collection.id, group_id = collection.group_id, error = %message, "NPC step failed");
+        tracing::error!(world_id = world.id, collection_id = collection.id, interaction_group_id = collection.interaction_group_id, error = %message, "NPC step failed");
         // A step that failed before it had a sequence of its own (or whose
         // own failure could not be recorded) must still stop the discussion,
         // or the same step would run again.

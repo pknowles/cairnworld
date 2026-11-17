@@ -1,0 +1,32 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT agent.world_id, agent.id, history_entry.chat_id FROM inference JOIN agent ON agent.id = inference.agent_id JOIN history_entry ON history_entry.id = inference.history_entry_id JOIN chat ON chat.id = history_entry.chat_id WHERE inference.id = ? AND chat.interaction_group_id IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "world_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "id",
+        "ordinal": 1,
+        "type_info": "Integer"
+      },
+      {
+        "name": "chat_id",
+        "ordinal": 2,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "53bf490db6f6d5f541b55f9d5ff1608386b91ef9da58705f82dfe81742d7531e"
+}

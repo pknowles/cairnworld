@@ -215,16 +215,16 @@ fn world_stats(entries: &[ReviewEntry]) -> String {
     )
 }
 
-/// One row of `Store::group_locations`: group ID, its location, then a character in it
+/// One row of `Store::group_locations`: interaction group ID, its location, then a character in it
 /// (ID, name, position).
-type GroupMember = (i64, String, i64, String, Option<String>);
+type InteractionGroupMember = (i64, String, i64, String, Option<String>);
 
-/// The Storyteller's objects, one per line, with what it needs to tell what exists. Groups
+/// The Storyteller's objects, one per line, with what it needs to tell what exists. Interaction groups
 /// are implicit, so they are not listed: an NPC line shows where it is, its position and
 /// who it interacts with, and a connection line the two locations it joins.
 fn storyteller_objects(
     entries: &[ReviewEntry],
-    places: &[GroupMember],
+    places: &[InteractionGroupMember],
     ends: &[(i64, String, String, i64)],
 ) -> String {
     let detail = |entry: &ReviewEntry| match entry.kind.as_str() {
@@ -246,11 +246,12 @@ fn storyteller_objects(
 }
 
 /// Where an NPC is, its position there and who it interacts with.
-fn npc_detail(npc_id: i64, places: &[GroupMember]) -> Option<String> {
-    let (group, location, _, _, position) = places.iter().find(|place| place.2 == npc_id)?;
+fn npc_detail(npc_id: i64, places: &[InteractionGroupMember]) -> Option<String> {
+    let (interaction_group, location, _, _, position) =
+        places.iter().find(|place| place.2 == npc_id)?;
     let others: Vec<String> = places
         .iter()
-        .filter(|place| place.0 == *group && place.2 != npc_id)
+        .filter(|place| place.0 == *interaction_group && place.2 != npc_id)
         .map(|(_, _, id, name, _)| format!("npc {id} {name}"))
         .collect();
     let with = if others.is_empty() {
@@ -595,7 +596,7 @@ where
         world_id: i64,
     ) -> Result<String> {
         let entries = self.store.review_list(world_id).await?;
-        let places = self.store.group_locations(world_id).await?;
+        let places = self.store.interaction_group_locations(world_id).await?;
         let ends = self.store.connection_ends(world_id).await?;
         let objects = storyteller_objects(&entries, &places, &ends);
         prompts::fill(
@@ -751,7 +752,7 @@ where
     /// more, then the grouping of the NPCs, then the items.
     async fn storyteller_creates_first_objects(self: &Arc<Self>, scope: &StepScope) -> Result<()> {
         self.create_locations_and_connections(scope).await?;
-        self.create_npcs_and_groups(scope).await?;
+        self.create_npcs_and_interaction_groups(scope).await?;
         let request_text = prompts::current()?.storyteller.create_items_request.clone();
         let text = self.with_uncreated_reminder(scope, request_text).await?;
         self.storyteller_object_turn(scope, text).await?;
@@ -780,7 +781,7 @@ where
 
     /// NPCs one at a time until a turn makes none (a Storyteller that never stops is caught by
     /// the limit on inferences for the world), then their grouping.
-    async fn create_npcs_and_groups(self: &Arc<Self>, scope: &StepScope) -> Result<()> {
+    async fn create_npcs_and_interaction_groups(self: &Arc<Self>, scope: &StepScope) -> Result<()> {
         let storyteller = &prompts::current()?.storyteller;
         let world_id = scope.world.id;
         loop {
@@ -793,9 +794,9 @@ where
                 break;
             }
         }
-        // Every NPC starts in a group of its own; grouping is a follow-up.
+        // Every NPC starts in an interaction group of its own; grouping is a follow-up.
         if self.object_count(world_id, "npc").await? > 1 {
-            self.storyteller_object_turn(scope, storyteller.group_npcs_request.clone())
+            self.storyteller_object_turn(scope, storyteller.interaction_group_npcs_request.clone())
                 .await?;
         }
         Ok(())

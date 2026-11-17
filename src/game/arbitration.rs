@@ -1,5 +1,5 @@
 //! The location GM's judgement of a presented action. The GM's turn on the
-//! acting character's group approves or rejects the actions it was presented,
+//! acting character's interaction group approves or rejects the actions it was presented,
 //! may ask other characters whether they intervene, may regroup characters, and
 //! ends by narrating what happened.
 
@@ -121,26 +121,31 @@ struct RejectAction {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct SplitGroup {
-    // The characters leaving this group.
+struct SplitInteractionGroup {
+    // The characters leaving this interaction group.
     character_ids: Vec<i64>,
-    // A short phrase for the group left behind: who and where, such as "Mara and Iris outside the hut".
-    current_group_name: String,
-    // A short phrase for the new group: who and where.
-    new_group_name: String,
+    // A short phrase for the interaction group left behind: who and where, such as "Mara and Iris outside the hut".
+    #[serde(rename = "current_group_name")]
+    current_interaction_group_name: String,
+    // A short phrase for the new interaction group: who and where.
+    #[serde(rename = "new_group_name")]
+    new_interaction_group_name: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct MoveToGroup {
+struct MoveToInteractionGroup {
     // The characters moving.
     character_ids: Vec<i64>,
-    // The other group at this location they join.
-    group_id: i64,
-    // A short phrase for the group left behind: who and where.
-    current_group_name: String,
-    // A short phrase for the group they join, with them in it: who and where.
-    joined_group_name: String,
+    // The other interaction group at this location they join.
+    #[serde(rename = "group_id")]
+    interaction_group_id: i64,
+    // A short phrase for the interaction group left behind: who and where.
+    #[serde(rename = "current_group_name")]
+    current_interaction_group_name: String,
+    // A short phrase for the interaction group they join, with them in it: who and where.
+    #[serde(rename = "joined_group_name")]
+    joined_interaction_group_name: String,
 }
 
 impl<B> Game<B>
@@ -193,12 +198,12 @@ struct Arbitration<B> {
     rejection_notice: Option<super::narration::RejectionNotice>,
     /// The acting character's name.
     actor: String,
-    /// The acting character's group when the turn began, whose GM this is. Its
+    /// The acting character's interaction group when the turn began, whose GM this is. Its
     /// narration reaches the characters who remain in it.
-    group_id: i64,
-    /// Who was in that group when the turn began.
+    interaction_group_id: i64,
+    /// Who was in that interaction group when the turn began.
     members: Vec<i64>,
-    /// The moves the GM approved this turn: the only way to change a group.
+    /// The moves the GM approved this turn: the only way to change an interaction group.
     moves: Mutex<Vec<PendingAction>>,
 }
 
@@ -231,11 +236,11 @@ where
         request: ArbitrationRequest<'_>,
     ) -> Result<Arc<Self>> {
         let store = &game.store;
-        let group_id = store
-            .character_group_id(pending.character_id)
+        let interaction_group_id = store
+            .character_interaction_group_id(pending.character_id)
             .await
             .context("resolving acting character's group for arbitration")?;
-        let chat = store.group_chat(group_id).await?;
+        let chat = store.interaction_group_chat(interaction_group_id).await?;
         ensure!(
             chat.chat_id() == pending.gm_chat_id && chat.agent_id() == pending.gm_agent_id,
             "pending action {} names GM chat {} for agent {}, but its group now uses chat {} for agent {}",
@@ -256,7 +261,7 @@ where
         };
         let scope = NarrationScope {
             world_id: pending.world_id,
-            group_id,
+            interaction_group_id,
             actor: Some(pending.character_id),
             presented: Arc::clone(&presented),
         };
@@ -279,8 +284,10 @@ where
             narrate,
             rejection_notice,
             actor,
-            group_id,
-            members: store.group_character_ids(group_id).await?,
+            interaction_group_id,
+            members: store
+                .interaction_group_character_ids(interaction_group_id)
+                .await?,
             moves: Mutex::new(Vec::new()),
         }))
     }
@@ -349,8 +356,8 @@ where
         Ok(Some(narration))
     }
 
-    /// Characters who left this group are in groups with GMs of their own, each of which narrates
-    /// the arrival to its own group, as this GM narrates the departure to the characters who
+    /// Characters who left this interaction group are in interaction groups with GMs of their own, each of which narrates
+    /// the arrival to its own interaction group, as this GM narrates the departure to the characters who
     /// remain.
     async fn narrate_arrivals(&self, call: &CallContext) -> Result<()> {
         let store = &self.game.store;
@@ -366,16 +373,19 @@ where
         let prompts = prompts::current()?;
         let mut arrivals: Vec<(i64, Vec<i64>)> = Vec::new();
         for &character_id in &self.members {
-            let group_id = store.character_group_id(character_id).await?;
-            if group_id == self.group_id {
+            let interaction_group_id = store.character_interaction_group_id(character_id).await?;
+            if interaction_group_id == self.interaction_group_id {
                 continue;
             }
-            match arrivals.iter_mut().find(|(group, _)| *group == group_id) {
+            match arrivals
+                .iter_mut()
+                .find(|(interaction_group, _)| *interaction_group == interaction_group_id)
+            {
                 Some((_, arrived)) => arrived.push(character_id),
-                None => arrivals.push((group_id, vec![character_id])),
+                None => arrivals.push((interaction_group_id, vec![character_id])),
             }
         }
-        for (group_id, arrived) in arrivals {
+        for (interaction_group_id, arrived) in arrivals {
             let names = store.character_names(&arrived).await?.join(", ");
             let request = prompts::fill(
                 &prompts.gm.arrival_request,
@@ -388,10 +398,10 @@ where
             let narration = self
                 .game
                 .narration_turn(
-                    group_id,
+                    interaction_group_id,
                     NarrationScope {
                         world_id: mover.world_id,
-                        group_id,
+                        interaction_group_id,
                         actor: arrived
                             .contains(&mover.character_id)
                             .then_some(mover.character_id),
@@ -449,10 +459,10 @@ where
     /// What the GM's narrate call said, delivered to those who perceived it.
     async fn narration(&self, inference_id: i64) -> Result<Narration> {
         let (pending, store) = (&self.pending, &self.game.store);
-        // The GM narrated to the group as it was when the move happened; any regrouping applied
+        // The GM narrated to the interaction group as it was when the move happened; any regrouping applied
         // when the turn ended.
         let mut narration = self.narrate.finish(
-            (self.group_id, pending.sequence_id),
+            (self.interaction_group_id, pending.sequence_id),
             inference_id,
             Some(pending.character_id),
         )?;
@@ -524,12 +534,14 @@ where
             self.tool(
                 &prompts,
                 "split_group",
-                |this, split: SplitGroup, _| async move { this.split(split).await },
+                |this, split: SplitInteractionGroup, _| async move { this.split(split).await },
             )?,
             self.tool(
                 &prompts,
                 "move_to_group",
-                |this, moving: MoveToGroup, _| async move { this.move_to_group(moving).await },
+                |this, moving: MoveToInteractionGroup, _| async move {
+                    this.move_to_interaction_group(moving).await
+                },
             )?,
             self.tool(
                 &prompts,
@@ -733,7 +745,7 @@ where
         }
     }
 
-    /// Group changes follow an approved move and nothing else.
+    /// Interaction group changes follow an approved move and nothing else.
     fn ensure_moved(&self) -> Result<()> {
         if !self
             .moves
@@ -746,39 +758,42 @@ where
         reject("a group changes only after you approve a move with approve_move")
     }
 
-    async fn split(&self, split: SplitGroup) -> Result<ToolOutcome> {
+    async fn split(&self, split: SplitInteractionGroup) -> Result<ToolOutcome> {
         self.ensure_moved()?;
-        let group_id = self
+        let interaction_group_id = self
             .game
             .store
-            .character_group_id(self.pending.character_id)
+            .character_interaction_group_id(self.pending.character_id)
             .await?;
         Ok(ToolOutcome::PendingTopologyChange(TopologyChange {
-            group_id,
-            target_group_id: None,
-            split: tools::SplitGroup {
+            interaction_group_id,
+            target_interaction_group_id: None,
+            split: tools::SplitInteractionGroup {
                 character_ids: split.character_ids,
-                current_name: split.current_group_name,
-                target_name: split.new_group_name,
+                current_name: split.current_interaction_group_name,
+                target_name: split.new_interaction_group_name,
                 continue_with_character_id: None,
             },
         }))
     }
 
-    async fn move_to_group(&self, moving: MoveToGroup) -> Result<ToolOutcome> {
+    async fn move_to_interaction_group(
+        &self,
+        moving: MoveToInteractionGroup,
+    ) -> Result<ToolOutcome> {
         self.ensure_moved()?;
-        let group_id = self
+        let interaction_group_id = self
             .game
             .store
-            .character_group_id(self.pending.character_id)
+            .character_interaction_group_id(self.pending.character_id)
             .await?;
         Ok(ToolOutcome::PendingTopologyChange(TopologyChange {
-            group_id,
-            target_group_id: Some(moving.group_id),
-            split: tools::SplitGroup {
+            interaction_group_id,
+            target_interaction_group_id: Some(moving.interaction_group_id),
+            split: tools::SplitInteractionGroup {
                 character_ids: moving.character_ids,
-                current_name: moving.current_group_name,
-                target_name: moving.joined_group_name,
+                current_name: moving.current_interaction_group_name,
+                target_name: moving.joined_interaction_group_name,
                 continue_with_character_id: None,
             },
         }))
@@ -844,9 +859,15 @@ where
                 pending.id, check.action_id
             ));
         }
-        let group_id = store.character_group_id(pending.character_id).await?;
-        let all_npcs = store.group_npc_ids(group_id).await?;
-        let present = store.group_character_ids(group_id).await?;
+        let interaction_group_id = store
+            .character_interaction_group_id(pending.character_id)
+            .await?;
+        let all_npcs = store
+            .interaction_group_npc_ids(interaction_group_id)
+            .await?;
+        let present = store
+            .interaction_group_character_ids(interaction_group_id)
+            .await?;
         if check.character_ids.is_empty() {
             return reject("name at least one character to ask");
         }

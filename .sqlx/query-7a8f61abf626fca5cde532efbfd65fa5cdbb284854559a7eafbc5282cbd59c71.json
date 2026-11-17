@@ -1,0 +1,44 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT interaction_group_id, last_announced_character_ids, due_at, generation, waiting_for_return AS \"waiting_for_return: bool\" FROM presence_narration WHERE interaction_group_id IN (SELECT value FROM json_each(?))",
+  "describe": {
+    "columns": [
+      {
+        "name": "interaction_group_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "last_announced_character_ids",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "due_at",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "generation",
+        "ordinal": 3,
+        "type_info": "Integer"
+      },
+      {
+        "name": "waiting_for_return: bool",
+        "ordinal": 4,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "7a8f61abf626fca5cde532efbfd65fa5cdbb284854559a7eafbc5282cbd59c71"
+}

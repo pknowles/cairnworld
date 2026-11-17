@@ -226,7 +226,7 @@ pub struct Usage {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum Segment {
-    /// Frozen group provenance for a historical chat, presented as a user turn.
+    /// Frozen interaction group provenance for a historical chat, presented as a user turn.
     Provenance {
         provenance: i64,
     },
@@ -395,8 +395,8 @@ pub struct AgentInfo {
     pub id: i64,
     pub role: String,
     pub character_name: Option<String>,
-    /// The group a GM agent is or was the GM of, as named when its chat closed.
-    pub group_name: Option<String>,
+    /// The interaction group a GM agent is or was the GM of, as named when its chat closed.
+    pub interaction_group_name: Option<String>,
 }
 
 /// One entry of a raw agent history page. Raw messages, summary markers that
@@ -467,8 +467,8 @@ pub struct RawHistoryCursor {
 }
 
 /// A chat: its ordered bounded parents (design.md's split/merge), and, when a non-retired
-/// group currently uses it as its chat, that group's id/name. A chat its group has replaced
-/// has no group.
+/// interaction group currently uses it as its chat, that interaction group's id/name. A chat its interaction group has replaced
+/// has no interaction group.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ChatNode {
     pub chat_id: i64,
@@ -476,7 +476,7 @@ pub struct ChatNode {
     /// chat's history is each parent's own entries up to `through_position`,
     /// in this order, followed by this chat's own entries.
     pub parents: Vec<ChatSource>,
-    pub head: Option<InteractingCharactersLabel>,
+    pub head: Option<InteractionGroupLabel>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -486,9 +486,9 @@ pub struct ChatSource {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct InteractingCharactersLabel {
-    pub group_id: i64,
-    pub group_name: String,
+pub struct InteractionGroupLabel {
+    pub interaction_group_id: i64,
+    pub interaction_group_name: String,
 }
 
 /// A stable object kind. Together with the database id this identifies one
@@ -499,7 +499,8 @@ pub struct InteractingCharactersLabel {
 pub enum ObjectType {
     Character,
     Connection,
-    Group,
+    #[serde(rename = "group")]
+    InteractionGroup,
     Item,
     ItemType,
     Location,
@@ -510,7 +511,7 @@ impl ObjectType {
         match value {
             "character" => Some(Self::Character),
             "connection" => Some(Self::Connection),
-            "group" => Some(Self::Group),
+            "group" => Some(Self::InteractionGroup),
             "item" => Some(Self::Item),
             "item_type" => Some(Self::ItemType),
             "location" => Some(Self::Location),
@@ -522,7 +523,7 @@ impl ObjectType {
         match self {
             Self::Character => "character",
             Self::Connection => "connection",
-            Self::Group => "group",
+            Self::InteractionGroup => "group",
             Self::Item => "item",
             Self::ItemType => "item_type",
             Self::Location => "location",

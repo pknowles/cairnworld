@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT interaction_group.chat_id, chat.agent_id FROM interaction_group JOIN chat ON chat.id = interaction_group.chat_id WHERE interaction_group.id = ? AND interaction_group.world_id = ? AND retired_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "agent_id",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "e0d4d59adf09188f99e17c0f53ca8911144a127a0bae9c993309f7428fa0727b"
+}

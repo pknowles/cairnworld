@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE interaction_group SET scene_revision = scene_revision + 1 WHERE id = ? RETURNING scene_revision",
+  "describe": {
+    "columns": [
+      {
+        "name": "scene_revision",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c960e47b6c7c3884ed57f527c189792863917e58946c4ed37392dd0b8f1664b9"
+}

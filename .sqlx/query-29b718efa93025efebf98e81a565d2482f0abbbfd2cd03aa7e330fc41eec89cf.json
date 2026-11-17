@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE character_interaction_group SET interaction_group_id = ?, description = ? WHERE character_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "29b718efa93025efebf98e81a565d2482f0abbbfd2cd03aa7e330fc41eec89cf"
+}

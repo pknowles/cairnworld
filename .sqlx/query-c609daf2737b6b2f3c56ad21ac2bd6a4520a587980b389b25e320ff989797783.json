@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat SET interaction_group_name = interaction_group.name              FROM interaction_group WHERE interaction_group.id = ?1 AND chat.id = interaction_group.chat_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "c609daf2737b6b2f3c56ad21ac2bd6a4520a587980b389b25e320ff989797783"
+}

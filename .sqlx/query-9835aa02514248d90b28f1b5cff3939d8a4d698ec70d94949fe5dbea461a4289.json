@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT character_interaction_group.character_id FROM character_interaction_group JOIN character_presence USING (character_id) JOIN character ON character.id = character_interaction_group.character_id WHERE interaction_group_id = ? AND absent_since IS NULL AND json_type(sheet, '$.ready') = 'true' ORDER BY character_interaction_group.character_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "character_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9835aa02514248d90b28f1b5cff3939d8a4d698ec70d94949fe5dbea461a4289"
+}

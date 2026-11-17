@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT character.id FROM character              LEFT JOIN character_interaction_group ON character_interaction_group.character_id = character.id              WHERE character.world_id = ? AND character.role = 'pc'                AND character_interaction_group.character_id IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "66825e088afd979d024e444b63c96bab0fff202f2e3fbf866812e087f5acf4a3"
+}

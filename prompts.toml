@@ -579,7 +579,7 @@ connect_locations_request = "Use create_object to create connections so that eve
 
 next_npc_request = "Use create_object to create the next NPC the world needs, giving every field a value. If every NPC it needs exists, reply that none are left."
 
-group_npcs_request = "Use group_npcs for NPCs that start out interacting, able to see or hear each other act, as the world summary describes. A faction or other category is not a group."
+interaction_group_npcs_request ="Use group_npcs for NPCs that start out interacting, able to see or hear each other act, as the world summary describes. A faction or other category is not a group."
 
 create_items_request = "Use create_object to create the item types and items the world needs, giving every field a value. If it needs none, say so."
 

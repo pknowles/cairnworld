@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT world_id, chat_id FROM interaction_group WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "world_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "chat_id",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "7d707b40bc1ca6b91c4689652cc0acf0b70b1930102c1455f4eb9b737e209de2"
+}

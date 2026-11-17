@@ -118,7 +118,7 @@ pub struct Person {
 pub struct ResponseCollection {
     pub id: i64,
     pub root_sequence_id: i64,
-    pub group_id: i64,
+    pub interaction_group_id: i64,
     pub world_id: i64,
 }
 
@@ -180,18 +180,18 @@ enum Cause<'a> {
 }
 
 impl Store {
-    /// Called in the transaction that delivers something the group's
-    /// characters perceive. Advances the group's scene revision and offers every
+    /// Called in the transaction that delivers something the interaction group's
+    /// characters perceive. Advances the interaction group's scene revision and offers every
     /// NPC that received one of `messages` (each NPC's own message, never the
     /// actor's copy) a chance to respond at the new revision; see
     /// `replace_pending_npc_responses`.
     pub(super) async fn offer_npc_responses(
         transaction: &mut Transaction<'_, Sqlite>,
-        group_id: i64,
+        interaction_group_id: i64,
         sequence_id: i64,
         messages: &[i64],
     ) -> Result<()> {
-        let revision = Self::advance_scene_revision(transaction, group_id).await?;
+        let revision = Self::advance_scene_revision(transaction, interaction_group_id).await?;
         // A follow-up belongs to the discussion whose step produced it;
         // anything else is a human turn starting its own.
         let own = sqlx::query!(
@@ -219,7 +219,7 @@ impl Store {
         }
         Self::replace_pending_npc_responses(
             transaction,
-            group_id,
+            interaction_group_id,
             root,
             revision,
             own_collection,
@@ -228,30 +228,30 @@ impl Store {
         .await
     }
 
-    /// Committed fiction or state in the group changed, so work collected
+    /// Committed fiction or state in the interaction group changed, so work collected
     /// against the old revision is stale.
     pub(super) async fn advance_scene_revision(
         transaction: &mut Transaction<'_, Sqlite>,
-        group_id: i64,
+        interaction_group_id: i64,
     ) -> Result<i64> {
         sqlx::query_scalar!(
-            "UPDATE \"group\" SET scene_revision = scene_revision + 1 WHERE id = ? \
+            "UPDATE interaction_group SET scene_revision = scene_revision + 1 WHERE id = ? \
              RETURNING scene_revision",
-            group_id,
+            interaction_group_id,
         )
         .fetch_one(&mut **transaction)
         .await
         .context("advancing the group's scene revision")
     }
 
-    /// Supersede the group's open collections (carrying the messages they had not
+    /// Supersede the interaction group's open collections (carrying the messages they had not
     /// yet answered), then open a collection at `revision` answering those messages
     /// plus `new_sources`, for the NPCs who received any of them and are still
     /// present. It stays ineligible until the sequence that produced each source
     /// message has finished successfully.
     async fn replace_pending_npc_responses(
         transaction: &mut Transaction<'_, Sqlite>,
-        group_id: i64,
+        interaction_group_id: i64,
         root: i64,
         revision: i64,
         keep_collection: Option<i64>,
@@ -260,8 +260,8 @@ impl Store {
         let mut sources = Vec::new();
         // `keep_collection` is the selected set executing this very speech.
         let open_collections = sqlx::query!(
-            "SELECT id, root_sequence_id FROM npc_response_collection              WHERE group_id = ?1 AND state IN ('collecting', 'selected') AND id IS NOT ?2",
-            group_id,
+            "SELECT id, root_sequence_id FROM npc_response_collection              WHERE interaction_group_id = ?1 AND state IN ('collecting', 'selected') AND id IS NOT ?2",
+            interaction_group_id,
             keep_collection,
         )
         .fetch_all(&mut **transaction)
@@ -298,10 +298,10 @@ impl Store {
                      JOIN history_entry ON history_entry.id = message.id \
                      JOIN agent_history ON agent_history.chat_id = history_entry.chat_id \
                      JOIN npc_agent ON npc_agent.agent_id = agent_history.agent_id \
-                     JOIN character_group ON character_group.character_id = npc_agent.character_id \
-                     WHERE message.id = ? AND character_group.group_id = ?",
+                     JOIN character_interaction_group ON character_interaction_group.character_id = npc_agent.character_id \
+                     WHERE message.id = ? AND character_interaction_group.interaction_group_id = ?",
                     source,
-                    group_id,
+                    interaction_group_id,
                 )
                 .fetch_all(&mut **transaction)
                 .await
@@ -314,10 +314,10 @@ impl Store {
             return Ok(());
         }
         let collection_id = sqlx::query_scalar!(
-            "INSERT INTO npc_response_collection (root_sequence_id, group_id, scene_revision, state) \
+            "INSERT INTO npc_response_collection (root_sequence_id, interaction_group_id, scene_revision, state) \
              VALUES (?, ?, ?, 'collecting') RETURNING id",
             root,
-            group_id,
+            interaction_group_id,
             revision,
         )
         .fetch_one(&mut **transaction)
@@ -346,15 +346,15 @@ impl Store {
         Ok(())
     }
 
-    /// A group's characters moved on, so its unanswered collection no longer applies.
-    pub(super) async fn supersede_group_collections(
+    /// An interaction group's characters moved on, so its unanswered collection no longer applies.
+    pub(super) async fn supersede_interaction_group_collections(
         transaction: &mut Transaction<'_, Sqlite>,
-        group_id: i64,
+        interaction_group_id: i64,
     ) -> Result<()> {
         sqlx::query!(
             "UPDATE npc_response_collection SET state = 'superseded' \
-             WHERE group_id = ? AND state IN ('collecting', 'selected')",
-            group_id,
+             WHERE interaction_group_id = ? AND state IN ('collecting', 'selected')",
+            interaction_group_id,
         )
         .execute(&mut **transaction)
         .await
@@ -421,7 +421,7 @@ impl Store {
     /// The NPC's own facts and what it can see where it stands.
     pub async fn npc_scene(&self, character_id: i64) -> Result<NpcScene> {
         let you = sqlx::query!(
-            "SELECT character.name, character.description, character.background, character.motive,                     character.ambition, location.id AS location_id, location.name AS location,                     location.description AS location_description, character_group.group_id              FROM character              JOIN character_group ON character_group.character_id = character.id              JOIN \"group\" ON \"group\".id = character_group.group_id              JOIN location ON location.id = \"group\".location_id              WHERE character.id = ? AND character.role = 'npc'",
+            "SELECT character.name, character.description, character.background, character.motive,                     character.ambition, location.id AS location_id, location.name AS location,                     location.description AS location_description, character_interaction_group.interaction_group_id              FROM character              JOIN character_interaction_group ON character_interaction_group.character_id = character.id              JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id              JOIN location ON location.id = interaction_group.location_id              WHERE character.id = ? AND character.role = 'npc'",
             character_id,
         )
         .fetch_one(&self.pool)
@@ -429,8 +429,8 @@ impl Store {
         .with_context(|| format!("loading NPC {character_id}'s surroundings"))?;
         let present = sqlx::query_as!(
             PersonRow,
-            "SELECT character.name, character.description FROM character_group              JOIN character ON character.id = character_group.character_id              WHERE character_group.group_id = ? AND character.id <> ? AND character.deleted = 0 ORDER BY character.id",
-            you.group_id,
+            "SELECT character.name, character.description FROM character_interaction_group              JOIN character ON character.id = character_interaction_group.character_id              WHERE character_interaction_group.interaction_group_id = ? AND character.id <> ? AND character.deleted = 0 ORDER BY character.id",
+            you.interaction_group_id,
             character_id,
         )
         .fetch_all(&self.pool)
@@ -471,25 +471,26 @@ impl Store {
     }
 
     /// The next finite NPC step for this world, if any work is eligible.
-    /// The next step of NPC work, leaving out groups where a player has a hand
-    /// raised, so one held group never blocks another group's turn.
+    /// The next step of NPC work, leaving out interaction groups where a player has a hand
+    /// raised, so one held interaction group never blocks another interaction group's turn.
     pub async fn next_npc_step(
         &self,
         world_id: i64,
-        held_groups: &[i64],
+        held_interaction_groups: &[i64],
     ) -> Result<Option<NpcStep>> {
-        let held_groups = serde_json::to_string(held_groups).context("encoding held groups")?;
+        let held_interaction_groups =
+            serde_json::to_string(held_interaction_groups).context("encoding held groups")?;
         let Some(row) = sqlx::query!(
-            "SELECT npc_response_collection.id, npc_response_collection.root_sequence_id, npc_response_collection.group_id, \
+            "SELECT npc_response_collection.id, npc_response_collection.root_sequence_id, npc_response_collection.interaction_group_id, \
                     npc_response_collection.state, npc_response_collection.scene_revision, \
-                    \"group\".scene_revision AS current_revision \
+                    interaction_group.scene_revision AS current_revision \
              FROM npc_response_collection \
-             JOIN \"group\" ON \"group\".id = npc_response_collection.group_id \
+             JOIN interaction_group ON interaction_group.id = npc_response_collection.interaction_group_id \
              JOIN npc_discussion ON npc_discussion.root_sequence_id = npc_response_collection.root_sequence_id \
-             WHERE \"group\".world_id = ? AND \"group\".retired_at IS NULL \
-               AND npc_response_collection.group_id NOT IN (SELECT value FROM json_each(?)) \
+             WHERE interaction_group.world_id = ? AND interaction_group.retired_at IS NULL \
+               AND npc_response_collection.interaction_group_id NOT IN (SELECT value FROM json_each(?)) \
                AND npc_response_collection.state IN ('collecting', 'selected') \
-               AND npc_discussion.state = 'ready'                AND (npc_response_collection.state = 'selected' OR NOT EXISTS (                    SELECT 1 FROM npc_response_collection AS earlier                    WHERE earlier.group_id = npc_response_collection.group_id                      AND earlier.state IN ('selected', 'executing'))) \
+               AND npc_discussion.state = 'ready'                AND (npc_response_collection.state = 'selected' OR NOT EXISTS (                    SELECT 1 FROM npc_response_collection AS earlier                    WHERE earlier.interaction_group_id = npc_response_collection.interaction_group_id                      AND earlier.state IN ('selected', 'executing'))) \
                AND NOT EXISTS ( \
                    SELECT 1 FROM npc_response_source \
                    JOIN message ON message.id = npc_response_source.message_id \
@@ -499,7 +500,7 @@ impl Store {
                      AND (sequence.finished_at IS NULL OR sequence.error IS NOT NULL)) \
              ORDER BY npc_response_collection.id LIMIT 1",
             world_id,
-            held_groups,
+            held_interaction_groups,
         )
         .fetch_optional(&self.pool)
         .await
@@ -510,7 +511,7 @@ impl Store {
         let collection = ResponseCollection {
             id: row.id,
             root_sequence_id: row.root_sequence_id,
-            group_id: row.group_id,
+            interaction_group_id: row.interaction_group_id,
             world_id,
         };
         if row.scene_revision != row.current_revision {
@@ -546,15 +547,15 @@ impl Store {
             .await
             .context("refreshing a stale collection")?;
         let revision = sqlx::query_scalar!(
-            "SELECT scene_revision FROM \"group\" WHERE id = ?",
-            collection.group_id,
+            "SELECT scene_revision FROM interaction_group WHERE id = ?",
+            collection.interaction_group_id,
         )
         .fetch_one(&mut *transaction)
         .await
         .context("reading the group's scene revision")?;
         Self::replace_pending_npc_responses(
             &mut transaction,
-            collection.group_id,
+            collection.interaction_group_id,
             collection.root_sequence_id,
             revision,
             None,

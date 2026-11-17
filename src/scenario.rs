@@ -29,13 +29,15 @@ pub struct Scenario {
     #[serde(default)]
     pub notes: Notes,
     pub starting_location: String,
-    pub starting_group: String,
+    #[serde(rename = "starting_group")]
+    pub starting_interaction_group: String,
     /// Where within its location the first player's character starts.
     pub starting_position: String,
     pub locations: Vec<Location>,
     #[serde(default)]
     pub connections: Vec<Connection>,
-    pub groups: Vec<Group>,
+    #[serde(rename = "groups")]
+    pub interaction_groups: Vec<InteractionGroup>,
     #[serde(default)]
     pub npcs: Vec<Npc>,
     #[serde(default)]
@@ -72,7 +74,7 @@ pub struct Connection {
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Group {
+pub struct InteractionGroup {
     pub name: String,
     pub location: String,
     #[serde(default)]
@@ -84,7 +86,8 @@ pub struct Group {
 #[serde(deny_unknown_fields)]
 pub struct Npc {
     pub name: String,
-    pub group: String,
+    #[serde(rename = "group")]
+    pub interaction_group: String,
     /// Where within its location the NPC is.
     pub position: String,
     pub description: String,
@@ -177,25 +180,25 @@ impl Scenario {
                 "connection travel time cannot be negative"
             );
         }
-        let group_names = self
-            .groups
+        let interaction_group_names = self
+            .interaction_groups
             .iter()
-            .map(|group| group.name.as_str())
+            .map(|interaction_group| interaction_group.name.as_str())
             .collect::<std::collections::HashSet<_>>();
         ensure!(
-            group_names.len() == self.groups.len(),
+            interaction_group_names.len() == self.interaction_groups.len(),
             "scenario has duplicate group names"
         );
         ensure!(
-            group_names.contains(self.starting_group.as_str()),
+            interaction_group_names.contains(self.starting_interaction_group.as_str()),
             "scenario starting group {} does not exist",
-            self.starting_group
+            self.starting_interaction_group
         );
-        for group in &self.groups {
+        for interaction_group in &self.interaction_groups {
             ensure!(
-                location_names.contains(group.location.as_str()),
+                location_names.contains(interaction_group.location.as_str()),
                 "group {} references an unknown location",
-                group.name
+                interaction_group.name
             );
         }
         ensure!(
@@ -204,7 +207,7 @@ impl Scenario {
         );
         for npc in &self.npcs {
             ensure!(
-                group_names.contains(npc.group.as_str()),
+                interaction_group_names.contains(npc.interaction_group.as_str()),
                 "NPC {} references an unknown group",
                 npc.name
             );
@@ -268,11 +271,14 @@ mod tests {
             .await
             .unwrap();
         let installed = store.install_scenario(&owner, &scenario).await.unwrap();
-        let group = store
-            .character_group_id(installed.member.character_id)
+        let interaction_group = store
+            .character_interaction_group_id(installed.member.character_id)
             .await
             .unwrap();
-        let ids = store.group_npc_ids(group).await.unwrap();
+        let ids = store
+            .interaction_group_npc_ids(interaction_group)
+            .await
+            .unwrap();
         assert_eq!(ids.len(), scenario.npcs.len());
         for id in ids {
             let scene = store.npc_scene(id).await.unwrap();
@@ -318,7 +324,7 @@ mod tests {
             storyteller_summary: String::new(),
             notes: Notes::default(),
             starting_location: "hut".into(),
-            starting_group: "hut".into(),
+            starting_interaction_group: "hut".into(),
             starting_position: "at the door".into(),
             locations: vec![Location {
                 name: "hut".into(),
@@ -327,14 +333,14 @@ mod tests {
                 notes: Notes::default(),
             }],
             connections: vec![],
-            groups: vec![Group {
+            interaction_groups: vec![InteractionGroup {
                 name: "hut".into(),
                 location: "hut".into(),
                 notes: Notes::default(),
             }],
             npcs: vec![Npc {
                 name: "Toma".into(),
-                group: "missing".into(),
+                interaction_group: "missing".into(),
                 position: "by the fire".into(),
                 description: String::new(),
                 background: String::new(),

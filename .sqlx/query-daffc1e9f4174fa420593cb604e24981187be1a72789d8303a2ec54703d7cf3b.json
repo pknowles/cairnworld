@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS interaction_group_id, name AS interaction_group_name FROM interaction_group WHERE chat_id = ? AND retired_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "interaction_group_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "interaction_group_name",
+        "ordinal": 1,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "daffc1e9f4174fa420593cb604e24981187be1a72789d8303a2ec54703d7cf3b"
+}

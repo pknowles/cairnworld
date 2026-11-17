@@ -193,7 +193,7 @@ impl Store {
     /// its own.
     async fn reach(&self, chat: AgentChat, cut: i64) -> Result<Vec<(i64, i64)>> {
         // The seed is two Rust integers; parent keys/cuts are NOT NULL. Every
-        // aggregate group therefore contains at least one non-null cut.
+        // aggregate interaction group therefore contains at least one non-null cut.
         let rows = sqlx::query!(
             "WITH RECURSIVE reach(chat_id, cut) AS ( \
                  SELECT ?, ? \
@@ -319,12 +319,12 @@ impl Store {
         Ok(first_chat == Some(entry.chat_id) && entry.position == 0)
     }
 
-    /// The characters a chat belongs to: as recorded when it stopped being its group's current
-    /// chat, or read from the group while it still is. The group's own name is for Developer
+    /// The characters a chat belongs to: as recorded when it stopped being its interaction group's current
+    /// chat, or read from the interaction group while it still is. The interaction group's own name is for Developer
     /// Mode; a model is told who was there.
     async fn chat_members(&self, chat_id: i64) -> Result<Vec<Member>> {
         let closed = sqlx::query_scalar!(
-            "SELECT group_name IS NOT NULL AS \"closed!: bool\" FROM chat WHERE id = ?",
+            "SELECT interaction_group_name IS NOT NULL AS \"closed!: bool\" FROM chat WHERE id = ?",
             chat_id,
         )
         .fetch_one(&self.pool)
@@ -342,7 +342,7 @@ impl Store {
         }
         sqlx::query_as!(
             Member,
-            "SELECT character.id, character.name FROM \"group\"              JOIN character_group ON character_group.group_id = \"group\".id              JOIN character ON character.id = character_group.character_id              WHERE \"group\".chat_id = ? ORDER BY character.id",
+            "SELECT character.id, character.name FROM interaction_group              JOIN character_interaction_group ON character_interaction_group.interaction_group_id = interaction_group.id              JOIN character ON character.id = character_interaction_group.character_id              WHERE interaction_group.chat_id = ? ORDER BY character.id",
             chat_id,
         )
         .fetch_all(&self.pool)
@@ -377,7 +377,7 @@ impl Store {
         for (chat_id, cut) in reached {
             if spans_several_chats {
                 let members = self.chat_members(chat_id).await?;
-                // A character is shown only the groups it was in: what happened elsewhere it
+                // A character is shown only the interaction groups it was in: what happened elsewhere it
                 // did not perceive, and deciding that is not left to the model.
                 if perceiver.is_some_and(|id| !members.iter().any(|member| member.id == id)) {
                     continue;
@@ -481,20 +481,20 @@ impl Store {
         })
     }
 
-    /// Resolve a group's current GM and its chat.
-    pub async fn group_chat(&self, group_id: i64) -> Result<AgentChat> {
+    /// Resolve an interaction group's current GM and its chat.
+    pub async fn interaction_group_chat(&self, interaction_group_id: i64) -> Result<AgentChat> {
         let row: Option<(i64, i64, i64)> = sqlx::query!(
-            "SELECT \"group\".world_id, chat.agent_id, \"group\".chat_id \
-             FROM \"group\" JOIN chat ON chat.id = \"group\".chat_id \
-             WHERE \"group\".id = ?",
-            group_id,
+            "SELECT interaction_group.world_id, chat.agent_id, interaction_group.chat_id \
+             FROM interaction_group JOIN chat ON chat.id = interaction_group.chat_id \
+             WHERE interaction_group.id = ?",
+            interaction_group_id,
         )
         .map(|row| (row.world_id, row.agent_id, row.chat_id))
         .fetch_optional(&self.pool)
         .await
-        .with_context(|| format!("loading GM history for group {group_id}"))?;
+        .with_context(|| format!("loading GM history for group {interaction_group_id}"))?;
         let (world_id, agent_id, chat_id) =
-            row.with_context(|| format!("group {group_id} does not exist"))?;
+            row.with_context(|| format!("group {interaction_group_id} does not exist"))?;
         Ok(AgentChat {
             world_id,
             agent_id,
@@ -502,7 +502,7 @@ impl Store {
         })
     }
 
-    /// Resolve an exact stored chat, including a retired group's history.
+    /// Resolve an exact stored chat, including a retired interaction group's history.
     /// Browser-selected identifiers must use `chat_for_viewer` instead.
     pub async fn chat(&self, chat_id: i64) -> Result<AgentChat> {
         let (world_id, agent_id, chat_id) = sqlx::query!(

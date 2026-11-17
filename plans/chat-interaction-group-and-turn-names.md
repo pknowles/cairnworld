@@ -5,7 +5,10 @@ Pending implementation and verification. Comes before [Character builder](charac
 parallel inspector implementation. The `character_group` table is renamed here
 like everything else (to `character_interaction_group`, column
 `interaction_group_id`) until the builder removes it; the builder is written with the
-new names. Done so far: the "branch" to "chat" renames (migration 0028). Also precedes
+new names. Done so far: the "branch" to "chat" renames (migration 0028) and the code,
+database and document renames of "group" to `InteractionGroup` (migration 0029); the
+model-facing names (tool names, argument names, scenario keys, the `group` object kind,
+strings) are pinned to their old spelling until step 3. Also precedes
 [Typed object operations](typed-object-operations.md) (which builds on these names).
 
 ## Goal and authority

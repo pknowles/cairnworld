@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT interaction_group.id AS interaction_group_id, character.id AS character_id, character.name AS name, character_interaction_group.description AS position              FROM interaction_group              JOIN character_interaction_group ON character_interaction_group.interaction_group_id = interaction_group.id              JOIN character ON character.id = character_interaction_group.character_id              WHERE interaction_group.world_id = ? AND interaction_group.location_id = ? AND interaction_group.id != ?                AND interaction_group.retired_at IS NULL              ORDER BY interaction_group.id, character.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "interaction_group_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "character_id",
+        "ordinal": 1,
+        "type_info": "Integer"
+      },
+      {
+        "name": "name",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "position",
+        "ordinal": 3,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "cda6ccec335b20571231c871a3b9a0dd0166000a29f95faf2621af8c14e27cbb"
+}

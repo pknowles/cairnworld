@@ -63,7 +63,7 @@ constraints are enforced by the implementation:
   The connection-based `chat_for_agent` query also works inside transactions.
   `RawCursor` validates paging; `reach()` supplies the shared bounded traversal.
 
-D (groups and their heads) and E (raw fields/evidence, including the
+D (interaction groups and their heads) and E (raw fields/evidence, including the
 product-path verification against real model boundary captures) are complete.
 F's navigation is in progress: the query-string `InspectSelection` adapter
 (pushState/popstate, no history entries on back/forward) and the Close/reopen
@@ -180,7 +180,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   with an error also does. Players see a failed sequence's `sequence.error` as a
   `Role::System` entry in `Store::player_chat_after` (a notice in the browser),
   ordered at `sequence.error_position`, the last history entry id when it failed
-  (migration 0015), for failures descending from a trigger in their own or current group's GM
+  (migration 0015), for failures descending from a trigger in their own or current interaction group's GM
   history. A failed turn broadcasts `ChatChange::Failed` to every tab; the live
   path (`send_chat_failure`) sends the error only to a tab whose cursor already
   passed its trigger, and the requester's handler skips its own error event when
@@ -250,30 +250,30 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
 - `src/store.rs` and `migrations/` - SQLite store, WAL mode,
   identity-only sandbox worlds and chat-history agents; OAuth email identities
   with non-unique display names; durable world-owner, membership,
-  character-owned player-agent, NPC-agent, and group relationships;
+  character-owned player-agent, NPC-agent, and interaction group relationships;
   world/character/location/connection/item/item-type/spell-type data with
   separate GM and Storyteller JSON notes. Blank player characters are named
-  `AdventurerN` from their globally unique `charN` suffix. `"group"(id, world_id, name,
+  `AdventurerN` from their globally unique `charN` suffix. `"interaction group"(id, world_id, name,
   location_id, chat_id, gm_notes, storyteller_notes,
   retired_at)` points at its current chat, whose agent is its GM, and
-  `chat.group_id` names the group each of its chats belongs to, so a GM agent is one whose chat has a group (migrations 0024, 0025); `character_group`
+  `chat.interaction_group_id` names the interaction group each of its chats belongs to, so a GM agent is one whose chat has an interaction group (migrations 0024, 0025); `character_interaction_group`
   replaces the removed `character_location` - every active character has
-  exactly one group. A group has a name, a location and members and no description (migration 0019). A
-  group's fresh scene packet has one `characters` list: every character
+  exactly one interaction group. An interaction group has a name, a location and members and no description (migration 0019). A
+  interaction group's fresh scene packet has one `characters` list: every character
   in it, however controlled, with the same fields (position text, sheet, GM notes and what it
   carries, from the one `Store::character_items` that also fills a player's and
   an NPC's own scene); and its role prompt tells the
-  GM to narrate to the characters as a group; an arbitration request
+  GM to narrate to the characters as an interaction group; an arbitration request
   names the acting character. `install_scenario` creates the entire initial
   relationship graph - including every scenario-declared
-  group with its GM agent and chat - in one transaction, and `export_scenario` exports
+  interaction group with its GM agent and chat - in one transaction, and `export_scenario` exports
   only reusable scenario data, never a player's history or membership. The
   active-character lookup verifies the account, membership, world, and
   requested character together before any play access. `player_location_id`
   and `player_sheet` resolve location and sheet through that character
-  relationship, and `Store::group_chat` gives the character's group's GM chat
+  relationship, and `Store::interaction_group_chat` gives the character's interaction group's GM chat
   (an `AgentChat`). `pending_action.gm_agent_id`/`gm_chat_id` record the acting
-  character's resolved group GM identity at submission time, used unchanged
+  character's resolved interaction group GM identity at submission time, used unchanged
   through arbitration and resolution. Store::open applies the forward migrations in `migrations/` through SQLx.
 
 - Ordered raw history (design.md: Chat schema; plan slice B). Every chat agent
@@ -281,12 +281,12 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   (`Store::create_agent`'s single choke point, and `install_scenario`'s direct
   NPC/player-agent inserts, all through the shared `create_agent_history`
   helper) plus one `agent_history` row naming its current writable chat;
-  `chat.agent_id` is unique, so every agent has one chat. A group's GM
+  `chat.agent_id` is unique, so every agent has one chat. An interaction group's GM
   agent is made the same way (`Store::new_gm_chat`), and `chat_source` links
   chats across agents of one world (a trigger rejects another world). `AgentChat` proves the selected world, agent and chat once;
   `agent::Turn`/`context::segments`/`store::live_segments` carry that proof,
   so a GM call cannot fall back to an unrelated agent-history chat.
-  `Store::agent_chat`, `group_chat` and `chat` resolve ownership
+  `Store::agent_chat`, `interaction_group_chat` and `chat` resolve ownership
   from durable relationships; `chat_for_viewer` also validates the requested
   world/agent against inspection access before returning an `AgentChat`.
   `history_entry(chat_id, position, kind)` is the
@@ -301,10 +301,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   covers (`summary.covered_ranges`, JSON `[{chat_id, first_position,
   last_position}, ...]`). `chat_source(chat_id, ordinal, source_chat_id,
   through_position)` is the bounded-parent list `split_group`/`move_to_group` populate
-  (`Store::replace_chat`, `spawn_group_chat`): a group whose characters change gets a new chat
+  (`Store::replace_chat`, `spawn_interaction_group_chat`): an interaction group whose characters change gets a new chat
   continuing its old one (each chat is a new GM agent's), plus the source's chat when characters join; a new
-  group's chat continues the source's. A chat records its group's name (`chat.group_name`) and its characters as IDs
-  (`chat_participant`, migration 0027) when it stops being the group's current chat, for the history
+  interaction group's chat continues the source's. A chat records its interaction group's name (`chat.interaction_group_name`) and its characters as IDs
+  (`chat_participant`, migration 0027) when it stops being the interaction group's current chat, for the history
   labels; `Store::live_segments_for` cuts a merged history to the chats the asking character (by ID) was in,
   for a GM answering their ask; each chat is labelled `GM history for <its characters' names>:`. A trigger makes both
   chats share one world, and `CHECK (source_chat_id < chat_id)` makes cycles
@@ -368,10 +368,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   chat. `ui.rs`'s `AgentHistoryView` fetches
   that graph first, then the chat's first history page,
   combining them into `InspectData::AgentHistory{agent_id,
-  chats: Vec<ChatSection>}`. The group graph and chat navigation that
+  chats: Vec<ChatSection>}`. The interaction group graph and chat navigation that
   plans/gm-per-group.md specifies replace this multi-section code; until then a
   GM's view is its one chat with the chats it continues paged inline. The agent
-  list names a GM `Game Master - <group name>`, the name recorded when its chat closed.
+  list names a GM `Game Master - <interaction_group name>`, the name recorded when its chat closed.
 - `src/store/content.rs` - `recorded_content.body` serializes one event's
   whole `MessageContent` and reasoning together (`ContentBody`), written
   fresh on every `content_in` call with **no uniqueness constraint**: two
@@ -387,7 +387,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   different history entry). `insert_message`
   and `insert_message_with_content` (store.rs) are the two ways a
   message row is written - the latter takes an already-resolved content id
-  directly rather than re-interning, used by `append_group_narration` so
+  directly rather than re-interning, used by `append_interaction_group_narration` so
   every recipient of one narrated text shares one `recorded_content` row
   and carries the narrating GM inference as `source_inference_id`
   (verified by `narration_delivered_to_several_recipients_shares_one_content_row`
@@ -559,11 +559,11 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   Mechanics tests use `testdata/hut_scenario.json`, independently of story edits.
   `Store::owner_start` shares the existing owner-character selection
   between invitation acceptance, extra characters and export, using the caller's
-  connection, and gives the owner's group and position, which is where a joining player starts.
-  Export reads both start names and the starting position from that one selected group.
+  connection, and gives the owner's interaction group and position, which is where a joining player starts.
+  Export reads both start names and the starting position from that one selected interaction group.
   A character is constructed with its position: scenario NPCs have a required `position`, a
   scenario a required `starting_position`, a Storyteller-created NPC a required `position`,
-  and `character_group.description` refuses a blank one (migration 0026).
+  and `character_interaction_group.description` refuses a blank one (migration 0026).
 - `src/settings.rs` - `[models.<name>]` entries pair a GGUF path with the chat
   template that file needs, so `--model hermes` carries its template
   automatically. `--model` also accepts a path directly, and `--chat-template`
@@ -625,7 +625,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `game/npc.rs`, `game/authoring.rs` and `game/generation.rs`.
   It serializes each world's events, opens a blank Adventurer's player agent
   proactively. Each GM opening, presence, or arbitration trigger is appended
-  to its validated group chat before inference, carrying the sequence that
+  to its validated interaction group chat before inference, carrying the sequence that
   began it; the stored event is therefore the newest GM history message and is
   visible in Developer Mode. The GM role prompt is one fixed text, while its
   rebuilt scene packet is a separate `Segment::Context` folded into the leading
@@ -645,11 +645,11 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   The first viewer starts one server-owned
   opening operation per character; concurrent reconnects wait on that same
   operation, then view its durable result rather than queueing game work.
-  Completing character creation asks the character's resolved group's GM
+  Completing character creation asks the character's resolved interaction group's GM
   (its `AgentChat`) for opening narration in that
   same tool turn, so beginning play never needs a second player message.
-  `opening_narrations` first narrates the group's initial scene to its NPCs if it
-  has not been (`group.scene_narrated`, migration 0012; set by delivering that
+  `opening_narrations` first narrates the interaction group's initial scene to its NPCs if it
+  has not been (`interaction_group.scene_narrated`, migration 0012; set by delivering that
   narration), then narrates the entrance with the entering character as the
   actor: they receive the scene, everyone else is told they arrive.
   Subsequent player messages expose creation or location-action tools
@@ -662,9 +662,9 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   turn and reach the asker alone. `take` and `speak` have their own arguments.
 - Speech (design.md: Character perceptions and NPC responses; migrations 0004, 0007).
   `speak` (`words`, `to`, `private`: `to` is only a private speech's listeners; a public speech's addressee is in its words) is validated
-  against the speaker's group when submitted. On approval
+  against the speaker's interaction group when submitted. On approval
   `Store::resolve_pending_action` plans the hearers in `src/store/speech.rs`
-  (everyone in the group for public speech, the listeners for private, adjusted by the
+  (everyone in the interaction group for public speech, the listeners for private, adjusted by the
   GM's `approve_speech` include/exclude (`approve_action` takes only an action id), plus an optional short `prefix` shown to every hearer before the words; an
   unknown or contradictory name, or an overlong prefix, is refused as
   `InvalidHearing` without resolving) and, in the same transaction
@@ -697,7 +697,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   step 1; migration 0016; `src/store/generation.rs`, `src/game/generation.rs`). Every
   world has `world.generation_stage` (`complete` for scenario imports by column default).
   `Store::create_world_to_generate` (web `POST /worlds/generate`, optional seed prompt)
-  creates the world, its owner's membership with a blank Adventurer in no group
+  creates the world, its owner's membership with a blank Adventurer in no interaction group
   (`join_world_unplaced`; `place_adventurer` completes a join), and one Questioner and
   one Storyteller agent (`world_role_agent`) with loop progress in `world_generation`.
   The world worker takes one step per stage after NPC steps (`Store::next_generation`,
@@ -728,10 +728,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   tools that take an `object` kind and the IDs the tools return: `create_object` (every kind requires a
   description), `update_object` (the same fields, described once in `create_object`) and `delete_object`
   (object and ID only; what depends on an object blocks the delete and is listed in the refusal)
-  (`game/authoring.rs`), `group_npcs` and `give_item`. A group has no tool of its own: a new NPC starts in a group of its
-  own, named after it, at its `location_id` (`Store::start_group`); `group_npcs` (`Store::group_npcs`) makes a new
-  group at a location, moves the listed NPCs into it with a description written to each of them, and a group
-  left without a member is flagged deleted, so no group is ever empty. Names of groups, connections and the
+  (`game/authoring.rs`), `group_npcs` and `give_item`. An interaction group has no tool of its own: a new NPC starts in an interaction group of its
+  own, named after it, at its `location_id` (`Store::start_interaction_group`); `group_npcs` (`Store::interaction_group_npcs`) makes a new
+  interaction group at a location, moves the listed NPCs into it with a description written to each of them, and an interaction group
+  left without a member is flagged deleted, so no interaction group is ever empty. Names of interaction groups, connections and the
   other named kinds are unique, and only IDs identify an object. Its schema is `Fields`, and
   `ObjectKind::fields(creating)` is the one list of what each kind takes when it is created or changed,
   which the tool refuses to go beyond. A connection has a name, and its ends can change (`Store::ensure_ends` applies the creation checks). A refused call's result begins "Not created.",
@@ -742,13 +742,13 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   (`store/editing.rs`); a delete only sets `deleted`, and the gameplay queries that enumerate characters,
   items, locations and connections skip deleted ones; Developer Mode lists them labelled. A result says
   only what that call created, changed or deleted; the Storyteller and the Questioner see which objects exist, and how many of each kind, in their
-  per-request context (the Storyteller's list has no group lines: each NPC line shows its location, its position and who it interacts with, from `Store::group_locations`, and each connection line the two locations it joins and its travel time, from `Store::connection_ends`; the stats line has no group count, for either agent). The Questioner reviews (`review`, `store/review.rs`): `read_object` (one object, so the context never holds more than a few; an NPC shows its group, the group's location and its own position there),
+  per-request context (the Storyteller's list has no interaction group lines: each NPC line shows its location, its position and who it interacts with, from `Store::interaction_group_locations`, and each connection line the two locations it joins and its travel time, from `Store::connection_ends`; the stats line has no interaction group count, for either agent). The Questioner reviews (`review`, `store/review.rs`): `read_object` (one object, so the context never holds more than a few; an NPC shows its interaction group, the interaction group's location and its own position there),
   `mark_object_reviewed`, `ask_questions` (runs the Storyteller's response to the questions inside the call, `Game::objects_round`;
   the result lists the objects it added, changed or removed; Storyteller tools work in the object-creation and review stages)
   or the terminal `core_objects_created`. Reviewed flags are
   `object_reviewed` rows, cleared when an object or what it holds changes. `Store::core_object_problems`
   is the one readiness check, run by the tool and again by `advance_generation`, which then marks the
-  world `complete` and places waiting Adventurers in its first group that still has members (interim, until entry placement).
+  world `complete` and places waiting Adventurers in its first interaction group that still has members (interim, until entry placement).
   Rule refusals are `Rejected` errors, shown to the agent as tool results. Every request to create objects shows the
   Storyteller the objects that exist; the Questioner's review request lists the summary's `[[Name]]`
   marks that no object has (found by code, as is the same reminder given to the Storyteller). The first
@@ -778,7 +778,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   (`commit_speech`) opens an `npc_response_collection` whose candidates are the NPCs who heard
   it. The world worker runs one `NpcStep` at a time at lowest priority
   (`Store::next_npc_step`, none while draining): Refresh (stale
-  `group.scene_revision`), Decide (one recorded inference per NPC, exactly one
+  `interaction_group.scene_revision`), Decide (one recorded inference per NPC, exactly one
   `do_nothing` or an action, the same `action_kinds` a player is offered plus eagerness 1 to 3;
   every decision ends with the `npc.before_deciding` question, so a character that has said its
   piece lets others act), Select (highest
@@ -798,11 +798,11 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   that NPC received. A collection runs once the sequence that produced each source
   message has finished. Developer Mode shows the links:
   `Store::sequence_inspection` returns `SequenceInspection { caused_by, nodes }`
-  and the turn view lists "Caused by" turns; an NPC speech turn also starts with the NPC decision turn's inferences. `group.scene_revision` advances in
+  and the turn view lists "Caused by" turns; an NPC speech turn also starts with the NPC decision turn's inferences. `interaction_group.scene_revision` advances in
   the writers that change what an NPC sees: an applied `take`, committed speech
   (the selected set's own speech counts as its progress) and a player character
-  joining a group, and GM narration an NPC receives. Narration reaches the NPCs
-  in the group like the connected PCs (`append_group_narration`), limited by each
+  joining an interaction group, and GM narration an NPC receives. Narration reaches the NPCs
+  in the interaction group like the connected PCs (`append_interaction_group_narration`), limited by each
   text's recipients and, after speech, to those who heard it; the NPC whose own
   action it narrates receives it but is not offered a response to it. Presence
   narration offers the NPCs a response the same way, and its sequence finishes
@@ -833,8 +833,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   each durable zero/one transition and update the connection set only after a
   successful write. Changed characters are coalesced in a set and signalled by
   `Notify`, independently of the bounded action queue. The worker drains changes
-  by current group and processes deadlines between actions. It queries the earliest
-  durable active-group deadline on each wake, with no duplicate timer map or
+  by current interaction group and processes deadlines between actions. It queries the earliest
+  durable active interaction group deadline on each wake, with no duplicate timer map or
   detached timer tasks. Already-due deadlines run before later actions.
   Routine shutdown (design.md's Server shutdown and crashes): `web::serve`
   waits for Ctrl+C (SIGTERM on Unix), then `GameLoad::shutdown` tells browser
@@ -847,21 +847,21 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   workers, then waits for admitted deferred compactions
   (`ScheduledBackend::stop_independent_work`/`finish_deferred_jobs`; a new
   obligation stays pending in SQLite). A second Ctrl+C exits at once.
-  Event errors are logged with world/character or group identity even when a
-  requesting connection has gone. Arrival into an occupied group narrates
+  Event errors are logged with world/character or interaction group identity even when a
+  requesting connection has gone. Arrival into an occupied interaction group narrates
   immediately; departures and empty-period arrivals share a deadline. A deadline
   with an unchanged online set clears the transition without inference.
   `handle_presence_deadline` consumes the matching generation before inference,
   preventing automatic retries on failure. Presence
   narration uses an ordinary recorded GM turn ending in a narrate tool and delivers
-  it to connected active PCs in the group. Only creation-ready PCs participate.
-  `party_presence()` returns group membership and current connection presence.
+  it to connected active PCs in the interaction group. Only creation-ready PCs participate.
+  `party_presence()` returns interaction group membership and current connection presence.
   `serve` calls `Store::recover_presence` before accepting connections, releasing
   former process connections while preserving narrated sets and pending deadlines.
   Migration 0003 adds `waiting_for_return`: empty periods retain last-narrated
   membership, and returns start a shared window even for the same returning set.
-  A group change gives each resulting group the snapshot of its characters and the earliest
-  pending deadline of the groups involved, within the topology transaction; a group that
+  An interaction group change gives each resulting interaction group the snapshot of its characters and the earliest
+  pending deadline of the interaction groups involved, within the topology transaction; an interaction group that
   persists keeps its row.
 - GM narration tools (`src/game/narration.rs`, `[gm.tools.narrate_*]` in
   `prompts.toml`). Every GM turn (action arbitration, opening, presence) ends with
@@ -874,23 +874,23 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   tool calls as `output_rejected` in Developer Mode) and answered with the
   `narrate_reminder` instruction. Request assembly (`Store`'s history loader) shows a refused reply
   longer than 400 characters by its start plus `history.refused_reply_cut`: a model that sees its own
-  long failed output repeats it (the Questioner's endless question list). The record keeps it all. The tool validates the call against the group
+  long failed output repeats it (the Questioner's endless question list). The record keeps it all. The tool validates the call against the interaction group
   read from the acting character when the call is made, and rejects narrating
   before the action is approved or rejected. A valid call is captured in
   `NarrationTools` and delivered after the player agent settles as `NarrationText`
   entries (`only` / `except` recipients); `Narration::restrict_to` keeps speech
   privacy. The GM scene packet carries character ids and leaves out empty fields (`prompts::drop_blanks`), and
-  `other_groups`: each other active group at the location as id and its characters (id, name,
-  position text) so the GM can merge; a group's name is for Developer Mode, not shown to models. The global
+  `other_interaction_groups`: each other active interaction group at the location as id and its characters (id, name,
+  position text) so the GM can merge; an interaction group's name is for Developer Mode, not shown to models. The global
   `[game] characters_share_narration` rule (`GameSettings`, on by default) is never told to
-  the GM: `Narration::players_share` makes `append_group_narration_in` show every perceiving
+  the GM: `Narration::players_share` makes `append_interaction_group_narration_in` show every perceiving
   player character the first account a player received; `narrate_characters` is exempt.
   Compaction obligations also
   arise from a lone terminal call (`CompactionPolicy::ending_tools`).
 - Tentative and committed actions, InterventionCheck (`arbitrate` in
   `src/game/arbitration.rs`). `take` carries `committed` (default false), which the GM reads in
   the recorded request; Rust does not act on it. The GM's `intervention_check`
-  names the presented action and characters in the actor's group. Every character but the
+  names the presented action and characters in the actor's interaction group. Every character but the
   actor is asked at once; the result says that the actor was not asked. Each player gets a
   `pending_reply` and the question in their chat (`Store::ask_player`, `gm.intervention_request`)
   before any NPC inference; each NPC is asked in the GM's call as a child invocation
@@ -910,30 +910,30 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   The GM approves or rejects each with the ordinary tools, and narration is refused
   until every presented action is decided. Nobody is blocked by proposing, and a
   committed retry is the GM's to approve. Nested work spends the turn's budget.
-- Group-scoped narration. `Store::append_group_narration` selects connected
+- Interaction group-scoped narration. `Store::append_interaction_group_narration` selects connected
   active PCs inside one transaction and commits every recipient reference together.
   `append_presence_narration` also advances the narrated snapshot in that transaction.
   Delivery rollback retains generated inference and completed actions. Thus
   sharing a physical location cannot leak narration on reload. After a topology
   tool batch, the GM's narration is delivered to the triggering character's
-  resulting group. The isolation test performs real split/action/GM tool rounds
+  resulting interaction group. The isolation test performs real split/action/GM tool rounds
   and checks both live delivery and reloaded histories; it no longer inserts
-  group state or sends test narration directly. Presence tests observe an
+  interaction group state or sends test narration directly. Presence tests observe an
   event-queue completion barrier instead of fixed sleeps, with explicit deadline
   delivery for departure-window cases. Regression tests also cover more presence
   transitions than a full action queue can hold during inference, failed presence
-  writes, and release of idle world ownership. `gm_scene` includes group-local
-  notes and one list of the group's characters. The stable world chat channel carries only entry wake-ups
+  writes, and release of idle world ownership. `gm_scene` includes interaction group-local
+  notes and one list of the interaction group's characters. The stable world chat channel carries only entry wake-ups
   and failed sequence IDs. Existing sockets follow split/merge through their own
   authorized stored-history cursor. Failure details require current membership
-  and player-agent or current-group invocation authorization.
-- Group changes: `Store::resolve_topology_changes` constructs `TopologyChanges`
-  from the recorded invoking Game Master's world. Private `WorldGroup` values
+  and player-agent or current interaction group invocation authorization.
+- Interaction group changes: `Store::resolve_topology_changes` constructs `TopologyChanges`
+  from the recorded invoking Game Master's world. Private `WorldInteractionGroup` values
   scope both `agent::compact_merge_sources` and transaction writes; unavailable
-  or foreign groups reject the whole proposal before preparation. The tool loop
+  or foreign interaction groups reject the whole proposal before preparation. The tool loop
   preserves sibling results and proposal order. `SplitPlan` (`store/topology.rs`)
-  rechecks mutable constraints, then replaces chats, retires an emptied group and
-  moves characters. Moving every character of a group into another is the same call. The game
+  rechecks mutable constraints, then replaces chats, retires an emptied interaction group and
+  moves characters. Moving every character of an interaction group into another is the same call. The game
   regression covers foreign splits, missing IDs, compaction isolation and sibling results.
 - `src/web.rs` - `cairnworld serve`'s Axum routes. Google OIDC discovers and
   exchanges through `openidconnect`; SQLite-backed `tower-sessions` holds the
@@ -992,10 +992,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   history entry with a red badge in Developer Mode, and every real-model device
   scenario fails if one occurred.
 - Player control (design.md Character perceptions and NPC responses): Interrupt raises the
-  player's hand. `World` keeps the raised hands as (group, character) pairs in memory;
+  player's hand. `World` keeps the raised hands as (interaction group, character) pairs in memory;
   `Game::interrupt` / `never_mind` / `hand_raised` expose them. `next_npc_step` leaves
-  out groups with a hand raised, so a step already running finishes, nothing is
-  cancelled and other groups' NPCs continue. A hand comes down when its player sends,
+  out interaction groups with a hand raised, so a step already running finishes, nothing is
+  cancelled and other interaction groups' NPCs continue. A hand comes down when its player sends,
   says Never mind or disconnects for the last time; another player's message leaves it
   up. Never mind without a hand does nothing. The player-chat socket reads
   `interrupt` / `never_mind` while a turn runs and reports `control { hand_raised }`; the
@@ -1012,7 +1012,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
 - `game::tests::real_model_gm_resolves_a_look_and_a_spoken_line` (the "gm turns" scenario) has the
   real GM resolve a look and a spoken line. `real_model_gm_regroups_characters` (ignored test
   `the_gm_regroups_characters_as_they_move`) puts three moves to the GM, each from its own known
-  start, and reads who shares a group afterwards; it is an open requirement (plans/agent-tuning.md).
+  start, and reads who shares an interaction group afterwards; it is an open requirement (plans/agent-tuning.md).
   The creation scenario ends at the GM opening; committed-take cases share the player-routing scenario.
 - `game::tests::real_model_every_tool_can_be_called` (the "other tools" device scenario, also `every_tool_can_be_called`
   alone): a scripted game captures one real request per kind of agent (GM, player, asked player,
@@ -1122,7 +1122,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
     fetches `/world/{id}/inspect/agents` or a stable cursor page from
     `/world/{id}/inspect/objects`. The object index is ordered by typed
     `(type, id)` keys; the server filters name/type/ID searches before paging,
-    and returns typed relationship targets (current holder/type, group,
+    and returns typed relationship targets (current holder/type, interaction group,
     location, connection, and members) as direct `?inspect=objects&type=…&id=…`
     links. The browser appends each requested page and preserves the active
     search while doing so; selecting a relationship reloads its exact target

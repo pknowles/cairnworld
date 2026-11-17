@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT scene_revision FROM interaction_group WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "scene_revision",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a95c80bf8b2e58665a5bda1316d40563b9924eb5ac7bf085287a1d9a1a100ca3"
+}

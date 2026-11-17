@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE npc_response_collection SET state = 'superseded' WHERE interaction_group_id = ? AND state IN ('collecting', 'selected')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "7ef8021ca2260d996acbe0ec96aa98ca4a3908e066c03121f9b47f8e7ad52360"
+}

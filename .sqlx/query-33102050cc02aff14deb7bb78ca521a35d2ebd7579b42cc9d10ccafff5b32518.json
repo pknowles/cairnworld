@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE interaction_group SET scene_narrated = 1 WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "33102050cc02aff14deb7bb78ca521a35d2ebd7579b42cc9d10ccafff5b32518"
+}

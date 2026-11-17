@@ -47,7 +47,7 @@ pub struct World {
     pub presence: Mutex<Presence>,
     pub changed: Notify,
     pub openings: Mutex<HashMap<i64, watch::Receiver<OpeningState>>>,
-    /// Raised hands (Interrupt), as (group, character). In memory only.
+    /// Raised hands (Interrupt), as (interaction group, character). In memory only.
     hands: StdMutex<BTreeSet<(i64, i64)>>,
     /// Changes whenever a hand goes up or down, for viewers to re-read it.
     hands_changed: watch::Sender<u64>,
@@ -137,14 +137,14 @@ impl World {
         self.hands_changed.subscribe()
     }
 
-    /// Interrupt: this character raises a hand in their group. Accepted at any
+    /// Interrupt: this character raises a hand in their interaction group. Accepted at any
     /// time; nothing running is cancelled.
-    pub fn raise_hand(&self, group_id: i64, character_id: i64) {
+    pub fn raise_hand(&self, interaction_group_id: i64, character_id: i64) {
         let raised = self
             .hands
             .lock()
             .expect("hands lock poisoned")
-            .insert((group_id, character_id));
+            .insert((interaction_group_id, character_id));
         if raised {
             self.changed_hands();
         }
@@ -165,19 +165,22 @@ impl World {
         }
     }
 
-    pub fn hand_raised(&self, group_id: i64, character_id: i64) -> bool {
+    pub fn hand_raised(&self, interaction_group_id: i64, character_id: i64) -> bool {
         self.hands
             .lock()
             .expect("hands lock poisoned")
-            .contains(&(group_id, character_id))
+            .contains(&(interaction_group_id, character_id))
     }
 
-    /// The groups in which NPC work waits for a raised hand.
-    pub fn held_groups(&self) -> Vec<i64> {
+    /// The interaction groups in which NPC work waits for a raised hand.
+    pub fn held_interaction_groups(&self) -> Vec<i64> {
         let hands = self.hands.lock().expect("hands lock poisoned");
-        let mut groups: Vec<i64> = hands.iter().map(|(group, _)| *group).collect();
-        groups.dedup();
-        groups
+        let mut interaction_groups: Vec<i64> = hands
+            .iter()
+            .map(|(interaction_group, _)| *interaction_group)
+            .collect();
+        interaction_groups.dedup();
+        interaction_groups
     }
 }
 
@@ -205,14 +208,11 @@ pub enum WorldEvent {
         reply: oneshot::Sender<Result<Option<Response>>>,
     },
     PresenceDeadline {
-        group_id: i64,
+        interaction_group_id: i64,
         generation: i64,
     },
     /// A character's reply to a question about a pending action is overdue.
-    ReplyDeadline {
-        action_id: i64,
-        character_id: i64,
-    },
+    ReplyDeadline { action_id: i64, character_id: i64 },
     #[cfg(test)]
     Settled(oneshot::Sender<()>),
     /// Kills this world's worker, to test that one world's failure is reported

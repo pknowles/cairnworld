@@ -1,0 +1,32 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT interaction_group.world_id, chat.agent_id, interaction_group.chat_id FROM interaction_group JOIN chat ON chat.id = interaction_group.chat_id WHERE interaction_group.id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "world_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "agent_id",
+        "ordinal": 1,
+        "type_info": "Integer"
+      },
+      {
+        "name": "chat_id",
+        "ordinal": 2,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "7df584a6864dfc061c90f258bfb560e974e03e9891e401cb296e2cdc372a4ba4"
+}

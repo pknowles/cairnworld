@@ -22,7 +22,7 @@ use crate::{
 
 /// The finite step of automatic work a world takes when nothing else is due.
 /// NPC replies are finite steps that wait their turn: foreground input and
-/// presence handling take priority, and none start in a group where a player
+/// presence handling take priority, and none start in an interaction group where a player
 /// has a hand raised. A world still being initialized takes its next finite
 /// step the same way, after any NPC reply.
 enum Automatic {
@@ -51,7 +51,7 @@ enum Work {
 /// What a world's worker could start next, read once per pass of its loop.
 #[derive(Default)]
 struct NextWork {
-    /// The group, generation and seconds until a presence narration is due.
+    /// The interaction group, generation and seconds until a presence narration is due.
     presence_deadline: Option<(i64, i64, i64)>,
     reply_deadline: Option<ReplyDeadline>,
     automatic: Option<Automatic>,
@@ -61,7 +61,7 @@ impl NextWork {
     async fn read(store: &Store, world: &World) -> Result<Self> {
         let world_id = world.id;
         let npc_step = store
-            .next_npc_step(world_id, &world.held_groups())
+            .next_npc_step(world_id, &world.held_interaction_groups())
             .await
             .context("looking for NPC work")?;
         let generation = store
@@ -99,12 +99,12 @@ async fn deadline_due(
 
 /// Resolves when the presence deadline passes; never when there is none.
 async fn presence_due(deadline: Option<(i64, i64, i64)>) -> WorldEvent {
-    let Some((group_id, generation, seconds)) = deadline else {
+    let Some((interaction_group_id, generation, seconds)) = deadline else {
         return std::future::pending().await;
     };
     sleep_seconds(seconds).await;
     WorldEvent::PresenceDeadline {
-        group_id,
+        interaction_group_id,
         generation,
     }
 }
@@ -229,22 +229,25 @@ where
         Ok(())
     }
 
-    /// Handle the groups of the characters whose presence changed.
+    /// Handle the interaction groups of the characters whose presence changed.
     async fn handle_changed_presence(self: &Arc<Self>, state: &World) {
         let world_id = state.id;
         let changed = std::mem::take(&mut state.presence.lock().await.changed);
-        let mut groups = HashSet::new();
+        let mut interaction_groups = HashSet::new();
         for character_id in changed {
-            let group = self.store.character_group_id(character_id).await;
-            log_failure(world_id, &group, || {
+            let interaction_group = self
+                .store
+                .character_interaction_group_id(character_id)
+                .await;
+            log_failure(world_id, &interaction_group, || {
                 format!("resolving the group of character {character_id} whose presence changed")
             });
-            groups.extend(group);
+            interaction_groups.extend(interaction_group);
         }
-        for group_id in groups {
-            let result = self.handle_presence_changed(group_id).await;
+        for interaction_group_id in interaction_groups {
+            let result = self.handle_presence_changed(interaction_group_id).await;
             log_failure(world_id, &result, || {
-                format!("handling the presence change of group {group_id}")
+                format!("handling the presence change of group {interaction_group_id}")
             });
         }
     }
@@ -272,12 +275,16 @@ where
                 let _requester_disconnected = reply.send(result);
             }
             WorldEvent::PresenceDeadline {
-                group_id,
+                interaction_group_id,
                 generation,
             } => {
-                let result = self.handle_presence_deadline(group_id, generation).await;
+                let result = self
+                    .handle_presence_deadline(interaction_group_id, generation)
+                    .await;
                 log_failure(world_id, &result, || {
-                    format!("handling presence deadline {generation} of group {group_id}")
+                    format!(
+                        "handling presence deadline {generation} of group {interaction_group_id}"
+                    )
                 });
             }
             WorldEvent::ReplyDeadline {

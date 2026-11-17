@@ -1,0 +1,44 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT interaction_group.id AS \"interaction_group_id!: i64\", location.name AS \"location!: String\", character.id AS \"character_id!: i64\", character.name AS \"character!: String\", character_interaction_group.description AS \"position?: String\" FROM character_interaction_group JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id JOIN location ON location.id = interaction_group.location_id JOIN character ON character.id = character_interaction_group.character_id WHERE interaction_group.world_id = ? AND interaction_group.deleted = 0 AND interaction_group.retired_at IS NULL ORDER BY interaction_group.id, character.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "interaction_group_id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "location!: String",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "character_id!: i64",
+        "ordinal": 2,
+        "type_info": "Integer"
+      },
+      {
+        "name": "character!: String",
+        "ordinal": 3,
+        "type_info": "Text"
+      },
+      {
+        "name": "position?: String",
+        "ordinal": 4,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "7789908e28f1675c1dd8142052bfe3c500d28674e7a42f3f71843ea4b5b30ac3"
+}

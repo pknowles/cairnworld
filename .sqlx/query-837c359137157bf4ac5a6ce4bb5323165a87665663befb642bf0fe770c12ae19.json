@@ -1,0 +1,44 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO presence_narration (interaction_group_id) VALUES (?) ON CONFLICT (interaction_group_id) DO UPDATE SET interaction_group_id = interaction_group_id RETURNING interaction_group_id, last_announced_character_ids, due_at, generation, waiting_for_return AS \"waiting_for_return: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "interaction_group_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "last_announced_character_ids",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "due_at",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "generation",
+        "ordinal": 3,
+        "type_info": "Integer"
+      },
+      {
+        "name": "waiting_for_return: bool",
+        "ordinal": 4,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "837c359137157bf4ac5a6ce4bb5323165a87665663befb642bf0fe770c12ae19"
+}

@@ -98,7 +98,7 @@ pub struct Generation {
 
 impl Store {
     /// Create a world to be initialized, owned by and joined by `owner` with a
-    /// blank Adventurer that is in no group yet: character creation waits for
+    /// blank Adventurer that is in no interaction group yet: character creation waits for
     /// the world to be ready.
     pub async fn create_world_to_generate(&self, owner: &User, seed: &str) -> Result<PlayerAgent> {
         let mut transaction = self
@@ -340,7 +340,7 @@ impl Store {
                     problems.join(" ")
                 );
                 // Until entry placement exists, whoever waits for the world
-                // starts in its first group.
+                // starts in its first interaction group.
                 Self::place_waiting_adventurers(&mut transaction, world_id).await?;
                 GenerationStage::Complete
             }

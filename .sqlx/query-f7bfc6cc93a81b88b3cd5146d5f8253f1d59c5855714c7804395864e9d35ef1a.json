@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT character.id, character.name, character.description, character_interaction_group.description AS position, character.sheet, character.gm_notes              FROM character_interaction_group JOIN character ON character.id = character_interaction_group.character_id              WHERE character_interaction_group.interaction_group_id = ? AND character.deleted = 0 ORDER BY character.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "description",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "position",
+        "ordinal": 3,
+        "type_info": "Text"
+      },
+      {
+        "name": "sheet",
+        "ordinal": 4,
+        "type_info": "Text"
+      },
+      {
+        "name": "gm_notes",
+        "ordinal": 5,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "f7bfc6cc93a81b88b3cd5146d5f8253f1d59c5855714c7804395864e9d35ef1a"
+}
