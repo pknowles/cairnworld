@@ -6,6 +6,20 @@ checklist for each complete slice. In particular, checks like "Check the order
 of implementation works and that the plan doesn't require features that aren't
 there yet". Remove and archive only verified completions.
 
+- [Character builder](character-builder.md): character creation works on a
+  builder, and the character is created complete with its interacting set and
+  position; the `character_group` table goes.
+- [Naming](naming.md): names from the declarations or the data they hold,
+  chiefly "group" to "interacting characters", which models misread as a
+  faction. Early, because every reader pays for a bad name.
+- [Typed object operations](typed-object-operations.md): one module per object
+  type with typed operations; "kind" exists only in the tool layer, which
+  translates the merged `*_object` tools by hand; reviewed becomes a flag on
+  each object's table. Before Storyteller world initialization, which extends
+  the same code.
+- [Design reviews](design-reviews.md): the inference scheduler and the world
+  worker, reviewed for where their data and responsibilities belong before any
+  rename.
 - [One GM agent per group](gm-per-group.md): fixes a design mistake (one GM
   agent holding a chat per group); each group owns its GM agent/chat, with
   inherited split/merge context, a group graph and history navigation. Moved
