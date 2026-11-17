@@ -959,20 +959,21 @@ Game objects
   - Current intent action and end time
   - Next ready times for short combat-length actions (combat-moved and
     combat-action, etc.)
-  - Group - both a reference to the group object (implying the location ID) and
-    a string description the exact position within the location, e.g. the player
-    has climbed a tree at the south of the clearing. Any number of players can
-    be part of a group and individual players can have their own group. Players
-    must belong to exactly one group at any one time. This will be used by the
-    GM to share GM-facing character context/chat history. E.g. when the party
-    enter an ambush, all PCs and enemies merge into one group/chat that
-    effectively has its own GM.
+  - InteractionGroup - both a reference to the group object (implying the
+    location ID) and a string description the exact position within the
+    location, e.g. the player has climbed a tree at the south of the clearing.
+    Any number of players can be part of a group and individual players can have
+    their own group. Players must belong to exactly one group at any one time.
+    This will be used by the GM to share GM-facing character context/chat
+    history. E.g. when the party enter an ambush, all PCs and enemies merge into
+    one group/chat that effectively has its own GM.
 - Player characters
   - Character
   - Player-specific character sheet info
 - Non-player characters
   - Character
-- Group - temporary character grouping; empty groups are invalid state
+- InteractionGroup - temporary character grouping; empty groups are invalid
+  state
   - Name, e.g. "Player party" or "Goblin ambush" (Not sure if this is required
     TBH; handy for developer mode but I may remove it later)
   - Location ID (no sub-location position description since groups cannot move;
@@ -1408,18 +1409,19 @@ the case may be.
   Storyteller make actions, update notes in turn. Any GM visible changes the
   storyteller makes should be included in the tool's result. I.e. notes and
   changes to characters in the group, location etc..
-- MoveToGroup/SplitGroup - takes a list of characters to remove from the GM's
-  group, a target group ID if MoveToGroup and new names for the current and
-  target/new group. Used when one or more characters move away from a group, out
-  of possible interaction range. Groups created by splitting are created lazily
-  and only resolved once the game time of all characters catches up to the time
-  the first character created the group. The intent of this is to batch the
-  actual split action for all characters that follow the initial character
-  moving away from a group. Merging groups is always handled by moving
-  characters in the current group to the target group. A shortcut to specify the
-  whole group rather than individual characters so far went unused. Lazy group
-  movement may solve issues where greedy execution prevents narration of the
-  action that caused the group change getting to all the characters involved.
+- MoveToInteractionGroup/SplitInteractionGroup - takes a list of characters to
+  remove from the GM's group, a target group ID if MoveToGroup and new names for
+  the current and target/new group. Used when one or more characters move away
+  from a group, out of possible interaction range. Groups created by splitting
+  are created lazily and only resolved once the game time of all characters
+  catches up to the time the first character created the group. The intent of
+  this is to batch the actual split action for all characters that follow the
+  initial character moving away from a group. Merging groups is always handled
+  by moving characters in the current group to the target group. A shortcut to
+  specify the whole group rather than individual characters so far went unused.
+  Lazy group movement may solve issues where greedy execution prevents narration
+  of the action that caused the group change getting to all the characters
+  involved.
 
 Saves could be rolled immediately by rust code. Character agents do not roll or
 resolve saves. If a player's character is making a save, we may want to add an

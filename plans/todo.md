@@ -6,12 +6,13 @@ checklist for each complete slice. In particular, checks like "Check the order
 of implementation works and that the plan doesn't require features that aren't
 there yet". Remove and archive only verified completions.
 
-- [Chat, interacting-character and turn names](chat-interacting-characters-and-turn-names.md): names from the declarations or the data they hold,
-  including "group" to "interacting characters" and consistent chat/source
+- [Chat, interaction-group and turn names](chat-interaction-group-and-turn-names.md): names from the declarations or the data they hold,
+  including `InteractionGroup` / `interaction_group` and consistent chat/source
   names across the schema, Rust, inspection API, cursors, URLs and UI. Owns
   the shared renames. Must be completed, verified and committed before parallel
   inspector work starts. Before game time, which writes much new
   character, group and turn code that would otherwise need renaming straight away.
+  Model-facing wording is chosen and verified separately from code identifiers.
   The `character_group` table and its `group_id` column keep their names until the
   Character builder below removes them; the builder is written with the new names.
 - [Character builder](character-builder.md): character creation works on a

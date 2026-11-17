@@ -1,8 +1,8 @@
 # Typed object operations
 
 Pending implementation and verification. Comes after [Character builder](character-builder.md)
-and the [chat, interacting-character and turn renames](chat-interacting-characters-and-turn-names.md),
-and uses their names: `InteractingCharacters` for what is now a group,
+and the [chat, interaction-group and turn renames](chat-interaction-group-and-turn-names.md),
+and uses their names: `InteractionGroup` for what is now a group,
 and `store/npc.rs` for NPC objects (its current contents become `store/npc_responses.rs`).
 
 ## Goal and authority
@@ -40,14 +40,14 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
 ## Target model
 
 **One module per object type**: `store/location.rs`, `store/connection.rs`,
-`store/interacting_characters.rs` (which already holds the membership changes), `store/npc.rs`,
+`store/interaction_group.rs` (which already holds the membership changes), `store/npc.rs`,
 `store/item_type.rs`, `store/item.rs`. Each holds everything about its type:
 
 - the struct, moved from `scenario.rs`, holding only the object's own data (see *References* below);
 - `insert` (shared by scenario installation and the Storyteller's tools), `create` (the stage, name
   and reference checks, then `insert`), `update`, `delete`, `describe` and `export`, as one `impl`.
 
-Interacting characters have describe, review, existence and name operations, and no create, update
+Interaction groups have describe, review, existence and name operations, and no create, update
 or delete through these tools (design.md's Storyteller tools: no DeleteGroup tool; a set goes with
 its last character).
 
@@ -79,7 +79,7 @@ the format and the unknown-field refusal. If no way works, stop and ask the user
 world's stage, and commits at the end.
 
 **Review flag.** A migration adds `reviewed INTEGER NOT NULL DEFAULT 0` to `location`,
-`connection`, `interacting_characters`, `character`, `item_type` and `item`, copies the rows of
+`connection`, `interaction_group`, `character`, `item_type` and `item`, copies the rows of
 `object_reviewed`, and drops it. Each type's update sets `reviewed = 0` in its own UPDATE statement,
 in place of a separate `clear_review` call. What resets a review, and which objects the
 Questioner's list shows (top-level objects only; held items are read with their NPC; design.md's

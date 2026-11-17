@@ -1,4 +1,4 @@
-# Consistent chat, interacting-character and turn names
+# Consistent chat, interaction-group and turn names
 
 Pending implementation and verification. Comes before [Character builder](character-builder.md)
 (which removes `character_group`), before Unified game time and before any
@@ -23,6 +23,13 @@ In the declarations, a group is the characters who can interact. Its location on
 one coarse Location; each character's position text is where it is. Its travel connection is the
 connection a Travel action will cross when it completes. Nobody is ever in a connection.
 
+The user's 2026-11-17 choice is `InteractionGroup`, replacing the earlier
+`InteractingCharacters` proposal. Use `interaction_group` for the table/module
+and `interaction_group_id` for references. This names characters who can
+currently interact; it does not require them to be actively interacting.
+Model-facing wording is chosen separately from code names, as the user requested;
+the tool layer keeps the two consistent in meaning.
+
 The user's 2026-11-17 instruction also requires consolidating chat names so the
 old "branch" terminology cannot leak into new work. A chat is one agent's stored
 conversation. A source chat is an earlier chat whose history it continues through
@@ -37,17 +44,19 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
 
 | Now | New | What it is |
 |---|---|---|
-| `Group`, table `"group"`, `group_id` columns | `InteractingCharacters`, `interacting_characters`, `interacting_characters_id` | The characters who can interact, their shared chat, and the coarse location that bounds them |
-| `character.group_id` (from the character builder plan), `character_group.description` | `character.interacting_characters_id`, `character.position` | Which set a character is in, and where it is |
+| `Group`, table `"group"`, `group_id` columns | `InteractionGroup`, `interaction_group`, `interaction_group_id` | The characters who can interact, their shared chat, and the coarse location that bounds them |
+| `character.group_id` (from the character builder plan), `character_group.description` | `character.interaction_group_id`, `character.position` | Which set a character is in, and where it is |
 | table `history_branch` | `chat` | An existing agent's conversation; preserve its IDs, ownership and entries |
 | table `history_parent`, `parent_branch_id` | `chat_source`, `source_chat_id` | A chat's ordered immutable reference to a source chat through `through_position`; primary key `(chat_id, ordinal)` |
 | `branch_id`, `head_branch_id`, `next_branch_id` and other chat-ID fields | `chat_id`, `head_chat_id`, `next_chat_id` and corresponding `*_chat_id` names | The same existing chat IDs in every table, Rust field/method, JSON response, stored range, cursor and query |
 | `AgentBranch`, `agent_branch`, chat-valued `branch`/`branches` variables | `AgentChat`, `agent_chat`, `chat`/`chats` | The resolved world, agent and chat ownership; preserve its validation |
-| `BranchNode`, `BranchParent`, `BranchGroup`, `BranchSection` | `ChatNode`, `ChatSource`, `InteractingCharactersLabel`, `ChatSection` where retained | Existing inspection records; a `ChatSource` identifies `source_chat_id`. Remove records made obsolete by the graph replacement rather than creating another set of wrappers |
+| `BranchNode`, `BranchParent`, `BranchGroup`, `BranchSection` | `ChatNode`, `ChatSource`, `InteractionGroupLabel`, `ChatSection` where retained | Existing inspection records; a `ChatSource` identifies `source_chat_id`. Remove records made obsolete by the graph replacement rather than creating another set of wrappers |
+| `InteractingCharactersLabel` (introduced by the completed chat rename) | `InteractionGroupLabel` | The same inspection label; consolidate the existing type rather than adding a second one |
 | `gm_branch_graph`, inspection `/branches` route, `branch` URL parameter | `gm_chat_graph`, `/chats`, `chat` | Existing chat inspection API and deep links; the inspector implementation extends these names |
 | `joined_branches`, `deferred_branches`, `wait_for_branch` | `joined_chats`, `deferred_chats`, `wait_for_chat` | Existing source-chat iteration, pending compaction and per-chat waiting |
 | `merge_branch_messages` | `merge_chat_messages` | The same merge-source compaction threshold, including settings, configuration, errors and docs |
-| `store/topology.rs`, `TopologyChange(s)` | `store/interacting_characters.rs`, `MembershipChange(s)` | Characters leaving and joining sets |
+| `store/topology.rs`, `TopologyChange(s)` | `store/interaction_group.rs`, `MembershipChange(s)` | Characters leaving and joining interaction groups |
+| Rust `split_group`, `move_to_group` and related group operations | `split_interaction_group`, `move_to_interaction_group` and matching `interaction_group` names | Existing operations; choose the model-facing names and descriptions separately in step 3 |
 | `group_npcs` (Rust and tool) | `within_interaction_range` (the user's choice, 2026-11-16) | Model-facing. Rejected by the user: `make_npcs_interact` (implies they are interacting), `place_npcs_together` (sounds like it moves them), `let_npcs_interact` (could be used to try to prevent interaction), `put_npcs_in_earshot` |
 | `game/root_turn.rs`, `RootTurn`, `begin_root_turn`, `finish_root_turn` | `game/chat_turn.rs`, `ChatTurn`, `begin_chat_turn`, `finish_chat_turn` | The declared "chat-turn": everything one event triggers, across all agents |
 | table `sequence`, `sequence_id`, `Sequence*` types | `chat_turn`, `chat_turn_id`, `ChatTurn*` | The record of a chat-turn |
@@ -65,7 +74,7 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
 | "authoring" in design.md, implementation_reference.md and todo.md | "world creation" | The declared term |
 
 Names on `"group"`-related functions, variables and comments follow the table, for example
-`group_locations` becomes `interacting_characters_locations`. Developer Mode's "Turn" view and
+`group_locations` becomes `interaction_group_locations`. Developer Mode's "Turn" view and
 `?inspect=turn` (design.md) are checked in step 1: if they show a chat-turn they become "chat
 turn", and if they show an agent turn, "agent turn".
 
@@ -115,12 +124,20 @@ graph completion still does not block game time.
    in code that reaches a model: tool names (`group_npcs`, `split_group`, …), argument and schema
    field names (`group_name`, …), tool result and refusal strings ("in new group 7"), and the keys
    and labels of context packets. Find them with `rg -n -i 'group|branch' src prompts.toml` and the tool
-   definitions. Rewrite them to "interacting characters" per
-   [prompt standards](../prompt_standards.md), including its review checklist. Then one real-model run each of world creation
+   definitions. Keep model-facing wording independent of Rust/table names:
+   describe the concept as characters who can currently interact, starting from
+   the existing "interacting characters" wording and the declared action semantics.
+   Retain the chosen `within_interaction_range` tool name. Do not mechanically
+   substitute `InteractionGroup` into every prompt, tool name or schema key.
+   Evaluate wording changes per [prompt standards](../prompt_standards.md),
+   including its review checklist, and record the selected tool-layer names.
+   Then one real-model run each of world creation
    (`the_real_model_creates_and_reviews_core_objects_from_a_summary`) and GM regrouping
    (`the_gm_regroups_characters_as_they_move`), one at a time on the GPU. Read each run's
-   transcript for whether the Storyteller and the GM treat the sets as interacting characters and
-   not factions. This is a separate commit, so a prompt regression bisects to it.
+   transcript for whether the Storyteller and GM treat these as characters able
+   to interact, rather than factions or characters already performing an action.
+   Check that they can initiate interaction and use the exposed tools correctly.
+   This is a separate commit, so a prompt regression bisects to it.
 4. **Documents**: design.md, implementation_reference.md and the plans use the new names. design.md
    defines the two turns in one place, and the doc comments on `ChatTurn` and `AgentTurn` say the
    same: a **chat-turn** is everything one event (a player message, entering the world, a
@@ -128,11 +145,12 @@ graph completion still does not block game time.
    agent's run of inferences and tool calls until it stops calling tools, recorded as one
    `agent_turn` row. A chat-turn contains many agent turns, nested through tool calls, and they
    share its inference budget. Both differ from the RPG game turns of game time (declarations,
-   Game turns and time). Ask the user to update user_declarations.md's own uses of "group", and
-   line 1811's "full agent turns" (meaning chat-turns); agents may not edit it.
+   Game turns and time). Respect the user's `InteractionGroup` declaration edits;
+   suggest any remaining declaration changes, including "full agent turns"
+   meaning chat-turns, to the user. Agents may not edit that file.
 5. **Intent in code**: each renamed type and module gets a doc comment saying what its data is
-   and why it is named that way, taken from this plan (for example, why "interacting characters"
-   and not "group"), so the plan is not needed afterwards.
+   and why it is named that way, taken from this plan (for example, what an
+   `InteractionGroup` represents), so the plan is not needed afterwards.
 
 ## Verification
 
@@ -145,6 +163,10 @@ graph completion still does not block game time.
   historical record, Git/control-flow term or quoted external API; no active chat
   identifier or explanatory prose may retain it. Run the same audit on the
   integrated inspector changes before their commit.
+- Audit `InteractingCharacters`/`interacting_characters` remnants: none remain as
+  active code/schema/API names after this plan. Historical quotes and migration
+  records retain their original spelling. The descriptive phrase "interacting
+  characters" in model-facing text is valid and need not match Rust identifiers.
 - Through real store/inspection paths, verify unchanged chat IDs, source cuts,
   shared-ancestor handling and recorded inference reconstruction after the rename.
   Browser checks select current and previous GM chats, page history and open

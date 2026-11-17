@@ -1,7 +1,7 @@
 # Character builder
 
 Pending implementation and verification. Comes after the
-[chat, interacting-character and turn renames](chat-interacting-characters-and-turn-names.md),
+[chat, interaction-group and turn renames](chat-interaction-group-and-turn-names.md),
 so it is written with the new names, and before
 [Typed object operations](typed-object-operations.md).
 
