@@ -1,0 +1,80 @@
+# Naming
+
+Pending implementation and verification. Comes after [Character builder](character-builder.md)
+(which removes `character_group`) and before
+[Typed object operations](typed-object-operations.md) (which builds on these names).
+
+## Goal and authority
+
+The coding standards: "Name the object after the data it holds", and name functions after what
+they do. The user (2026-11-16): "better to rename earlier than later. every time someone looks at
+the code they pay the cost of decyphering idiocy." Names here either come from the user's
+declarations or describe the data. Rows marked **new** have not been approved by the user yet;
+the others were discussed ([user_exerpts.md, 2026-11-16](../user_exerpts.md)).
+
+The rename that matters most is "group". The user's declaration note: "the term 'group' confuses
+agents as they expect it implies a faction when it is actually interacting characters"
+([user_declarations.md:465](../user_declarations.md#L465)).
+In the declarations, a group is the characters who can interact. Its location only forces them into
+one coarse Location; each character's position text is where it is. Its travel connection is the
+connection a Travel action will cross when it completes. Nobody is ever in a connection.
+
+Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklist),
+[coding standards](../coding_standards.md) and [prompt standards](../prompt_standards.md).
+
+## Renames
+
+| Now | New | What it is |
+|---|---|---|
+| `Group`, table `"group"`, `group_id` columns | `InteractingCharacters`, `interacting_characters`, `interacting_characters_id` | The characters who can interact, their shared chat, and the coarse location that bounds them |
+| `character.group_id` (from the character builder plan), `character_group.description` | `character.interacting_characters_id`, `character.position` | Which set a character is in, and where it is |
+| `store/topology.rs`, `TopologyChange(s)` | `store/interacting_characters.rs`, `MembershipChange(s)` | Characters leaving and joining sets |
+| `group_npcs` (Rust and tool) | **new**: a name without "group", chosen in the prompt step | Model-facing |
+| `game/root_turn.rs`, `RootTurn`, `begin_root_turn`, `finish_root_turn` | `game/chat_turn.rs`, `ChatTurn`, `begin_chat_turn`, `finish_chat_turn` | The declared "chat-turn": everything one event triggers, across all agents |
+| table `sequence`, `sequence_id`, `Sequence*` types | `chat_turn`, `chat_turn_id`, `ChatTurn*` | The record of a chat-turn |
+| `agent::Turn` | `AgentTurn` | One agent's turn: inferences and tool calls until it stops calling tools |
+| table `invocation`, `invocation_id` | `agent_turn`, `agent_turn_id` | The record of an agent turn |
+| `Settled` | `FinalResponse` | The response that ended an agent turn |
+| `RecipeCompletion` | `StoredRequest` | Everything needed to send and record one inference |
+| `Segment`, "recipe" in design.md and comments | `PromptPart`, "prompt parts" | A stored piece of a model's input |
+| `NpcStep` | `NpcResponseStep` | One step of collecting NPC responses |
+| `store/npc.rs` | **new**: `store/npc_responses.rs` | It holds NPC response collection; `store/npc.rs` becomes the NPC object module in the typed-operations plan |
+| `Advance` | `FinishedStep` | What a finished world-creation step produced |
+| `prompts::Shared` with one `tools` field | `Prompts::shared_tools`, prompts.toml `[shared_tools.*]` | Removes a one-field wrapper |
+| `game/authoring.rs` | `game/object_tools.rs` | The Storyteller's and Questioner's object tools |
+| "authoring" in design.md, implementation_reference.md and todo.md | "world creation" | The declared term |
+
+Names on `"group"`-related functions, variables and comments follow the table, for example
+`group_locations` becomes `interacting_characters_locations`. Developer Mode's "Turn" view and
+`?inspect=turn` (design.md) are checked in step 1: if they show a chat-turn they become "chat
+turn", and if they show an agent turn, "agent turn".
+
+## Steps
+
+1. **Sweep.** List any other type, file, table or function name that is agent jargon, an "-er"
+   name, or describes something other than its data. Add each to the table with a proposed name,
+   and get the user's approval before step 2. "-er" names that hide a design problem
+   (`InferenceScheduler`, `ScheduledBackend`, `game/worker.rs`) are handled by
+   [design reviews](design-reviews.md), not renamed here.
+2. **Code and database**: one migration renames the tables and columns (SQLite `ALTER TABLE …
+   RENAME`), recreating the `summary_content` view and the `history_parent_same_world` trigger if
+   they reference renamed names. Then the Rust renames and `cargo sqlx prepare`. Measured scope:
+   about 500 `sequence_id`/`invocation_id` references across 24 source files, and 480 `group_id`
+   references across 21. The text the model sees doesn't change in this step.
+3. **Prompts**: prompts.toml uses "group" 42 times, and tool names include `group_npcs`. Rewrite
+   them to "interacting characters" per [prompt standards](../prompt_standards.md), including its
+   review checklist. Then one real-model run each of world creation
+   (`the_real_model_creates_and_reviews_core_objects_from_a_summary`) and GM regrouping
+   (`the_gm_regroups_characters_as_they_move`), one at a time on the GPU. Read each run's
+   transcript for whether the Storyteller and the GM treat the sets as interacting characters and
+   not factions. This is a separate commit, so a prompt regression bisects to it.
+4. **Documents**: design.md, implementation_reference.md and the plans use the new names. Ask the
+   user to update user_declarations.md's own uses of "group" (agents may not edit it).
+
+## Verification
+
+- The default suite, `cargo xtask quality`, and clippy for the server, the WASM library and xtask.
+- `grep -w` finds none of the old names in src, migrations after the rename migration, prompts.toml
+  or design.md.
+- Step 3's two real-model runs, read in full.
+- Self-review against the AGENTS.md checklist before each commit.

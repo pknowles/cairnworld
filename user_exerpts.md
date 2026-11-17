@@ -1601,3 +1601,57 @@ Process statements:
 
 Agent notes, not said by the user: a test is passing or failing only as cargo reports it; counts from
 runs are taken from the recorded inferences in the test database.
+
+## 2026-11-16: object kinds are a tool-presentation workaround; the store is typed
+
+From reviewing another agent's write-up on where per-kind object code lives. The declaration on
+separate tools (Say/Whisper/Lie) is the authority. User statements:
+
+> "kind" only exists because the way agents are presented with tools sucks. if we had D exposed as
+> tools they would receive duplicated schema. for that reason a translation layer from the tools to
+> D sounds perfect.
+
+(D: typed per-kind operations in the store instead of a kind plus a flat set of optional fields.)
+
+On generating the translation from the typed structs instead of hand-writing it:
+
+> disagree. the only reason we have it is because of the shitty schema interface. way too
+> convoluted to generate and it means we lose the ability to hand code shitty-schema workarounds to
+> try and cut down the context size.
+
+> tables map to concrete types, not "kind" which is only a retarded intermediate because of the
+> schema dupliation dumbfuckery
+
+On the polymorphic `object_reviewed(kind, object_id)` table:
+
+> what's the normal way to handle generic foreign keys where you can have flags for objects and
+> whether they're reviewed or not. technically you could add a reviewed flag to every object but
+> maybe keeping the data separate is cleaner; up to you
+
+Decision (the agent's, as offered): a `reviewed` flag on each object's table, like `deleted`; it
+changes with the object and the database keeps it valid. Rejected: one review table per type (six
+tables for one flag), a shared parent table for all objects (changes how every ID is made), one
+table with a column per type (all optional columns). Plan: plans/typed-object-operations.md.
+
+Correction from the same discussion, after the agent claimed a group's location is "where they
+are" and that a set of characters could be "travelling along a connection":
+
+> the location ID is NOT where the character is; the location description is on the character and
+> THAT is there it is. the location is purely a coarse grouping
+
+> connections can't be travelled. characters cannot be in a connection. connections bridge
+> locations. a path is a location with a connection at either end
+
+> a group is not a position. interacting characters vs sub-location position. the object could have
+> a location getter which is implicitly via the interacting character group purely to force
+> interacting characters to share a Location
+
+See user_declarations.md's Group, Location, Connection and Travel/Follow entries: the group's
+location only forces its characters into one coarse Location; each character's position text is
+where it is; the travel connection is the connection a Travel action will cross when it completes.
+
+On renaming `agent::Turn`:
+
+> a turn is a very specific thing in LLM terminology. are you renaming away from the right term?
+> Invocation sounds like a once-off thing. a turn can have multiple inferences. be careful. get it
+> right.

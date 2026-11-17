@@ -462,6 +462,10 @@ realises this range, it must be adjusted accordingly as characters act and GMs
 must be able to narrate appropriately. It is largely an optimization, but a core
 and important one.
 
+NOTE: the term "group" confuses agents as they expect it implies a faction when
+it is actually interacting characters. It'll be a big rename but I'm leaning
+towards InteractingCharacters for a future refactor/code change.
+
 When compacting merged histories we should prefer to compact individual group
 histories first, before making a compaction summary for the merged group's
 histories - we should have customizable threshold to tweak. I.e. if all
@@ -971,11 +975,15 @@ Game objects
 - Group - temporary character grouping; empty groups are invalid state
   - Name, e.g. "Player party" or "Goblin ambush" (Not sure if this is required
     TBH; handy for developer mode but I may remove it later)
-  - Location ID (no sub-Location position description since groups cannot move;
-    they only define interacting characters).
+  - Location ID (no sub-location position description since groups cannot move;
+    they only define interacting characters). Groups do NOT describe where its
+    characters are; that is the job of the sub-location description on each
+    character. This location ID is on the group just to force all grouped
+    characters to be in the same Location.
   - Travel Connection ID
-- Location
-  - Type - an unstructured string, e.g. "city", "river", "dark wood", "clearing".
+- Location - a coarse area and coarse container; not a specific spot
+  - Type - an unstructured string, e.g. "city", "river", "dark wood",
+    "clearing", "road".
   - Description - details everything characters can interact with
 - Connection
   - Name, e.g. "North Gate", "Darkwood Trailhead" or "Basement Door"
@@ -1633,11 +1641,11 @@ access that world.
 Next to each player is a shortcut Join button to enter the world with that
 character.
 
-When a player joins a world they are automatically given a new character, with a
-placeholder name "AdventurerN", where N is to disambiguate multiple characters.
-The stats are undefined until they enter the game with that character, at which
-point the player's agent will guide them through character creation, with the
-help of the Storyteller, asking them to name it at the end.
+When a player joins a world they begin character creation. Maybe some
+character-builder type object that can be added to over time. The stats are
+undefined until they enter the game with that character, at which point the
+player's agent will guide them through character creation, with the help of the
+Storyteller, asking them to name it at the end.
 
 There is no character detail page. Instead, characters would ask their agent to
 describe it.
@@ -1902,6 +1910,8 @@ are made in rust, but maybe also where an LLM evaluates agent output.
 
 Ideas to make the first round of implementation even simpler:
 
+- Don't force players to pick a name. Call them AdventurerN to make testing
+  faster.
 - Skip the epilogue sequence entirely. The game just ends. We use the
   Storyteller's world ending summary as the epilogue summary instead.
 - Skip the background part of character creation with the Storyteller (it won't
