@@ -1702,3 +1702,21 @@ On the tool now called `group_npcs`. Agent proposals `make_npcs_interact`, `plac
 
 Agent note, not said by the user: "range" can suggest distance, which the declarations do not model
 (position is text); the user chose the name anyway.
+
+## 2026-11-16: one-GM-per-group step 4, the group graph and scrolling
+
+Asked whether the graph should draw one node per chat or collapse a group's chats into one node, and
+whether scrolling past a chat's end should hop automatically or through a clickable boundary row.
+
+> show the data authentically. if you store a name in the database for a thing, show the name if
+> the name is on another object, only show it on that object. you may need to change how you
+> visualize it. e.g. if a group has many chats then you need to visually show that container
+> relationship with just one name (if it only has one name). if the name changes and is actually
+> per chat then it should be per chat
+
+> neither. the graph shows the network. there is no boundary per se; you just keep scrolling
+> through branches. just like a git graph
+
+Agent reading, not said by the user: the history view scrolls on across chats along one path
+through the graph with the declared inline marker where it splits or merges; the preferred-path
+rule only chooses a direction at a fork.
