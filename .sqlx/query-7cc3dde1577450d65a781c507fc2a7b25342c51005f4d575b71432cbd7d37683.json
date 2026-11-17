@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_participant (chat_id, character_id)              SELECT interaction_group.chat_id, character_interaction_group.character_id FROM interaction_group              JOIN character_interaction_group ON character_interaction_group.interaction_group_id = interaction_group.id              WHERE interaction_group.id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "7cc3dde1577450d65a781c507fc2a7b25342c51005f4d575b71432cbd7d37683"
+}

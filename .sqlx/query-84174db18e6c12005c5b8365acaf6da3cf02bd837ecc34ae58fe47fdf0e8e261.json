@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT character.id AS \"id!: i64\", character.name AS \"name!\", agent_history.chat_id AS \"chat_id!: i64\", npc_agent.agent_id IS NOT NULL AS \"is_npc!: bool\" FROM character_interaction_group JOIN character ON character.id = character_interaction_group.character_id LEFT JOIN player_character ON player_character.character_id = character.id LEFT JOIN world_member ON world_member.id = player_character.member_id LEFT JOIN npc_agent ON npc_agent.character_id = character.id JOIN agent_history ON agent_history.agent_id = COALESCE(player_character.agent_id, npc_agent.agent_id) WHERE character_interaction_group.interaction_group_id = ? AND character.deleted = 0 AND (npc_agent.agent_id IS NOT NULL OR world_member.access = 'active') ORDER BY character.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "name!",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "chat_id!: i64",
+        "ordinal": 2,
+        "type_info": "Integer"
+      },
+      {
+        "name": "is_npc!: bool",
+        "ordinal": 3,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "84174db18e6c12005c5b8365acaf6da3cf02bd837ecc34ae58fe47fdf0e8e261"
+}

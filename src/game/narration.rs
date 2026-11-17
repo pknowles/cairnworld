@@ -22,9 +22,9 @@ use crate::{
 /// Where the GM's narration goes, and what must be settled before it.
 pub(super) struct NarrationScope {
     pub world_id: i64,
-    /// The group being narrated, whose GM is narrating: it reaches only the
+    /// The interaction group being narrated, whose GM is narrating: it reaches only the
     /// characters in it when the narrate call is made.
-    pub group_id: i64,
+    pub interaction_group_id: i64,
     /// The character whose action or arrival is being narrated, when there is
     /// one. Only then is `narrate_actor_and_others` available.
     pub actor: Option<i64>,
@@ -59,7 +59,7 @@ struct Answer {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct NarrateGroup {
+struct NarrateInteractionGroup {
     text: String,
     #[serde(default)]
     exclude_character_ids: Vec<i64>,
@@ -82,13 +82,13 @@ struct NarrateCharacters {
 }
 
 /// A narrate call's texts and every character it names, before validation
-/// against the group.
+/// against the interaction group.
 struct Draft {
     named: Vec<i64>,
     texts: Vec<NarrationText>,
     /// Addressed to chosen characters, so never shared beyond them.
     private: bool,
-    /// The characters in the group when the GM narrated; they perceive it wherever they are by
+    /// The characters in the interaction group when the GM narrated; they perceive it wherever they are by
     /// the time it is delivered.
     audience: Vec<i64>,
 }
@@ -98,8 +98,8 @@ fn nonempty(text: &str) -> Result<()> {
     Ok(())
 }
 
-fn group_draft(arguments: &str) -> Result<Draft> {
-    let call: NarrateGroup =
+fn interaction_group_draft(arguments: &str) -> Result<Draft> {
+    let call: NarrateInteractionGroup =
         serde_json::from_str(arguments).context("parsing narrate_group arguments")?;
     nonempty(&call.text)?;
     Ok(Draft {
@@ -189,8 +189,11 @@ impl NarrationTools {
         };
         let mut narrate = vec![
             tool(
-                tools.tool("narrate_group", schema(schema_for!(NarrateGroup)))?,
-                Arc::new(group_draft),
+                tools.tool(
+                    "narrate_group",
+                    schema(schema_for!(NarrateInteractionGroup)),
+                )?,
+                Arc::new(interaction_group_draft),
             ),
             tool(
                 tools.tool("narrate_characters", schema(schema_for!(NarrateCharacters)))?,
@@ -341,7 +344,7 @@ impl NarrationTools {
     /// `sequence_id`. A turn that ended through a narrate tool always has one.
     pub fn finish(
         &self,
-        (group_id, sequence_id): (i64, i64),
+        (interaction_group_id, sequence_id): (i64, i64),
         inference_id: i64,
         actor: Option<i64>,
     ) -> Result<Narration> {
@@ -357,7 +360,7 @@ impl NarrationTools {
             .take()
             .context("the GM's turn ended without a narrate call")?;
         Ok(Narration {
-            group_id,
+            interaction_group_id,
             inference_id,
             sequence_id,
             actor,
@@ -397,7 +400,10 @@ where
                 Ok(draft) => draft,
                 Err(error) => return Ok(ToolOutcome::rejected(error)),
             };
-            let present = game.store.group_character_ids(scope.group_id).await?;
+            let present = game
+                .store
+                .interaction_group_character_ids(scope.interaction_group_id)
+                .await?;
             let addressed = draft
                 .texts
                 .iter()
@@ -449,12 +455,12 @@ impl<B> Game<B>
 where
     B: Backend + Send + Sync + 'static,
 {
-    /// One GM turn on a group, ended by a narrate tool: the GM is shown the
-    /// group's scene, told `request`, and the narration its narrate call chose
+    /// One GM turn on an interaction group, ended by a narrate tool: the GM is shown the
+    /// interaction group's scene, told `request`, and the narration its narrate call chose
     /// comes back for the caller to deliver.
     pub(super) async fn narration_turn(
         self: &Arc<Self>,
-        group_id: i64,
+        interaction_group_id: i64,
         scope: NarrationScope,
         request: String,
         sequence_id: i64,
@@ -462,7 +468,10 @@ where
         call: &CallContext,
     ) -> Result<Narration> {
         let world = self.world(scope.world_id)?;
-        let chat = self.store.group_chat(group_id).await?;
+        let chat = self
+            .store
+            .interaction_group_chat(interaction_group_id)
+            .await?;
         let scene = self
             .store
             .gm_scene(scope.world_id, chat.chat_id())
@@ -495,7 +504,11 @@ where
             )
             .await
             .context("asking the group GM to narrate")?;
-        narrate.finish((group_id, sequence_id), settled.inference_id, actor)
+        narrate.finish(
+            (interaction_group_id, sequence_id),
+            settled.inference_id,
+            actor,
+        )
     }
 
     pub(super) async fn deliver_narration(
@@ -505,7 +518,7 @@ where
     ) -> Result<()> {
         let world = self.world(world_id)?;
         self.store
-            .append_group_narration(world_id, narration)
+            .append_interaction_group_narration(world_id, narration)
             .await
             .context("storing GM narration before the player agent follows up")?;
         // A player may disconnect while the GM resolves. The narration remains

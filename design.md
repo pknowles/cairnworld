@@ -231,8 +231,8 @@ transaction; no payload is published before that transaction commits.
 | `recorded_content` | `id, body` where body serializes the existing content enum and reasoning once. No uniqueness constraint on body. |
 | `text` | Immutable prompt, tool-schema and formatter artifacts, reused by equality. Ordinary conversation text is in recorded_content, not interned here. |
 | `chat` | `id, agent_id, next_position`; positions are allocated by UPDATE/RETURNING in the insertion transaction. |
-| `chat_source` | Ordered immutable references to source chats through recorded positions; primary key `(chat_id, ordinal)`. A source predates its child. GM chat inheritance connects the agents of related groups in the same world; it does not require one agent to own both chats. Validate authorized GM ancestry and world identity, preserving acyclic relationships and exact cuts. |
-| `agent_history` | `agent_id PRIMARY KEY, chat_id UNIQUE`; the single writable chat of a linear player, NPC, Storyteller or sandbox history. GM heads instead belong to groups. |
+| `chat_source` | Ordered immutable references to source chats through recorded positions; primary key `(chat_id, ordinal)`. A source predates its child. GM chat inheritance connects the agents of related interaction groups in the same world; it does not require one agent to own both chats. Validate authorized GM ancestry and world identity, preserving acyclic relationships and exact cuts. |
+| `agent_history` | `agent_id PRIMARY KEY, chat_id UNIQUE`; the single writable chat of a linear player, NPC, Storyteller or sandbox history. GM heads instead belong to interaction groups. |
 | `history_entry` | `id, chat_id, position, kind`; unique `(chat_id, position)`, kind is message, inference or summary. This is the raw history index, not a duplicate transcript. |
 | `message` | `id` is also its history_entry ID; `role, content, source_inference_id, source_tool_execution_id, trigger_sequence_id`. `content` is a plain `recorded_content` reference - every message uses its whole content, so no typed selection is needed. Only applicable provenance fields are set. |
 | `inference` | Its start has a unique `history_entry_id`; input recipe and outcome remain on inference. Completion updates that row, not the original position. |
@@ -248,7 +248,7 @@ History selection resolves one `AgentChat` containing its world, agent and
 chat. Turns, invocation creation, deferred-work admission and capacity recovery
 carry that value instead of independently supplied identifiers or an optional
 chat selector. Persisted compaction jobs derive the same ownership from their
-history chat; replay selects the recorded chat. Group activity is still
+history chat; replay selects the recorded chat. Interaction group activity is still
 validated when topology changes commit. Shared history queries accept the
 caller's SQLite connection, including a transaction's existing connection.
 Unexpected summary output remains a recorded response with a failed invocation,
@@ -339,7 +339,7 @@ pressure is real.
 ## Game state schema
 
 Direct mapping of the game objects in user_declarations.md: `world`,
-`character` (PC and NPC in one table, discriminated), `group`, `location`, `connection`,
+`character` (PC and NPC in one table, discriminated), `interaction_group`, `location`, `connection`,
 `item`, plus `gm_notes`/`storyteller_notes` columns (key/value JSON - see
 notes editing below) on each. `world` holds time and `next_action_id`. Exact
 columns are an implementation detail; the JSON export format is the stable,
@@ -477,147 +477,147 @@ the Storyteller, GM, and NPC chats.
   character's history.
 - Every `agent(id, world_id)` is only a chat history. Its gameplay
   purpose is determined by a relationship that owns it: `world_storyteller`,
-  `player_character`, the group owning its GM agent, or `npc_agent`. A PC belongs to a
+  `player_character`, the interaction group owning its GM agent, or `npc_agent`. A PC belongs to a
   membership through `player_character`; an NPC is played through `npc_agent`.
-  Locations contain game state. GM context follows the interacting group,
+  Locations contain game state. GM context follows the interaction group,
   including when it moves; location alone does not determine shared history.
 
 The owning relationship determines the role, rather than a separately maintained
 `agent.kind`. Construct the world, histories and their owning relationships in
 one transaction before exposing them to play.
 
-### Groups and shared GM history
+### Interaction groups and shared GM history
 
-Authority: GM interaction, Game state / Group, Character actions / Travel,
-and Developer Mode's group/GM graph and history navigation. A group's GM is an
+Authority: GM interaction, Game state / Interaction group, Character actions / Travel,
+and Developer Mode's interaction group/GM graph and history navigation. An interaction group's GM is an
 agent with one chat, resolved through the same `agent_history` relationship as
-other agents; the group points at its current chat (`group.chat_id`), whose agent
-is its GM. A chat records the group it belongs to (`chat.group_id`), so a chat the group
-has replaced still names its group, and an agent whose chat has a group is a GM. The group is the gameplay owner;
-graph nodes visualize groups and their GM chats, not another ownership layer.
-There is no single world GM selecting among several group chats.
+other agents; the interaction group points at its current chat (`interaction_group.chat_id`), whose agent
+is its GM. A chat records the interaction group it belongs to (`chat.interaction_group_id`), so a chat the interaction group
+has replaced still names its interaction group, and an agent whose chat has an interaction group is a GM. The interaction group is the gameplay owner;
+graph nodes visualize interaction groups and their GM chats, not another ownership layer.
+There is no single world GM selecting among several interaction group chats.
 
-A group exists only while its characters interact together, and keeps its identity
+An interaction group exists only while its characters interact together, and keeps its identity
 while it has characters. Characters who join it become part of it. Characters who
-leave form a new group or join another existing group at the same location. A group
+leave form a new interaction group or join another existing interaction group at the same location. An interaction group
 is retired (its record is kept for Developer Mode) when its last character leaves, after settling its work. Its GM
 agent/chat survives independently, retaining its label, participant IDs and
 source-chat relationships for context and inspection.
-Only a GM attached to an existing group takes gameplay turns. Gameplay resolves
-current group membership; historical navigation reads chat participants. A blank
-Adventurer awaiting creation/placement has no group yet. Entry placement follows
+Only a GM attached to an existing interaction group takes gameplay turns. Gameplay resolves
+current interaction group membership; historical navigation reads chat participants. A blank
+Adventurer awaiting creation/placement has no interaction group yet. Entry placement follows
 the lifecycle described under Storyteller world creation below.
 
 Each chat stores its own entries. Bounded references to source chats provide
 inherited context after split/merge without copying transcripts. A reference may
-cross GM agent identities only for validated group ancestry in the same world;
+cross GM agent identities only for validated interaction group ancestry in the same world;
 arbitrary unrelated-agent or foreign-world history is not accessible. The
 call-stack prohibition on re-entering an active agent still applies. Grouping
 does not grant another action allowance or reset the triggering inference budget.
 
-**Moving.** A character changes group only by a `move` action (one of the character actions all
+**Moving.** A character changes interaction group only by a `move` action (one of the character actions all
 characters have, players and NPCs alike): where the character goes and how. The GM approves it with
 `approve_move`, which gives the mover's new position text (where in the location the character now
-is); a move can also leave the character in the same group. A character always has a position: it
+is); a move can also leave the character in the same interaction group. A character always has a position: it
 is part of creating the character, from the scenario, the Storyteller or the owner's position, and
 is never blank. `split_group` and `move_to_group` are
 accepted only in a turn in which a move was approved, so no other action (a look, speech, a take)
-changes a group. The GM narrates only to its own group, never to another. The departure is
-narrated by the GM whose turn it is, to the characters who remain in its group; the arrival is
-narrated by the GM of the group arrived in (a new group's own GM for a split), in a turn of its own
-to that group: how a character enters or leaves follows from how they moved. Neither narrates the
-regrouping itself, only what the characters perceive. A move that changes no group needs no second
+changes an interaction group. The GM narrates only to its own interaction group, never to another. The departure is
+narrated by the GM whose turn it is, to the characters who remain in its interaction group; the arrival is
+narrated by the GM of the interaction group arrived in (a new interaction group's own GM for a split), in a turn of its own
+to that interaction group: how a character enters or leaves follows from how they moved. Neither narrates the
+regrouping itself, only what the characters perceive. A move that changes no interaction group needs no second
 turn.
 
-**Split and move.** `split_group(character_ids, current_group_name, new_group_name)` forms a new
-group from the named characters of the GM's own group, and `move_to_group(character_ids, group_id,
-current_group_name, joined_group_name)` moves them into another group at the same location. Rust
-validates that they are distinct members of the GM's group. They are two tools because the meaning
+**Split and move.** `split_interaction_group(character_ids, current_interaction_group_name, new_interaction_group_name)` forms a new
+interaction group from the named characters of the GM's own interaction group, and `move_to_group(character_ids, group_id,
+current_group_name, joined_group_name)` moves them into another interaction group at the same location. Rust
+validates that they are distinct members of the GM's interaction group. They are two tools because the meaning
 differs: with an optional destination on one tool the GM left it out or avoided the tool when it
-meant to join a group (experiments/0009-group-tools.md). The group they leave keeps its identity
-with the characters who remain, and is retired if none remain once all of the GM's calls in that reply are applied. The new group of a split starts
-from a chat that continues the history of the group they left, through its settled position. The
-destination of a move keeps its identity and its chat gains the history of the group the
-characters come from (below). The tools return the ids of the groups involved.
+meant to join an interaction group (experiments/0009-group-tools.md). The interaction group they leave keeps its identity
+with the characters who remain, and is retired if none remain once all of the GM's calls in that reply are applied. The new interaction group of a split starts
+from a chat that continues the history of the interaction group they left, through its settled position. The
+destination of a move keeps its identity and its chat gains the history of the interaction group the
+characters come from (below). The tools return the ids of the interaction groups involved.
 
 **Joining brings history.** A GM must be able to resolve interaction between the characters who
-arrive and those already in the group, so when characters join a group its GM chat gains the chat
-of the group they come from, through its settled position, as a merge has always meant
-(user_declarations.md, Groups). That history typically holds a compaction summary and the
+arrive and those already in the interaction group, so when characters join an interaction group its GM chat gains the chat
+of the interaction group they come from, through its settled position, as a merge has always meant
+(user_declarations.md, Interaction groups). That history typically holds a compaction summary and the
 messages since, which is simply what the chat contains. Each such source is compacted first
 when it is large, as a merge prepares (`TopologyChanges::joined_chats`). The inherited history
-is labelled with the group it came from. A chat's participants never change: whenever the
-characters of a group change, its GM agent and chat are closed (recording the group's name and
+is labelled with the interaction group it came from. A chat's participants never change: whenever the
+characters of an interaction group change, its GM agent and chat are closed (recording the interaction group's name and
 participants) and a new GM agent with a new chat continues it, together with the source's chat when
-characters join. The group keeps its identity and points at its newest chat. Every agent still has
-one chat, so a group that changes often has a chain of GM agents, each taking no further turns once
+characters join. The interaction group keeps its identity and points at its newest chat. Every agent still has
+one chat, so an interaction group that changes often has a chain of GM agents, each taking no further turns once
 replaced.
 
 **Merge.** There is no separate merge tool. When `move_to_group` names every character of the GM's
-group, that group is emptied and retired and the destination group gains its history. With a
-merge tool beside `move_to_group` the GM chose to merge the whole group when one character joined
+interaction group, that interaction group is emptied and retired and the destination interaction group gains its history. With a
+merge tool beside `move_to_group` the GM chose to merge the whole interaction group when one character joined
 another, 2 of 2 times, and with it withheld it moved only that character, 2 of 2.
 
-**Names.** A group name is a short summary of the group ("a quiet card game by the fire"), without
+**Names.** An interaction group name is a short summary of the interaction group ("a quiet card game by the fire"), without
 character names, since the location and members change. The GM may update it, and it is never used to
-identify a group: groups are identified by id. A name must not be empty; the name a group had
+identify an interaction group: interaction groups are identified by id. A name must not be empty; the name an interaction group had
 remains on its closed chat. TODO (needs the user): the database still keeps names unique per world
 (a number is appended) because scenario import refers to groups by name.
 
-The grouping calls in one GM reply are worked out together, as a whole, against the groups as
-the GM saw them when it wrote them: a group id the GM names keeps meaning that group. Two
-characters moved into the same group by two calls both join it. If one call moves a group's last
-character out and a later call moves someone in, the group continues rather than ending and a new
+The grouping calls in one GM reply are worked out together, as a whole, against the interaction groups as
+the GM saw them when it wrote them: an interaction group id the GM names keeps meaning that interaction group. Two
+characters moved into the same group by two calls both join it. If one call moves an interaction group's last
+character out and a later call moves someone in, the interaction group continues rather than ending and a new
 one starting, because the id still means what the GM intended. A call that cannot be satisfied at
-all, such as naming a character who is not in the GM's group, is refused with a result telling the
+all, such as naming a character who is not in the GM's interaction group, is refused with a result telling the
 GM why, and the other calls still apply.
 
-**Awareness of other groups.** A GM sees the other active groups at its location: each
-group's id and name and its characters (id, name and each character's own position text), and
-nothing else of them. A group has a name and a location and no description or position of its
-own; where a character is within the location is that character's position text. A merge is due when characters of different groups could perceive
-each other; a split is due when characters move away from a group. Other groups' NPCs and
+**Awareness of other interaction groups.** A GM sees the other active interaction groups at its location: each
+interaction group's id and name and its characters (id, name and each character's own position text), and
+nothing else of them. An interaction group has a name and a location and no description or position of its
+own; where a character is within the location is that character's position text. A merge is due when characters of different interaction groups could perceive
+each other; a split is due when characters move away from an interaction group. Other interaction groups' NPCs and
 players are shown alike.
 
 TODO (needs unified game time, plans/unified-game-time.md): batch splits so that a party
-following one player is one split. The first split of a group schedules a pending split that the
-split call returns before it resolves; it resolves once all characters of the source group
+following one player is one split. The first split of an interaction group schedules a pending split that the
+split call returns before it resolves; it resolves once all characters of the source interaction group
 catch up to the first mover's time, and the GM sees the pending split meanwhile.
-MoveToGroup may name the pending group so followers join it in one call.
+MoveToGroup may name the pending interaction group so followers join it in one call.
 
 **Tool boundary.** Grouping tools produce a typed pending topology change in
 `ToolOutcome`; it is applied at the end of the current model-returned tool batch.
-The recorded invoking Game Master establishes the world. Group IDs resolve only
-within that world into private, validated group values before merge compaction
-or mutation. A proposal containing an unavailable or foreign group is rejected
+The recorded invoking Game Master establishes the world. Interaction group IDs resolve only
+within that world into private, validated interaction group values before merge compaction
+or mutation. A proposal containing an unavailable or foreign interaction group is rejected
 without preparing any of its sources. Compaction and private mutation functions
 accept only these resolved values; activity and location constraints are checked
 in the commit transaction.
 Other calls in that batch execute in returned order against the pre-transition
-group, which is the context in which the model generated them. The grouping tool
+interaction group, which is the context in which the model generated them. The grouping tool
 schema explicitly describes this batch boundary. Each tool execution retains
 its outcome independently as it finishes. At batch completion one transaction
 validates grouping proposals in call order, creates their result content and
 appends all tool-result message references in returned order, then freezes the
-source cuts and applies group/head changes. A grouping call that cannot be
+source cuts and applies interaction group/head changes. A grouping call that cannot be
 satisfied gets a rejected result; already completed ordinary effects are not rerun.
 If execution fails before the boundary, unapplied grouping calls fail and no
 head changes; completed ordinary results still get history references during
 failure finalization. No half-finished assistant/tool exchange is inherited.
 
 Subsequent GM work resolves the GM agent of the triggering character's resulting
-group. A recorded invocation belongs to its actual agent: finish source-agent
+interaction group. A recorded invocation belongs to its actual agent: finish source-agent
 work and use ordinary invocation recording for successor-agent work under the
 same trigger and budget, rather than moving an invocation between agents or
 replaying completed tools. For a GM event without a triggering
 character, split_group requires an explicit `continue_with_character_id` from
-the source group. This binding is recorded on the invocation and visible in its
-context, rather than an implicit choice of the first resulting group. A merge
-has one resulting group. Source-chat compaction settles before taking cuts;
+the source interaction group. This binding is recorded on the invocation and visible in its
+context, rather than an implicit choice of the first resulting interaction group. A merge
+has one resulting interaction group. Source-chat compaction settles before taking cuts;
 no database transaction spans inference execution.
 
-**Developer navigation.** The group/GM view is an infinitely scrolling network
-of chat nodes and their split/merge edges. Represent a stored group's containment
+**Developer navigation.** The interaction group/GM view is an infinitely scrolling network
+of chat nodes and their split/merge edges. Represent a stored interaction group's containment
 of several chats separately; show a name on the object storing it, following the
 user's 2026-11-16 clarification. Selecting a chat opens its own entries, expandable
 compaction markers and inference links. Additional prompt/context belongs in the
@@ -661,9 +661,9 @@ metadata before loading entries; ordinary inference fetches only selected
 summaries and the retained raw ranges, not every historical message. A bounded
 cut applies only to that chat's own entries. Thus root `[a,b]`, left suffix
 `[c,d]`, right suffix `[e]`, merge suffix `[f]` assembles `[a,b,c,d,e,f]`;
-wall-clock interleaving never changes it. Labels identify chat/group provenance
+wall-clock interleaving never changes it. Labels identify chat/interaction group provenance
 without adding another model role: each lists the characters who were in that chat, as IDs
-recorded on the chat at each join, split and deletion. The group's name is for Developer Mode and is not shown to models. A GM answering one character's ask is shown only the groups that
+recorded on the chat at each join, split and deletion. The interaction group's name is for Developer Mode and is not shown to models. A GM answering one character's ask is shown only the interaction groups that
 character was in, since a character may only learn what they perceived (Observed Events). Input recipes record the resulting ordered
 ranges, not a pointer to a mutable current head.
 
@@ -693,7 +693,7 @@ post-inference compaction can summarize its whole prefix. Exact capacity
 rejection follows the ordinary compaction path. All summary jobs and source
 cuts are durable before execution, so restart cannot lose the merge's work.
 
-Alternatives: a location-owned history conflates distinct groups and loses
+Alternatives: a location-owned history conflates distinct interaction groups and loses
 travelling context; copying transcripts loses shared ancestry and duplicates
 storage; bounded immutable chats support the declared split/merge behavior
 with the existing SQLite content/recipe machinery. The chosen representation
@@ -724,8 +724,8 @@ Every inference input is assembled fresh, in this order:
    the repo as plain text files (`prompts/`), loaded at startup, recorded in
    `text`.
 2. Context packet - current dynamic state this agent is entitled to see,
-   rebuilt each time: e.g. for a GM, its group's location description, group
-   characters with sheets, other local groups, GM notes and visible Storyteller
+   rebuilt each time: e.g. for a GM, its interaction group's location description, interaction group
+   characters with sheets, other local interaction groups, GM notes and visible Storyteller
    notes. Never appended to
    history - it is always current, so it never goes stale in the transcript.
 3. Selected summaries, marked as summaries of earlier history.
@@ -734,7 +734,7 @@ Every inference input is assembled fresh, in this order:
 
 Each history message carries who sent it and implies who else received it: a
 player's own words, this agent's own replies, another agent's message (named),
-or a GM narration - which the characters in the interacting group are
+or a GM narration - which the characters in the interaction group are
 understood to have seen. The turn is started by such an event message, not by
 the role prompt alone. How these map onto a chat model's message roles is the
 backend's concern and follows each model's preference; the assembly only
@@ -793,7 +793,7 @@ letting a model template interpret a missing map as arbitrary parameters.
   call reaches the GM, rust attaches the extended rulebook text for that tool
   (stored in `text`, so recorded like everything else).
 - **GM narration delivery.** A GM's completed narration is persisted verbatim
-  by source reference in each eligible group recipient's history before its
+  by source reference in each eligible interaction group recipient's history before its
   follow-up inference. It is a distinct narration entry, attributed to the GM
   and understood to have been seen by everyone present, so a follow-up can
   guide the next choice without inventing or repeating the scene. If it fails,
@@ -817,7 +817,7 @@ cannot postpone a disconnect or ban.
 
 Deferred compaction/recap use the existing inference admission policy. A chat's
 next inference waits for its own compaction; unrelated chats can use remaining
-capacity. Group topology transitions wait for the source histories to settle.
+capacity. Interaction group topology transitions wait for the source histories to settle.
 No SQLite transaction is held across an inference. Game mutation
 and its result commit together before narration is broadcast. Web and MCP call
 this same execution path rather than owning separate world tasks.
@@ -931,7 +931,7 @@ scroll; loading another page never changes or skips the selected record.
 
 The **Turn** view is an ordered execution tree, not just a list of model calls.
 It names the triggering event and every actor by game role (player/NPC/Game
-Master plus character/group context), then summarizes each inference, tool call
+Master plus character/interaction group context), then summarizes each inference, tool call
 and result, nested agent invocation, action/die, and final response or error in
 execution order. Each summary links to its detailed **Inference** view. Sibling
 tool calls retain their returned order; opaque call identifiers are not primary
@@ -1051,7 +1051,7 @@ errored. Players see only system failures, without Developer Mode: a failed
 sequence's `sequence.error` where it happened: after the last message that
 existed when it failed (`sequence.error_position`, recorded with the failure), for
 a failure that descends from one of their triggers (their own, or one on their
-current group's GM chat).
+current interaction group's GM chat).
 
 This shared lifecycle applies to player, GM and NPC execution. Admission,
 drain order and crash cleanup replace full arbitrary crash continuation.
@@ -1341,7 +1341,7 @@ outcomes, so there is no separate tokenizer dependency or estimate.
 
 ## Membership and presence
 
-Authority: World detail page, World game page, and Game state / Group.
+Authority: World detail page, World game page, and Game state / Interaction group.
 Membership access is `active|banned`. Only the owner changes it; invitation
 acceptance returns an existing active membership unchanged and rejects a banned
 one before consuming a slot. Reactivation updates that same membership and
@@ -1382,7 +1382,7 @@ outstanding transition and empty-period phase separately.
 Only characters whose creation is ready participate in this protocol: opening
 play owns the first narration after `ready_to_begin`, while presence narration
 only describes later arrivals and departures.
-On first arrival into an already occupied group, queue an immediate GM arrival
+On first arrival into an already occupied interaction group, queue an immediate GM arrival
 turn. On a departure, set due_at to the first departure plus 60 seconds;
 subsequent changes within that window share the deadline. Returning before the
 deadline changes the final set and removes a cancelled departure. At deadline,
@@ -1390,7 +1390,7 @@ if anyone remains online, narrate the difference and persist the new announced
 set with the narration; if nobody remains, retain the difference without running
 an inference. First arrival after an empty period sets a new 60-second deadline
 and narrates the consolidated old-to-new state then. The world task retains
-no duplicate timer map: it queries the earliest active-group deadline on each
+no duplicate timer map: it queries the earliest active interaction group deadline on each
 wake and waits for it alongside its queue and presence notification. It consumes
 the generation-tagged deadline before inference; stale events do nothing and
 failed inference is recorded and surfaced without automatic retry. Empty periods
@@ -1398,22 +1398,22 @@ preserve the last narrated set and wait for a return to arm the next window.
 
 At restart, clear all connection sets and timestamp formerly connected characters
 as absent at recovery. Retain pending/announced transitions; when a real connection
-returns, apply the same empty-group transition above. Split partitions the
+returns, apply the same empty interaction group transition above. Split partitions the
 announced set and copies pending deadlines; merge unions it and retains the earliest
 deadline. Empty results await return; an occupied result with an unannounced
-difference arms the configured window. Timer validation and group changes are serialized in the world task; each timer
-rechecks the current presence generation and group, so stale events cannot narrate
-membership from a deleted group. `party_presence()` resolves the caller's group and returns character IDs,
-names and online state from this data. It does not mutate group membership.
-Narration recipients are NPCs and connected PCs in the interacting group;
+difference arms the configured window. Timer validation and interaction group changes are serialized in the world task; each timer
+rechecks the current presence generation and interaction group, so stale events cannot narrate
+membership from a deleted interaction group. `party_presence()` resolves the caller's interaction group and returns character IDs,
+names and online state from this data. It does not mutate interaction group membership.
+Narration recipients are NPCs and connected PCs in the interaction group;
 offline PCs do not receive it (accepted 2026-09-18, see user_exerpts.md).
 
 All recipient references and the narrated presence snapshot commit in one short
 transaction. Generated inference and completed actions remain recorded if delivery
 fails. One world chat channel carries only wake-ups or failed sequence IDs;
 sockets subscribe once and fetch their own authorized history with a durable
-cursor, including after lag or group changes. Failure details are resolved from
-the recorded sequence under current membership and group authorization.
+cursor, including after lag or interaction group changes. Failure details are resolved from
+the recorded sequence under current membership and interaction group authorization.
 
 ## Recap storage and execution
 
@@ -1447,7 +1447,7 @@ Turns and time, and the checked-in Cairn second-edition rules. Rust owns all
 rolls and mutations. An action's ToolDefinition and typed argument struct live
 with its Rust implementation; character descriptions remain short, and GM
 arbitration gets only the relevant rule excerpt, actor/targets, item stats and
-current group/location notes. Existing look/say/take and HP/attribute rolls are
+current interaction group/location notes. Existing look/say/take and HP/attribute rolls are
 extended in place. NPCs use the same character action implementations.
 
 `CharacterSheet` is a serde struct with current/max STR/DEX/WIL, current/max HP,
@@ -1458,7 +1458,7 @@ rolls and starting equipment. Choosing or rolling a background populates its
 items through the same item constructors. Roll functions record the dice and
 selected table entry once; replaying an already-completed creation operation
 returns its recorded result rather than granting another roll. ready_to_begin
-validates every required field. The initial group's ready barrier runs RollOmens
+validates every required field. The initial interaction group's ready barrier runs RollOmens
 once for the youngest PC and queues the opening GM narration; later entrants get
 a separate arrival narration.
 
@@ -1492,7 +1492,7 @@ no fractional inventory system or general crafting/recipe framework.
 | --- | --- |
 | Look/investigate/open/ask/gesture | GM can answer, request a save/time cost, or reject with a reason. Route timed work through the shared activity/resource rules below; the precise short/free/long cost policy remains a declaration question. No automatic repeated save. |
 | Move/CombatMove/wait | Move and Wait are duration-bearing activities. CombatMove has an immediate approved position change and consumes its short movement resource. Resolve a longer movement's completion or partial progress through the GM rather than moving to its destination at approval. |
-| Speak/lie | A public speech (the default) is heard by all characters in the group and names no addressee, since who it is for belongs in the words; a private one (`private`) names its hearers. GM approval may override the audience. Commit the speaker's actual words to recipient histories by source reference, then schedule NPC response opportunities. Lie additionally makes each declared WIL roll and sends the suspicion fact only to those who pass. |
+| Speak/lie | A public speech (the default) is heard by all characters in the interaction group and names no addressee, since who it is for belongs in the words; a private one (`private`) names its hearers. GM approval may override the audience. Commit the speaker's actual words to recipient histories by source reference, then schedule NPC response opportunities. Lie additionally makes each declared WIL roll and sends the suspicion fact only to those who pass. |
 | DoNothing | Explicitly decline an opportunity to respond or intervene; consumes no implied waiting duration. |
 | InterventionCheck/Approve/Reject | GM consults selected characters, NPCs and players, about an unresolved action. Their intentions do not automatically block it. GM can approve a reaction, observe its result, then approve/reject the original action. Tentative actors may wait for an objection; committed actors proceed unless actually prevented. Open-ended dialogue follows after the original action resolves. |
 | BePersuaded | NPC initiates a WIL save for the named persuader with its modifier; Rust returns the textual success outcome. No GM round trip. |
@@ -1518,7 +1518,7 @@ addresses the GM; spoken questions to characters still use Speak. An ask is judg
 request of its own that offers the GM only `answer` (delivered to the asker alone, and it
 approves the ask) and `reject_action` (its reason is delivered to the asker alone); the GM's
 other decisions and narration are not offered, so an ask cannot be approved and narrated
-to the group. Existing action rules and world-state operations determine what
+to the interaction group. Existing action rules and world-state operations determine what
 can actually happen; a new tool name does not itself implement missing mechanics.
 
 Likewise expose take, give, drop and place as one `transfer` tool: a `kind`, the
@@ -1552,7 +1552,7 @@ activity resets those timestamps. The scheduler derives due work from character
 activity ends and resource availability, reusing existing world execution rather
 than adding a separate combat scheduler. Actions advance the character times;
 the GM assigns durations and resolves effects, not clock advances. Generally
-offer the oldest eligible ready time within each group the next action
+offer the oldest eligible ready time within each interaction group the next action
 opportunity, keeping characters together. Next idle time is the earliest ready
 time after current actions complete. An active long activity does not become idle
 merely because a short resource is unused. The calculation must still admit responses and
@@ -1562,7 +1562,7 @@ Long activities begin observably on approval, with GM-assigned duration greater
 than the short interval. They are intentions, not pre-applied completed outcomes.
 At completion or interruption, GM resolves actual full, partial or absent effects
 from the activity and elapsed time. Store enough timing/source information to
-present that situation accurately. When all group members share an identical
+present that situation accurately. When all interaction group members share an identical
 activity and end time, the GM resolves their effects together. A long-activity
 start returns a started result;
 it does not hold an unresolved model tool call or an active GM invocation for
@@ -1585,7 +1585,7 @@ is the GM's case-by-case judgment, not a fixed speech/activity classification th
 must be designed first. This timing mechanism does not promise conversations
 terminate.
 
-On first entering short-action ordering, group members receive individual
+On first entering short-action ordering, interaction group members receive individual
 DEX-based initiative rather than side initiative. Rust controls eligibility and
 publishes it to the UI; GM resolves fictional capability and action effects.
 Human decisions blocking progress use the configured response deadline and AFK
@@ -1597,7 +1597,7 @@ delivery as other observable events, including NPC recipients.
 
 ### Remaining timing implementation design
 
-- Implement the declared per-group next-idle calculation, specifying initial
+- Implement the declared per interaction group next-idle calculation, specifying initial
   state and admission of a response before the activity ends. A player must also
   be able to request abandoning an activity without a new perceived event; select an explicit input
   route before disabling ordinary action input while busy. Making that request
@@ -1605,7 +1605,7 @@ delivery as other observable events, including NPC recipients.
   maximum-character-time world clock is authorized. Confirm time granularity/rounding and deterministic
   ordering when completion, effect expiry and an action share a timestamp.
 - Specify ranking/ties, when initiative order is retained/rerolled, and changes
-  in group membership for the declared individual DEX initiative roll.
+  in interaction group membership for the declared individual DEX initiative roll.
 - Implement GM-assigned duration/action costs for generic attempts through the
   shared activity/resource path; a fixed classification of every request is not
   a prerequisite. Preserve response opportunities and the initiation/reply distinction.
@@ -1613,9 +1613,9 @@ delivery as other observable events, including NPC recipients.
 - Travel approval starts an activity; GroupTravel performs the transition after
   its end time. Reuse this lifecycle when implementing travel.
 
-Independent group drift by hours and jumps on merge remain exploratory. Cross-group
+Independent interaction group drift by hours and jumps on merge remain exploratory. Cross-interaction group
 travel must define causal ordering and handle outstanding activities/effects;
-do not silently complete them by changing a clock. NPC groups use the same
+do not silently complete them by changing a clock. NPC interaction groups use the same
 derived-time action opportunities. Out-of-turn action
 queues, a combat-length Delay tool and new background simulation loops are not
 part of this design. See [the timing plan](plans/unified-game-time.md).
@@ -1654,7 +1654,7 @@ the browser; Interrupt provides time to type without cancelling running work.
 InterventionCheck collects bounded intentions before an original action is
 resolved; responses to its completed outcome follow this same delivery path.
 
-Use group-local defaults with GM
+Use interaction group-local defaults with GM
 perception overrides. Preserve speech's offline-PC hearing and narration's
 connected-PC audience rule; NPCs receive both when eligible. Each delivered
 entry references shared content and retains its true provenance. Speech stays
@@ -1677,7 +1677,7 @@ narrating. Narration delivery does not itself approve an action.
 
 There are four narration tools, of which the GM picks exactly one:
 
-- `narrate_group`: one text for the authorized interacting group's normal
+- `narrate_group`: one text for the authorized interaction group's normal
   audience, optionally excluding character IDs; the standard case omits them.
 - `narrate_actor_and_others`: one text exclusively for the acting character of
   the current request and one for the rest of the normal audience, optionally
@@ -1688,19 +1688,19 @@ There are four narration tools, of which the GM picks exactly one:
 
 An answer never carries more than two texts. Audience-specific arguments exist
 only on the tool that needs them, not as optional overrides on a common default.
-Group narration follows the existing NPC/connected-PC recipient policy, not a
+Interaction group narration follows the existing NPC/connected-PC recipient policy, not a
 global broadcast. Exclusions can only subtract from that audience, and every
-one is validated within the authorized group. For a detailed actor description
+one is validated within the authorized interaction group. For a detailed actor description
 and a brief account for the rest, use `narrate_actor_and_others` and exclude
 anyone who cannot perceive the observable behaviour. Without an explicit
 exclusion, `narrate_group` includes the actor. The actor is the character whose action or arrival the request describes: the
 requester of a presented action, including NPC and reaction actors, or the
 character entering a scene. The actor tool is offered only when there is one
 and the context states that binding; a request that names none, such as
-scene-setting, has only the group and addressed tools.
+scene-setting, has only the interaction group and addressed tools.
 
-The initial scene is narrated to the group before any player is in it, so NPCs
-hold it in their histories. A player character joining the group is then
+The initial scene is narrated to the interaction group before any player is in it, so NPCs
+hold it in their histories. A player character joining the interaction group is then
 narrated with the actor tool: the entering character receives the scene and the
 others a brief arrival. A new character's player agent asks the player what to
 do after that narration. Whether scene narration with no player present should
@@ -1732,11 +1732,11 @@ changes require the prompt-standards review and real-chat verification.
 
 Response eligibility follows the messages actually received, not a speech-only
 audience query or a general history dirty flag. Store the source message IDs with
-pending decisions; a later group change cannot rewrite who perceived the source.
+pending decisions; a later interaction group change cannot rewrite who perceived the source.
 Link response sequences to those messages and their originating actions or
 inferences, retaining direct proposal-tool links for selected action execution.
 Each NPC decision's sources are its own received messages, not every source
-received by any NPC in the group. Coalescing work does not merge audiences.
+received by any NPC in the interaction group. Coalescing work does not merge audiences.
 Delivery and registration of responses commit together before notification;
 generated narration is delivered in its own transaction after generation, without
 holding an action transaction across inference. Forward migrations preserve
@@ -1774,7 +1774,7 @@ style. Naming a character in the words does not make Say private. Whisper suppli
 explicit targets; hearing overrides must stay within
 the authorized scene; a character cannot be both included and excluded.
 Snapshot hearers at commitment, retaining speaker identity and one original
-content reference in their histories. All group characters hear ordinary Say,
+content reference in their histories. All interaction group characters hear ordinary Say,
 including PCs whose browser is disconnected. Presence narration retains its
 separate connected-PC audience rule. Only actual hearers receive private speech.
 Use the committed action result as the shared speech body, with explicit speech
@@ -1786,7 +1786,7 @@ text and its recorded attribution/hearing metadata. The backend serializes that
 content as JSON in a user-role model message; chat renders the authored prose and
 GM prefix, retaining identity as metadata. Legacy speech retains its original
 text rendering and request reconstruction. Audience overrides select characters
-in the current group; cross-group direct interaction uses the existing merge
+in the current interaction group; cross interaction group direct interaction uses the existing merge
 operation first.
 
 Once the caller's chat-turn has unwound, hearing NPCs other than the speaker get
@@ -1805,7 +1805,7 @@ choose one tied proposal randomly and record the selection.
 Unselected proposals are superseded, not failed or executed tools. After a
 committed event, NPCs reconsider against the new history instead of executing
 stale replies. All-DoNothing consumes the pending sources; unchanged history does not trigger
-another check. Recheck actor eligibility, hearers and group topology before
+another check. Recheck actor eligibility, hearers and interaction group topology before
 executing any selected action through the ordinary shared character action path.
 Collect each NPC decision with one recorded inference and exactly one terminal
 do_nothing or real character-action tool call, using the same action schema and
@@ -1830,13 +1830,13 @@ must not be broadcast to their union of hearers.
 The GM narrates consequences while NPC agents supply their own dialogue.
 
 Keep pending NPC responses in the existing world event loop. Saved work
-records its source messages, group/history cut, phase, candidate
+records its source messages, interaction group/history cut, phase, candidate
 inference references and selected proposal references. Advance finite steps and
 yield to player input between them; do not await the whole discussion inside
 Say, an NPC action or the originating world event. A related follow-up is a new
 chat-turn linked to the triggering Say/InterventionCheck and proposal execution.
 Retain these causal links in Developer Mode, distinct from nested call stacks.
-Use an explicit group scene revision for stale-work detection; actual committed
+Use an explicit interaction group scene revision for stale-work detection; actual committed
 fiction/state changes advance it, inference/proposal bookkeeping does not.
 Record response progress in SQLite and wake the worker through its existing
 notification mechanism. Do not enqueue work into the worker's own bounded
@@ -1858,8 +1858,8 @@ saved agent call stack or per-inference durable budget system.
 
 Interrupt raises the player's hand, as in a meeting: they want the next opening
 to speak and keep the hand up until they send a message or say Never mind. While
-any hand is raised in a group, no NPC step starts there; a step already running
-finishes and nothing is cancelled, so humans, other groups and every action keep
+any hand is raised in an interaction group, no NPC step starts there; a step already running
+finishes and nothing is cancelled, so humans, other interaction groups and every action keep
 working. A hand is the player's own state, kept in memory by the world. It comes
 down when its player sends, says Never mind or disconnects; another player's
 message leaves it up, so the player can finish typing. Never mind does nothing,
@@ -1975,19 +1975,19 @@ any other (approve it, see its result, then decide the original action). Calls
 that follow the check in the same response are not run, and say so in their
 result, because the model wrote them before seeing the answers.
 
-Travel takes a Connection ID, validates that one endpoint is the source group's
-location, and asks the group's other characters to Follow/stay/object through
+Travel takes a Connection ID, validates that one endpoint is the source interaction group's
+location, and asks the interaction group's other characters to Follow/stay/object through
 the ordinary intervention path. NPCs answer
 through their agents; PCs have the configured player response timeout. The proposed
-resolution is in Product decisions. Approval starts the group's timed travel
-activity; it does not immediately complete the journey or move the group to the
-destination. Use the group history operation for the approved travelling/staying
+resolution is in Product decisions. Approval starts the interaction group's timed travel
+activity; it does not immediately complete the journey or move the interaction group to the
+destination. Use the interaction group history operation for the approved travelling/staying
 partition. Completion applies the destination and arrival description with the
 activity result; interruption records actual progress and resolves the resulting
-location/group placement through GM arbitration. Waiting/objections leave the
-original location unchanged unless actual movement has been resolved. Group
+location/interaction group placement through GM arbitration. Waiting/objections leave the
+original location unchanged unless actual movement has been resolved. Interaction group
 history follows the travellers without a location GM handoff. Mid-journey placement
-and interactions between groups require the timing decisions above; do not
+and interactions between interaction groups require the timing decisions above; do not
 invent intermediate locations merely to fit a timer implementation.
 
 ## Storyteller world creation
@@ -2036,11 +2036,11 @@ ItemType and Item, GroupNPCs and GiveItem (an NPC picks an item up), plus shared
 text editing and hierarchical lookup.
 Create supplies all initial fields; Update replaces selected fields by object ID.
 A tool's inputs never overlap or contradict, so a call with valid fields is
-valid: an Item is created lying at a location, and Delete takes only the object. A new NPC starts in a group of its own, named after it, at the location
+valid: an Item is created lying at a location, and Delete takes only the object. A new NPC starts in an interaction group of its own, named after it, at the location
 given when it is created; an NPC has no location of its own. GroupNPCs takes
-NPC IDs, a new group name, a location ID and a description of where in the
+NPC IDs, a new interaction group name, a location ID and a description of where in the
 location they are, which is written to every one of them: it makes the new
-group, moves the NPCs into it and flags any group it leaves empty. A refused
+interaction group, moves the NPCs into it and flags any interaction group it leaves empty. A refused
 call says plainly that nothing was created, changed or deleted.
 Return assigned IDs and the committed change; what exists, with counts, is shown to the Storyteller and the Questioner with each request. Reuse constructors,
 field access, world-local validation and existing object relationships. Delete
@@ -2050,9 +2050,9 @@ exclude deleted objects. Developer Mode can explicitly include them with their
 retained relationships and history. Whether a delete blocks, cascades or leaves
 a dependent alone is decided per object type: an Item or Connection is flagged
 alone; an ItemType is blocked while active Items use it; an NPC carrying Items is
-blocked until they are moved or deleted; a Group is never deleted
+blocked until they are moved or deleted; a Interaction group is never deleted
 directly (no DeleteGroup tool) and is flagged when its last character is removed;
-a Location is blocked while Groups are there unless a flag also deletes them, and
+a Location is blocked while Interaction groups are there unless a flag also deletes them, and
 its Connections are flagged with it. World validation checks the remaining active
 objects.
 Create records in dependency order and develop locations/NPCs individually from
@@ -2093,13 +2093,13 @@ approval/modifiers through the same action arbitration path. Encounter guidance
 returns composition/equipment proposals before those objects are exposed to
 players; observed facts are never silently rewritten. Death/replacement checks
 real rules state and Storyteller approval; a replacement creates a fresh PC
-and agent_history under the existing membership and enters a group through the
+and agent_history under the existing membership and enters an interaction group through the
 normal join flow. The dead character and history remain inspectable.
 
 After character creation is complete and the player confirms readiness, the
-Storyteller chooses the exact entry location and group. The character may join
-an existing group or enter alone in a new group. Rust validates and applies that
-placement before the destination group's GM narrates the entrance. Reopening an
+Storyteller chooses the exact entry location and interaction group. The character may join
+an existing interaction group or enter alone in a new interaction group. Rust validates and applies that
+placement before the destination interaction group's GM narrates the entrance. Reopening an
 existing character's browser session does not choose a new entry placement.
 
 ## Campaign completion

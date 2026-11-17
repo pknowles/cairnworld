@@ -941,7 +941,7 @@ async fn inspect_agent_history(
     ))
 }
 
-/// An agent's chat with the chats it continues and its group, fetched once, separate from
+/// An agent's chat with the chats it continues and its interaction group, fetched once, separate from
 /// the chat's own paged entries.
 async fn inspect_agent_chats(
     State(app): State<App>,
@@ -2274,8 +2274,8 @@ mod tests {
         // A real split, so check_developer_mode.cjs can exercise the GM's
         // chat-graph DAG view (D6), not just the trivial one-chat case
         // every other agent still uses.
-        let original_group_id = store
-            .character_group_id(installed.member.character_id)
+        let original_interaction_group_id = store
+            .character_interaction_group_id(installed.member.character_id)
             .await
             .unwrap();
         let toma_id: i64 = sqlx::query_scalar("SELECT id FROM character WHERE name = 'Toma'")
@@ -2286,7 +2286,10 @@ mod tests {
             .fetch_one(&store.pool())
             .await
             .unwrap();
-        let gm_history = store.group_chat(original_group_id).await.unwrap();
+        let gm_history = store
+            .interaction_group_chat(original_interaction_group_id)
+            .await
+            .unwrap();
         let split_trigger = store
             .begin_sequence(world_id, "browser inspection split fixture")
             .await
@@ -2326,9 +2329,9 @@ mod tests {
                     "split-1".to_string(),
                     split_executions[0],
                     crate::tools::TopologyChange {
-                        group_id: original_group_id,
-                        target_group_id: None,
-                        split: crate::tools::SplitGroup {
+                        interaction_group_id: original_interaction_group_id,
+                        target_interaction_group_id: None,
+                        split: crate::tools::SplitInteractionGroup {
                             character_ids: vec![toma_id],
                             current_name: "player side".into(),
                             target_name: "Toma side".into(),
@@ -2364,7 +2367,7 @@ mod tests {
             serde_json::from_str(include_str!("../testdata/real_model_creation_round.json"))
                 .unwrap();
         // The captured opening had both NPCs listening. This fixture split
-        // Toma into another group, so only Mara answers the opening here.
+        // Toma into another interaction group, so only Mara answers the opening here.
         responses.pop().expect("the captured Toma reply");
         // The third recorded response answered the compaction summary request.
         let summary = responses.remove(2);
@@ -2484,7 +2487,10 @@ mod tests {
             let responses = Arc::clone(&chat_responses);
             async move {
                 use crate::llm::ToolCall;
-                let group = store.character_group_id(actor.character_id).await.unwrap();
+                let interaction_group = store
+                    .character_interaction_group_id(actor.character_id)
+                    .await
+                    .unwrap();
                 // The split and the merge follow a move the GM approves; a regrouping needs one.
                 let regrouping = stage == 0 || stage == 3;
                 let approval = if regrouping {
@@ -2504,7 +2510,10 @@ mod tests {
                     arguments: approval.1.to_string(),
                 }];
                 // The NPCs who hear the narration each decide, with nothing to add.
-                let mut hearing_npcs = store.group_npc_ids(group).await.unwrap();
+                let mut hearing_npcs = store
+                    .interaction_group_npc_ids(interaction_group)
+                    .await
+                    .unwrap();
                 if stage == 0 {
                     let members: Vec<i64> = store
                         .party_presence(actor.character_id)
@@ -2529,14 +2538,17 @@ mod tests {
                     });
                 } else if stage == 3 {
                     let other = store
-                        .character_group_id(isolated.character_id)
+                        .character_interaction_group_id(isolated.character_id)
                         .await
                         .unwrap();
-                    // The group that joins hears the arrival too, with the group it joins.
+                    // The interaction group that joins hears the arrival too, with the interaction group it joins.
                     let arriving = hearing_npcs.clone();
-                    hearing_npcs.extend(store.group_npc_ids(other).await.unwrap());
+                    hearing_npcs.extend(store.interaction_group_npc_ids(other).await.unwrap());
                     hearing_npcs.extend(arriving);
-                    let members = store.group_character_ids(group).await.unwrap();
+                    let members = store
+                        .interaction_group_character_ids(interaction_group)
+                        .await
+                        .unwrap();
                     calls.push(ToolCall {id: "merge-chat".into(), name: "move_to_group".into(), arguments: serde_json::json!({"character_ids": members, "group_id": other, "current_group_name": "chat", "joined_group_name": "chat reunited"}).to_string()});
                 }
                 let narration = [
@@ -2545,7 +2557,7 @@ mod tests {
                     "Private four-viewer narration.",
                     "Passive merge departure.",
                 ][stage];
-                // A regrouping is followed by the arrival, narrated by the GM of the group arrived in.
+                // A regrouping is followed by the arrival, narrated by the GM of the interaction group arrived in.
                 let arrival = [
                     Some("Passive split arrival."),
                     None,
@@ -2603,8 +2615,14 @@ mod tests {
                     }));
                 let (actor_id, isolated_id) = (actor.character_id, isolated.character_id);
                 game.player_message(actor, "Look around.").await.unwrap();
-                let separated = store.character_group_id(actor_id).await.unwrap()
-                    != store.character_group_id(isolated_id).await.unwrap();
+                let separated = store
+                    .character_interaction_group_id(actor_id)
+                    .await
+                    .unwrap()
+                    != store
+                        .character_interaction_group_id(isolated_id)
+                        .await
+                        .unwrap();
                 assert_eq!(
                     separated,
                     stage != 3,

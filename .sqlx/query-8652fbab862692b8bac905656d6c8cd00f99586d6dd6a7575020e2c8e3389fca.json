@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT interaction_group.location_id FROM world_member AS member JOIN player_character ON player_character.member_id = member.id JOIN character_interaction_group ON character_interaction_group.character_id = player_character.character_id JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id WHERE member.id = ? AND member.world_id = ? AND member.user_id = ? AND player_character.character_id = ? AND member.access = 'active'",
+  "describe": {
+    "columns": [
+      {
+        "name": "location_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8652fbab862692b8bac905656d6c8cd00f99586d6dd6a7575020e2c8e3389fca"
+}

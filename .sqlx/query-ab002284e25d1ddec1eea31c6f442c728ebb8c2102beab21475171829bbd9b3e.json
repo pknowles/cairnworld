@@ -1,0 +1,68 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT character.name, character.description, character.background, character.motive,                     character.ambition, location.id AS location_id, location.name AS location,                     location.description AS location_description, character_interaction_group.interaction_group_id              FROM character              JOIN character_interaction_group ON character_interaction_group.character_id = character.id              JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id              JOIN location ON location.id = interaction_group.location_id              WHERE character.id = ? AND character.role = 'npc'",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "description",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "background",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "motive",
+        "ordinal": 3,
+        "type_info": "Text"
+      },
+      {
+        "name": "ambition",
+        "ordinal": 4,
+        "type_info": "Text"
+      },
+      {
+        "name": "location_id",
+        "ordinal": 5,
+        "type_info": "Integer"
+      },
+      {
+        "name": "location",
+        "ordinal": 6,
+        "type_info": "Text"
+      },
+      {
+        "name": "location_description",
+        "ordinal": 7,
+        "type_info": "Text"
+      },
+      {
+        "name": "interaction_group_id",
+        "ordinal": 8,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "ab002284e25d1ddec1eea31c6f442c728ebb8c2102beab21475171829bbd9b3e"
+}

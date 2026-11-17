@@ -10,11 +10,13 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Sqlite, Transaction, types::Json};
 
 use super::{CharacterSeed, Store};
-use crate::scenario::{Connection, Group, ItemType, Location, Notes, Npc};
+use crate::scenario::{Connection, InteractionGroup, ItemType, Location, Notes, Npc};
 use crate::tools::reject;
 
 // The kinds of top-level object the Questioner reviews, and the allowed values
-// of the Storyteller and Questioner tools' `object` argument.
+// of the Storyteller and Questioner tools' `object` argument. These names are what the models
+// read, so `Group` keeps its word until the model-facing names are chosen separately from the
+// code's `InteractionGroup` (plans/chat-interaction-group-and-turn-names.md).
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "snake_case")]
 #[schemars(inline)]
@@ -64,8 +66,8 @@ impl ObjectKind {
                 ("travel_time", false),
                 ("description", false),
             ],
-            // A group is never created or changed by itself: every NPC starts in
-            // a group of its own, `group_npcs` puts NPCs together, and a group
+            // An interaction group is never created or changed by itself: every NPC starts in
+            // an interaction group of its own, `group_npcs` puts NPCs together, and an interaction group
             // goes with its last NPC.
             (Self::Group, _) => &[],
             (Self::Npc, true) => &[
@@ -190,11 +192,12 @@ impl Fields {
 pub struct Changed {
     pub kind: &'static str,
     pub id: i64,
-    /// The group made for an NPC that started a new one.
-    pub group: Option<i64>,
+    /// The interaction group made for an NPC that started a new one.
+    #[serde(rename = "group")]
+    pub interaction_group: Option<i64>,
 }
 
-/// The ID of a created object and the group made for it, if it made one.
+/// The ID of a created object and the interaction group made for it, if it made one.
 type Created = (i64, Option<i64>);
 
 /// Where an item is: exactly one of these.
@@ -305,20 +308,20 @@ impl Store {
         .last_insert_rowid())
     }
 
-    pub(super) async fn insert_group(
+    pub(super) async fn insert_interaction_group(
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
         location_id: i64,
-        group: &Group,
+        interaction_group: &InteractionGroup,
     ) -> Result<i64> {
-        let chat_id = Self::new_group_chat(transaction, world_id, &[]).await?;
-        let gm_notes = Json(&group.notes.gm);
-        let storyteller_notes = Json(&group.notes.storyteller);
-        let group_id = sqlx::query!(
-            "INSERT INTO \"group\" (world_id, name, location_id, chat_id, gm_notes, storyteller_notes, scene_narrated) \
+        let chat_id = Self::new_interaction_group_chat(transaction, world_id, &[]).await?;
+        let gm_notes = Json(&interaction_group.notes.gm);
+        let storyteller_notes = Json(&interaction_group.notes.storyteller);
+        let interaction_group_id = sqlx::query!(
+            "INSERT INTO interaction_group (world_id, name, location_id, chat_id, gm_notes, storyteller_notes, scene_narrated) \
              VALUES (?, ?, ?, ?, ?, ?, 0)",
             world_id,
-            group.name,
+            interaction_group.name,
             location_id,
             chat_id,
             gm_notes,
@@ -326,10 +329,10 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("creating group {}", group.name))?
+        .with_context(|| format!("creating group {}", interaction_group.name))?
         .last_insert_rowid();
-        Self::attach_chat(transaction, chat_id, group_id).await?;
-        Ok(group_id)
+        Self::attach_chat(transaction, chat_id, interaction_group_id).await?;
+        Ok(interaction_group_id)
     }
 
     pub(super) async fn insert_item_type(
@@ -389,7 +392,7 @@ impl Store {
     pub(super) async fn insert_npc(
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
-        group_id: i64,
+        interaction_group_id: i64,
         npc: &Npc,
     ) -> Result<i64> {
         let character_id = Self::insert_character(
@@ -408,9 +411,9 @@ impl Store {
         )
         .await?;
         sqlx::query!(
-            "INSERT INTO character_group (character_id, group_id, description) VALUES (?, ?, ?)",
+            "INSERT INTO character_interaction_group (character_id, interaction_group_id, description) VALUES (?, ?, ?)",
             character_id,
-            group_id,
+            interaction_group_id,
             npc.position,
         )
         .execute(&mut **transaction)
@@ -466,7 +469,7 @@ impl Store {
             }
             ObjectKind::Item => Self::create_item(&mut transaction, world_id, fields).await,
         };
-        let (id, group) = created?;
+        let (id, interaction_group) = created?;
         transaction
             .commit()
             .await
@@ -474,7 +477,7 @@ impl Store {
         Ok(Changed {
             kind: kind.as_str(),
             id,
-            group,
+            interaction_group,
         })
     }
 
@@ -522,7 +525,7 @@ impl Store {
         Ok((id, None))
     }
 
-    /// An NPC starts in a group of its own, which is made with it.
+    /// An NPC starts in an interaction group of its own, which is made with it.
     async fn create_npc(
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
@@ -531,10 +534,11 @@ impl Store {
         let name = need(&fields.name, "name")?;
         Self::ensure_unused(transaction, world_id, ObjectKind::Npc, &name).await?;
         let location_id = need(&fields.location_id, "location_id")?;
-        let group_id = Self::start_group(transaction, world_id, &name, location_id).await?;
+        let interaction_group_id =
+            Self::start_interaction_group(transaction, world_id, &name, location_id).await?;
         let npc = Npc {
             name,
-            group: String::new(),
+            interaction_group: String::new(),
             position: need_text(&fields.position, "position")?,
             description: need(&fields.description, "description")?,
             background: need(&fields.background, "background")?,
@@ -546,8 +550,8 @@ impl Store {
                 .unwrap_or_else(|| serde_json::json!({})),
             notes: Notes::default(),
         };
-        let id = Self::insert_npc(transaction, world_id, group_id, &npc).await?;
-        Ok((id, Some(group_id)))
+        let id = Self::insert_npc(transaction, world_id, interaction_group_id, &npc).await?;
+        Ok((id, Some(interaction_group_id)))
     }
 
     async fn create_item_type(
@@ -595,9 +599,9 @@ impl Store {
         Ok((id, None))
     }
 
-    /// The group a new NPC starts in on its own, so a group never exists
+    /// The interaction group a new NPC starts in on its own, so an interaction group never exists
     /// without a character. It is named after the NPC until it is renamed.
-    async fn start_group(
+    async fn start_interaction_group(
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
         npc: &str,
@@ -612,12 +616,12 @@ impl Store {
             ));
         }
         Self::ensure_exists(transaction, world_id, ObjectKind::Location, location_id).await?;
-        let group = Group {
+        let interaction_group = InteractionGroup {
             name,
             location: String::new(),
             notes: Notes::default(),
         };
-        Self::insert_group(transaction, world_id, location_id, &group).await
+        Self::insert_interaction_group(transaction, world_id, location_id, &interaction_group).await
     }
 
     /// The object of `kind` called `name` in the world, if there is one.
@@ -641,7 +645,7 @@ impl Store {
             }
             ObjectKind::Group => {
                 sqlx::query_scalar!(
-                    "SELECT id FROM \"group\" WHERE world_id = ? AND name = ? AND (deleted = 0 OR ?)",
+                    "SELECT id FROM interaction_group WHERE world_id = ? AND name = ? AND (deleted = 0 OR ?)",
                     world_id,
                     name,
                     include_deleted,
@@ -719,15 +723,13 @@ impl Store {
                 .fetch_optional(&mut **transaction)
                 .await
             }
-            ObjectKind::Group => {
-                sqlx::query_scalar!(
-                    "SELECT id FROM \"group\" WHERE id = ? AND world_id = ? AND deleted = 0",
-                    id,
-                    world_id,
-                )
-                .fetch_optional(&mut **transaction)
-                .await
-            }
+            ObjectKind::Group => sqlx::query_scalar!(
+                "SELECT id FROM interaction_group WHERE id = ? AND world_id = ? AND deleted = 0",
+                id,
+                world_id,
+            )
+            .fetch_optional(&mut **transaction)
+            .await,
             ObjectKind::Npc => {
                 sqlx::query_scalar!(
                     "SELECT id FROM character WHERE id = ? AND world_id = ? AND role = 'npc' \
@@ -927,11 +929,11 @@ pub(in crate::store) mod fixtures {
         }
     }
 
-    /// An NPC that starts a new group: the group's and the NPC's IDs.
-    pub(in crate::store) async fn group_with_npc(
+    /// An NPC that starts a new interaction group: the interaction group's and the NPC's IDs.
+    pub(in crate::store) async fn interaction_group_with_npc(
         store: &Store,
         world: i64,
-        group: &str,
+        interaction_group: &str,
         location_id: i64,
         npc: &str,
     ) -> (i64, i64) {
@@ -939,14 +941,20 @@ pub(in crate::store) mod fixtures {
             .create_object(world, ObjectKind::Npc, &npc_at(npc, location_id))
             .await
             .unwrap();
-        let group_id = store
-            .group_npcs(world, &[changed.id], group, location_id, "by the door")
+        let interaction_group_id = store
+            .interaction_group_npcs(
+                world,
+                &[changed.id],
+                interaction_group,
+                location_id,
+                "by the door",
+            )
             .await
             .unwrap();
-        (group_id, changed.id)
+        (interaction_group_id, changed.id)
     }
 
-    /// An NPC that starts in a group of its own at a location.
+    /// An NPC that starts in an interaction group of its own at a location.
     pub(in crate::store) fn npc_at(name: &str, location: i64) -> Fields {
         Fields {
             location_id: Some(location),
@@ -990,7 +998,7 @@ mod id_tests {
             },
         )
         .await;
-        let (_, toma) = group_with_npc(&store, world, "family", hut, "Toma").await;
+        let (_, toma) = interaction_group_with_npc(&store, world, "family", hut, "Toma").await;
         let loaf = create(
             &store,
             world,
@@ -1069,7 +1077,7 @@ mod id_tests {
     async fn held_items_are_reviewed_with_their_npc() {
         let (store, _db, world) = world_creating_objects().await;
         let hut = create(&store, world, ObjectKind::Location, location_fields("hut")).await;
-        let (_, toma) = group_with_npc(&store, world, "family", hut, "Toma").await;
+        let (_, toma) = interaction_group_with_npc(&store, world, "family", hut, "Toma").await;
         let axe_type = create(
             &store,
             world,
@@ -1173,7 +1181,7 @@ mod id_tests {
             "{error:#}"
         );
 
-        // A group has no creation of its own, and an NPC needs one.
+        // An interaction group has no creation of its own, and an NPC needs one.
         let error = store
             .create_object(
                 world,
@@ -1197,7 +1205,7 @@ mod id_tests {
             format!("{error:#}").contains("A npc needs location_id"),
             "{error:#}"
         );
-        // A group name is unique, though only its ID identifies the group.
+        // An interaction group name is unique, though only its ID identifies the interaction group.
         let orchard = create(
             &store,
             world,
@@ -1205,10 +1213,11 @@ mod id_tests {
             location_fields("orchard"),
         )
         .await;
-        let (family, _) = group_with_npc(&store, world, "family", orchard, "Toma").await;
+        let (family, _) =
+            interaction_group_with_npc(&store, world, "family", orchard, "Toma").await;
         let mara = create(&store, world, ObjectKind::Npc, npc_at("Mara", orchard)).await;
         let error = store
-            .group_npcs(world, &[mara], "family", orchard, "under the trees")
+            .interaction_group_npcs(world, &[mara], "family", orchard, "under the trees")
             .await
             .unwrap_err();
         assert!(

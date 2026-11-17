@@ -44,8 +44,8 @@ impl Store {
               WHERE connection.world_id = ?1 AND connection.deleted = 0 \
              UNION ALL \
              SELECT 'group', id, name, \
-                    EXISTS(SELECT 1 FROM object_reviewed WHERE kind = 'group' AND object_id = \"group\".id) \
-               FROM \"group\" WHERE world_id = ?1 AND deleted = 0 \
+                    EXISTS(SELECT 1 FROM object_reviewed WHERE kind = 'group' AND object_id = interaction_group.id) \
+               FROM interaction_group WHERE world_id = ?1 AND deleted = 0 \
              UNION ALL \
              SELECT 'npc', id, name, \
                     EXISTS(SELECT 1 FROM object_reviewed WHERE kind = 'npc' AND object_id = character.id) \
@@ -65,21 +65,21 @@ impl Store {
         .with_context(|| format!("listing the objects of world {world_id}"))
     }
 
-    /// Each character in a group, one row each: (group ID, the group's location name,
+    /// Each character in an interaction group, one row each: (interaction group ID, the interaction group's location name,
     /// character ID, character name, the character's position text).
-    pub async fn group_locations(
+    pub async fn interaction_group_locations(
         &self,
         world_id: i64,
     ) -> Result<Vec<(i64, String, i64, String, Option<String>)>> {
         let rows = sqlx::query!(
-            "SELECT \"group\".id AS \"group_id!: i64\", location.name AS \"location!: String\", \
+            "SELECT interaction_group.id AS \"interaction_group_id!: i64\", location.name AS \"location!: String\", \
                     character.id AS \"character_id!: i64\", character.name AS \"character!: String\", \
-                    character_group.description AS \"position?: String\" \
-             FROM character_group JOIN \"group\" ON \"group\".id = character_group.group_id \
-             JOIN location ON location.id = \"group\".location_id \
-             JOIN character ON character.id = character_group.character_id \
-             WHERE \"group\".world_id = ? AND \"group\".deleted = 0 \
-             AND \"group\".retired_at IS NULL ORDER BY \"group\".id, character.id",
+                    character_interaction_group.description AS \"position?: String\" \
+             FROM character_interaction_group JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id \
+             JOIN location ON location.id = interaction_group.location_id \
+             JOIN character ON character.id = character_interaction_group.character_id \
+             WHERE interaction_group.world_id = ? AND interaction_group.deleted = 0 \
+             AND interaction_group.retired_at IS NULL ORDER BY interaction_group.id, character.id",
             world_id,
         )
         .fetch_all(&self.pool)
@@ -89,7 +89,7 @@ impl Store {
             .into_iter()
             .map(|row| {
                 (
-                    row.group_id,
+                    row.interaction_group_id,
                     row.location,
                     row.character_id,
                     row.character,
@@ -124,7 +124,7 @@ impl Store {
     pub async fn object_names(&self, world_id: i64) -> Result<Vec<String>> {
         sqlx::query_scalar!(
             "SELECT name AS \"name!: String\" FROM location WHERE world_id = ?1 AND deleted = 0 \
-             UNION SELECT name FROM \"group\" WHERE world_id = ?1 AND deleted = 0 \
+             UNION SELECT name FROM interaction_group WHERE world_id = ?1 AND deleted = 0 \
              UNION SELECT name FROM character WHERE world_id = ?1 AND role = 'npc' AND deleted = 0 \
              UNION SELECT name FROM item_type WHERE world_id = ?1 AND deleted = 0 \
              UNION SELECT name FROM item WHERE world_id = ?1 AND deleted = 0",
@@ -199,7 +199,7 @@ impl Store {
         let mut object = match kind {
             ObjectKind::Location => Self::describe_location(transaction, id).await?,
             ObjectKind::Connection => Self::describe_connection(transaction, id).await?,
-            ObjectKind::Group => Self::describe_group(transaction, id).await?,
+            ObjectKind::Group => Self::describe_interaction_group(transaction, id).await?,
             ObjectKind::Npc => Self::describe_npc(transaction, id).await?,
             ObjectKind::ItemType => Self::describe_item_type(transaction, id).await?,
             ObjectKind::Item => Self::describe_item(transaction, id).await?,
@@ -257,24 +257,24 @@ impl Store {
         }))
     }
 
-    /// A group with its location and members.
-    async fn describe_group(
+    /// An interaction group with its location and members.
+    async fn describe_interaction_group(
         transaction: &mut sqlx::SqliteConnection,
         id: i64,
     ) -> Result<serde_json::Value> {
         let row = sqlx::query!(
-            "SELECT \"group\".name, location.name AS location \
-             FROM \"group\" JOIN location ON location.id = \"group\".location_id \
-             WHERE \"group\".id = ?",
+            "SELECT interaction_group.name, location.name AS location \
+             FROM interaction_group JOIN location ON location.id = interaction_group.location_id \
+             WHERE interaction_group.id = ?",
             id,
         )
         .fetch_one(&mut *transaction)
         .await
         .context("reading a group")?;
         let members: Vec<String> = sqlx::query_scalar!(
-            "SELECT character.name FROM character_group \
-             JOIN character ON character.id = character_group.character_id \
-             WHERE character_group.group_id = ? AND character.deleted = 0",
+            "SELECT character.name FROM character_interaction_group \
+             JOIN character ON character.id = character_interaction_group.character_id \
+             WHERE character_interaction_group.interaction_group_id = ? AND character.deleted = 0",
             id,
         )
         .fetch_all(&mut *transaction)
@@ -285,7 +285,7 @@ impl Store {
         }))
     }
 
-    /// An NPC with its group, where it is and what it carries.
+    /// An NPC with its interaction group, where it is and what it carries.
     async fn describe_npc(
         transaction: &mut sqlx::SqliteConnection,
         id: i64,
@@ -293,12 +293,12 @@ impl Store {
         let row = sqlx::query!(
             "SELECT character.name, character.description, character.background, \
                     character.motive, character.ambition, character.sheet, \
-                    \"group\".name AS \"group_name?\", location.name AS \"location?\", \
-                    character_group.description AS \"position?\" \
+                    interaction_group.name AS \"interaction_group_name?\", location.name AS \"location?\", \
+                    character_interaction_group.description AS \"position?\" \
              FROM character \
-             LEFT JOIN character_group ON character_group.character_id = character.id \
-             LEFT JOIN \"group\" ON \"group\".id = character_group.group_id \
-             LEFT JOIN location ON location.id = \"group\".location_id \
+             LEFT JOIN character_interaction_group ON character_interaction_group.character_id = character.id \
+             LEFT JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id \
+             LEFT JOIN location ON location.id = interaction_group.location_id \
              WHERE character.id = ?",
             id,
         )
@@ -315,7 +315,7 @@ impl Store {
         .await
         .context("reading an NPC's items")?;
         Ok(serde_json::json!({
-            "name": row.name, "group": row.group_name, "location": row.location,
+            "name": row.name, "group": row.interaction_group_name, "location": row.location,
             "position": row.position, "description": row.description,
             "background": row.background, "motive": row.motive,
             "ambition": row.ambition,
@@ -441,14 +441,14 @@ impl Store {
             .map(|location| (location.id, location.name.as_str()))
             .collect();
         problems.extend(unreachable_locations(&named, &ends));
-        let groups = sqlx::query_scalar!(
-            "SELECT COUNT(*) FROM \"group\" WHERE world_id = ? AND deleted = 0",
+        let interaction_groups = sqlx::query_scalar!(
+            "SELECT COUNT(*) FROM interaction_group WHERE world_id = ? AND deleted = 0",
             world_id
         )
         .fetch_one(&mut *connection)
         .await
         .context("counting groups")?;
-        if groups == 0 {
+        if interaction_groups == 0 {
             problems.push("The world has no groups.".to_string());
         }
         let incomplete = sqlx::query_scalar!(
@@ -475,32 +475,36 @@ impl Store {
     }
 
     /// TEMPORARY: put Adventurers that joined while the world was being created
-    /// into its first group. Entry placement belongs to the Storyteller after
+    /// into its first interaction group. Entry placement belongs to the Storyteller after
     /// character creation; replace this when that gameplay flow exists.
     pub(super) async fn place_waiting_adventurers(
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
     ) -> Result<()> {
         let first = sqlx::query!(
-            "SELECT character_group.group_id, character_group.description AS position \
-             FROM character_group JOIN \"group\" ON \"group\".id = character_group.group_id \
-             WHERE \"group\".world_id = ? AND \"group\".deleted = 0 AND \"group\".retired_at IS NULL \
-             ORDER BY \"group\".id, character_group.character_id LIMIT 1",
+            "SELECT character_interaction_group.interaction_group_id, character_interaction_group.description AS position \
+             FROM character_interaction_group JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id \
+             WHERE interaction_group.world_id = ? AND interaction_group.deleted = 0 AND interaction_group.retired_at IS NULL \
+             ORDER BY interaction_group.id, character_interaction_group.character_id LIMIT 1",
             world_id,
         )
         .fetch_one(&mut **transaction)
         .await
         .with_context(|| format!("finding the first group with members in world {world_id}"))?;
         let waiting = sqlx::query_scalar!(
-            "SELECT character.id FROM character              LEFT JOIN character_group ON character_group.character_id = character.id              WHERE character.world_id = ? AND character.role = 'pc'                AND character_group.character_id IS NULL",
+            "SELECT character.id FROM character              LEFT JOIN character_interaction_group ON character_interaction_group.character_id = character.id              WHERE character.world_id = ? AND character.role = 'pc'                AND character_interaction_group.character_id IS NULL",
             world_id,
         )
         .fetch_all(&mut **transaction)
         .await
         .with_context(|| format!("finding the waiting Adventurers of world {world_id}"))?;
         for character_id in waiting {
-            Self::place_adventurer(transaction, character_id, (first.group_id, &first.position))
-                .await?;
+            Self::place_adventurer(
+                transaction,
+                character_id,
+                (first.interaction_group_id, &first.position),
+            )
+            .await?;
         }
         Ok(())
     }
@@ -556,16 +560,16 @@ mod id_tests {
         assert_eq!(super::unreachable_locations(&[], &[]), None);
     }
 
-    /// Groups the Storyteller emptied are removed; a waiting Adventurer joins one that is still
+    /// Interaction groups the Storyteller emptied are removed; a waiting Adventurer joins one that is still
     /// there, at a position one of its members already has.
     #[tokio::test]
-    async fn a_waiting_adventurer_joins_the_first_group_that_still_exists() {
+    async fn a_waiting_adventurer_joins_the_first_interaction_group_that_still_exists() {
         let (store, _db, world) = world_creating_objects().await;
         let hut = create(&store, world, ObjectKind::Location, location_fields("hut")).await;
         let yard = create(&store, world, ObjectKind::Location, location_fields("yard")).await;
-        let (_, toma) = group_with_npc(&store, world, "hut folk", hut, "Toma").await;
+        let (_, toma) = interaction_group_with_npc(&store, world, "hut folk", hut, "Toma").await;
         store
-            .group_npcs(world, &[toma], "yard folk", yard, "by the well")
+            .interaction_group_npcs(world, &[toma], "yard folk", yard, "by the well")
             .await
             .unwrap();
 
@@ -576,9 +580,9 @@ mod id_tests {
         transaction.commit().await.unwrap();
 
         let placed: Vec<(String, String)> = sqlx::query_as(
-            "SELECT \"group\".name, character_group.description FROM character_group \
-             JOIN \"group\" ON \"group\".id = character_group.group_id \
-             JOIN character ON character.id = character_group.character_id \
+            "SELECT interaction_group.name, character_interaction_group.description FROM character_interaction_group \
+             JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id \
+             JOIN character ON character.id = character_interaction_group.character_id \
              WHERE character.role = 'pc'",
         )
         .fetch_all(&store.pool)

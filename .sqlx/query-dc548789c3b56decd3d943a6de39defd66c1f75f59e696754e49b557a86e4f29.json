@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT npc_agent.character_id AS \"character_id!: i64\" FROM message JOIN history_entry ON history_entry.id = message.id JOIN agent_history ON agent_history.chat_id = history_entry.chat_id JOIN npc_agent ON npc_agent.agent_id = agent_history.agent_id JOIN character_interaction_group ON character_interaction_group.character_id = npc_agent.character_id WHERE message.id = ? AND character_interaction_group.interaction_group_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "character_id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "dc548789c3b56decd3d943a6de39defd66c1f75f59e696754e49b557a86e4f29"
+}

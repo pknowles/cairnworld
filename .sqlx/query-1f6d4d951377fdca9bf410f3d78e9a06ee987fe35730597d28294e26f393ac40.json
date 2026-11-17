@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id FROM interaction_group WHERE world_id = ? AND retired_at IS NULL              AND NOT EXISTS (SELECT 1 FROM character_interaction_group WHERE interaction_group_id = interaction_group.id)",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1f6d4d951377fdca9bf410f3d78e9a06ee987fe35730597d28294e26f393ac40"
+}

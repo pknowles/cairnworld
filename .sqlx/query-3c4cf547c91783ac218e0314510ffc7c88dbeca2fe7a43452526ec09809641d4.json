@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT character.name, interaction_group.name AS interaction_group_name, character_interaction_group.description AS position, character.description, character.background, character.motive, character.ambition, character.sheet, character.gm_notes, character.storyteller_notes FROM character JOIN character_interaction_group ON character_interaction_group.character_id = character.id JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id WHERE character.world_id = ? AND character.role = 'npc' AND character.deleted = 0 ORDER BY character.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "interaction_group_name",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "position",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "description",
+        "ordinal": 3,
+        "type_info": "Text"
+      },
+      {
+        "name": "background",
+        "ordinal": 4,
+        "type_info": "Text"
+      },
+      {
+        "name": "motive",
+        "ordinal": 5,
+        "type_info": "Text"
+      },
+      {
+        "name": "ambition",
+        "ordinal": 6,
+        "type_info": "Text"
+      },
+      {
+        "name": "sheet",
+        "ordinal": 7,
+        "type_info": "Text"
+      },
+      {
+        "name": "gm_notes",
+        "ordinal": 8,
+        "type_info": "Text"
+      },
+      {
+        "name": "storyteller_notes",
+        "ordinal": 9,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3c4cf547c91783ac218e0314510ffc7c88dbeca2fe7a43452526ec09809641d4"
+}

@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) FROM character_interaction_group JOIN character ON character.id = character_interaction_group.character_id WHERE character_interaction_group.interaction_group_id = ? AND character.deleted = 0",
+  "describe": {
+    "columns": [
+      {
+        "name": "COUNT(*)",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "515eaa2f2a489138ec462b887f2851b81e861415fb0ca28404bf3508c12027be"
+}

@@ -36,7 +36,7 @@ pub struct SpeakAction {
 pub const MAX_PREFIX_CHARS: usize = 200;
 
 /// The GM's adjustment of how an approved utterance is heard: who hears it, by
-/// character name within the speaker's group, and a short phrase every hearer
+/// character name within the speaker's interaction group, and a short phrase every hearer
 /// is shown before the words.
 #[derive(Default)]
 pub struct Hearing {
@@ -65,7 +65,7 @@ struct Member {
     is_npc: bool,
 }
 
-/// Everyone in the group hears a public speech; a private one is heard by the
+/// Everyone in the interaction group hears a public speech; a private one is heard by the
 /// characters it names.
 fn default_hearers(
     kind: &str,
@@ -82,7 +82,7 @@ fn default_hearers(
 }
 
 /// The characters the GM adds to and removes from the hearers, checked against
-/// the group: a mistake is an `InvalidHearing` the GM can correct.
+/// the interaction group: a mistake is an `InvalidHearing` the GM can correct.
 fn hearing_overrides(
     members: &[Member],
     speaker_id: i64,
@@ -129,7 +129,7 @@ fn hearing_overrides(
 pub(super) struct SpeechPlan {
     kind: &'static str,
     words: String,
-    group_id: i64,
+    interaction_group_id: i64,
     speaker_id: i64,
     speaker_name: String,
     prefix: Option<String>,
@@ -185,24 +185,24 @@ fn find<'a>(members: &'a [Member], name: &str) -> std::result::Result<&'a Member
 }
 
 impl Store {
-    async fn group_members(
+    async fn interaction_group_members(
         transaction: &mut Transaction<'_, Sqlite>,
-        group_id: i64,
+        interaction_group_id: i64,
     ) -> Result<Vec<Member>> {
         let rows = sqlx::query!(
             "SELECT character.id AS \"id!: i64\", character.name AS \"name!\", \
                     agent_history.chat_id AS \"chat_id!: i64\", \
                     npc_agent.agent_id IS NOT NULL AS \"is_npc!: bool\" \
-             FROM character_group \
-             JOIN character ON character.id = character_group.character_id \
+             FROM character_interaction_group \
+             JOIN character ON character.id = character_interaction_group.character_id \
              LEFT JOIN player_character ON player_character.character_id = character.id \
              LEFT JOIN world_member ON world_member.id = player_character.member_id \
              LEFT JOIN npc_agent ON npc_agent.character_id = character.id \
              JOIN agent_history ON agent_history.agent_id = COALESCE(player_character.agent_id, npc_agent.agent_id) \
-             WHERE character_group.group_id = ? AND character.deleted = 0 \
+             WHERE character_interaction_group.interaction_group_id = ? AND character.deleted = 0 \
                AND (npc_agent.agent_id IS NOT NULL OR world_member.access = 'active') \
              ORDER BY character.id",
-            group_id,
+            interaction_group_id,
         )
         .fetch_all(&mut **transaction)
         .await
@@ -305,7 +305,7 @@ impl Store {
         })
     }
 
-    /// Check the names a speaker supplied against their current group, so a
+    /// Check the names a speaker supplied against their current interaction group, so a
     /// mistake is returned to the model before anything is submitted.
     pub async fn check_speech_targets(
         &self,
@@ -317,8 +317,10 @@ impl Store {
             .begin()
             .await
             .context("starting speech target check")?;
-        let group_id = Self::character_group_in(&mut transaction, character_id).await?;
-        let members = Self::group_members(&mut transaction, group_id).await?;
+        let interaction_group_id =
+            Self::character_interaction_group_in(&mut transaction, character_id).await?;
+        let members =
+            Self::interaction_group_members(&mut transaction, interaction_group_id).await?;
         for target in targets {
             if let Err(reason) = find(&members, target) {
                 return Ok(Err(reason));
@@ -327,12 +329,12 @@ impl Store {
         Ok(Ok(()))
     }
 
-    pub(super) async fn character_group_in(
+    pub(super) async fn character_interaction_group_in(
         transaction: &mut Transaction<'_, Sqlite>,
         character_id: i64,
     ) -> Result<i64> {
         sqlx::query_scalar!(
-            "SELECT group_id FROM character_group WHERE character_id = ?",
+            "SELECT interaction_group_id FROM character_interaction_group WHERE character_id = ?",
             character_id,
         )
         .fetch_optional(&mut **transaction)
@@ -360,8 +362,9 @@ impl Store {
         // Who a public speech is for is in its words; `to` only chooses the
         // hearers of a private one.
         let targets = if speak.private { speak.to } else { Vec::new() };
-        let group_id = Self::character_group_in(transaction, action.character_id).await?;
-        let members = Self::group_members(transaction, group_id).await?;
+        let interaction_group_id =
+            Self::character_interaction_group_in(transaction, action.character_id).await?;
+        let members = Self::interaction_group_members(transaction, interaction_group_id).await?;
         let Some(speaker) = members
             .iter()
             .find(|member| member.id == action.character_id)
@@ -389,7 +392,7 @@ impl Store {
         Ok(Ok(SpeechPlan {
             kind,
             words,
-            group_id,
+            interaction_group_id,
             speaker_id,
             speaker_name,
             npc_speaker_chat,
@@ -450,7 +453,13 @@ impl Store {
             )
             .await?;
         }
-        Self::offer_npc_responses(transaction, plan.group_id, sequence_id, &heard_by_npcs).await
+        Self::offer_npc_responses(
+            transaction,
+            plan.interaction_group_id,
+            sequence_id,
+            &heard_by_npcs,
+        )
+        .await
     }
 
     async fn append_speech_message(

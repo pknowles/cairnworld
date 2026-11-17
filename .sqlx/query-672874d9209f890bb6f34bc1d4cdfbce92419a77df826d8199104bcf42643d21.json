@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT interaction_group.name, location.name AS location FROM interaction_group JOIN location ON location.id = interaction_group.location_id WHERE interaction_group.id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "location",
+        "ordinal": 1,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "672874d9209f890bb6f34bc1d4cdfbce92419a77df826d8199104bcf42643d21"
+}

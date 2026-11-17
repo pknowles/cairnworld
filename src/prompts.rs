@@ -84,7 +84,7 @@ pub struct Storyteller {
     pub connect_locations_request: String,
     pub next_npc_request: String,
     pub create_items_request: String,
-    pub group_npcs_request: String,
+    pub interaction_group_npcs_request: String,
     pub fix_request: String,
     pub objects_state: String,
     pub tools: Tools,

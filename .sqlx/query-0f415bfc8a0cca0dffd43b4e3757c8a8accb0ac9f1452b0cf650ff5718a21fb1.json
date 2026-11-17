@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT interaction_group_id FROM character_interaction_group WHERE character_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "interaction_group_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0f415bfc8a0cca0dffd43b4e3757c8a8accb0ac9f1452b0cf650ff5718a21fb1"
+}

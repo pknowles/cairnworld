@@ -1,0 +1,68 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT character.name, character.description, character.background, character.motive, character.ambition, character.sheet, interaction_group.name AS \"interaction_group_name?\", location.name AS \"location?\", character_interaction_group.description AS \"position?\" FROM character LEFT JOIN character_interaction_group ON character_interaction_group.character_id = character.id LEFT JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id LEFT JOIN location ON location.id = interaction_group.location_id WHERE character.id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "description",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "background",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "motive",
+        "ordinal": 3,
+        "type_info": "Text"
+      },
+      {
+        "name": "ambition",
+        "ordinal": 4,
+        "type_info": "Text"
+      },
+      {
+        "name": "sheet",
+        "ordinal": 5,
+        "type_info": "Text"
+      },
+      {
+        "name": "interaction_group_name?",
+        "ordinal": 6,
+        "type_info": "Text"
+      },
+      {
+        "name": "location?",
+        "ordinal": 7,
+        "type_info": "Text"
+      },
+      {
+        "name": "position?",
+        "ordinal": 8,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "c39d8083197cb413703e8832f5313242d65627f0f45957db95106ecfa07fc37e"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO interaction_group (world_id, name, location_id, chat_id, gm_notes, storyteller_notes, scene_narrated) VALUES (?, ?, ?, ?, ?, ?, 0)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "3f5c40182fa03dc9d6d9bac6b0d83cc5d0f75dfe6ed8b074cad350b1a4953db6"
+}

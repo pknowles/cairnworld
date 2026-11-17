@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT interaction_group.name, location.name AS location_name, interaction_group.gm_notes, interaction_group.storyteller_notes FROM interaction_group JOIN location ON location.id = interaction_group.location_id WHERE interaction_group.world_id = ? AND interaction_group.deleted = 0 ORDER BY interaction_group.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "location_name",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "gm_notes",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "storyteller_notes",
+        "ordinal": 3,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "24032296ff6013d2b60051cc9589fa88778d142b1581ffc445f44045b4ec6df9"
+}

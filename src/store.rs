@@ -21,13 +21,13 @@ pub use prompt::PromptEvidence;
 pub use reply::{AFK_AFTER_MISSES, ReplyDeadline};
 pub use review::ReviewEntry;
 pub use speech::{Hearing, InvalidHearing, MAX_PREFIX_CHARS, SpeakAction};
-pub use topology::AcceptedGroupChanges;
+pub use topology::AcceptedInteractionGroupChanges;
 
 // Developer Mode's inspection view types are shared with the browser; see
 // crate::inspection's doc comment. Re-exported here since this module's
 // queries build and return them.
 pub use crate::inspection::{
-    AgentInfo, ChatNode, ChatSource, GameObject, InferenceMessage, InteractingCharactersLabel,
+    AgentInfo, ChatNode, ChatSource, GameObject, InferenceMessage, InteractionGroupLabel,
     MessageOrigin, ObjectField, ObjectLink, ObjectType, RawHistoryCursor, RawHistoryEntry,
     RawHistoryPageResponse, RecordedAction, RecordedInference, RecordedOutcome, Segment,
     SequenceInspection, SequenceNode, SequenceSummary, WorldObjectCursor, WorldObjects,
@@ -49,8 +49,8 @@ use crate::llm::{
     Usage,
 };
 use crate::scenario::{
-    Connection as ScenarioConnection, Group as ScenarioGroup, Item, ItemType, Location, Notes, Npc,
-    Scenario,
+    Connection as ScenarioConnection, InteractionGroup as ScenarioInteractionGroup, Item, ItemType,
+    Location, Notes, Npc, Scenario,
 };
 
 /// The result of `Store::access_for`, the one indexed query every inspection
@@ -283,18 +283,18 @@ pub struct PartyMember {
     pub online: bool,
 }
 
-/// A group's announced online set and any outstanding arrival/departure
+/// An interaction group's announced online set and any outstanding arrival/departure
 /// transition (design.md's `presence_narration`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PresenceNarration {
-    pub group_id: i64,
+    pub interaction_group_id: i64,
     pub last_announced_character_ids: Vec<i64>,
     pub due_at: Option<String>,
     pub generation: i64,
     pub waiting_for_return: bool,
 }
 
-/// One text of a GM narration and the characters of the group who may receive
+/// One text of a GM narration and the characters of the interaction group who may receive
 /// it: `only` limits it to those characters when set, `except` removes some.
 pub struct NarrationText {
     pub text: String,
@@ -304,7 +304,7 @@ pub struct NarrationText {
 
 /// A GM narration ready to deliver.
 pub struct Narration {
-    pub group_id: i64,
+    pub interaction_group_id: i64,
     /// The inference whose narrate call produced the texts.
     pub inference_id: i64,
     /// The sequence delivering them; NPC responses to them belong to its
@@ -313,9 +313,9 @@ pub struct Narration {
     /// The character whose action is narrated, who is not offered a response
     /// to the narration of their own action.
     pub actor: Option<i64>,
-    /// Who perceived it: the characters in the group when the GM narrated, wherever they are now.
+    /// Who perceived it: the characters in the interaction group when the GM narrated, wherever they are now.
     pub audience: Vec<i64>,
-    /// Whether this is the narration of the group's initial scene.
+    /// Whether this is the narration of the interaction group's initial scene.
     pub opens_scene: bool,
     /// Whether every player character who perceives any of the texts is shown
     /// the same one (the global shared-detail rule), which a narration to
@@ -342,7 +342,7 @@ impl Narration {
 
 #[derive(FromRow)]
 struct PresenceNarrationRow {
-    group_id: i64,
+    interaction_group_id: i64,
     last_announced_character_ids: String,
     due_at: Option<String>,
     generation: i64,
@@ -354,7 +354,7 @@ impl TryFrom<PresenceNarrationRow> for PresenceNarration {
 
     fn try_from(row: PresenceNarrationRow) -> Result<Self> {
         Ok(Self {
-            group_id: row.group_id,
+            interaction_group_id: row.interaction_group_id,
             last_announced_character_ids: serde_json::from_str(&row.last_announced_character_ids)
                 .context("decoding announced character ids")?,
             due_at: row.due_at,
@@ -425,7 +425,7 @@ struct PlayerChatRow {
 }
 
 /// A character who may be told a narration: a connected player or an NPC in
-/// the narrated group.
+/// the narrated interaction group.
 struct Hearer {
     agent_id: i64,
     character_id: i64,
@@ -490,7 +490,7 @@ pub struct PlayerChatEntry {
     pub speaker: Option<String>,
     /// Speech by this player's own character.
     pub mine: bool,
-    /// Speech only some of the group heard.
+    /// Speech only some of the interaction group heard.
     pub whispered: bool,
     /// The sequence this entry belongs to, for Developer Mode's chat-entry
     /// inspect button: `trigger_sequence_id` for player input that began a
@@ -633,29 +633,31 @@ pub struct GmScene {
     pub location_name: String,
     pub location_description: String,
     pub gm_notes: serde_json::Value,
-    /// The interacting group's own GM notes - distinct from the physical
-    /// location's, since multiple groups may share one location (design.md's
-    /// "Groups and shared GM history").
-    pub group_gm_notes: serde_json::Value,
+    /// The interaction group's own GM notes - distinct from the physical
+    /// location's, since multiple interaction groups may share one location (design.md's
+    /// "Interaction groups and shared GM history").
+    #[serde(rename = "group_gm_notes")]
+    pub interaction_group_gm_notes: serde_json::Value,
     pub items: Vec<SceneItem>,
-    /// Every character in the group, however it is controlled: the GM judges
+    /// Every character in the interaction group, however it is controlled: the GM judges
     /// them all alike.
     pub characters: Vec<GmSceneCharacter>,
-    /// The other active groups at this location, which this GM can merge with. A
-    /// group has no position within a location, so only its characters are shown. Its name
+    /// The other active interaction groups at this location, which this GM can merge with. An
+    /// interaction group has no position within a location, so only its characters are shown. Its name
     /// is for Developer Mode, not the model.
-    pub other_groups: Vec<OtherGroup>,
+    #[serde(rename = "other_groups")]
+    pub other_interaction_groups: Vec<OtherInteractionGroup>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct OtherGroup {
+pub struct OtherInteractionGroup {
     pub id: i64,
-    pub characters: Vec<GroupMember>,
+    pub characters: Vec<InteractionGroupMember>,
 }
 
-/// A character in another group: who they are and where in the location they are.
+/// A character in another interaction group: who they are and where in the location they are.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct GroupMember {
+pub struct InteractionGroupMember {
     pub id: i64,
     pub name: String,
     pub position: String,
@@ -1118,7 +1120,7 @@ impl Store {
     /// Create the one writable history chat every chat agent needs
     /// (`create_agent`'s single choke point, plus scenario installation's
     /// direct `agent` inserts for location GMs, NPCs and the initial player
-    /// character). A GM agent gets one as well, for its group's chat.
+    /// character). A GM agent gets one as well, for its interaction group's chat.
     async fn create_agent_history(
         transaction: &mut Transaction<'_, Sqlite>,
         agent_id: i64,
@@ -1311,7 +1313,7 @@ impl Store {
         .context("consuming invitation slot")?
         .rows_affected();
         ensure!(consumed == 1, "invitation `{token}` has no remaining slots");
-        let (starting_group_id, starting_position) =
+        let (starting_interaction_group_id, starting_position) =
             Self::owner_start(&mut transaction, invitation.world_id)
                 .await
                 .context("finding invitation world starting group")?
@@ -1325,7 +1327,7 @@ impl Store {
             &mut transaction,
             user,
             invitation.world_id,
-            (starting_group_id, &starting_position),
+            (starting_interaction_group_id, &starting_position),
         )
         .await
         .context("creating invited player membership")?;
@@ -1677,16 +1679,22 @@ impl Store {
             .await
             .with_context(|| format!("starting scenario transaction for {}", owner.email))?;
         let world_id = Self::insert_scenario_world(&mut transaction, owner, scenario).await?;
-        let (locations, groups) =
+        let (locations, interaction_groups) =
             Self::insert_scenario_places(&mut transaction, world_id, scenario).await?;
-        Self::insert_scenario_contents(&mut transaction, world_id, scenario, &locations, &groups)
-            .await?;
+        Self::insert_scenario_contents(
+            &mut transaction,
+            world_id,
+            scenario,
+            &locations,
+            &interaction_groups,
+        )
+        .await?;
         let member = Self::join_world(
             &mut transaction,
             owner,
             world_id,
             (
-                groups[scenario.starting_group.as_str()],
+                interaction_groups[scenario.starting_interaction_group.as_str()],
                 &scenario.starting_position,
             ),
         )
@@ -1740,7 +1748,7 @@ impl Store {
         Ok(world_id)
     }
 
-    /// The scenario's locations, the connections between them and its groups, with the IDs
+    /// The scenario's locations, the connections between them and its interaction groups, with the IDs
     /// they were given by name.
     async fn insert_scenario_places<'a>(
         transaction: &mut Transaction<'_, Sqlite>,
@@ -1762,18 +1770,18 @@ impl Store {
             )
             .await?;
         }
-        let mut groups = HashMap::new();
-        for group in &scenario.groups {
-            let group_id = Self::insert_group(
+        let mut interaction_groups = HashMap::new();
+        for interaction_group in &scenario.interaction_groups {
+            let interaction_group_id = Self::insert_interaction_group(
                 transaction,
                 world_id,
-                locations[group.location.as_str()],
-                group,
+                locations[interaction_group.location.as_str()],
+                interaction_group,
             )
             .await?;
-            groups.insert(group.name.as_str(), group_id);
+            interaction_groups.insert(interaction_group.name.as_str(), interaction_group_id);
         }
-        Ok((locations, groups))
+        Ok((locations, interaction_groups))
     }
 
     /// What is in the places: item types, spell types, items, NPCs, and where the world starts.
@@ -1782,7 +1790,7 @@ impl Store {
         world_id: i64,
         scenario: &Scenario,
         locations: &HashMap<&str, i64>,
-        groups: &HashMap<&str, i64>,
+        interaction_groups: &HashMap<&str, i64>,
     ) -> Result<()> {
         let mut item_types = HashMap::new();
         for item_type in &scenario.item_types {
@@ -1819,7 +1827,13 @@ impl Store {
             .await?;
         }
         for npc in &scenario.npcs {
-            Self::insert_npc(transaction, world_id, groups[npc.group.as_str()], npc).await?;
+            Self::insert_npc(
+                transaction,
+                world_id,
+                interaction_groups[npc.interaction_group.as_str()],
+                npc,
+            )
+            .await?;
         }
         sqlx::query!(
             "INSERT INTO world_starting_location (world_id, location_id) VALUES (?, ?)",
@@ -1869,7 +1883,7 @@ impl Store {
     }
 
     /// Create a new blank Adventurer for an active membership. Each character
-    /// receives its own player agent in the selected owner character's group.
+    /// receives its own player agent in the selected owner character's interaction group.
     pub async fn create_player_character(
         &self,
         user_id: i64,
@@ -1889,16 +1903,17 @@ impl Store {
         .await
         .context("resolving active membership for new character")?
         .with_context(|| format!("user {user_id} has no active access to world {world_id}"))?;
-        let (starting_group_id, starting_position) = Self::owner_start(&mut transaction, world_id)
-            .await
-            .context("loading world starting group")?
-            .with_context(|| format!("world {world_id} has no starting group"))?;
+        let (starting_interaction_group_id, starting_position) =
+            Self::owner_start(&mut transaction, world_id)
+                .await
+                .context("loading world starting group")?
+                .with_context(|| format!("world {world_id} has no starting group"))?;
         let (character_id, agent_id, _) =
             Self::create_adventurer(&mut transaction, member_id, world_id).await?;
         Self::place_adventurer(
             &mut transaction,
             character_id,
-            (starting_group_id, &starting_position),
+            (starting_interaction_group_id, &starting_position),
         )
         .await?;
         transaction
@@ -1916,21 +1931,21 @@ impl Store {
 
     /// Invitations, extra characters and scenario export share this existing
     /// owner-character selection rule, using the caller's actual connection.
-    /// The group the owner's character is in and where in its location, which is where a player
+    /// The interaction group the owner's character is in and where in its location, which is where a player
     /// who joins starts.
     async fn owner_start(
         connection: &mut SqliteConnection,
         world_id: i64,
     ) -> Result<Option<(i64, String)>> {
         sqlx::query!(
-            "SELECT character_group.group_id, character_group.description FROM player_character \
-             JOIN character_group ON character_group.character_id = player_character.character_id \
+            "SELECT character_interaction_group.interaction_group_id, character_interaction_group.description FROM player_character \
+             JOIN character_interaction_group ON character_interaction_group.character_id = player_character.character_id \
              JOIN world_member ON world_member.id = player_character.member_id \
              JOIN world_owner ON world_owner.world_id = world_member.world_id AND world_owner.user_id = world_member.user_id \
              WHERE world_member.world_id = ? ORDER BY player_character.member_id LIMIT 1",
             world_id,
         )
-        .map(|row| (row.group_id, row.description))
+        .map(|row| (row.interaction_group_id, row.description))
         .fetch_optional(connection)
         .await
         .context("selecting owner starting group")
@@ -1946,9 +1961,9 @@ impl Store {
              FROM world_member AS member \
              JOIN player_character ON player_character.member_id = member.id \
              JOIN character ON character.id = player_character.character_id \
-             JOIN character_group ON character_group.character_id = character.id \
-             JOIN \"group\" ON \"group\".id = character_group.group_id \
-             JOIN location ON location.id = \"group\".location_id \
+             JOIN character_interaction_group ON character_interaction_group.character_id = character.id \
+             JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id \
+             JOIN location ON location.id = interaction_group.location_id \
              WHERE member.id = ? AND member.world_id = ? AND member.user_id = ? AND player_character.character_id = ? AND member.access = 'active'",
                 member.member_id,
                 member.world_id,
@@ -1977,10 +1992,10 @@ impl Store {
     #[cfg(test)]
     pub async fn player_location_id(&self, member: &PlayerAgent) -> Result<i64> {
         sqlx::query_scalar!(
-            "SELECT \"group\".location_id FROM world_member AS member \
+            "SELECT interaction_group.location_id FROM world_member AS member \
              JOIN player_character ON player_character.member_id = member.id \
-             JOIN character_group ON character_group.character_id = player_character.character_id \
-             JOIN \"group\" ON \"group\".id = character_group.group_id \
+             JOIN character_interaction_group ON character_interaction_group.character_id = player_character.character_id \
+             JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id \
              WHERE member.id = ? AND member.world_id = ? AND member.user_id = ? AND player_character.character_id = ? AND member.access = 'active'",
             member.member_id,
             member.world_id,
@@ -2025,11 +2040,11 @@ impl Store {
         .with_context(|| format!("character {character_id} was never marked present"))
     }
 
-    /// The group a character currently belongs to. Every active character
+    /// The interaction group a character currently belongs to. Every active character
     /// (player or NPC) has exactly one.
-    pub async fn character_group_id(&self, character_id: i64) -> Result<i64> {
+    pub async fn character_interaction_group_id(&self, character_id: i64) -> Result<i64> {
         sqlx::query_scalar!(
-            "SELECT group_id FROM character_group WHERE character_id = ?",
+            "SELECT interaction_group_id FROM character_interaction_group WHERE character_id = ?",
             character_id,
         )
         .fetch_optional(&self.pool)
@@ -2038,18 +2053,21 @@ impl Store {
         .with_context(|| format!("character {character_id} has no group"))
     }
 
-    /// The world a group belongs to.
-    pub async fn world_id_for_group(&self, group_id: i64) -> Result<i64> {
-        sqlx::query_scalar!("SELECT world_id FROM \"group\" WHERE id = ?", group_id,)
-            .fetch_optional(&self.pool)
-            .await
-            .with_context(|| format!("looking up world for group {group_id}"))?
-            .with_context(|| format!("group {group_id} does not exist"))
+    /// The world an interaction group belongs to.
+    pub async fn world_id_for_interaction_group(&self, interaction_group_id: i64) -> Result<i64> {
+        sqlx::query_scalar!(
+            "SELECT world_id FROM interaction_group WHERE id = ?",
+            interaction_group_id,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .with_context(|| format!("looking up world for group {interaction_group_id}"))?
+        .with_context(|| format!("group {interaction_group_id} does not exist"))
     }
 
     /// This agent's chat, with its ordered bounded parents (the chats it continues) and, when
-    /// a non-retired group currently uses it as its chat, that group's identity. A plain
-    /// player/NPC/Storyteller agent's has no parents and no group.
+    /// a non-retired interaction group currently uses it as its chat, that interaction group's identity. A plain
+    /// player/NPC/Storyteller agent's has no parents and no interaction group.
     pub async fn gm_chat_graph(
         &self,
         viewer_id: i64,
@@ -2080,8 +2098,8 @@ impl Store {
             .await
             .with_context(|| format!("loading parents of chat {chat_id}"))?;
             let head = sqlx::query_as!(
-                InteractingCharactersLabel,
-                "SELECT id AS group_id, name AS group_name FROM \"group\" WHERE chat_id = ? AND retired_at IS NULL",
+                InteractionGroupLabel,
+                "SELECT id AS interaction_group_id, name AS interaction_group_name FROM interaction_group WHERE chat_id = ? AND retired_at IS NULL",
                 chat_id,
             )
             .fetch_optional(&self.pool)
@@ -2116,75 +2134,78 @@ impl Store {
         .context("loading character names")
     }
 
-    /// The caller's group's characters, their names and online state
-    /// (design.md's `party_presence()`: "resolves the caller's group and
+    /// The caller's interaction group's characters, their names and online state
+    /// (design.md's `party_presence()`: "resolves the caller's interaction_group and
     /// returns character IDs, names and online state from this data"). Does
-    /// not mutate group membership.
+    /// not mutate interaction group membership.
     pub async fn party_presence(&self, character_id: i64) -> Result<Vec<PartyMember>> {
-        let group_id = self.character_group_id(character_id).await?;
+        let interaction_group_id = self.character_interaction_group_id(character_id).await?;
         // IS NULL predicates also yield a boolean when the presence row is absent.
         sqlx::query_as!(PartyMember,
             "SELECT character.id AS character_id, character.name, \
                     character_presence.character_id IS NOT NULL AND character_presence.absent_since IS NULL AS \"online!: bool\" \
-             FROM character_group \
-             JOIN character ON character.id = character_group.character_id \
-             LEFT JOIN character_presence ON character_presence.character_id = character_group.character_id \
-             WHERE character_group.group_id = ? AND character.deleted = 0 ORDER BY character.id",
-            group_id,
+             FROM character_interaction_group \
+             JOIN character ON character.id = character_interaction_group.character_id \
+             LEFT JOIN character_presence ON character_presence.character_id = character_interaction_group.character_id \
+             WHERE character_interaction_group.interaction_group_id = ? AND character.deleted = 0 ORDER BY character.id",
+            interaction_group_id,
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading party presence for group {group_id}"))
+        .with_context(|| format!("loading party presence for group {interaction_group_id}"))
     }
 
     /// Creation-ready, connected characters participate in arrival/departure
     /// narration. Physical presence remains separately visible in party_presence.
-    pub async fn group_ready_online_character_ids(&self, group_id: i64) -> Result<Vec<i64>> {
+    pub async fn interaction_group_ready_online_character_ids(
+        &self,
+        interaction_group_id: i64,
+    ) -> Result<Vec<i64>> {
         let mut connection = self
             .pool
             .acquire()
             .await
             .context("acquiring group presence connection")?;
-        Self::ready_online_characters(&mut connection, group_id).await
+        Self::ready_online_characters(&mut connection, interaction_group_id).await
     }
 
     async fn ready_online_characters(
         connection: &mut SqliteConnection,
-        group_id: i64,
+        interaction_group_id: i64,
     ) -> Result<Vec<i64>> {
         sqlx::query_scalar!(
-            "SELECT character_group.character_id FROM character_group \
-             JOIN character_presence USING (character_id) JOIN character ON character.id = character_group.character_id \
-             WHERE group_id = ? AND absent_since IS NULL AND json_type(sheet, '$.ready') = 'true' \
-             ORDER BY character_group.character_id",
-            group_id,
-        ).fetch_all(connection).await.with_context(|| format!("loading ready online characters for group {group_id}"))
+            "SELECT character_interaction_group.character_id FROM character_interaction_group \
+             JOIN character_presence USING (character_id) JOIN character ON character.id = character_interaction_group.character_id \
+             WHERE interaction_group_id = ? AND absent_since IS NULL AND json_type(sheet, '$.ready') = 'true' \
+             ORDER BY character_interaction_group.character_id",
+            interaction_group_id,
+        ).fetch_all(connection).await.with_context(|| format!("loading ready online characters for group {interaction_group_id}"))
     }
 
     /// The current announced set and any outstanding transition deadline for
-    /// a group, creating the row (empty announced set, no deadline) if this
+    /// an interaction group, creating the row (empty announced set, no deadline) if this
     /// is its first presence event.
-    pub async fn presence_narration(&self, group_id: i64) -> Result<PresenceNarration> {
+    pub async fn presence_narration(&self, interaction_group_id: i64) -> Result<PresenceNarration> {
         sqlx::query_as!(
             PresenceNarrationRow,
-            "INSERT INTO presence_narration (group_id) VALUES (?) \
-             ON CONFLICT (group_id) DO UPDATE SET group_id = group_id \
-             RETURNING group_id, last_announced_character_ids, due_at, generation, waiting_for_return AS \"waiting_for_return: bool\"",
-            group_id,
+            "INSERT INTO presence_narration (interaction_group_id) VALUES (?) \
+             ON CONFLICT (interaction_group_id) DO UPDATE SET interaction_group_id = interaction_group_id \
+             RETURNING interaction_group_id, last_announced_character_ids, due_at, generation, waiting_for_return AS \"waiting_for_return: bool\"",
+            interaction_group_id,
         )
         .fetch_one(&self.pool)
         .await
-        .with_context(|| format!("loading presence narration state for group {group_id}"))?
+        .with_context(|| format!("loading presence narration state for group {interaction_group_id}"))?
         .try_into()
     }
 
-    /// Persist a group's newly announced set, clearing any pending deadline
+    /// Persist an interaction group's newly announced set, clearing any pending deadline
     /// (an immediate arrival, or a deadline firing with someone still
     /// online). Fails the update if `generation` no longer matches - a stale
     /// caller must reload and recheck rather than overwrite a newer change.
     pub async fn announce_presence(
         &self,
-        group_id: i64,
+        interaction_group_id: i64,
         character_ids: &[i64],
         generation: i64,
     ) -> Result<()> {
@@ -2193,7 +2214,13 @@ impl Store {
             .begin()
             .await
             .context("starting presence announcement")?;
-        Self::announce_presence_in(&mut transaction, group_id, character_ids, generation).await?;
+        Self::announce_presence_in(
+            &mut transaction,
+            interaction_group_id,
+            character_ids,
+            generation,
+        )
+        .await?;
         transaction
             .commit()
             .await
@@ -2202,7 +2229,7 @@ impl Store {
 
     async fn announce_presence_in(
         transaction: &mut Transaction<'_, Sqlite>,
-        group_id: i64,
+        interaction_group_id: i64,
         character_ids: &[i64],
         generation: i64,
     ) -> Result<()> {
@@ -2211,20 +2238,20 @@ impl Store {
         let updated = sqlx::query!(
             "UPDATE presence_narration SET last_announced_character_ids = CASE WHEN ? THEN last_announced_character_ids ELSE ? END, \
              waiting_for_return = ?, due_at = NULL, generation = generation + 1 \
-             WHERE group_id = ? AND generation = ?",
+             WHERE interaction_group_id = ? AND generation = ?",
             waiting_for_return,
             ids,
             waiting_for_return,
-            group_id,
+            interaction_group_id,
             generation,
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("announcing presence for group {group_id}"))?
+        .with_context(|| format!("announcing presence for group {interaction_group_id}"))?
         .rows_affected();
         ensure!(
             updated == 1,
-            "presence narration for group {group_id} changed before announcing"
+            "presence narration for group {interaction_group_id} changed before announcing"
         );
         Ok(())
     }
@@ -2253,11 +2280,11 @@ impl Store {
 
     pub async fn next_presence_deadline(&self, world_id: i64) -> Result<Option<(i64, i64, i64)>> {
         let deadline = sqlx::query!(
-            "SELECT presence_narration.group_id, presence_narration.generation, \
+            "SELECT presence_narration.interaction_group_id, presence_narration.generation, \
              max(0, unixepoch(due_at) - unixepoch('now')) AS \"after_seconds?: i64\" FROM presence_narration \
-             JOIN \"group\" ON \"group\".id = presence_narration.group_id \
-             WHERE \"group\".world_id = ? AND \"group\".retired_at IS NULL AND due_at IS NOT NULL \
-             ORDER BY due_at, presence_narration.group_id LIMIT 1",
+             JOIN interaction_group ON interaction_group.id = presence_narration.interaction_group_id \
+             WHERE interaction_group.world_id = ? AND interaction_group.retired_at IS NULL AND due_at IS NOT NULL \
+             ORDER BY due_at, presence_narration.interaction_group_id LIMIT 1",
             world_id,
         )
         .fetch_optional(&self.pool)
@@ -2266,12 +2293,12 @@ impl Store {
         deadline
             .map(|row| {
                 Ok((
-                    row.group_id,
+                    row.interaction_group_id,
                     row.generation,
                     row.after_seconds.with_context(|| {
                         format!(
                             "group {} has an invalid presence deadline timestamp",
-                            row.group_id
+                            row.interaction_group_id
                         )
                     })?,
                 ))
@@ -2282,7 +2309,7 @@ impl Store {
     /// The player-visible system errors of failed sequences, each placed where
     /// it happened (design.md's Server shutdown and crashes) for a failure
     /// descending from a trigger message in the player's own history, or - for
-    /// work no player started, such as presence narration - one on their current group's GM
+    /// work no player started, such as presence narration - one on their current interaction group's GM
     /// history. `Role::System` marks an error entry. Nothing is returned for a
     /// member without active access.
     // INTENT: an error is shown where it happened, after the messages that
@@ -2332,15 +2359,15 @@ impl Store {
              JOIN history_entry ON history_entry.id = message.id \
              JOIN world_member ON world_member.world_id = sequence.world_id \
              JOIN player_character ON player_character.member_id = world_member.id \
-             LEFT JOIN character_group ON character_group.character_id = player_character.character_id \
-             LEFT JOIN \"group\" ON \"group\".id = character_group.group_id AND \"group\".retired_at IS NULL \
+             LEFT JOIN character_interaction_group ON character_interaction_group.character_id = player_character.character_id \
+             LEFT JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id AND interaction_group.retired_at IS NULL \
              WHERE world_member.id = ? AND world_member.world_id = ? AND world_member.user_id = ? \
                AND world_member.access = 'active' \
                AND player_character.character_id = ? AND player_character.agent_id = ? \
                AND sequence.error IS NOT NULL AND (? IS NULL OR sequence.id = ?) \
                AND sequence.error_position > ? \
                AND (history_entry.chat_id = (SELECT chat_id FROM agent_history WHERE agent_id = player_character.agent_id) \
-                    OR (history_entry.chat_id = \"group\".chat_id \
+                    OR (history_entry.chat_id = interaction_group.chat_id \
                         AND NOT EXISTS (SELECT 1 FROM message AS player_turn \
                             JOIN history_entry AS player_entry ON player_entry.id = player_turn.id \
                             JOIN agent_history ON agent_history.chat_id = player_entry.chat_id \
@@ -2390,44 +2417,44 @@ impl Store {
     /// an automatic model retry loop; the last narrated set remains unchanged.
     pub async fn consume_presence_deadline(
         &self,
-        group_id: i64,
+        interaction_group_id: i64,
         generation: i64,
     ) -> Result<Option<PresenceNarration>> {
         sqlx::query_as!(
             PresenceNarrationRow,
             "UPDATE presence_narration SET due_at = NULL, generation = generation + 1 \
-             WHERE group_id = ? AND generation = ? AND due_at IS NOT NULL \
-             AND EXISTS (SELECT 1 FROM \"group\" WHERE id = group_id AND retired_at IS NULL) \
-             RETURNING group_id, last_announced_character_ids, due_at, generation, waiting_for_return AS \"waiting_for_return: bool\"",
-            group_id,
+             WHERE interaction_group_id = ? AND generation = ? AND due_at IS NOT NULL \
+             AND EXISTS (SELECT 1 FROM interaction_group WHERE id = interaction_group_id AND retired_at IS NULL) \
+             RETURNING interaction_group_id, last_announced_character_ids, due_at, generation, waiting_for_return AS \"waiting_for_return: bool\"",
+            interaction_group_id,
             generation,
         ).fetch_optional(&self.pool).await
             .context("consuming presence deadline")?.map(TryInto::try_into).transpose()
     }
 
-    /// Schedule (or reschedule) a group's pending deadline `after_seconds`
+    /// Schedule (or reschedule) an interaction group's pending deadline `after_seconds`
     /// from now, bumping its generation so an earlier-scheduled timer
     /// recognizes itself as stale. Fails if `generation` no longer matches -
     /// a stale caller must reload. Returns the new generation. The world
     /// worker selects this durable UTC deadline on its next wake.
     pub async fn schedule_presence_deadline(
         &self,
-        group_id: i64,
+        interaction_group_id: i64,
         after_seconds: i64,
         generation: i64,
     ) -> Result<i64> {
         sqlx::query_scalar!(
             "UPDATE presence_narration \
              SET due_at = datetime(CURRENT_TIMESTAMP, ? || ' seconds'), waiting_for_return = 0, generation = generation + 1 \
-             WHERE group_id = ? AND generation = ? RETURNING generation",
+             WHERE interaction_group_id = ? AND generation = ? RETURNING generation",
             after_seconds,
-            group_id,
+            interaction_group_id,
             generation,
         )
         .fetch_optional(&self.pool)
         .await
-        .with_context(|| format!("scheduling presence deadline for group {group_id}"))?
-        .with_context(|| format!("presence narration for group {group_id} changed before scheduling"))
+        .with_context(|| format!("scheduling presence deadline for group {interaction_group_id}"))?
+        .with_context(|| format!("presence narration for group {interaction_group_id} changed before scheduling"))
     }
 
     /// The display name of one character, for attributing an action to the GM.
@@ -2581,18 +2608,22 @@ impl Store {
     }
 
     /// Persist the texts of one GM narration in the histories of the connected
-    /// player agents and the NPCs in that group who are meant to receive them,
+    /// player agents and the NPCs in that interaction group who are meant to receive them,
     /// all of a text's recipients referencing one `recorded_content` row - not a
     /// fresh copy of the text per recipient. NPCs who received a text are
     /// offered a chance to respond. Call this only after the triggering player
     /// agent has settled, so its tool-call/result sequence stays intact.
-    pub async fn append_group_narration(&self, world_id: i64, narration: &Narration) -> Result<()> {
+    pub async fn append_interaction_group_narration(
+        &self,
+        world_id: i64,
+        narration: &Narration,
+    ) -> Result<()> {
         let mut transaction = self
             .pool
             .begin()
             .await
             .context("starting group narration delivery")?;
-        Self::append_group_narration_in(&mut transaction, world_id, narration).await?;
+        Self::append_interaction_group_narration_in(&mut transaction, world_id, narration).await?;
         transaction
             .commit()
             .await
@@ -2611,10 +2642,10 @@ impl Store {
             .begin()
             .await
             .context("starting presence narration delivery")?;
-        Self::append_group_narration_in(&mut transaction, world_id, narration).await?;
+        Self::append_interaction_group_narration_in(&mut transaction, world_id, narration).await?;
         Self::announce_presence_in(
             &mut transaction,
-            presence.group_id,
+            presence.interaction_group_id,
             character_ids,
             presence.generation,
         )
@@ -2625,7 +2656,7 @@ impl Store {
             .context("committing presence narration delivery")
     }
 
-    async fn append_group_narration_in(
+    async fn append_interaction_group_narration_in(
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
         narration: &Narration,
@@ -2633,8 +2664,8 @@ impl Store {
         let hearers = Self::narration_hearers(transaction, world_id, &narration.audience).await?;
         if narration.opens_scene {
             sqlx::query!(
-                "UPDATE \"group\" SET scene_narrated = 1 WHERE id = ?",
-                narration.group_id,
+                "UPDATE interaction_group SET scene_narrated = 1 WHERE id = ?",
+                narration.interaction_group_id,
             )
             .execute(&mut **transaction)
             .await
@@ -2649,7 +2680,7 @@ impl Store {
         if !heard_by_npcs.is_empty() {
             Self::offer_npc_responses(
                 transaction,
-                narration.group_id,
+                narration.interaction_group_id,
                 narration.sequence_id,
                 &heard_by_npcs,
             )
@@ -2658,7 +2689,7 @@ impl Store {
         Ok(())
     }
 
-    /// The NPCs and connected PCs in a group (design.md's Membership and
+    /// The NPCs and connected PCs in an interaction group (design.md's Membership and
     /// presence: offline PCs do not receive narration).
     async fn narration_hearers(
         transaction: &mut Transaction<'_, Sqlite>,
@@ -2747,41 +2778,49 @@ impl Store {
         Ok(heard_by_npcs)
     }
 
-    /// Whether the GM has already narrated the group's initial scene.
-    pub async fn group_scene_narrated(&self, group_id: i64) -> Result<bool> {
+    /// Whether the GM has already narrated the interaction group's initial scene.
+    pub async fn interaction_group_scene_narrated(
+        &self,
+        interaction_group_id: i64,
+    ) -> Result<bool> {
         sqlx::query_scalar!(
-            "SELECT scene_narrated AS \"narrated!: bool\" FROM \"group\" WHERE id = ?",
-            group_id,
+            "SELECT scene_narrated AS \"narrated!: bool\" FROM interaction_group WHERE id = ?",
+            interaction_group_id,
         )
         .fetch_optional(&self.pool)
         .await
-        .with_context(|| format!("loading whether group {group_id} has its scene narrated"))?
-        .with_context(|| format!("group {group_id} does not exist"))
+        .with_context(|| {
+            format!("loading whether group {interaction_group_id} has its scene narrated")
+        })?
+        .with_context(|| format!("group {interaction_group_id} does not exist"))
     }
 
-    /// The NPCs currently in a group.
-    pub async fn group_npc_ids(&self, group_id: i64) -> Result<Vec<i64>> {
+    /// The NPCs currently in an interaction group.
+    pub async fn interaction_group_npc_ids(&self, interaction_group_id: i64) -> Result<Vec<i64>> {
         sqlx::query_scalar!(
-            "SELECT character.id FROM character_group \
-             JOIN character ON character.id = character_group.character_id \
-             WHERE character_group.group_id = ? AND character.role = 'npc' AND character.deleted = 0 \
+            "SELECT character.id FROM character_interaction_group \
+             JOIN character ON character.id = character_interaction_group.character_id \
+             WHERE character_interaction_group.interaction_group_id = ? AND character.role = 'npc' AND character.deleted = 0 \
              ORDER BY character.id",
-            group_id,
+            interaction_group_id,
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading the NPCs in group {group_id}"))
+        .with_context(|| format!("loading the NPCs in group {interaction_group_id}"))
     }
 
-    /// The characters currently in a group, players and NPCs.
-    pub async fn group_character_ids(&self, group_id: i64) -> Result<Vec<i64>> {
+    /// The characters currently in an interaction group, players and NPCs.
+    pub async fn interaction_group_character_ids(
+        &self,
+        interaction_group_id: i64,
+    ) -> Result<Vec<i64>> {
         sqlx::query_scalar!(
-            "SELECT character_id FROM character_group WHERE group_id = ? ORDER BY character_id",
-            group_id,
+            "SELECT character_id FROM character_interaction_group WHERE interaction_group_id = ? ORDER BY character_id",
+            interaction_group_id,
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading the characters in group {group_id}"))
+        .with_context(|| format!("loading the characters in group {interaction_group_id}"))
     }
 
     /// Mark an agent's plain-text reply as refused, so Developer Mode flags it.
@@ -2797,11 +2836,11 @@ impl Store {
         Ok(())
     }
 
-    /// Load the context a group's GM may use to judge one action. This is
-    /// addressed through the group's own chat, never a model-provided
+    /// Load the context an interaction group's GM may use to judge one action. This is
+    /// addressed through the interaction group's own chat, never a model-provided
     /// location id.
     pub async fn gm_scene(&self, world_id: i64, chat_id: i64) -> Result<GmScene> {
-        let (group_id, location_id, location_name, location_description, gm_notes, group_gm_notes): (
+        let (interaction_group_id, location_id, location_name, location_description, gm_notes, interaction_group_gm_notes): (
             i64,
             i64,
             String,
@@ -2809,13 +2848,13 @@ impl Store {
             String,
             String,
         ) = sqlx::query!(
-            "SELECT \"group\".id AS group_id, location.id AS location_id, location.name AS location_name, location.description AS location_description, location.gm_notes, \
-                    \"group\".gm_notes AS group_gm_notes \
-             FROM \"group\" JOIN location ON location.id = \"group\".location_id \
-             WHERE \"group\".chat_id = ? AND \"group\".world_id = ?",
+            "SELECT interaction_group.id AS interaction_group_id, location.id AS location_id, location.name AS location_name, location.description AS location_description, location.gm_notes, \
+                    interaction_group.gm_notes AS interaction_group_gm_notes \
+             FROM interaction_group JOIN location ON location.id = interaction_group.location_id \
+             WHERE interaction_group.chat_id = ? AND interaction_group.world_id = ?",
             chat_id,
             world_id,
-        ).map(|row| (row.group_id, row.location_id, row.location_name, row.location_description, row.gm_notes, row.group_gm_notes,))
+        ).map(|row| (row.interaction_group_id, row.location_id, row.location_name, row.location_description, row.gm_notes, row.interaction_group_gm_notes,))
         .fetch_optional(&self.pool)
         .await
         .context("loading group GM scene")?
@@ -2824,46 +2863,54 @@ impl Store {
             location_name,
             location_description,
             gm_notes: serde_json::from_str(&gm_notes).context("decoding location GM notes")?,
-            group_gm_notes: serde_json::from_str(&group_gm_notes)
+            interaction_group_gm_notes: serde_json::from_str(&interaction_group_gm_notes)
                 .context("decoding group GM notes")?,
             items: Self::location_items(&self.pool, location_id).await?,
-            characters: Self::group_gm_characters(&self.pool, group_id).await?,
-            other_groups: Self::other_groups_at(&self.pool, world_id, location_id, group_id)
+            characters: Self::interaction_group_gm_characters(&self.pool, interaction_group_id)
                 .await?,
+            other_interaction_groups: Self::other_interaction_groups_at(
+                &self.pool,
+                world_id,
+                location_id,
+                interaction_group_id,
+            )
+            .await?,
         })
     }
 
-    async fn other_groups_at(
+    async fn other_interaction_groups_at(
         pool: &SqlitePool,
         world_id: i64,
         location_id: i64,
-        group_id: i64,
-    ) -> Result<Vec<OtherGroup>> {
+        interaction_group_id: i64,
+    ) -> Result<Vec<OtherInteractionGroup>> {
         let rows = sqlx::query!(
-            "SELECT \"group\".id AS group_id, character.id AS character_id, character.name AS name, character_group.description AS position              FROM \"group\"              JOIN character_group ON character_group.group_id = \"group\".id              JOIN character ON character.id = character_group.character_id              WHERE \"group\".world_id = ? AND \"group\".location_id = ? AND \"group\".id != ?                AND \"group\".retired_at IS NULL              ORDER BY \"group\".id, character.id",
+            "SELECT interaction_group.id AS interaction_group_id, character.id AS character_id, character.name AS name, character_interaction_group.description AS position              FROM interaction_group              JOIN character_interaction_group ON character_interaction_group.interaction_group_id = interaction_group.id              JOIN character ON character.id = character_interaction_group.character_id              WHERE interaction_group.world_id = ? AND interaction_group.location_id = ? AND interaction_group.id != ?                AND interaction_group.retired_at IS NULL              ORDER BY interaction_group.id, character.id",
             world_id,
             location_id,
-            group_id,
+            interaction_group_id,
         )
         .fetch_all(pool)
         .await
         .context("loading the other groups at the GM's location")?;
-        let mut groups: Vec<OtherGroup> = Vec::new();
+        let mut interaction_groups: Vec<OtherInteractionGroup> = Vec::new();
         for row in rows {
-            let member = GroupMember {
+            let member = InteractionGroupMember {
                 id: row.character_id,
                 name: row.name,
                 position: row.position,
             };
-            match groups.last_mut() {
-                Some(group) if group.id == row.group_id => group.characters.push(member),
-                _ => groups.push(OtherGroup {
-                    id: row.group_id,
+            match interaction_groups.last_mut() {
+                Some(interaction_group) if interaction_group.id == row.interaction_group_id => {
+                    interaction_group.characters.push(member)
+                }
+                _ => interaction_groups.push(OtherInteractionGroup {
+                    id: row.interaction_group_id,
                     characters: vec![member],
                 }),
             }
         }
-        Ok(groups)
+        Ok(interaction_groups)
     }
 
     async fn location_items(pool: &SqlitePool, location_id: i64) -> Result<Vec<SceneItem>> {
@@ -2895,10 +2942,10 @@ impl Store {
     async fn location_npcs(pool: &SqlitePool, location_id: i64) -> Result<Vec<SceneNpc>> {
         sqlx::query_as!(
             SceneNpc,
-            "SELECT character.name, character.description FROM character_group \
-             JOIN \"group\" ON \"group\".id = character_group.group_id \
-             JOIN character ON character.id = character_group.character_id \
-             WHERE \"group\".location_id = ? AND character.role = 'npc' AND character.deleted = 0 ORDER BY character.id",
+            "SELECT character.name, character.description FROM character_interaction_group \
+             JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id \
+             JOIN character ON character.id = character_interaction_group.character_id \
+             WHERE interaction_group.location_id = ? AND character.role = 'npc' AND character.deleted = 0 ORDER BY character.id",
             location_id,
         )
         .fetch_all(pool)
@@ -2906,14 +2953,14 @@ impl Store {
         .context("loading location NPCs")
     }
 
-    async fn group_gm_characters(
+    async fn interaction_group_gm_characters(
         pool: &SqlitePool,
-        group_id: i64,
+        interaction_group_id: i64,
     ) -> Result<Vec<GmSceneCharacter>> {
         let rows: Vec<GmSceneCharacterRow> = sqlx::query_as!(
             GmSceneCharacterRow,
-            "SELECT character.id, character.name, character.description, character_group.description AS position, character.sheet, character.gm_notes              FROM character_group JOIN character ON character.id = character_group.character_id              WHERE character_group.group_id = ? AND character.deleted = 0 ORDER BY character.id",
-            group_id,
+            "SELECT character.id, character.name, character.description, character_interaction_group.description AS position, character.sheet, character.gm_notes              FROM character_interaction_group JOIN character ON character.id = character_interaction_group.character_id              WHERE character_interaction_group.interaction_group_id = ? AND character.deleted = 0 ORDER BY character.id",
+            interaction_group_id,
         )
         .fetch_all(pool)
         .await
@@ -3135,7 +3182,7 @@ impl Store {
     }
 
     /// Retain a validated character action and assign the next world-local id
-    /// before forwarding it to the location GM. The actor's group determines
+    /// before forwarding it to the location GM. The actor's interaction group determines
     /// the GM, so neither can be selected by model or browser input.
     pub async fn create_pending_action(
         &self,
@@ -3174,11 +3221,11 @@ impl Store {
         (tool, args): (&str, &str),
     ) -> Result<PendingAction> {
         let (character_id, gm_agent_id, gm_chat_id): (i64, i64, i64) = sqlx::query!(
-            "SELECT character.id, chat.agent_id, \"group\".chat_id \
+            "SELECT character.id, chat.agent_id, interaction_group.chat_id \
              FROM character \
-             JOIN character_group ON character_group.character_id = character.id \
-             JOIN \"group\" ON \"group\".id = character_group.group_id \
-             JOIN chat ON chat.id = \"group\".chat_id \
+             JOIN character_interaction_group ON character_interaction_group.character_id = character.id \
+             JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id \
+             JOIN chat ON chat.id = interaction_group.chat_id \
              WHERE character.id = ? AND character.world_id = ?",
             actor.character_id,
             actor.world_id,
@@ -3288,8 +3335,9 @@ impl Store {
         };
         let (outcome, speech) = Self::decide_outcome(transaction, &action, result, hearing).await?;
         if action.tool == "take" && matches!(outcome, ActionOutcome::Applied(_)) {
-            let group_id = Self::character_group_in(transaction, action.character_id).await?;
-            Self::advance_scene_revision(transaction, group_id).await?;
+            let interaction_group_id =
+                Self::character_interaction_group_in(transaction, action.character_id).await?;
+            Self::advance_scene_revision(transaction, interaction_group_id).await?;
         }
         let (result_content_id, heard_by) = Self::record_resolution(
             transaction,
@@ -3495,9 +3543,9 @@ impl Store {
                 let item_ids: Vec<i64> = sqlx::query_scalar!(
                     "SELECT item.id FROM item \
                      JOIN item_location ON item_location.item_id = item.id \
-                     JOIN character_group ON character_group.character_id = ? \
-                     JOIN \"group\" ON \"group\".id = character_group.group_id \
-                        AND \"group\".location_id = item_location.location_id \
+                     JOIN character_interaction_group ON character_interaction_group.character_id = ? \
+                     JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id \
+                        AND interaction_group.location_id = item_location.location_id \
                      WHERE item.world_id = ? AND item.name = ? AND item.deleted = 0",
                     action.character_id,
                     action.world_id,
@@ -3540,15 +3588,16 @@ impl Store {
             .await
             .with_context(|| format!("moving character {character_id}"))?;
         sqlx::query!(
-            "UPDATE character_group SET description = ? WHERE character_id = ?",
+            "UPDATE character_interaction_group SET description = ? WHERE character_id = ?",
             position,
             character_id,
         )
         .execute(&mut *transaction)
         .await
         .with_context(|| format!("recording character {character_id}'s position"))?;
-        let group_id = Self::character_group_in(&mut transaction, character_id).await?;
-        Self::advance_scene_revision(&mut transaction, group_id).await?;
+        let interaction_group_id =
+            Self::character_interaction_group_in(&mut transaction, character_id).await?;
+        Self::advance_scene_revision(&mut transaction, interaction_group_id).await?;
         transaction
             .commit()
             .await
@@ -3589,7 +3638,7 @@ impl Store {
         ).fetch_optional(&self.pool).await.context("loading scenario world")?
             .with_context(|| format!("world {world_id} does not exist"))?;
         let notes = decode_notes(&world.gm_notes, &world.storyteller_notes)?;
-        let (starting_group, starting_location, starting_position) =
+        let (starting_interaction_group, starting_location, starting_position) =
             self.scenario_start(world_id).await?;
         Ok(Scenario {
             name: world.name,
@@ -3597,11 +3646,11 @@ impl Store {
             storyteller_summary: world.storyteller_summary,
             notes,
             starting_location,
-            starting_group,
+            starting_interaction_group,
             starting_position,
             locations: self.export_locations(world_id).await?,
             connections: self.export_connections(world_id).await?,
-            groups: self.export_groups(world_id).await?,
+            interaction_groups: self.export_interaction_groups(world_id).await?,
             npcs: self.export_npcs(world_id).await?,
             item_types: self.export_item_types("item_type", world_id).await?,
             spell_types: self.export_item_types("spell_type", world_id).await?,
@@ -3609,26 +3658,26 @@ impl Store {
         })
     }
 
-    /// Where the owner's Adventurer starts: its group, that group's location and its position.
+    /// Where the owner's Adventurer starts: its interaction group, that interaction group's location and its position.
     async fn scenario_start(&self, world_id: i64) -> Result<(String, String, String)> {
         let mut connection = self
             .pool
             .acquire()
             .await
             .context("acquiring scenario start connection")?;
-        let (group_id, position) = Self::owner_start(&mut connection, world_id)
+        let (interaction_group_id, position) = Self::owner_start(&mut connection, world_id)
             .await
             .context("loading scenario start location")?
             .context("scenario world has no owner Adventurer location")?;
         let start = sqlx::query!(
-            "SELECT \"group\".name AS group_name, location.name AS location_name FROM \"group\" \
-             JOIN location ON location.id = \"group\".location_id WHERE \"group\".id = ?",
-            group_id,
+            "SELECT interaction_group.name AS interaction_group_name, location.name AS location_name FROM interaction_group \
+             JOIN location ON location.id = interaction_group.location_id WHERE interaction_group.id = ?",
+            interaction_group_id,
         )
         .fetch_one(&mut *connection)
         .await
         .context("loading scenario starting group and location")?;
-        Ok((start.group_name, start.location_name, position))
+        Ok((start.interaction_group_name, start.location_name, position))
     }
 
     async fn export_locations(&self, world_id: i64) -> Result<Vec<Location>> {
@@ -3655,13 +3704,16 @@ impl Store {
             })).collect()
     }
 
-    async fn export_groups(&self, world_id: i64) -> Result<Vec<ScenarioGroup>> {
+    async fn export_interaction_groups(
+        &self,
+        world_id: i64,
+    ) -> Result<Vec<ScenarioInteractionGroup>> {
         sqlx::query!(
-            "SELECT \"group\".name, location.name AS location_name, \"group\".gm_notes, \"group\".storyteller_notes \
-             FROM \"group\" JOIN location ON location.id = \"group\".location_id WHERE \"group\".world_id = ? AND \"group\".deleted = 0 ORDER BY \"group\".id",
+            "SELECT interaction_group.name, location.name AS location_name, interaction_group.gm_notes, interaction_group.storyteller_notes \
+             FROM interaction_group JOIN location ON location.id = interaction_group.location_id WHERE interaction_group.world_id = ? AND interaction_group.deleted = 0 ORDER BY interaction_group.id",
             world_id,
         ).fetch_all(&self.pool).await.context("loading scenario groups")?.into_iter()
-            .map(|row| Ok(ScenarioGroup {
+            .map(|row| Ok(ScenarioInteractionGroup {
                 name: row.name, location: row.location_name,
                 notes: decode_notes(&row.gm_notes, &row.storyteller_notes)?,
             })).collect()
@@ -3669,13 +3721,13 @@ impl Store {
 
     async fn export_npcs(&self, world_id: i64) -> Result<Vec<Npc>> {
         sqlx::query!(
-            "SELECT character.name, \"group\".name AS group_name, character_group.description AS position, character.description, character.background, character.motive, character.ambition, character.sheet, character.gm_notes, character.storyteller_notes \
-             FROM character JOIN character_group ON character_group.character_id = character.id \
-             JOIN \"group\" ON \"group\".id = character_group.group_id WHERE character.world_id = ? AND character.role = 'npc' AND character.deleted = 0 ORDER BY character.id",
+            "SELECT character.name, interaction_group.name AS interaction_group_name, character_interaction_group.description AS position, character.description, character.background, character.motive, character.ambition, character.sheet, character.gm_notes, character.storyteller_notes \
+             FROM character JOIN character_interaction_group ON character_interaction_group.character_id = character.id \
+             JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id WHERE character.world_id = ? AND character.role = 'npc' AND character.deleted = 0 ORDER BY character.id",
             world_id,
         ).fetch_all(&self.pool).await.context("loading scenario NPCs")?.into_iter()
             .map(|row| Ok(Npc {
-                name: row.name, group: row.group_name, position: row.position, description: row.description, background: row.background,
+                name: row.name, interaction_group: row.interaction_group_name, position: row.position, description: row.description, background: row.background,
                 motive: row.motive, ambition: row.ambition,
                 sheet: serde_json::from_str(&row.sheet).context("decoding NPC sheet")?,
                 notes: decode_notes(&row.gm_notes, &row.storyteller_notes)?,
@@ -3728,7 +3780,7 @@ impl Store {
         Ok(joined)
     }
 
-    /// Join with a blank Adventurer that is in no group yet: a world still being
+    /// Join with a blank Adventurer that is in no interaction group yet: a world still being
     /// initialized has none to offer. `place_adventurer` completes the join.
     async fn join_world_unplaced(
         transaction: &mut Transaction<'_, Sqlite>,
@@ -3797,24 +3849,24 @@ impl Store {
         Ok((character_id, agent_id, tool_id))
     }
 
-    /// The Adventurer is in the group, and somewhere within its location.
+    /// The Adventurer is in the interaction group, and somewhere within its location.
     async fn place_adventurer(
         transaction: &mut Transaction<'_, Sqlite>,
         character_id: i64,
-        (group_id, position): (i64, &str),
+        (interaction_group_id, position): (i64, &str),
     ) -> Result<()> {
-        Self::replace_written_chat(transaction, group_id).await?;
+        Self::replace_written_chat(transaction, interaction_group_id).await?;
         sqlx::query!(
-            "INSERT INTO character_group (character_id, group_id, description) VALUES (?, ?, ?)",
+            "INSERT INTO character_interaction_group (character_id, interaction_group_id, description) VALUES (?, ?, ?)",
             character_id,
-            group_id,
+            interaction_group_id,
             position,
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("placing Adventurer {character_id} in group {group_id}"))?;
-        // NPCs in the group now see one more character present.
-        Self::advance_scene_revision(transaction, group_id).await?;
+        .with_context(|| format!("placing Adventurer {character_id} in group {interaction_group_id}"))?;
+        // NPCs in the interaction group now see one more character present.
+        Self::advance_scene_revision(transaction, interaction_group_id).await?;
         Ok(())
     }
 
@@ -4161,7 +4213,7 @@ impl Store {
         Ok(history_entry_id)
     }
 
-    /// History chats retain their ownership after a group is retired.
+    /// History chats retain their ownership after an interaction group is retired.
     /// Decode that identity once for both ordinary and GM compaction jobs.
     pub async fn pending_compactions(&self) -> Result<Vec<PendingCompaction>> {
         let rows = sqlx::query_as!(
@@ -4316,7 +4368,7 @@ impl Store {
     }
 
     /// As `live_segments`, for a GM answering the character `perceiver`: a merged
-    /// history is cut to the groups that character was in.
+    /// history is cut to the interaction groups that character was in.
     pub async fn live_segments_for(
         &self,
         chat: AgentChat,
@@ -4426,8 +4478,8 @@ impl Store {
     }
 
     /// The chats an agent's history is made of, with their agents: its own and every chat it
-    /// continues. A group's GM continues the chats of other GMs (the group it split from, or
-    /// the group that joined it), so what an inference may reference is this ancestry, not one
+    /// continues. An interaction group's GM continues the chats of other GMs (the interaction group it split from, or
+    /// the interaction group that joined it), so what an inference may reference is this ancestry, not one
     /// agent's chat. Anything else, in this world or another, is foreign.
     async fn own_and_continued_chats(&self, agent_id: i64) -> Result<Vec<(i64, i64)>> {
         sqlx::query!(
@@ -5546,7 +5598,7 @@ impl Store {
         self.reconstruct_inference(inference_id).await
     }
 
-    /// Every chat agent in a world - player, NPC, group GM (including the GMs a group has
+    /// Every chat agent in a world - player, NPC, interaction group GM (including the GMs an interaction group has
     /// replaced), Storyteller and Questioner - with its game role, for the inspection
     /// navigation tree.
     pub async fn world_agents(&self, viewer_id: i64, world_id: i64) -> Result<Vec<AgentInfo>> {
@@ -5557,18 +5609,18 @@ impl Store {
                     CASE \
                       WHEN player_character.agent_id IS NOT NULL THEN 'player' \
                       WHEN npc_agent.agent_id IS NOT NULL THEN 'npc' \
-                      WHEN gm_chat.group_id IS NOT NULL THEN 'gm' \
+                      WHEN gm_chat.interaction_group_id IS NOT NULL THEN 'gm' \
                       WHEN world_role_agent.agent_id IS NOT NULL THEN world_role_agent.role \
                       ELSE 'unknown' END AS \"role!: String\", \
                     COALESCE(pc.name, npc.name) AS character_name, \
-                    COALESCE(gm_chat.group_name, gm_group.name) AS \"group_name?: String\" \
+                    COALESCE(gm_chat.interaction_group_name, gm_interaction_group.name) AS \"interaction_group_name?: String\" \
              FROM agent \
              LEFT JOIN player_character ON player_character.agent_id = agent.id \
              LEFT JOIN character AS pc ON pc.id = player_character.character_id \
              LEFT JOIN npc_agent ON npc_agent.agent_id = agent.id \
              LEFT JOIN character AS npc ON npc.id = npc_agent.character_id \
              LEFT JOIN chat AS gm_chat ON gm_chat.agent_id = agent.id \
-             LEFT JOIN \"group\" AS gm_group ON gm_group.id = gm_chat.group_id \
+             LEFT JOIN interaction_group AS gm_interaction_group ON gm_interaction_group.id = gm_chat.interaction_group_id \
              LEFT JOIN world_role_agent ON world_role_agent.agent_id = agent.id \
              WHERE agent.world_id = ? ORDER BY agent.id",
             world_id,
@@ -5589,7 +5641,7 @@ impl Store {
     ///
     /// Resolve the first page's chat at the browser boundary. The optional
     /// query parameter exists only because an ordinary agent has one chat
-    /// while a GM history must name one of its group heads; the returned value
+    /// while a GM history must name one of its interaction group heads; the returned value
     /// removes that choice from every page reader.
     pub async fn first_raw_history_cursor(
         &self,
@@ -5832,7 +5884,7 @@ impl Store {
             "WITH object_index AS ( \
                 SELECT 'character' AS object_type, id, name || IIF(deleted, ' (deleted)', '') AS name, description, gm_notes, storyteller_notes FROM character WHERE world_id = ? \
                 UNION ALL SELECT 'connection', connection.id, connection.name || IIF(connection.deleted, ' (deleted)', ''), connection.description, connection.gm_notes, connection.storyteller_notes FROM connection WHERE connection.world_id = ? \
-                UNION ALL SELECT 'group', id, name || IIF(deleted, ' (deleted)', ''), '', gm_notes, storyteller_notes FROM \"group\" WHERE world_id = ? \
+                UNION ALL SELECT 'group', id, name || IIF(deleted, ' (deleted)', ''), '', gm_notes, storyteller_notes FROM interaction_group WHERE world_id = ? \
                 UNION ALL SELECT 'item', id, name || IIF(deleted, ' (deleted)', ''), description, gm_notes, storyteller_notes FROM item WHERE world_id = ? \
                 UNION ALL SELECT 'item_type', id, name || IIF(deleted, ' (deleted)', ''), description, gm_notes, storyteller_notes FROM item_type WHERE world_id = ? \
                 UNION ALL SELECT 'location', id, name || IIF(deleted, ' (deleted)', ''), description, gm_notes, storyteller_notes FROM location WHERE world_id = ? \
@@ -5919,7 +5971,7 @@ impl Store {
                 Vec::new(),
                 sqlx::query_as!(
                     ObjectLinkRow,
-                    "SELECT 'group' AS object_type, \"group\".id, \"group\".name AS label FROM character_group JOIN \"group\" ON \"group\".id = character_group.group_id WHERE character_group.character_id = ?1",
+                    "SELECT 'group' AS object_type, interaction_group.id, interaction_group.name AS label FROM character_interaction_group JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id WHERE character_interaction_group.character_id = ?1",
                     id,
                 ).fetch_all(&self.pool).await,
             ),
@@ -5944,11 +5996,11 @@ impl Store {
                     ).fetch_all(&self.pool).await,
                 )
             }
-            ObjectType::Group => (
+            ObjectType::InteractionGroup => (
                 Vec::new(),
                 sqlx::query_as!(
                     ObjectLinkRow,
-                    "SELECT 'location' AS object_type, location.id, location.name AS label FROM \"group\" JOIN location ON location.id = \"group\".location_id WHERE \"group\".id = ?1 UNION ALL SELECT 'character', character.id, character.name FROM character_group JOIN character ON character.id = character_group.character_id WHERE character_group.group_id = ?1 ORDER BY object_type, id",
+                    "SELECT 'location' AS object_type, location.id, location.name AS label FROM interaction_group JOIN location ON location.id = interaction_group.location_id WHERE interaction_group.id = ?1 UNION ALL SELECT 'character', character.id, character.name FROM character_interaction_group JOIN character ON character.id = character_interaction_group.character_id WHERE character_interaction_group.interaction_group_id = ?1 ORDER BY object_type, id",
                     id,
                 ).fetch_all(&self.pool).await,
             ),
@@ -5972,7 +6024,7 @@ impl Store {
                 Vec::new(),
                 sqlx::query_as!(
                     ObjectLinkRow,
-                    "SELECT 'group' AS object_type, \"group\".id, \"group\".name AS label FROM \"group\" WHERE location_id = ?1 UNION ALL SELECT 'item', item.id, item.name FROM item_location JOIN item ON item.id = item_location.item_id WHERE item_location.location_id = ?1 UNION ALL SELECT 'connection', connection.id, connection.name FROM connection WHERE connection.from_location_id = ?1 OR connection.to_location_id = ?1 ORDER BY object_type, id",
+                    "SELECT 'group' AS object_type, interaction_group.id, interaction_group.name AS label FROM interaction_group WHERE location_id = ?1 UNION ALL SELECT 'item', item.id, item.name FROM item_location JOIN item ON item.id = item_location.item_id WHERE item_location.location_id = ?1 UNION ALL SELECT 'connection', connection.id, connection.name FROM connection WHERE connection.from_location_id = ?1 OR connection.to_location_id = ?1 ORDER BY object_type, id",
                     id,
                 ).fetch_all(&self.pool).await,
             ),
@@ -6172,7 +6224,7 @@ pub(crate) async fn record_tool_batch_for_test(
 
 #[cfg(test)]
 mod tests {
-    use super::topology::WorldGroup;
+    use super::topology::WorldInteractionGroup;
     use super::*;
     use crate::llm::{Content, ToolCall};
     use crate::tools;
@@ -6632,7 +6684,7 @@ mod tests {
             storyteller_summary: String::new(),
             notes: Notes::default(),
             starting_location: "start".into(),
-            starting_group: "start".into(),
+            starting_interaction_group: "start".into(),
             starting_position: "at the start".into(),
             locations: vec![crate::scenario::Location {
                 name: "start".into(),
@@ -6641,7 +6693,7 @@ mod tests {
                 notes: Notes::default(),
             }],
             connections: vec![],
-            groups: vec![crate::scenario::Group {
+            interaction_groups: vec![crate::scenario::InteractionGroup {
                 name: "start".into(),
                 location: "start".into(),
                 notes: Notes::default(),
@@ -6848,9 +6900,9 @@ mod tests {
         assert_eq!(members.len(), 1);
         assert_eq!(members[0].characters.len(), 2);
         let gm_history = store
-            .group_chat(
+            .interaction_group_chat(
                 store
-                    .character_group_id(installed.member.character_id)
+                    .character_interaction_group_id(installed.member.character_id)
                     .await
                     .unwrap(),
             )
@@ -6980,16 +7032,17 @@ mod tests {
         );
     }
 
-    async fn active_groups(store: &Store) -> Vec<(String, Vec<String>)> {
-        let groups: Vec<(i64, String)> =
-            sqlx::query_as("SELECT id, name FROM \"group\" WHERE retired_at IS NULL ORDER BY id")
-                .fetch_all(&store.pool())
-                .await
-                .unwrap();
+    async fn active_interaction_groups(store: &Store) -> Vec<(String, Vec<String>)> {
+        let interaction_groups: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, name FROM interaction_group WHERE retired_at IS NULL ORDER BY id",
+        )
+        .fetch_all(&store.pool())
+        .await
+        .unwrap();
         let mut out = Vec::new();
-        for (id, name) in groups {
+        for (id, name) in interaction_groups {
             let members: Vec<String> = sqlx::query_scalar(
-                "SELECT character.name FROM character_group JOIN character ON character.id = character_group.character_id WHERE group_id = ? ORDER BY character.name",
+                "SELECT character.name FROM character_interaction_group JOIN character ON character.id = character_interaction_group.character_id WHERE interaction_group_id = ? ORDER BY character.name",
             )
             .bind(id)
             .fetch_all(&store.pool())
@@ -7001,7 +7054,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn characters_split_off_to_a_new_group_or_an_existing_one() {
+    async fn characters_split_off_to_a_new_interaction_group_or_an_existing_one() {
         let TestWorld {
             db: _db,
             store,
@@ -7021,16 +7074,19 @@ mod tests {
         let (mara, toma) = (character("Mara").await, character("Toma").await);
         let adventurer = installed.member.character_id;
         let adventurer_name = character_name(&store, adventurer).await;
-        let start = store.character_group_id(adventurer).await.unwrap();
+        let start = store
+            .character_interaction_group_id(adventurer)
+            .await
+            .unwrap();
         let members = |names: &[&str]| {
             let mut names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
             names.sort();
             names
         };
 
-        // Toma leaves, and each group has the name the GM gave it.
+        // Toma leaves, and each interaction group has the name the GM gave it.
         store
-            .split_group_for_test(
+            .split_interaction_group_for_test(
                 start,
                 None,
                 vec![toma],
@@ -7038,48 +7094,57 @@ mod tests {
             )
             .await
             .unwrap();
-        let groups = active_groups(&store).await;
-        assert_eq!(groups.len(), 2, "{groups:?}");
-        assert!(groups.contains(&(
+        let interaction_groups = active_interaction_groups(&store).await;
+        assert_eq!(interaction_groups.len(), 2, "{interaction_groups:?}");
+        assert!(interaction_groups.contains(&(
             "outside the hut".to_string(),
             members(&["Mara", adventurer_name.as_str()])
         )));
-        assert!(groups.contains(&("Toma by the fire".to_string(), members(&["Toma"]))));
+        assert!(interaction_groups.contains(&("Toma by the fire".to_string(), members(&["Toma"]))));
 
-        // Mara leaves the Adventurer to join Toma's group: one new group holds both.
-        let adventurers_group = store.character_group_id(adventurer).await.unwrap();
-        let tomas_group = store.character_group_id(toma).await.unwrap();
+        // Mara leaves the Adventurer to join Toma's interaction group: one new interaction group holds both.
+        let adventurers_interaction_group = store
+            .character_interaction_group_id(adventurer)
+            .await
+            .unwrap();
+        let tomas_interaction_group = store.character_interaction_group_id(toma).await.unwrap();
         store
-            .split_group_for_test(
-                adventurers_group,
-                Some(tomas_group),
+            .split_interaction_group_for_test(
+                adventurers_interaction_group,
+                Some(tomas_interaction_group),
                 vec![mara],
                 ("the Adventurer alone", "Mara and Toma at the fire"),
             )
             .await
             .unwrap();
-        let groups = active_groups(&store).await;
-        assert_eq!(groups.len(), 2, "{groups:?}");
-        assert!(groups.contains(&(
+        let interaction_groups = active_interaction_groups(&store).await;
+        assert_eq!(interaction_groups.len(), 2, "{interaction_groups:?}");
+        assert!(interaction_groups.contains(&(
             "Mara and Toma at the fire".to_string(),
             members(&["Mara", "Toma"])
         )));
-        assert!(groups.contains(&(
+        assert!(interaction_groups.contains(&(
             "the Adventurer alone".to_string(),
             members(&[adventurer_name.as_str()])
         )));
-        // Both groups keep their identity; only their characters and chats changed.
-        assert_eq!(store.character_group_id(mara).await.unwrap(), tomas_group);
+        // Both interaction groups keep their identity; only their characters and chats changed.
         assert_eq!(
-            store.character_group_id(adventurer).await.unwrap(),
-            adventurers_group
+            store.character_interaction_group_id(mara).await.unwrap(),
+            tomas_interaction_group
         );
-        // The group joined has a new chat holding both sources, and the one it replaced says
+        assert_eq!(
+            store
+                .character_interaction_group_id(adventurer)
+                .await
+                .unwrap(),
+            adventurers_interaction_group
+        );
+        // The interaction group joined has a new chat holding both sources, and the one it replaced says
         // whose it was.
-        let together = store.character_group_id(toma).await.unwrap();
-        let closed_chat = "(SELECT source_chat_id FROM chat_source WHERE chat_id = (SELECT chat_id FROM \"group\" WHERE id = ?) ORDER BY ordinal LIMIT 1)";
+        let together = store.character_interaction_group_id(toma).await.unwrap();
+        let closed_chat = "(SELECT source_chat_id FROM chat_source WHERE chat_id = (SELECT chat_id FROM interaction_group WHERE id = ?) ORDER BY ordinal LIMIT 1)";
         let closed_name: String = sqlx::query_scalar(&format!(
-            "SELECT group_name FROM chat WHERE id = {closed_chat}"
+            "SELECT interaction_group_name FROM chat WHERE id = {closed_chat}"
         ))
         .bind(together)
         .fetch_one(&store.pool())
@@ -7095,7 +7160,7 @@ mod tests {
         assert_eq!(closed_name, "Toma by the fire");
         assert_eq!(closed_participants, vec![toma]);
         let parents: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM chat_source WHERE chat_id = (SELECT chat_id FROM \"group\" WHERE id = ?)",
+            "SELECT COUNT(*) FROM chat_source WHERE chat_id = (SELECT chat_id FROM interaction_group WHERE id = ?)",
         )
         .bind(together)
         .fetch_one(&store.pool())
@@ -7103,7 +7168,7 @@ mod tests {
         .unwrap();
         assert_eq!(parents, 2);
 
-        // Bad character lists, empty names and a target that is not another group are
+        // Bad character lists, empty names and a target that is not another interaction group are
         // refused, and nothing changes.
         for (leaving, target, names, wanted) in [
             (vec![], None, ("a", "b"), "nonempty list"),
@@ -7122,22 +7187,22 @@ mod tests {
             ),
             (vec![mara], None, ("a", " "), "must not be empty"),
         ] {
-            let before = active_groups(&store).await;
+            let before = active_interaction_groups(&store).await;
             let refused = store
-                .split_group_for_test(together, target, leaving, names)
+                .split_interaction_group_for_test(together, target, leaving, names)
                 .await
                 .unwrap_err();
             assert!(refused.contains(wanted), "{wanted}: {refused}");
             assert_eq!(
-                active_groups(&store).await,
+                active_interaction_groups(&store).await,
                 before,
                 "{wanted} changed groups"
             );
         }
 
-        // A name another active group has is made unique, not refused; a retired group's is free.
+        // A name another active interaction group has is made unique, not refused; a retired interaction group's is free.
         store
-            .split_group_for_test(
+            .split_interaction_group_for_test(
                 together,
                 None,
                 vec![mara],
@@ -7145,7 +7210,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let mut names: Vec<String> = active_groups(&store)
+        let mut names: Vec<String> = active_interaction_groups(&store)
             .await
             .into_iter()
             .map(|(name, _)| name)
@@ -7161,24 +7226,29 @@ mod tests {
             "{names:?}"
         );
 
-        // Everyone leaves: the one new group holds them, and no group is left behind.
-        let marras = store.character_group_id(mara).await.unwrap();
+        // Everyone leaves: the one new interaction group holds them, and no interaction group is left behind.
+        let marras = store.character_interaction_group_id(mara).await.unwrap();
         store
-            .split_group_for_test(marras, None, vec![mara], ("unused", "Mara on her own"))
+            .split_interaction_group_for_test(
+                marras,
+                None,
+                vec![mara],
+                ("unused", "Mara on her own"),
+            )
             .await
             .unwrap();
-        let groups = active_groups(&store).await;
-        assert!(groups.contains(&("Mara on her own".to_string(), members(&["Mara"]))));
+        let interaction_groups = active_interaction_groups(&store).await;
+        assert!(interaction_groups.contains(&("Mara on her own".to_string(), members(&["Mara"]))));
         assert!(
-            !groups.iter().any(|(name, _)| name == "unused"),
-            "{groups:?}"
+            !interaction_groups.iter().any(|(name, _)| name == "unused"),
+            "{interaction_groups:?}"
         );
     }
 
-    /// A reply's calls work on the groups as earlier calls left them, and a group is deleted only
+    /// A reply's calls work on the interaction groups as earlier calls left them, and an interaction group is deleted only
     /// if it has nobody once all of them are applied.
     #[tokio::test]
-    async fn a_group_emptied_by_one_call_can_be_refilled_by_the_next() {
+    async fn a_interaction_group_emptied_by_one_call_can_be_refilled_by_the_next() {
         let TestWorld {
             db: _db,
             store,
@@ -7190,28 +7260,45 @@ mod tests {
             .await
             .unwrap();
         let adventurer = installed.member.character_id;
-        let together = store.character_group_id(adventurer).await.unwrap();
-        store
-            .split_group_for_test(together, None, vec![toma], ("hut door", "inside the hut"))
+        let together = store
+            .character_interaction_group_id(adventurer)
             .await
             .unwrap();
-        let outside = store.character_group_id(adventurer).await.unwrap();
-        let inside = store.character_group_id(toma).await.unwrap();
-        let everyone_outside = store.group_character_ids(outside).await.unwrap();
+        store
+            .split_interaction_group_for_test(
+                together,
+                None,
+                vec![toma],
+                ("hut door", "inside the hut"),
+            )
+            .await
+            .unwrap();
+        let outside = store
+            .character_interaction_group_id(adventurer)
+            .await
+            .unwrap();
+        let inside = store.character_interaction_group_id(toma).await.unwrap();
+        let everyone_outside = store
+            .interaction_group_character_ids(outside)
+            .await
+            .unwrap();
 
-        let call = |group: i64, target: i64, ids: Vec<i64>| {
+        let call = |interaction_group: i64, target: i64, ids: Vec<i64>| {
             let store = store.clone();
             async move {
                 (
-                    WorldGroup {
-                        id: group,
-                        chat: store.group_chat(group).await.unwrap(),
+                    WorldInteractionGroup {
+                        id: interaction_group,
+                        chat: store
+                            .interaction_group_chat(interaction_group)
+                            .await
+                            .unwrap(),
                     },
-                    Some(WorldGroup {
+                    Some(WorldInteractionGroup {
                         id: target,
-                        chat: store.group_chat(target).await.unwrap(),
+                        chat: store.interaction_group_chat(target).await.unwrap(),
                     }),
-                    tools::SplitGroup {
+                    tools::SplitInteractionGroup {
                         character_ids: ids,
                         current_name: "left behind".into(),
                         target_name: "joined".into(),
@@ -7224,23 +7311,32 @@ mod tests {
         let first = call(outside, inside, everyone_outside).await;
         let second = call(inside, outside, vec![toma]).await;
         let mut transaction = store.pool.begin().await.unwrap();
-        // Everyone outside goes in, which empties the group outside; then Toma comes out to it.
-        let (group, target, split) = first;
-        Store::apply_split(&mut transaction, group, target, split, 60)
+        // Everyone outside goes in, which empties the interaction group outside; then Toma comes out to it.
+        let (interaction_group, target, split) = first;
+        Store::apply_split(&mut transaction, interaction_group, target, split, 60)
             .await
             .unwrap();
-        let (group, target, split) = second;
-        Store::apply_split(&mut transaction, group, target, split, 60)
+        let (interaction_group, target, split) = second;
+        Store::apply_split(&mut transaction, interaction_group, target, split, 60)
             .await
             .unwrap();
-        Store::retire_empty_groups(&mut transaction, installed.world_id)
+        Store::retire_empty_interaction_groups(&mut transaction, installed.world_id)
             .await
             .unwrap();
         transaction.commit().await.unwrap();
 
-        assert_eq!(store.character_group_id(toma).await.unwrap(), outside);
-        assert_eq!(store.character_group_id(adventurer).await.unwrap(), inside);
-        assert_eq!(active_groups(&store).await.len(), 2);
+        assert_eq!(
+            store.character_interaction_group_id(toma).await.unwrap(),
+            outside
+        );
+        assert_eq!(
+            store
+                .character_interaction_group_id(adventurer)
+                .await
+                .unwrap(),
+            inside
+        );
+        assert_eq!(active_interaction_groups(&store).await.len(), 2);
     }
 
     async fn character_name(store: &Store, id: i64) -> String {
@@ -7252,7 +7348,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn starting_group_lookup_sees_uncommitted_topology_and_preserves_rollback() {
+    async fn starting_interaction_group_lookup_sees_uncommitted_topology_and_preserves_rollback() {
         let db = database();
         let store = Store::open(db.path()).await.unwrap();
         let owner = store
@@ -7266,19 +7362,19 @@ mod tests {
             .await
             .unwrap();
         let original = store
-            .character_group_id(installed.member.character_id)
+            .character_interaction_group_id(installed.member.character_id)
             .await
             .unwrap();
-        let source = WorldGroup {
+        let source = WorldInteractionGroup {
             id: original,
-            chat: store.group_chat(original).await.unwrap(),
+            chat: store.interaction_group_chat(original).await.unwrap(),
         };
         let mut transaction = store.pool.begin().await.unwrap();
         Store::apply_split(
             &mut transaction,
             source,
             None,
-            tools::SplitGroup {
+            tools::SplitInteractionGroup {
                 character_ids: vec![installed.member.character_id],
                 current_name: "first".into(),
                 target_name: "second".into(),
@@ -7292,8 +7388,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let new_groups: Vec<i64> =
-            sqlx::query_scalar("SELECT group_id FROM character_group WHERE character_id IN (?, ?)")
+        let new_interaction_groups: Vec<i64> =
+            sqlx::query_scalar("SELECT interaction_group_id FROM character_interaction_group WHERE character_id IN (?, ?)")
                 .bind(installed.member.character_id)
                 .bind(companion.character_id)
                 .fetch_all(&mut *transaction)
@@ -7303,7 +7399,7 @@ mod tests {
             selected, original,
             "the lookup must see this transaction's uncommitted split"
         );
-        assert!(new_groups.contains(&selected));
+        assert!(new_interaction_groups.contains(&selected));
         transaction.rollback().await.unwrap();
 
         let invited = store
@@ -7314,7 +7410,7 @@ mod tests {
             .create_invitation(owner.id, installed.world_id, Some(1))
             .await
             .unwrap();
-        // Deliberate write fault after the invitation slot and starting group
+        // Deliberate write fault after the invitation slot and starting interaction group
         // have been resolved: neither membership nor slot may partially commit.
         sqlx::query(&format!("CREATE TRIGGER reject_invited_character BEFORE INSERT ON player_character WHEN (SELECT user_id FROM world_member WHERE id = NEW.member_id) = {} BEGIN SELECT RAISE(ABORT, 'invited character failure'); END", invited.id))
             .execute(&store.pool).await.unwrap();
@@ -7343,7 +7439,10 @@ mod tests {
             .unwrap();
         for member in [&installed.member, &companion, &invited, &extra] {
             assert_eq!(
-                store.character_group_id(member.character_id).await.unwrap(),
+                store
+                    .character_interaction_group_id(member.character_id)
+                    .await
+                    .unwrap(),
                 original
             );
         }
@@ -7552,11 +7651,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(active_character, format!("Adventurer{active_tool_id}"));
-        let groups: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM \"group\" WHERE world_id = ?")
-            .bind(installed.world_id)
-            .fetch_one(&store.pool)
-            .await
-            .unwrap();
+        let interaction_groups: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM interaction_group WHERE world_id = ?")
+                .bind(installed.world_id)
+                .fetch_one(&store.pool)
+                .await
+                .unwrap();
         let npc_agents: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM npc_agent \
              JOIN character ON character.id = npc_agent.character_id WHERE character.world_id = ?",
@@ -7573,7 +7673,10 @@ mod tests {
         .fetch_one(&store.pool)
         .await
         .unwrap();
-        assert_eq!(groups, 1, "Bread Thief declares one starting group");
+        assert_eq!(
+            interaction_groups, 1,
+            "Bread Thief declares one starting group"
+        );
         assert_eq!(npc_agents, 2, "Mara and Toma have distinct agent histories");
         assert_eq!(
             placed_items, 2,
@@ -7601,7 +7704,7 @@ mod tests {
             ["Mara", "Toma"]
         );
         let gm_chat_id: i64 =
-            sqlx::query_scalar("SELECT chat_id FROM \"group\" WHERE world_id = ?")
+            sqlx::query_scalar("SELECT chat_id FROM interaction_group WHERE world_id = ?")
                 .bind(installed.world_id)
                 .fetch_one(&store.pool)
                 .await
@@ -7613,7 +7716,10 @@ mod tests {
         assert_eq!(gm_scene.location_name, player_scene.location_name);
         assert!(gm_scene.gm_notes.get("interior").is_some());
         assert!(
-            gm_scene.group_gm_notes.get("grouping").is_some(),
+            gm_scene
+                .interaction_group_gm_notes
+                .get("grouping")
+                .is_some(),
             "the group's own GM notes must be distinct from the location's"
         );
         let toma = gm_scene
@@ -7645,7 +7751,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pending_actions_keep_the_validated_call_for_its_group_gm() {
+    async fn pending_actions_keep_the_validated_call_for_its_interaction_group_gm() {
         let TestWorld {
             db: _db,
             store,
@@ -7680,18 +7786,18 @@ mod tests {
         assert_eq!(action.tool, "attempt");
         assert_eq!(action.args, args);
         assert_eq!(action.sequence_id, sequence.id);
-        let group_gm: i64 = sqlx::query_scalar(
+        let interaction_group_gm: i64 = sqlx::query_scalar(
             "SELECT chat.agent_id FROM player_character \
-             JOIN character_group ON character_group.character_id = player_character.character_id \
-             JOIN \"group\" ON \"group\".id = character_group.group_id \
-             JOIN chat ON chat.id = \"group\".chat_id \
+             JOIN character_interaction_group ON character_interaction_group.character_id = player_character.character_id \
+             JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id \
+             JOIN chat ON chat.id = interaction_group.chat_id \
              WHERE player_character.member_id = ?",
         )
         .bind(installed.member.member_id)
         .fetch_one(&store.pool)
         .await
         .unwrap();
-        assert_eq!(action.gm_agent_id, group_gm);
+        assert_eq!(action.gm_agent_id, interaction_group_gm);
 
         let approving_tool_execution_id = record_tool_call_for_test(
             &store,
@@ -7716,7 +7822,7 @@ mod tests {
         assert!(format!("{error:#}").contains("is not pending for group GM"));
         let resolved = store
             .resolve_pending_action(
-                group_gm,
+                interaction_group_gm,
                 installed.world_id,
                 action.id,
                 approving_tool_execution_id,
@@ -7747,7 +7853,7 @@ mod tests {
             .unwrap();
         let resolved_again = store
             .resolve_pending_action(
-                group_gm,
+                interaction_group_gm,
                 installed.world_id,
                 action.id,
                 approving_tool_execution_id,
@@ -8528,26 +8634,26 @@ mod tests {
         .await
         .unwrap();
 
-        // One text for the whole group, one only for the first character.
+        // One text for the whole interaction group, one only for the first character.
         let sequence = store
             .begin_sequence(installed.world_id, "test narration")
             .await
             .unwrap();
         store
-            .append_group_narration(
+            .append_interaction_group_narration(
                 installed.world_id,
                 &Narration {
-                    group_id: store
-                        .character_group_id(installed.member.character_id)
+                    interaction_group_id: store
+                        .character_interaction_group_id(installed.member.character_id)
                         .await
                         .unwrap(),
                     inference_id,
                     sequence_id: sequence.id,
                     actor: None,
                     audience: store
-                        .group_character_ids(
+                        .interaction_group_character_ids(
                             store
-                                .character_group_id(installed.member.character_id)
+                                .character_interaction_group_id(installed.member.character_id)
                                 .await
                                 .unwrap(),
                         )
@@ -9043,15 +9149,15 @@ mod tests {
         );
     }
 
-    /// A group's GM chat compacts like any other chat. Drives two real over-
-    /// threshold replies on the same group chat and confirms: the job is
+    /// An interaction group's GM chat compacts like any other chat. Drives two real over-
+    /// threshold replies on the same interaction group chat and confirms: the job is
     /// visible to both `pending_compaction_for_chat` and the unfiltered
     /// `pending_compactions()`; a second over-threshold reply while the first
     /// job is still pending does not collide (`ON CONFLICT DO NOTHING`); and
     /// resolving the job through `compaction::run`'s real shape (an
     /// invocation started with the chat explicit) settles cleanly.
     #[tokio::test]
-    async fn a_group_gms_chat_compacts_like_any_other_chat() {
+    async fn a_interaction_group_gms_chat_compacts_like_any_other_chat() {
         let db = database();
         let store = Store::open(db.path()).await.unwrap();
         let owner = store
@@ -9062,11 +9168,14 @@ mod tests {
             .install_scenario(&owner, &test_scenario("world gm compaction"))
             .await
             .unwrap();
-        let group_id = store
-            .character_group_id(installed.member.character_id)
+        let interaction_group_id = store
+            .character_interaction_group_id(installed.member.character_id)
             .await
             .unwrap();
-        let gm_history = store.group_chat(group_id).await.unwrap();
+        let gm_history = store
+            .interaction_group_chat(interaction_group_id)
+            .await
+            .unwrap();
 
         assert_eq!(
             store.agent_chat(gm_history.agent_id()).await.unwrap(),
@@ -9135,7 +9244,13 @@ mod tests {
             .await
             .unwrap()
             .expect("the over-threshold GM reply queued compaction on its own chat");
-        assert_eq!(job.chat, store.group_chat(group_id).await.unwrap());
+        assert_eq!(
+            job.chat,
+            store
+                .interaction_group_chat(interaction_group_id)
+                .await
+                .unwrap()
+        );
         assert!(
             store
                 .pending_compactions()
@@ -9281,17 +9396,18 @@ mod tests {
             .install_scenario(&owner, &test_scenario("merge live segments"))
             .await
             .unwrap();
-        let starting_group_id = store
-            .character_group_id(installed.member.character_id)
+        let starting_interaction_group_id = store
+            .character_interaction_group_id(installed.member.character_id)
             .await
             .unwrap();
-        let location_id: i64 = sqlx::query_scalar("SELECT location_id FROM \"group\" WHERE id = ?")
-            .bind(starting_group_id)
-            .fetch_one(&store.pool())
-            .await
-            .unwrap();
+        let location_id: i64 =
+            sqlx::query_scalar("SELECT location_id FROM interaction_group WHERE id = ?")
+                .bind(starting_interaction_group_id)
+                .fetch_one(&store.pool())
+                .await
+                .unwrap();
 
-        // Two independent group chats, each with one settled message and
+        // Two independent interaction group chats, each with one settled message and
         // its own summary covering it - mirroring what a real compaction
         // would leave behind on each side before they ever merge.
         async fn seed_chat(
@@ -9391,7 +9507,7 @@ mod tests {
         }
 
         let mut left_setup = store.pool().begin().await.unwrap();
-        let (_left_group_id, left_chat_id) = Store::spawn_group_chat(
+        let (_left_interaction_group_id, left_chat_id) = Store::spawn_interaction_group_chat(
             &mut left_setup,
             installed.world_id,
             location_id,
@@ -9402,7 +9518,7 @@ mod tests {
         .unwrap();
         left_setup.commit().await.unwrap();
         let mut right_setup = store.pool().begin().await.unwrap();
-        let (_right_group_id, right_chat_id) = Store::spawn_group_chat(
+        let (_right_interaction_group_id, right_chat_id) = Store::spawn_interaction_group_chat(
             &mut right_setup,
             installed.world_id,
             location_id,
@@ -9443,7 +9559,7 @@ mod tests {
                 .fetch_one(&mut *transaction)
                 .await
                 .unwrap();
-        let (merged_group_id, _merged_chat_id) = Store::spawn_group_chat(
+        let (merged_interaction_group_id, _merged_chat_id) = Store::spawn_interaction_group_chat(
             &mut transaction,
             installed.world_id,
             location_id,
@@ -9455,7 +9571,12 @@ mod tests {
         transaction.commit().await.unwrap();
 
         let segments = store
-            .live_segments(store.group_chat(merged_group_id).await.unwrap())
+            .live_segments(
+                store
+                    .interaction_group_chat(merged_interaction_group_id)
+                    .await
+                    .unwrap(),
+            )
             .await
             .unwrap();
         let summary_count = segments
@@ -9480,7 +9601,7 @@ mod tests {
     }
 
     /// A plain player agent's chat graph is its one chat, no parents, no
-    /// group head - the trivial case every non-GM agent must keep rendering
+    /// interaction group head - the trivial case every non-GM agent must keep rendering
     /// as today's single linear view.
     #[tokio::test]
     async fn gm_chat_graph_is_one_parentless_headless_chat_for_a_plain_agent() {
@@ -9521,9 +9642,9 @@ mod tests {
         );
     }
 
-    /// After a split, each resulting group has a new GM agent whose one chat continues the
-    /// closed source chat from its exact cut (a group's chats form its history, one per GM
-    /// agent), while the source GM's chat is closed: no current group, no parents.
+    /// After a split, each resulting interaction group has a new GM agent whose one chat continues the
+    /// closed source chat from its exact cut (an interaction group's chats form its history, one per GM
+    /// agent), while the source GM's chat is closed: no current interaction group, no parents.
     #[tokio::test]
     async fn gm_chat_graph_shows_a_split_as_a_closed_source_and_two_new_gms() {
         let TestWorld {
@@ -9533,15 +9654,18 @@ mod tests {
             installed,
             ..
         } = TestWorld::hut("store-test", "warden@example.test", "Warden").await;
-        let original_group_id = store
-            .character_group_id(installed.member.character_id)
+        let original_interaction_group_id = store
+            .character_interaction_group_id(installed.member.character_id)
             .await
             .unwrap();
         let toma_id: i64 = sqlx::query_scalar("SELECT id FROM character WHERE name = 'Toma'")
             .fetch_one(&store.pool())
             .await
             .unwrap();
-        let gm_history = store.group_chat(original_group_id).await.unwrap();
+        let gm_history = store
+            .interaction_group_chat(original_interaction_group_id)
+            .await
+            .unwrap();
         store
             .set_developer_mode(owner.id, installed.world_id, true)
             .await
@@ -9583,9 +9707,9 @@ mod tests {
                     "split-1".to_string(),
                     executions[0],
                     tools::TopologyChange {
-                        group_id: original_group_id,
-                        target_group_id: None,
-                        split: tools::SplitGroup {
+                        interaction_group_id: original_interaction_group_id,
+                        target_interaction_group_id: None,
+                        split: tools::SplitInteractionGroup {
                             character_ids: vec![toma_id],
                             current_name: "player side".into(),
                             target_name: "Toma side".into(),
@@ -9637,12 +9761,18 @@ mod tests {
         );
 
         for character_id in [installed.member.character_id, toma_id] {
-            let group_id = store.character_group_id(character_id).await.unwrap();
-            let gm = store.group_chat(group_id).await.unwrap();
+            let interaction_group_id = store
+                .character_interaction_group_id(character_id)
+                .await
+                .unwrap();
+            let gm = store
+                .interaction_group_chat(interaction_group_id)
+                .await
+                .unwrap();
             assert_ne!(
                 gm.agent_id(),
                 gm_history.agent_id(),
-                "a group whose characters changed has a new GM agent"
+                "an group whose characters changed has a new GM agent"
             );
             let nodes = store
                 .gm_chat_graph(owner.id, installed.world_id, gm.agent_id())
@@ -9658,8 +9788,8 @@ mod tests {
                 "each resulting chat continues the exact source cut"
             );
             assert_eq!(
-                nodes[0].head.as_ref().map(|head| head.group_id),
-                Some(group_id),
+                nodes[0].head.as_ref().map(|head| head.interaction_group_id),
+                Some(interaction_group_id),
                 "the new chat is its group's current chat"
             );
         }
@@ -10648,7 +10778,7 @@ mod tests {
         assert!(
             agents
                 .iter()
-                .any(|agent| agent.role == "gm" && agent.group_name.is_some()),
+                .any(|agent| agent.role == "gm" && agent.interaction_group_name.is_some()),
             "the group's GM agent is listed with its group's name"
         );
         assert!(
@@ -10657,10 +10787,10 @@ mod tests {
         );
     }
 
-    /// A player who joins a group is shown only the chats they were in: what the group's GM
+    /// A player who joins an interaction group is shown only the chats they were in: what the interaction group's GM
     /// recorded before they arrived is not something they perceived.
     #[tokio::test]
-    async fn a_player_who_joins_a_group_did_not_perceive_what_it_held_before() {
+    async fn a_player_who_joins_a_interaction_group_did_not_perceive_what_it_held_before() {
         let TestWorld {
             db: _db,
             store,
@@ -10673,12 +10803,12 @@ mod tests {
             .await
             .unwrap();
         let start = store
-            .character_group_id(installed.member.character_id)
+            .character_interaction_group_id(installed.member.character_id)
             .await
             .unwrap();
         // With more than one chat in the history, each is labelled with who was in it.
         store
-            .split_group_for_test(
+            .split_interaction_group_for_test(
                 start,
                 None,
                 vec![toma],
@@ -10686,7 +10816,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let before = store.group_chat(start).await.unwrap();
+        let before = store.interaction_group_chat(start).await.unwrap();
         let sequence = store
             .begin_sequence(installed.world_id, "before the newcomer")
             .await
@@ -10704,14 +10834,20 @@ mod tests {
             .create_player_character(owner.id, installed.world_id)
             .await
             .unwrap();
-        let group = store
-            .character_group_id(newcomer.character_id)
+        let interaction_group = store
+            .character_interaction_group_id(newcomer.character_id)
             .await
             .unwrap();
-        assert_eq!(group, start, "the newcomer joins the starting group");
+        assert_eq!(
+            interaction_group, start,
+            "the newcomer joins the starting group"
+        );
         let segments = store
             .live_segments_for(
-                store.group_chat(group).await.unwrap(),
+                store
+                    .interaction_group_chat(interaction_group)
+                    .await
+                    .unwrap(),
                 Some(newcomer.character_id),
             )
             .await
@@ -10735,18 +10871,20 @@ mod tests {
             installed,
             ..
         } = TestWorld::hut("store-test", "warden@example.test", "Warden").await;
-        let blank =
-            sqlx::query("UPDATE character_group SET description = '  ' WHERE character_id = ?")
-                .bind(installed.member.character_id)
-                .execute(&store.pool())
-                .await;
+        let blank = sqlx::query(
+            "UPDATE character_interaction_group SET description = '  ' WHERE character_id = ?",
+        )
+        .bind(installed.member.character_id)
+        .execute(&store.pool())
+        .await;
         assert!(blank.is_err(), "a blank position was accepted");
-        let position: String =
-            sqlx::query_scalar("SELECT description FROM character_group WHERE character_id = ?")
-                .bind(installed.member.character_id)
-                .fetch_one(&store.pool())
-                .await
-                .unwrap();
+        let position: String = sqlx::query_scalar(
+            "SELECT description FROM character_interaction_group WHERE character_id = ?",
+        )
+        .bind(installed.member.character_id)
+        .fetch_one(&store.pool())
+        .await
+        .unwrap();
         assert_eq!(position, "outside the hut, beside Mara");
     }
 }

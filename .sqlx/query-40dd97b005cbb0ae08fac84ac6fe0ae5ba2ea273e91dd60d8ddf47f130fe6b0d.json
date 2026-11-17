@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT location_id, retired_at FROM interaction_group WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "location_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "retired_at",
+        "ordinal": 1,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "40dd97b005cbb0ae08fac84ac6fe0ae5ba2ea273e91dd60d8ddf47f130fe6b0d"
+}

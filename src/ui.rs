@@ -6,7 +6,7 @@ use crate::inspection::{DevEvent, ObjectType};
 #[cfg(feature = "hydrate")]
 use {
     crate::inspection::{
-        AgentInfo, ChatNode, ChatSource, Content, InteractingCharactersLabel, MessageContent,
+        AgentInfo, ChatNode, ChatSource, Content, InteractionGroupLabel, MessageContent,
         MessageOrigin, RawHistoryCursor, RawHistoryEntry, RawHistoryPageResponse, RecordedAction,
         RecordedInference, RecordedOutcome, Request, Response, Role, SequenceInspection,
         SequenceNode, ToolCall, WorldObjects,
@@ -27,7 +27,7 @@ pub enum ClientEvent {
     Message {
         text: String,
     },
-    /// Raise a hand: NPC replies in the character's group wait for the player.
+    /// Raise a hand: NPC replies in the character's interaction group wait for the player.
     Interrupt,
     /// Lower this player's own hand; does nothing without one.
     NeverMind,
@@ -46,7 +46,7 @@ pub enum ServerEvent {
         /// Speech by this player's own character.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         mine: bool,
-        /// Speech only some of the group heard.
+        /// Speech only some of the interaction group heard.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         whispered: bool,
         /// The stored message and its Developer Mode sequence, when this
@@ -113,7 +113,7 @@ pub struct ChatEntry {
     /// Speech by this player's own character.
     #[serde(default)]
     pub mine: bool,
-    /// Speech only some of the group heard.
+    /// Speech only some of the interaction group heard.
     #[serde(default)]
     pub whispered: bool,
     /// See `ServerEvent::Entry`: `None` until this entry's durable row (and,
@@ -343,7 +343,7 @@ impl InspectSelection {
 struct ChatSection {
     chat_id: i64,
     parents: Vec<ChatSource>,
-    head: Option<InteractingCharactersLabel>,
+    head: Option<InteractionGroupLabel>,
     entries: Vec<RawHistoryEntry>,
     cursor: Option<RawHistoryCursor>,
     earlier: Option<RawHistoryCursor>,
@@ -1505,7 +1505,7 @@ fn agent_info_label(agent: &AgentInfo) -> String {
             .map(|name| format!("NPC agent — {name}"))
             .unwrap_or_else(|| "NPC agent".to_string()),
         "gm" => agent
-            .group_name
+            .interaction_group_name
             .as_ref()
             .map(|name| format!("Game Master — {name}"))
             .unwrap_or_else(|| "Game Master".to_string()),
@@ -1960,7 +1960,7 @@ fn AgentHistoryView(
 /// One chat's own section: its entries, which scroll in both directions (a
 /// page opened at an entry starts there, with earlier entries above it), and -
 /// only when the agent has more than one chat - a numbered heading naming the
-/// group it is currently the chat for (or "earlier" for a split/merge source)
+/// interaction group it is currently the chat for (or "earlier" for a split/merge source)
 /// and the chats it continues from.
 #[cfg(feature = "hydrate")]
 #[component]
@@ -2081,7 +2081,7 @@ fn ChatSectionView(
     let heading = show_heading.then(|| {
         let number = |id: i64| order.iter().position(|&other| other == id).map_or(0, |index| index + 1);
         let label = match section.head.as_ref() {
-            Some(head) => format!("Chat {} - {} (current)", number(chat_id), head.group_name),
+            Some(head) => format!("Chat {} - {} (current)", number(chat_id), head.interaction_group_name),
             None => format!("Chat {} - earlier", number(chat_id)),
         };
         let parents = section.parents.clone();
@@ -2935,7 +2935,7 @@ fn websocket_url(path: &str) -> Result<String, String> {
 }
 
 /// The Inspect panel on a world's own page, so Developer Mode can follow a
-/// world that has no group to play in yet. It starts open on the agent list.
+/// world that has no interaction group to play in yet. It starts open on the agent list.
 #[island]
 pub fn WorldInspector(world_id: i64, developer_mode: bool) -> impl IntoView {
     let inspector = Inspector::new(world_id, developer_mode, Some(InspectSelection::Agents));

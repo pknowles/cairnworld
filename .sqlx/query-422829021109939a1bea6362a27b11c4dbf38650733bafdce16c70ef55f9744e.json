@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT scene_narrated AS \"narrated!: bool\" FROM interaction_group WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "narrated!: bool",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "422829021109939a1bea6362a27b11c4dbf38650733bafdce16c70ef55f9744e"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT character.name, character.description FROM character_interaction_group JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id JOIN character ON character.id = character_interaction_group.character_id WHERE interaction_group.location_id = ? AND character.role = 'npc' AND character.deleted = 0 ORDER BY character.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "description",
+        "ordinal": 1,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "dde10fc916e7ed2c1340bc3ff68cffa590dbdfdc7e556f9e8514005031d40456"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE presence_narration SET last_announced_character_ids = CASE WHEN ? THEN last_announced_character_ids ELSE ? END, waiting_for_return = ?, due_at = NULL, generation = generation + 1 WHERE interaction_group_id = ? AND generation = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "e1c5a2f14368179b0272f30e9dd0cb437af86c8a628323a38ac63364e649719b"
+}

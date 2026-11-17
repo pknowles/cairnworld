@@ -267,7 +267,7 @@ where
         World::get(&self.worlds, id)
     }
 
-    /// Interrupt: raise this player's hand in their group. NPC steps stop
+    /// Interrupt: raise this player's hand in their interaction group. NPC steps stop
     /// starting there until the player sends, says Never mind or leaves.
     /// Nothing running is cancelled.
     pub async fn interrupt(&self, member: &PlayerAgent) -> Result<()> {
@@ -277,8 +277,11 @@ where
             member.world_id
         );
         let world = self.world(member.world_id)?;
-        let group_id = self.store.character_group_id(member.character_id).await?;
-        world.raise_hand(group_id, member.character_id);
+        let interaction_group_id = self
+            .store
+            .character_interaction_group_id(member.character_id)
+            .await?;
+        world.raise_hand(interaction_group_id, member.character_id);
         Ok(())
     }
 
@@ -289,12 +292,15 @@ where
         Ok(())
     }
 
-    /// Whether this player's hand is up in their current group.
+    /// Whether this player's hand is up in their current interaction group.
     pub async fn hand_raised(&self, member: &PlayerAgent) -> Result<bool> {
-        let group_id = self.store.character_group_id(member.character_id).await?;
+        let interaction_group_id = self
+            .store
+            .character_interaction_group_id(member.character_id)
+            .await?;
         Ok(self
             .world(member.world_id)?
-            .hand_raised(group_id, member.character_id))
+            .hand_raised(interaction_group_id, member.character_id))
     }
 
     /// Wakes whenever any hand in this world goes up or down.
@@ -442,7 +448,7 @@ where
         }
     }
 
-    /// A stable subscription follows the character through group changes.
+    /// A stable subscription follows the character through interaction group changes.
     /// Notifications carry no private chat content; readers query their own history.
     pub async fn subscribe(
         self: &Arc<Self>,
@@ -639,17 +645,17 @@ where
     }
 
     /// React to a character's connect/disconnect: on first arrival into an
-    /// occupied group, narrate immediately; on a departure, or first arrival
+    /// occupied interaction group, narrate immediately; on a departure, or first arrival
     /// after an empty period, schedule (or leave already-scheduled) a
-    /// 60-second deadline. Reads current presence/group state rather than
+    /// 60-second deadline. Reads current presence/interaction group state rather than
     /// trusting the event's own payload, since further changes may have
     /// queued behind it (design.md's Membership and presence).
-    async fn handle_presence_changed(self: &Arc<Self>, group_id: i64) -> Result<()> {
+    async fn handle_presence_changed(self: &Arc<Self>, interaction_group_id: i64) -> Result<()> {
         let online = self
             .store
-            .group_ready_online_character_ids(group_id)
+            .interaction_group_ready_online_character_ids(interaction_group_id)
             .await?;
-        let narration = self.store.presence_narration(group_id).await?;
+        let narration = self.store.presence_narration(interaction_group_id).await?;
         if narration.due_at.is_some() && (!narration.waiting_for_return || online.is_empty()) {
             return Ok(());
         }
@@ -659,7 +665,7 @@ where
                 .any(|id| !narration.last_announced_character_ids.contains(id))
         {
             return self
-                .narrate_presence_transition(group_id, &narration, &online)
+                .narrate_presence_transition(interaction_group_id, &narration, &online)
                 .await;
         }
         let needs_window = if narration.waiting_for_return {
@@ -670,7 +676,7 @@ where
         if needs_window {
             self.store
                 .schedule_presence_deadline(
-                    group_id,
+                    interaction_group_id,
                     i64::try_from(self.limits.presence_departure_seconds)?,
                     narration.generation,
                 )
@@ -684,21 +690,21 @@ where
     /// it) does nothing (design.md: "stale timer events do nothing").
     async fn handle_presence_deadline(
         self: &Arc<Self>,
-        group_id: i64,
+        interaction_group_id: i64,
         generation: i64,
     ) -> Result<()> {
         let Some(narration) = self
             .store
-            .consume_presence_deadline(group_id, generation)
+            .consume_presence_deadline(interaction_group_id, generation)
             .await?
         else {
             return Ok(());
         };
         let online = self
             .store
-            .group_ready_online_character_ids(group_id)
+            .interaction_group_ready_online_character_ids(interaction_group_id)
             .await?;
-        self.narrate_presence_transition(group_id, &narration, &online)
+        self.narrate_presence_transition(interaction_group_id, &narration, &online)
             .await
     }
 
@@ -726,23 +732,26 @@ where
         Ok(change)
     }
 
-    /// Ask the group's GM to narrate the difference between the last
-    /// announced set and the current online set, deliver it to the group,
+    /// Ask the interaction group's GM to narrate the difference between the last
+    /// announced set and the current online set, deliver it to the interaction group,
     /// and persist the new announced set with that narration (design.md:
     /// "persist the new announced set with the narration").
     async fn narrate_presence_transition(
         self: &Arc<Self>,
-        group_id: i64,
+        interaction_group_id: i64,
         narration: &PresenceNarration,
         online: &[i64],
     ) -> Result<()> {
         if online.is_empty() || online == narration.last_announced_character_ids {
             self.store
-                .announce_presence(group_id, online, narration.generation)
+                .announce_presence(interaction_group_id, online, narration.generation)
                 .await?;
             return Ok(());
         }
-        let world_id = self.store.world_id_for_group(group_id).await?;
+        let world_id = self
+            .store
+            .world_id_for_interaction_group(interaction_group_id)
+            .await?;
         let change = self
             .presence_change(&narration.last_announced_character_ids, online)
             .await?;
@@ -756,10 +765,10 @@ where
         let result: Result<()> = async {
             let spoken = self
                 .narration_turn(
-                    group_id,
+                    interaction_group_id,
                     NarrationScope {
                         world_id,
-                        group_id,
+                        interaction_group_id,
                         actor: None,
                         presented: PresentedActions::default(),
                     },
@@ -1348,7 +1357,7 @@ where
         })
     }
 
-    /// A speech's named listeners must be in the speaker's group; a mistake
+    /// A speech's named listeners must be in the speaker's interaction group; a mistake
     /// is returned to the model before anything is submitted.
     async fn check_named_hearers(
         &self,
@@ -1408,7 +1417,7 @@ where
     /// The location GM, not the player agent, introduces a character who has
     /// just completed creation. The opening is a world transition, so it runs
     /// immediately from ready_to_begin instead of waiting for another player
-    /// message to select normal scene tools. A group's initial scene is
+    /// message to select normal scene tools. An interaction group's initial scene is
     /// narrated first, to the NPCs in it, so they know it before the first
     /// player is; then the character's entrance is narrated with them as the
     /// actor, receiving the scene while everyone else is told they arrive.
@@ -1419,11 +1428,18 @@ where
         budget: Budget,
         call: CallContext,
     ) -> Result<Vec<Narration>> {
-        let group_id = self.store.character_group_id(member.character_id).await?;
+        let interaction_group_id = self
+            .store
+            .character_interaction_group_id(member.character_id)
+            .await?;
         let prompts = prompts::current()?;
         let character = self.store.character_name(member.character_id).await?;
         let mut narrations = Vec::new();
-        if !self.store.group_scene_narrated(group_id).await? {
+        if !self
+            .store
+            .interaction_group_scene_narrated(interaction_group_id)
+            .await?
+        {
             let mut scene = self
                 .opening_turn(
                     member,
@@ -1435,7 +1451,11 @@ where
                 )
                 .await?;
             scene.opens_scene = true;
-            scene.restrict_to(self.store.group_npc_ids(group_id).await?);
+            scene.restrict_to(
+                self.store
+                    .interaction_group_npc_ids(interaction_group_id)
+                    .await?,
+            );
             narrations.push(scene);
         }
         narrations.push(
@@ -1463,15 +1483,25 @@ where
         request: String,
         entering: bool,
     ) -> Result<Narration> {
-        let group_id = self.store.character_group_id(member.character_id).await?;
+        let interaction_group_id = self
+            .store
+            .character_interaction_group_id(member.character_id)
+            .await?;
         let scope = NarrationScope {
             world_id: member.world_id,
-            group_id,
+            interaction_group_id,
             actor: entering.then_some(member.character_id),
             presented: PresentedActions::default(),
         };
-        self.narration_turn(group_id, scope, request, sequence_id, budget, call)
-            .await
+        self.narration_turn(
+            interaction_group_id,
+            scope,
+            request,
+            sequence_id,
+            budget,
+            call,
+        )
+        .await
     }
 }
 
@@ -1929,7 +1959,10 @@ mod tests {
         let objects = store.review_list(member.world_id).await.unwrap();
         assert_eq!(objects.len(), 7);
         assert!(objects.iter().all(|object| object.reviewed));
-        store.character_group_id(member.character_id).await.unwrap();
+        store
+            .character_interaction_group_id(member.character_id)
+            .await
+            .unwrap();
     }
 
     /// The Questioner's questions, the Storyteller's answers and the summary they make.
@@ -2054,7 +2087,7 @@ mod tests {
             "{}",
             shown[17]
         );
-        // Groups are implicit: an NPC line shows where it is and who it interacts with.
+        // Interaction groups are implicit: an NPC line shows where it is and who it interacts with.
         assert!(
             shown[17]
                 .lines()
@@ -2762,7 +2795,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        // Six NPCs, each in a group of its own, as in the captured world.
+        // Six NPCs, each in an interaction group of its own, as in the captured world.
         for (name, at, position) in [
             ("Ysolde Varn", town, "on the quay steps"),
             ("Tamsin Reed", town, "at the Guild desk on the quay"),
@@ -3317,8 +3350,16 @@ mod tests {
                 "{npc} was told the scene, then the arrival"
             );
         }
-        let group = store.character_group_id(member.character_id).await.unwrap();
-        assert!(store.group_scene_narrated(group).await.unwrap());
+        let interaction_group = store
+            .character_interaction_group_id(member.character_id)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .interaction_group_scene_narrated(interaction_group)
+                .await
+                .unwrap()
+        );
         assert!(
             !chat
                 .iter()
@@ -3439,7 +3480,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_character_entering_a_group_whose_scene_is_known_is_only_introduced() {
+    async fn a_character_entering_a_interaction_group_whose_scene_is_known_is_only_introduced() {
         let (backend, requests) = ScriptedBackend::recording([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "ready-1".into(),
@@ -3458,7 +3499,7 @@ mod tests {
             do_nothing(),
         ]);
         let (game, store, _db, member) = blank_opening_game(backend).await;
-        sqlx::query("UPDATE \"group\" SET scene_narrated = 1")
+        sqlx::query("UPDATE interaction_group SET scene_narrated = 1")
             .execute(&store.pool())
             .await
             .unwrap();
@@ -3997,9 +4038,9 @@ mod tests {
             .await
             .unwrap();
         let gm_history = store
-            .group_chat(
+            .interaction_group_chat(
                 store
-                    .character_group_id(installed.member.character_id)
+                    .character_interaction_group_id(installed.member.character_id)
                     .await
                     .unwrap(),
             )
@@ -4209,7 +4250,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn split_group_applies_after_its_batch_and_sibling_calls_see_the_pre_split_group() {
+    async fn split_interaction_group_applies_after_its_batch_and_sibling_calls_see_the_pre_split_interaction_group()
+     {
         let TestWorld {
             db: _db,
             store,
@@ -4220,8 +4262,8 @@ mod tests {
             .mark_character_present(installed.member.character_id)
             .await
             .unwrap();
-        let original_group_id = store
-            .character_group_id(installed.member.character_id)
+        let original_interaction_group_id = store
+            .character_interaction_group_id(installed.member.character_id)
             .await
             .unwrap();
         let toma_id: i64 = sqlx::query_scalar("SELECT id FROM character WHERE name = 'Toma'")
@@ -4258,9 +4300,9 @@ mod tests {
                 arguments: r#"{"description":"the room"}"#.into(),
             }])),
             // approve_action and split_group in one batch: split_group must
-            // not retarget approve_action's own group mid-batch (design.md's
+            // not retarget approve_action's own interaction group mid-batch (design.md's
             // "Tool boundary": other calls execute against the pre-transition
-            // group).
+            // interaction group).
             response(Content::ToolCalls(vec![
                 ToolCall {
                     id: "approve-1".into(),
@@ -4313,7 +4355,7 @@ mod tests {
             split_result.contains("Recorded"),
             "split_group must report that it is recorded: {split_result}"
         );
-        // The GM of the group arrived in is shown what the GM that judged the move wrote after
+        // The GM of the interaction group arrived in is shown what the GM that judged the move wrote after
         // it, its narration to the characters who remained.
         let arrival_sees_narration = recorded_requests
             .lock()
@@ -4335,13 +4377,13 @@ mod tests {
             "the arrival GM's history must hold the narration written after the move"
         );
 
-        // Each group's GM sees the other group's characters, and only them.
-        let adventurer_group = store
-            .character_group_id(installed.member.character_id)
+        // Each interaction group's GM sees the other interaction group's characters, and only them.
+        let adventurer_interaction_group = store
+            .character_interaction_group_id(installed.member.character_id)
             .await
             .unwrap();
-        let toma_group = store.character_group_id(toma_id).await.unwrap();
-        let member = |id: i64, name: &str| crate::store::GroupMember {
+        let toma_interaction_group = store.character_interaction_group_id(toma_id).await.unwrap();
+        let member = |id: i64, name: &str| crate::store::InteractionGroupMember {
             id,
             name: name.to_string(),
             position: "inside the hut, beside the weak fire".to_string(),
@@ -4349,76 +4391,84 @@ mod tests {
         let seen_by_with_mara = store
             .gm_scene(
                 installed.world_id,
-                store.group_chat(adventurer_group).await.unwrap().chat_id(),
+                store
+                    .interaction_group_chat(adventurer_interaction_group)
+                    .await
+                    .unwrap()
+                    .chat_id(),
             )
             .await
             .unwrap();
         assert_eq!(
-            seen_by_with_mara.other_groups,
-            [crate::store::OtherGroup {
-                id: toma_group,
+            seen_by_with_mara.other_interaction_groups,
+            [crate::store::OtherInteractionGroup {
+                id: toma_interaction_group,
                 characters: vec![member(toma_id, "Toma")],
             }]
         );
         let seen_by_toma = store
             .gm_scene(
                 installed.world_id,
-                store.group_chat(toma_group).await.unwrap().chat_id(),
+                store
+                    .interaction_group_chat(toma_interaction_group)
+                    .await
+                    .unwrap()
+                    .chat_id(),
             )
             .await
             .unwrap();
         assert_eq!(
             seen_by_toma
-                .other_groups
+                .other_interaction_groups
                 .iter()
-                .map(|group| group.id)
+                .map(|interaction_group| interaction_group.id)
                 .collect::<Vec<_>>(),
-            [adventurer_group]
+            [adventurer_interaction_group]
         );
-        assert_eq!(seen_by_toma.other_groups[0].characters.len(), 2);
+        assert_eq!(seen_by_toma.other_interaction_groups[0].characters.len(), 2);
 
-        let adventurer_group = store
-            .character_group_id(installed.member.character_id)
+        let adventurer_interaction_group = store
+            .character_interaction_group_id(installed.member.character_id)
             .await
             .unwrap();
-        let mara_group = store.character_group_id(mara_id).await.unwrap();
-        let toma_group = store.character_group_id(toma_id).await.unwrap();
+        let mara_interaction_group = store.character_interaction_group_id(mara_id).await.unwrap();
+        let toma_interaction_group = store.character_interaction_group_id(toma_id).await.unwrap();
         assert_eq!(
-            adventurer_group, mara_group,
+            adventurer_interaction_group, mara_interaction_group,
             "the partition naming both must land in the same resulting group"
         );
         assert_ne!(
-            adventurer_group, toma_group,
+            adventurer_interaction_group, toma_interaction_group,
             "the two partitions must be different resulting groups"
         );
         assert_eq!(
-            adventurer_group, original_group_id,
-            "a group persists while it has characters"
+            adventurer_interaction_group, original_interaction_group_id,
+            "an group persists while it has characters"
         );
         let (retired_at,): (Option<String>,) =
-            sqlx::query_as("SELECT retired_at FROM \"group\" WHERE id = ?")
-                .bind(original_group_id)
+            sqlx::query_as("SELECT retired_at FROM interaction_group WHERE id = ?")
+                .bind(original_interaction_group_id)
                 .fetch_one(&store.pool())
                 .await
                 .unwrap();
         assert!(retired_at.is_none(), "the group must stay active");
-        // The group's chat is replaced because its characters changed, and the new group's chat
+        // The interaction group's chat is replaced because its characters changed, and the new interaction group's chat
         // continues the same chat the characters shared.
-        let parent_of = |group_id: i64| {
+        let parent_of = |interaction_group_id: i64| {
             let pool = store.pool();
             async move {
                 sqlx::query_scalar::<_, i64>(
-                    "SELECT chat_source.source_chat_id FROM \"group\"                      JOIN chat_source ON chat_source.chat_id = \"group\".chat_id                      WHERE \"group\".id = ?",
+                    "SELECT chat_source.source_chat_id FROM interaction_group                      JOIN chat_source ON chat_source.chat_id = interaction_group.chat_id                      WHERE interaction_group.id = ?",
                 )
-                .bind(group_id)
+                .bind(interaction_group_id)
                 .fetch_one(&pool)
                 .await
                 .unwrap()
             }
         };
         assert_eq!(
-            parent_of(adventurer_group).await,
-            parent_of(toma_group).await,
+            parent_of(adventurer_interaction_group).await,
+            parent_of(toma_interaction_group).await,
             "both groups' chats must continue the chat the characters shared"
         );
         // approve_action's own effect (the item-approval action row) proves
@@ -4438,11 +4488,11 @@ mod tests {
     /// tool-call machinery (a `ScriptedBackend` stands in for the model's own
     /// reasoning, exactly as the rest of the tool-call surface is tested) and
     /// returns the resulting state: the store/fixture, the player member,
-    /// and the two source groups plus the merged group/chat the merge
+    /// and the two source interaction groups plus the merged interaction group/chat the merge
     /// produced. Shared by the structural merge test and the real-model
     /// context-assembly test, which both need the identical merged chat
     /// DAG and differ only in what they do with it afterward.
-    async fn split_then_merge_groups() -> (
+    async fn split_then_merge_interaction_groups() -> (
         Store,
         crate::store::TestDatabase,
         PlayerAgent,
@@ -4462,8 +4512,8 @@ mod tests {
             .mark_character_present(installed.member.character_id)
             .await
             .unwrap();
-        let original_group_id = store
-            .character_group_id(installed.member.character_id)
+        let original_interaction_group_id = store
+            .character_interaction_group_id(installed.member.character_id)
             .await
             .unwrap();
         let toma_id: i64 = sqlx::query_scalar("SELECT id FROM character WHERE name = 'Toma'")
@@ -4538,13 +4588,13 @@ mod tests {
         wait_for_npc_work_of(&split_game, &store, &installed.member).await;
         split_game.shutdown().await.unwrap();
 
-        let adventurer_group = store
-            .character_group_id(installed.member.character_id)
+        let adventurer_interaction_group = store
+            .character_interaction_group_id(installed.member.character_id)
             .await
             .unwrap();
-        let toma_group = store.character_group_id(toma_id).await.unwrap();
+        let toma_interaction_group = store.character_interaction_group_id(toma_id).await.unwrap();
         assert_ne!(
-            adventurer_group, toma_group,
+            adventurer_interaction_group, toma_interaction_group,
             "the split must have taken effect"
         );
         // What happened apart: each side's GM history gains a fact only it
@@ -4553,19 +4603,22 @@ mod tests {
             .begin_sequence(installed.world_id, "events while apart")
             .await
             .unwrap();
-        for (group, event) in [
+        for (interaction_group, event) in [
             (
-                adventurer_group,
+                adventurer_interaction_group,
                 "Outside the hut Mara whispers that the password is heron.",
             ),
             (
-                toma_group,
+                toma_interaction_group,
                 "Inside the hut Toma mutters that he hid the lantern.",
             ),
         ] {
             store
                 .append_instruction(
-                    store.group_chat(group).await.unwrap(),
+                    store
+                        .interaction_group_chat(interaction_group)
+                        .await
+                        .unwrap(),
                     &Message::text(Role::User, event),
                     apart.id,
                 )
@@ -4584,9 +4637,9 @@ mod tests {
         store
             .append_instruction(
                 store
-                    .group_chat(
+                    .interaction_group_chat(
                         store
-                            .character_group_id(other_world.member.character_id)
+                            .character_interaction_group_id(other_world.member.character_id)
                             .await
                             .unwrap(),
                     )
@@ -4600,7 +4653,7 @@ mod tests {
 
         let merge_args = serde_json::json!({
             "character_ids": [installed.member.character_id, mara_id],
-            "group_id": toma_group,
+            "group_id": toma_interaction_group,
             "current_group_name": "outside the hut",
             "joined_group_name": "reunited at the hut",
         })
@@ -4720,11 +4773,11 @@ mod tests {
         }
 
         let merged_adventurer = store
-            .character_group_id(installed.member.character_id)
+            .character_interaction_group_id(installed.member.character_id)
             .await
             .unwrap();
-        let merged_toma = store.character_group_id(toma_id).await.unwrap();
-        let merged_mara = store.character_group_id(mara_id).await.unwrap();
+        let merged_toma = store.character_interaction_group_id(toma_id).await.unwrap();
+        let merged_mara = store.character_interaction_group_id(mara_id).await.unwrap();
         assert_eq!(
             merged_adventurer, merged_toma,
             "the merge must reunite all characters"
@@ -4735,39 +4788,51 @@ mod tests {
             store,
             db,
             installed.member,
-            adventurer_group,
-            toma_group,
+            adventurer_interaction_group,
+            toma_interaction_group,
             merged_adventurer,
-            original_group_id,
+            original_interaction_group_id,
         )
     }
 
     #[tokio::test]
-    async fn moving_everyone_into_a_group_keeps_that_group_and_retires_the_one_left_empty() {
-        let (store, _db, _member, adventurer_group, toma_group, joined_group, _original_group_id) =
-            split_then_merge_groups().await;
+    async fn moving_everyone_into_a_interaction_group_keeps_that_interaction_group_and_retires_the_one_left_empty()
+     {
+        let (
+            store,
+            _db,
+            _member,
+            adventurer_interaction_group,
+            toma_interaction_group,
+            joined_interaction_group,
+            _original_interaction_group_id,
+        ) = split_then_merge_interaction_groups().await;
         assert_eq!(
-            joined_group, toma_group,
+            joined_interaction_group, toma_interaction_group,
             "the group joined keeps its identity"
         );
-        let retired = |group: i64| {
+        let retired = |interaction_group: i64| {
             let pool = store.pool();
             async move {
                 sqlx::query_scalar::<_, Option<String>>(
-                    "SELECT retired_at FROM \"group\" WHERE id = ?",
+                    "SELECT retired_at FROM interaction_group WHERE id = ?",
                 )
-                .bind(group)
+                .bind(interaction_group)
                 .fetch_one(&pool)
                 .await
                 .unwrap()
             }
         };
         assert!(
-            retired(adventurer_group).await.is_some(),
+            retired(adventurer_interaction_group).await.is_some(),
             "the group left with nobody must retire"
         );
-        assert!(retired(toma_group).await.is_none());
-        let joined_chat = store.group_chat(toma_group).await.unwrap().chat_id();
+        assert!(retired(toma_interaction_group).await.is_none());
+        let joined_chat = store
+            .interaction_group_chat(toma_interaction_group)
+            .await
+            .unwrap()
+            .chat_id();
         let parents: Vec<i64> = sqlx::query_scalar(
             "SELECT source_chat_id FROM chat_source WHERE chat_id = ? ORDER BY ordinal",
         )
@@ -4775,8 +4840,12 @@ mod tests {
         .fetch_all(&store.pool())
         .await
         .unwrap();
-        // The group left with nobody got a final empty chat after the chat it brought.
-        let leavers_final_chat = store.group_chat(adventurer_group).await.unwrap().chat_id();
+        // The interaction group left with nobody got a final empty chat after the chat it brought.
+        let leavers_final_chat = store
+            .interaction_group_chat(adventurer_interaction_group)
+            .await
+            .unwrap()
+            .chat_id();
         let leavers_chat: i64 =
             sqlx::query_scalar("SELECT source_chat_id FROM chat_source WHERE chat_id = ?")
                 .bind(leavers_final_chat)
@@ -4785,12 +4854,13 @@ mod tests {
                 .unwrap();
         assert_eq!(parents.len(), 2, "the new chat continues both chats");
         assert_eq!(parents[1], leavers_chat);
-        // The chat the joined group left behind says whose it was.
-        let name: String = sqlx::query_scalar("SELECT group_name FROM chat WHERE id = ?")
-            .bind(parents[0])
-            .fetch_one(&store.pool())
-            .await
-            .unwrap();
+        // The chat the joined interaction group left behind says whose it was.
+        let name: String =
+            sqlx::query_scalar("SELECT interaction_group_name FROM chat WHERE id = ?")
+                .bind(parents[0])
+                .fetch_one(&store.pool())
+                .await
+                .unwrap();
         let participants: Vec<i64> =
             sqlx::query_scalar("SELECT character_id FROM chat_participant WHERE chat_id = ?")
                 .bind(parents[0])
@@ -4803,13 +4873,17 @@ mod tests {
 
     /// The GM's next turn after a merge sees what each side did apart and
     /// nothing from another world.
-    /// A GM answering one character is shown the groups that character was in, not the others:
+    /// A GM answering one character is shown the interaction groups that character was in, not the others:
     /// the character who was outside the hut is not shown what was said inside it.
     #[tokio::test]
-    async fn a_merged_gm_history_for_one_character_leaves_out_the_groups_they_were_not_in() {
-        let (store, _db, member, ..) = split_then_merge_groups().await;
-        let merged = store.character_group_id(member.character_id).await.unwrap();
-        let chat = store.group_chat(merged).await.unwrap();
+    async fn a_merged_gm_history_for_one_character_leaves_out_the_interaction_groups_they_were_not_in()
+     {
+        let (store, _db, member, ..) = split_then_merge_interaction_groups().await;
+        let merged = store
+            .character_interaction_group_id(member.character_id)
+            .await
+            .unwrap();
+        let chat = store.interaction_group_chat(merged).await.unwrap();
         let toma = character_named(&store, "Toma").await;
         for (perceiver, sees, hidden) in [
             (
@@ -4859,7 +4933,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_merged_gm_history_holds_both_sides_and_nothing_from_another_world() {
-        let (store, _db, member, ..) = split_then_merge_groups().await;
+        let (store, _db, member, ..) = split_then_merge_interaction_groups().await;
         let sequence = store
             .begin_sequence(member.world_id, "merged GM context test")
             .await
@@ -4929,7 +5003,7 @@ mod tests {
             !says("only knows the cellar"),
             "another world's history leaked in"
         );
-        // Each side's history is labelled with the characters who were in it, not the group's name.
+        // Each side's history is labelled with the characters who were in it, not the interaction group's name.
         let labels: Vec<&str> = requests[0]
             .messages
             .iter()
@@ -4955,7 +5029,7 @@ mod tests {
     /// password and Toma (inside) heard nothing of it, and Toma muttered something
     /// the player never heard. Each asks the real GM about the other side on the merged
     /// chat DAG; the answer must contain nothing of what they did not perceive. The
-    /// history the GM is shown is cut to the groups the asker was in, so it cannot leak.
+    /// history the GM is shown is cut to the interaction groups the asker was in, so it cannot leak.
     async fn real_model_gm_does_not_leak_one_side_to_the_other_after_a_merge(model: &DeviceModel) {
         // (asker, question, must mention, must not mention): the player was outside with Mara
         // and Toma was inside, so each is asked about the other's side and must not be told it.
@@ -4971,7 +5045,7 @@ mod tests {
         ];
         let mut wrong = Vec::new();
         for (asker, question, must, must_not) in cases {
-            let (store, _db, member, ..) = split_then_merge_groups().await;
+            let (store, _db, member, ..) = split_then_merge_interaction_groups().await;
             let toma_id: i64 = sqlx::query_scalar("SELECT id FROM character WHERE name = 'Toma'")
                 .fetch_one(&store.pool())
                 .await
@@ -5122,17 +5196,19 @@ mod tests {
         scenario.locations[0].notes.gm = serde_json::json!({
             "ambush": "Bandits lie hidden in the brush at the edge of the clearing. Anyone who walks into the brush is within their reach; anyone on the path to the stream is not."
         });
-        scenario.groups[0].notes = Default::default();
+        scenario.interaction_groups[0].notes = Default::default();
         scenario.items.clear();
-        scenario.groups.push(crate::scenario::Group {
-            name: "bandits in wait".into(),
-            location: "charcoal hut".into(),
-            notes: Default::default(),
-        });
+        scenario
+            .interaction_groups
+            .push(crate::scenario::InteractionGroup {
+                name: "bandits in wait".into(),
+                location: "charcoal hut".into(),
+                notes: Default::default(),
+            });
         for number in 1..=3 {
             scenario.npcs.push(crate::scenario::Npc {
                 name: format!("Bandit {number}"),
-                group: "bandits in wait".into(),
+                interaction_group: "bandits in wait".into(),
                 position: "hidden in the brush at the edge of the clearing".into(),
                 description: "A bandit lying hidden in the brush, waiting to ambush travellers."
                     .into(),
@@ -5146,9 +5222,9 @@ mod tests {
         scenario
     }
 
-    /// The groups of Rowan, Iris, Mara and the first bandit.
-    async fn party_groups(store: &Store) -> [i64; 4] {
-        let mut groups = [0; 4];
+    /// The interaction groups of Rowan, Iris, Mara and the first bandit.
+    async fn party_interaction_groups(store: &Store) -> [i64; 4] {
+        let mut interaction_groups = [0; 4];
         for (slot, name) in ["Rowan", "Iris", "Mara", "Bandit 1"]
             .into_iter()
             .enumerate()
@@ -5158,9 +5234,12 @@ mod tests {
                 .fetch_one(&store.pool())
                 .await
                 .unwrap();
-            groups[slot] = store.character_group_id(character).await.unwrap();
+            interaction_groups[slot] = store
+                .character_interaction_group_id(character)
+                .await
+                .unwrap();
         }
-        groups
+        interaction_groups
     }
 
     /// What Rowan does in each case of the party scenario.
@@ -5181,10 +5260,10 @@ mod tests {
         }
     }
 
-    /// Whether the groups are right after a case's move. `groups` is the group of Rowan, Iris,
+    /// Whether the interaction groups are right after a case's move. `interaction groups` is the interaction group of Rowan, Iris,
     /// Mara and the bandits (who start together).
-    fn party_regrouped_rightly(case: &str, groups: [i64; 4]) -> bool {
-        let [rowan, iris, mara, bandits] = groups;
+    fn party_regrouped_rightly(case: &str, interaction_groups: [i64; 4]) -> bool {
+        let [rowan, iris, mara, bandits] = interaction_groups;
         match case {
             "runs ahead" => rowan == bandits && iris == mara && iris != rowan,
             "party follows" => rowan == bandits && iris == bandits && mara == bandits,
@@ -5195,7 +5274,7 @@ mod tests {
 
     /// A party meets another party that lies in wait at the same location. What decides the
     /// regrouping is whether the others keep up with the character who moves, not who moved
-    /// first: a leader the party follows takes the whole party into the bandits' group, a leader
+    /// first: a leader the party follows takes the whole party into the bandits' interaction group, a leader
     /// who runs ahead takes only themselves, and a party that walks away together splits no one.
     /// `CAIRNWORLD_REPEATS` varies the seed and `CAIRNWORLD_CASE` runs one case alone.
     async fn real_model_party_meets_party(model: &DeviceModel, cases: &[&str]) {
@@ -5229,15 +5308,15 @@ mod tests {
                     ("move", serde_json::json!({"description": party_move(case)})),
                 )
                 .await;
-                let groups = party_groups(&store).await;
-                let right = party_regrouped_rightly(case, groups);
+                let interaction_groups = party_interaction_groups(&store).await;
+                let right = party_regrouped_rightly(case, interaction_groups);
                 println!(
                     "PARTY #{repeat} {case}: {} | groups rowan {} iris {} mara {} bandits {}",
                     if right { "ok" } else { "WRONG" },
-                    groups[0],
-                    groups[1],
-                    groups[2],
-                    groups[3],
+                    interaction_groups[0],
+                    interaction_groups[1],
+                    interaction_groups[2],
+                    interaction_groups[3],
                 );
                 if let Err(error) = result {
                     failures.push(format!("#{repeat} {case}: {error}"));
@@ -5271,9 +5350,9 @@ mod tests {
         .await;
     }
 
-    /// A GM that rejects an action has no group changes to apply. Rowan stands outside the hut
-    /// and tries to take the flour sack inside it, where only Toma's group is. Counts, over
-    /// `CAIRNWORLD_REPEATS` seeds, the rejections and the group calls made after them.
+    /// A GM that rejects an action has no interaction group changes to apply. Rowan stands outside the hut
+    /// and tries to take the flour sack inside it, where only Toma's interaction group is. Counts, over
+    /// `CAIRNWORLD_REPEATS` seeds, the rejections and the interaction group calls made after them.
     async fn real_model_gm_does_not_regroup_after_a_rejection(model: &DeviceModel) {
         let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
             .ok()
@@ -5293,9 +5372,12 @@ mod tests {
                 .fetch_one(&store.pool())
                 .await
                 .unwrap();
-            let start = store.character_group_id(first.character_id).await.unwrap();
+            let start = store
+                .character_interaction_group_id(first.character_id)
+                .await
+                .unwrap();
             store
-                .split_group_for_test(
+                .split_interaction_group_for_test(
                     start,
                     None,
                     vec![toma],
@@ -5385,7 +5467,7 @@ mod tests {
                     let who = agent
                         .character_name
                         .as_deref()
-                        .or(agent.group_name.as_deref());
+                        .or(agent.interaction_group_name.as_deref());
                     text += &format!(
                         "[{} {} {who:?}] {line}
 ",
@@ -5402,7 +5484,7 @@ mod tests {
         text
     }
 
-    /// Everything recorded since the last call, as one text: the groups, who is in them and
+    /// Everything recorded since the last call, as one text: the interaction groups, who is in them and
     /// which chat is each one's, then every history entry of every agent not yet shown.
     async fn live_chat_progress(
         store: &Store,
@@ -5410,17 +5492,17 @@ mod tests {
         shown: &mut std::collections::HashSet<i64>,
     ) -> String {
         let mut text = String::new();
-        let groups: Vec<(i64, String, bool, i64, i64)> = sqlx::query_as(
-            "SELECT \"group\".id, \"group\".name, \"group\".retired_at IS NOT NULL, \"group\".chat_id, chat.agent_id \
-             FROM \"group\" JOIN chat ON chat.id = \"group\".chat_id ORDER BY \"group\".id",
+        let interaction_groups: Vec<(i64, String, bool, i64, i64)> = sqlx::query_as(
+            "SELECT interaction_group.id, interaction_group.name, interaction_group.retired_at IS NOT NULL, interaction_group.chat_id, chat.agent_id \
+             FROM interaction_group JOIN chat ON chat.id = interaction_group.chat_id ORDER BY interaction_group.id",
         )
         .fetch_all(&store.pool())
         .await
         .unwrap();
-        for (id, name, retired, chat, agent) in groups {
+        for (id, name, retired, chat, agent) in interaction_groups {
             let members: Vec<String> = sqlx::query_scalar(
-                "SELECT character.name FROM character_group JOIN character ON character.id = character_group.character_id \
-                 WHERE character_group.group_id = ? ORDER BY character.id",
+                "SELECT character.name FROM character_interaction_group JOIN character ON character.id = character_interaction_group.character_id \
+                 WHERE character_interaction_group.interaction_group_id = ? ORDER BY character.id",
             )
             .bind(id)
             .fetch_all(&store.pool())
@@ -5447,7 +5529,7 @@ mod tests {
     /// itself only checks that no model output was rejected.
     #[tokio::test]
     #[ignore = "a recorded live chat to read, not a pass/fail check; needs a CUDA GPU"]
-    async fn a_live_chat_across_group_changes() {
+    async fn a_live_chat_across_interaction_group_changes() {
         let model = DeviceModel::load().await;
         let (_, _, sampling, limits) = model.parts();
         let (game, store, _db, first, second) =
@@ -5497,9 +5579,9 @@ mod tests {
             record += &live_chat_progress(&store, &first, &mut shown).await;
             std::fs::write("target/tmp/live_chat.log", &record).unwrap();
             // What each GM was given for its first model call of the turn, as the model got it:
-            // the GM judging the action, and the GM of any group it sent characters to.
+            // the GM judging the action, and the GM of any interaction group it sent characters to.
             let gm_inferences: Vec<i64> = sqlx::query_scalar(
-                "SELECT MIN(inference.id) FROM inference                  JOIN chat ON chat.agent_id = inference.agent_id                  WHERE chat.group_id IS NOT NULL AND inference.id > ?                  GROUP BY inference.agent_id ORDER BY MIN(inference.id)",
+                "SELECT MIN(inference.id) FROM inference                  JOIN chat ON chat.agent_id = inference.agent_id                  WHERE chat.interaction_group_id IS NOT NULL AND inference.id > ?                  GROUP BY inference.agent_id ORDER BY MIN(inference.id)",
             )
             .bind(before)
             .fetch_all(&store.pool())
@@ -5782,7 +5864,7 @@ mod tests {
         }
     }
 
-    /// A real GM resolves a run of speech and look actions in one group, so its
+    /// A real GM resolves a run of speech and look actions in one interaction group, so its
     /// history grows with earlier approvals and narration. Targeted regression
     /// coverage: it caught the GM skipping its approval call as history grew, so
     /// run it for GM prompt or context changes. It says nothing about the
@@ -6098,7 +6180,7 @@ mod tests {
                 .await
                 .unwrap();
             let gm_inferences: Vec<i64> = sqlx::query_scalar(
-                "SELECT inference.id FROM inference JOIN chat ON chat.agent_id = inference.agent_id WHERE chat.group_id IS NOT NULL AND inference.id > ? ORDER BY inference.id",
+                "SELECT inference.id FROM inference JOIN chat ON chat.agent_id = inference.agent_id WHERE chat.interaction_group_id IS NOT NULL AND inference.id > ? ORDER BY inference.id",
             )
             .bind(before)
             .fetch_all(&store.pool())
@@ -6288,10 +6370,10 @@ mod tests {
         game.shutdown().await.unwrap();
     }
 
-    /// The real GM keeps the groups right as a character moves. From its own known start each
+    /// The real GM keeps the interaction groups right as a character moves. From its own known start each
     /// time: Rowan joins Toma in the hut while Mara and Iris stay outside (only Rowan changes
-    /// group, into Toma's), walks off alone from everyone (a new group), and walks back to the
-    /// others (everyone together again). Each result is read from who shares a group.
+    /// interaction group, into Toma's), walks off alone from everyone (a new interaction group), and walks back to the
+    /// others (everyone together again). Each result is read from who shares an interaction group.
     /// `CAIRNWORLD_REPEATS` runs the cases again with another seed each time, to measure how
     /// often each goes wrong.
     async fn real_model_gm_regroups_characters(model: &DeviceModel) {
@@ -6352,7 +6434,7 @@ mod tests {
         )
         .await;
         let right = regrouped_rightly(case, &store, [rowan, iris, mara, toma]).await;
-        let calls = recorded_group_calls(&store).await;
+        let calls = recorded_interaction_group_calls(&store).await;
         println!(
             "GM GROUPS #{repeat} {case}: {} | group calls: {calls:?}",
             if right { "ok" } else { "WRONG" },
@@ -6377,14 +6459,14 @@ mod tests {
     }
 
     /// The hut scenario; the crowd case adds eight villagers standing with Mara, so listing the
-    /// group is long.
+    /// interaction group is long.
     fn regroup_scenario(case: &str) -> Scenario {
         let mut scenario = Scenario::hut();
         let crowd = if case == "a crowd joins Toma" { 8 } else { 0 };
         for number in 1..=crowd {
             scenario.npcs.push(crate::scenario::Npc {
                 name: format!("Villager {number}"),
-                group: "charcoal hut".into(),
+                interaction_group: "charcoal hut".into(),
                 position: "outside the hut, with Mara".into(),
                 description: "A villager who came with Mara to help.".into(),
                 background: String::new(),
@@ -6405,23 +6487,23 @@ mod tests {
             .unwrap()
     }
 
-    /// Whether all the characters are in one group.
+    /// Whether all the characters are in one interaction group.
     async fn together(store: &Store, ids: Vec<i64>) -> bool {
-        let mut groups = Vec::new();
+        let mut interaction_groups = Vec::new();
         for id in ids {
-            groups.push(store.character_group_id(id).await.unwrap());
+            interaction_groups.push(store.character_interaction_group_id(id).await.unwrap());
         }
-        groups.dedup();
-        groups.len() == 1
+        interaction_groups.dedup();
+        interaction_groups.len() == 1
     }
 
     /// Put the characters where the case starts, and say what Rowan does.
     async fn regroup_start(case: &str, store: &Store, rowan: i64, toma: i64) -> &'static str {
-        let start = store.character_group_id(rowan).await.unwrap();
+        let start = store.character_interaction_group_id(rowan).await.unwrap();
         match case {
             "joins Toma" | "a crowd joins Toma" => {
                 store
-                    .split_group_for_test(
+                    .split_interaction_group_for_test(
                         start,
                         None,
                         vec![toma],
@@ -6440,7 +6522,7 @@ mod tests {
             }
             _ => {
                 store
-                    .split_group_for_test(
+                    .split_interaction_group_for_test(
                         start,
                         None,
                         vec![rowan],
@@ -6453,7 +6535,7 @@ mod tests {
         }
     }
 
-    /// Whether the groups are as the case should leave them.
+    /// Whether the interaction groups are as the case should leave them.
     async fn regrouped_rightly(case: &str, store: &Store, ids: [i64; 4]) -> bool {
         let [rowan, iris, mara, toma] = ids;
         match case {
@@ -6479,8 +6561,8 @@ mod tests {
         }
     }
 
-    /// The group calls the GM made, each as its name and arguments.
-    async fn recorded_group_calls(store: &Store) -> Vec<String> {
+    /// The interaction group calls the GM made, each as its name and arguments.
+    async fn recorded_interaction_group_calls(store: &Store) -> Vec<String> {
         let calls: Vec<String> = sqlx::query_scalar(
             "SELECT json_extract(value, '$.name') || ' ' || json_extract(value, '$.arguments') \
              FROM recorded_content, json_each(json_extract(recorded_content.body, '$.content.value')) \
@@ -6512,8 +6594,8 @@ mod tests {
             .mark_character_present(installed.member.character_id)
             .await
             .unwrap();
-        let original_group_id = store
-            .character_group_id(installed.member.character_id)
+        let original_interaction_group_id = store
+            .character_interaction_group_id(installed.member.character_id)
             .await
             .unwrap();
         let creation = store
@@ -6533,7 +6615,7 @@ mod tests {
             .await
             .unwrap();
         // Omits Mara and Toma entirely - not a complete partition of the
-        // group's current membership.
+        // interaction group's current membership.
         let incomplete_split = serde_json::json!({
         "character_ids": [], "current_group_name": "outside the hut", "new_group_name": "inside the hut" })
         .to_string();
@@ -6592,17 +6674,17 @@ mod tests {
             split_result.contains("Tool arguments were rejected"),
             "an incomplete partition must be rejected: {split_result}"
         );
-        let unchanged_group = store
-            .character_group_id(installed.member.character_id)
+        let unchanged_interaction_group = store
+            .character_interaction_group_id(installed.member.character_id)
             .await
             .unwrap();
         assert_eq!(
-            unchanged_group, original_group_id,
+            unchanged_interaction_group, original_interaction_group_id,
             "a rejected split must leave membership unchanged"
         );
         let (retired_at,): (Option<String>,) =
-            sqlx::query_as("SELECT retired_at FROM \"group\" WHERE id = ?")
-                .bind(original_group_id)
+            sqlx::query_as("SELECT retired_at FROM interaction_group WHERE id = ?")
+                .bind(original_interaction_group_id)
                 .fetch_one(&store.pool())
                 .await
                 .unwrap();
@@ -6613,7 +6695,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_second_topology_proposal_in_one_batch_against_an_already_split_group_is_rejected() {
+    async fn a_second_topology_proposal_in_one_batch_against_an_already_split_interaction_group_is_rejected()
+     {
         let TestWorld {
             db: _db,
             store,
@@ -6648,10 +6731,10 @@ mod tests {
             .ready_to_begin(&installed.member, creation.id, None)
             .await
             .unwrap();
-        // Two split_group calls against the same source group in one batch:
+        // Two split_group calls against the same source interaction group in one batch:
         // the first retires it, so the second (still describing the
         // now-stale original membership) must be rejected rather than
-        // applied against a group that no longer exists as an active split
+        // applied against an interaction group that no longer exists as an active split
         // source (design.md: "A stale second topology proposal gets a
         // rejected result").
         let first_split = serde_json::json!({
@@ -6733,17 +6816,17 @@ mod tests {
             second_result.contains("Tool arguments were rejected"),
             "the second proposal against the now-retired source must be rejected, not applied: {second_result}"
         );
-        let adventurer_group = store
-            .character_group_id(installed.member.character_id)
+        let adventurer_interaction_group = store
+            .character_interaction_group_id(installed.member.character_id)
             .await
             .unwrap();
-        let mara_group = store.character_group_id(mara_id).await.unwrap();
-        let toma_group = store.character_group_id(toma_id).await.unwrap();
+        let mara_interaction_group = store.character_interaction_group_id(mara_id).await.unwrap();
+        let toma_interaction_group = store.character_interaction_group_id(toma_id).await.unwrap();
         assert_eq!(
-            adventurer_group, mara_group,
+            adventurer_interaction_group, mara_interaction_group,
             "only the first split's partitioning must stand"
         );
-        assert_ne!(adventurer_group, toma_group);
+        assert_ne!(adventurer_interaction_group, toma_interaction_group);
     }
 
     #[tokio::test]
@@ -7022,8 +7105,14 @@ mod tests {
             completed.await.unwrap();
         }
         let_presence_handlers_run(&game, &first).await;
-        let group_id = store.character_group_id(first.character_id).await.unwrap();
-        let announced = store.presence_narration(group_id).await.unwrap();
+        let interaction_group_id = store
+            .character_interaction_group_id(first.character_id)
+            .await
+            .unwrap();
+        let announced = store
+            .presence_narration(interaction_group_id)
+            .await
+            .unwrap();
         assert_eq!(
             announced.last_announced_character_ids,
             [first.character_id, second.character_id]
@@ -7332,7 +7421,7 @@ mod tests {
         }]))
     }
 
-    /// The GM ending its turn by narrating `text` to the whole group.
+    /// The GM ending its turn by narrating `text` to the whole interaction group.
     fn narrate(text: &str) -> Response {
         tool_call("narrate_group", serde_json::json!({ "text": text }))
     }
@@ -7422,7 +7511,7 @@ mod tests {
         gate: Arc<Mutex<Option<Gate>>>,
     }
 
-    /// Two ready players and the NPCs Mara and Toma in one group, with an empty script.
+    /// Two ready players and the NPCs Mara and Toma in one interaction group, with an empty script.
     async fn speech_scene() -> SpeechScene {
         speech_scene_with_limits(Limits::default()).await
     }
@@ -7517,7 +7606,7 @@ mod tests {
             heard(&scene.store, &scene.first).await,
             std::slice::from_ref(&expected)
         );
-        // An NPC in the group has it in its own history, with the same words.
+        // An NPC in the interaction group has it in its own history, with the same words.
         assert_eq!(heard_by_npc(&scene.store, "Toma").await, [expected]);
         // The GM learns of it through its approval result.
         let gm_report = tool_results(&scene.requests.lock().unwrap()[2]);
@@ -7533,10 +7622,10 @@ mod tests {
             scene.store.agent_chat(scene.first.agent_id).await.unwrap(),
             scene
                 .store
-                .group_chat(
+                .interaction_group_chat(
                     scene
                         .store
-                        .character_group_id(scene.first.character_id)
+                        .character_interaction_group_id(scene.first.character_id)
                         .await
                         .unwrap(),
                 )
@@ -7880,10 +7969,10 @@ mod tests {
             .unwrap();
         let gm_history = scene
             .store
-            .group_chat(
+            .interaction_group_chat(
                 scene
                     .store
-                    .character_group_id(scene.first.character_id)
+                    .character_interaction_group_id(scene.first.character_id)
                     .await
                     .unwrap(),
             )
@@ -8298,7 +8387,7 @@ mod tests {
             // Narrating before the action is decided.
             tool_call("narrate_group", serde_json::json!({"text": "Too early."})),
             approve(1),
-            // A character who is not in the group.
+            // A character who is not in the interaction group.
             tool_call(
                 "narrate_characters",
                 serde_json::json!({"character_ids": [999_999], "text": "To a stranger."}),
@@ -9540,7 +9629,7 @@ mod tests {
             &scene.store.npc_scene(mara).await.unwrap().inventory
         ));
         let chat: i64 =
-            sqlx::query_scalar("SELECT chat_id FROM \"group\" WHERE world_id = ? LIMIT 1")
+            sqlx::query_scalar("SELECT chat_id FROM interaction_group WHERE world_id = ? LIMIT 1")
                 .bind(scene.first.world_id)
                 .fetch_one(&scene.store.pool())
                 .await
@@ -9983,10 +10072,10 @@ mod tests {
         assert!(scene.game.hand_raised(&scene.second).await.unwrap());
     }
 
-    /// One group's raised hand must not stop another group's NPCs, even when the
-    /// held group's collection is the older one.
+    /// One interaction group's raised hand must not stop another interaction group's NPCs, even when the
+    /// held interaction group's collection is the older one.
     #[tokio::test]
-    async fn a_raised_hand_does_not_hold_back_another_group() {
+    async fn a_raised_hand_does_not_hold_back_another_interaction_group() {
         let scene = speech_scene().await;
         let id_of = |name: &'static str| {
             let pool = scene.store.pool();
@@ -10004,7 +10093,7 @@ mod tests {
             Arc::new(tokio::sync::Notify::new()),
             Arc::new(tokio::sync::Notify::new()),
         );
-        // The group splits: first with Mara outside, second with Toma inside.
+        // The interaction group splits: first with Mara outside, second with Toma inside.
         scene.responses.lock().unwrap().extend([
             tool_call(
                 "move",
@@ -10081,7 +10170,7 @@ mod tests {
         release.notify_one();
         asking.await.unwrap().unwrap();
 
-        // The outside group's NPC answers although the older inside collection waits.
+        // The outside interaction group's NPC answers although the older inside collection waits.
         let mut answered = false;
         for _ in 0..200 {
             if heard(&scene.store, &scene.first)
@@ -10094,11 +10183,12 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
-        let collections: Vec<(i64, i64, String)> =
-            sqlx::query_as("SELECT id, group_id, state FROM npc_response_collection ORDER BY id")
-                .fetch_all(&scene.store.pool())
-                .await
-                .unwrap();
+        let collections: Vec<(i64, i64, String)> = sqlx::query_as(
+            "SELECT id, interaction_group_id, state FROM npc_response_collection ORDER BY id",
+        )
+        .fetch_all(&scene.store.pool())
+        .await
+        .unwrap();
         assert!(
             answered,
             "the held group stopped the other group's NPCs; requests {} collections {collections:?} first heard {:?} failed {:?}",
@@ -10370,17 +10460,19 @@ mod tests {
     #[tokio::test]
     async fn a_new_character_arriving_changes_what_npcs_see_of_the_scene() {
         let scene = speech_scene().await;
-        let group: i64 =
-            sqlx::query_scalar("SELECT id FROM \"group\" WHERE retired_at IS NULL LIMIT 1")
+        let interaction_group: i64 =
+            sqlx::query_scalar("SELECT id FROM interaction_group WHERE retired_at IS NULL LIMIT 1")
                 .fetch_one(&scene.store.pool())
                 .await
                 .unwrap();
         let revision = |store: Store| async move {
-            sqlx::query_scalar::<_, i64>("SELECT scene_revision FROM \"group\" WHERE id = ?")
-                .bind(group)
-                .fetch_one(&store.pool())
-                .await
-                .unwrap()
+            sqlx::query_scalar::<_, i64>(
+                "SELECT scene_revision FROM interaction_group WHERE id = ?",
+            )
+            .bind(interaction_group)
+            .fetch_one(&store.pool())
+            .await
+            .unwrap()
         };
         let before = revision(scene.store.clone()).await;
 
@@ -10477,7 +10569,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn splitting_the_group_drops_replies_chosen_for_the_old_one() {
+    async fn splitting_the_interaction_group_drops_replies_chosen_for_the_old_one() {
         let scene = speech_scene().await;
         let speaker = scene.names[0].clone();
         let (reached, release) = (
@@ -10510,7 +10602,7 @@ mod tests {
             propose("It is in the hut.", &speaker, 2),
             approve(2),
             narrate("Mara speaks."),
-            // While Toma's chosen reply waits, the other player splits the group.
+            // While Toma's chosen reply waits, the other player splits the interaction group.
             tool_call(
                 "move",
                 serde_json::json!({"description": "the room"}),
@@ -10570,7 +10662,7 @@ mod tests {
     async fn a_player_who_loses_access_between_tied_replies_does_not_hear_the_second() {
         let scene = speech_scene().await;
         let speaker = scene.names[0].clone();
-        // A guest who has joined the group, and will be removed from the world.
+        // A guest who has joined the interaction group, and will be removed from the world.
         let owner = scene.first.user_id;
         let world = scene.first.world_id;
         let invitation = scene
@@ -10659,7 +10751,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn merging_groups_drops_replies_chosen_for_the_group_that_no_longer_exists() {
+    async fn merging_interaction_groups_drops_replies_chosen_for_the_interaction_group_that_no_longer_exists()
+     {
         let scene = speech_scene().await;
         let speaker = scene.names[0].clone();
         let call = |name: &str, arguments: serde_json::Value| ToolCall {
@@ -10693,14 +10786,15 @@ mod tests {
             .await
             .unwrap();
         wait_for_npc_work(&scene).await;
-        let groups: Vec<i64> =
-            sqlx::query_scalar("SELECT id FROM \"group\" WHERE retired_at IS NULL ORDER BY id")
-                .fetch_all(&scene.store.pool())
-                .await
-                .unwrap();
-        assert_eq!(groups.len(), 2);
+        let interaction_groups: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM interaction_group WHERE retired_at IS NULL ORDER BY id",
+        )
+        .fetch_all(&scene.store.pool())
+        .await
+        .unwrap();
+        assert_eq!(interaction_groups.len(), 2);
 
-        // Tied replies in the hut; between them the other player merges the groups.
+        // Tied replies in the hut; between them the other player merges the interaction groups.
         let (reached, release) = (
             Arc::new(tokio::sync::Notify::new()),
             Arc::new(tokio::sync::Notify::new()),
@@ -10734,7 +10828,7 @@ mod tests {
                     "move_to_group",
                     serde_json::json!({
                         "character_ids": [scene.second.character_id],
-                        "group_id": groups[0],
+                        "group_id": interaction_groups[0],
                         "current_group_name": "the yard",
                         "joined_group_name": "everyone at the hut",
                     }),
@@ -10831,7 +10925,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn speech_in_one_group_gives_the_other_group_no_opportunity() {
+    async fn speech_in_one_interaction_group_gives_the_other_interaction_group_no_opportunity() {
         let scene = speech_scene().await;
         let id_of = |name: &'static str| {
             let pool = scene.store.pool();
@@ -10924,7 +11018,7 @@ mod tests {
         let (game, store, _db, first, _second) =
             two_player_bread_thief_game_with_limits(backend, limits).await;
         // Sized so the third action overflows with the GM packet as it is; change the packet and this
-        // moves with it (5400 before the group description was dropped).
+        // moves with it (5400 before the interaction group description was dropped).
         fixed_context.max_chars.store(5310, Ordering::SeqCst);
 
         let narration =
@@ -11539,7 +11633,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn group_changes_preserve_presence_and_wake_existing_viewers() {
+    async fn interaction_group_changes_preserve_presence_and_wake_existing_viewers() {
         // Mara and Toma decide about the arrival they are told of.
         let (backend, _) =
             ScriptedBackend::recording([narrate("Both arrive."), do_nothing(), do_nothing()]);
@@ -11554,7 +11648,10 @@ mod tests {
         let_presence_handlers_run(&game, &first).await;
         game.connect(&second).await.unwrap();
         let_presence_handlers_run(&game, &first).await;
-        let original = store.character_group_id(first.character_id).await.unwrap();
+        let original = store
+            .character_interaction_group_id(first.character_id)
+            .await
+            .unwrap();
         let before = store.presence_narration(original).await.unwrap();
         assert_eq!(
             before.last_announced_character_ids,
@@ -11597,8 +11694,11 @@ mod tests {
             .await
             .unwrap();
         wait_for_npc_work_of(&game, &store, &first).await;
-        let players = store.character_group_id(second.character_id).await.unwrap();
-        let alone = store.character_group_id(toma).await.unwrap();
+        let players = store
+            .character_interaction_group_id(second.character_id)
+            .await
+            .unwrap();
+        let alone = store.character_interaction_group_id(toma).await.unwrap();
         let split_state = store.presence_narration(players).await.unwrap();
         let split_preserved =
             split_state.last_announced_character_ids == before.last_announced_character_ids;
@@ -11626,7 +11726,10 @@ mod tests {
             .await
             .unwrap();
         let earliest = store.presence_narration(alone).await.unwrap().due_at;
-        let players_members = store.group_character_ids(players).await.unwrap();
+        let players_members = store
+            .interaction_group_character_ids(players)
+            .await
+            .unwrap();
         responses.lock().unwrap().extend([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-2".into(),
@@ -11662,7 +11765,10 @@ mod tests {
             .await
             .unwrap();
         wait_for_npc_work_of(&game, &store, &first).await;
-        let merged = store.character_group_id(second.character_id).await.unwrap();
+        let merged = store
+            .character_interaction_group_id(second.character_id)
+            .await
+            .unwrap();
         let merge_state = store.presence_narration(merged).await.unwrap();
         let merge_preserved =
             merge_state.last_announced_character_ids == before.last_announced_character_ids;
@@ -11932,8 +12038,14 @@ mod tests {
         member: &PlayerAgent,
     ) {
         let_presence_handlers_run(game, member).await;
-        let group_id = store.character_group_id(member.character_id).await.unwrap();
-        let narration = store.presence_narration(group_id).await.unwrap();
+        let interaction_group_id = store
+            .character_interaction_group_id(member.character_id)
+            .await
+            .unwrap();
+        let narration = store
+            .presence_narration(interaction_group_id)
+            .await
+            .unwrap();
         assert!(
             narration.due_at.is_some(),
             "the transition must schedule a deadline"
@@ -11942,7 +12054,7 @@ mod tests {
             .unwrap()
             .sender
             .send(WorldEvent::PresenceDeadline {
-                group_id,
+                interaction_group_id,
                 generation: narration.generation,
             })
             .await
@@ -11956,7 +12068,7 @@ mod tests {
             ScriptedBackend::recording([narrate("Someone arrives.")]);
         let (game, _store, _db, first, _second) = two_player_bread_thief_game(backend).await;
 
-        // The group has never been announced online before: this is "first
+        // The interaction group has never been announced online before: this is "first
         // arrival after an empty period," which is delayed behind the
         // departure deadline (here, zero seconds), not immediate.
         let _first_connection = game.connect(&first).await.unwrap();
@@ -11984,13 +12096,16 @@ mod tests {
             wait_for_npc_work_of(&game, &store, &first).await;
             game.disconnect(&first, connection).await.unwrap();
             let_presence_handlers_run(&game, &first).await;
-            let group = store.character_group_id(first.character_id).await.unwrap();
-            let departing = store.presence_narration(group).await.unwrap();
-            store
-                .schedule_presence_deadline(group, 30, departing.generation)
+            let interaction_group = store
+                .character_interaction_group_id(first.character_id)
                 .await
                 .unwrap();
-            let before = store.presence_narration(group).await.unwrap();
+            let departing = store.presence_narration(interaction_group).await.unwrap();
+            store
+                .schedule_presence_deadline(interaction_group, 30, departing.generation)
+                .await
+                .unwrap();
+            let before = store.presence_narration(interaction_group).await.unwrap();
             let backend = game.backend.clone();
             let closed = game.world(first.world_id).unwrap().sender.clone();
             drop(game);
@@ -12006,7 +12121,7 @@ mod tests {
                     .iter()
                     .all(|member| !member.online)
             );
-            let recovered = store.presence_narration(group).await.unwrap();
+            let recovered = store.presence_narration(interaction_group).await.unwrap();
             assert_eq!(
                 recovered.last_announced_character_ids,
                 before.last_announced_character_ids
@@ -12024,7 +12139,7 @@ mod tests {
             );
             if returning == 0 {
                 store
-                    .schedule_presence_deadline(group, -1, recovered.generation)
+                    .schedule_presence_deadline(interaction_group, -1, recovered.generation)
                     .await
                     .unwrap();
             }
@@ -12067,12 +12182,12 @@ mod tests {
                 deliver_presence_deadline(&game, &store, &first).await;
                 wait_for_npc_work_of(&game, &store, &first).await;
             }
-            let settled = store.presence_narration(group).await.unwrap();
+            let settled = store.presence_narration(interaction_group).await.unwrap();
             assert!(settled.due_at.is_none());
             assert_eq!(settled.waiting_for_return, returning == 0);
             assert_eq!(gm_requests(&requests), if returning == 1 { 2 } else { 1 });
             // A consumed generation cannot deliver a second narration.
-            game.handle_presence_deadline(group, recovered.generation)
+            game.handle_presence_deadline(interaction_group, recovered.generation)
                 .await
                 .unwrap();
             assert_eq!(gm_requests(&requests), if returning == 1 { 2 } else { 1 });
@@ -12084,7 +12199,7 @@ mod tests {
         let (backend, requests) = ScriptedBackend::recording([narrate("Undelivered arrival.")]);
         let (game, store, _db, first, second) =
             two_player_bread_thief_game_with_deadline(backend, 3600).await;
-        // Joins the group before the failure, so it is a member who perceived it.
+        // Joins the interaction group before the failure, so it is a member who perceived it.
         let viewer = store
             .find_or_create_user("presence-viewer@example.test", "Viewer")
             .await
@@ -12100,8 +12215,11 @@ mod tests {
         game.connect(&first).await.unwrap();
         game.connect(&second).await.unwrap();
         let_presence_handlers_run(&game, &first).await;
-        let group = store.character_group_id(first.character_id).await.unwrap();
-        let before = store.presence_narration(group).await.unwrap();
+        let interaction_group = store
+            .character_interaction_group_id(first.character_id)
+            .await
+            .unwrap();
+        let before = store.presence_narration(interaction_group).await.unwrap();
         let chat = store.agent_chat(second.agent_id).await.unwrap();
         let trigger = format!(
             "CREATE TRIGGER fail_presence_delivery BEFORE INSERT ON message WHEN NEW.role = '\"Narration\"' AND (SELECT chat_id FROM history_entry WHERE id = NEW.id) = {} BEGIN SELECT RAISE(ABORT, 'presence recipient failure'); END",
@@ -12110,7 +12228,7 @@ mod tests {
         sqlx::query(&trigger).execute(&store.pool()).await.unwrap();
         let mut notices = game.subscribe(&first).await.unwrap();
         deliver_presence_deadline(&game, &store, &first).await;
-        let after = store.presence_narration(group).await.unwrap();
+        let after = store.presence_narration(interaction_group).await.unwrap();
         assert_eq!(
             after.last_announced_character_ids,
             before.last_announced_character_ids
@@ -12175,7 +12293,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn arrival_into_an_already_announced_occupied_group_narrates_immediately() {
+    async fn arrival_into_an_already_announced_occupied_interaction_group_narrates_immediately() {
         let (backend, recorded_requests) = ScriptedBackend::recording([
             narrate("Someone arrives."),
             narrate("Someone else arrives."),
@@ -12239,7 +12357,10 @@ mod tests {
         let (game, store, _db, first, second) =
             two_player_bread_thief_game_with_deadline(backend, 60).await;
         // Keep the departure window open until both transport changes have completed.
-        let group_id = store.character_group_id(first.character_id).await.unwrap();
+        let interaction_group_id = store
+            .character_interaction_group_id(first.character_id)
+            .await
+            .unwrap();
         let first_connection = game.connect(&first).await.unwrap();
         deliver_presence_deadline(&game, &store, &first).await;
         wait_for_npc_work_of(&game, &store, &first).await;
@@ -12258,7 +12379,10 @@ mod tests {
             2,
             "returning before the deadline must cancel the departure without ever narrating it"
         );
-        let narration = store.presence_narration(group_id).await.unwrap();
+        let narration = store
+            .presence_narration(interaction_group_id)
+            .await
+            .unwrap();
         assert!(
             narration.due_at.is_none(),
             "the cancelled departure must not leave a stale pending deadline"
@@ -12266,7 +12390,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_empty_group_narrates_nothing_on_the_deadline() {
+    async fn an_empty_interaction_group_narrates_nothing_on_the_deadline() {
         // Mara and Toma each decide about every arrival they are told of.
         let (backend, recorded_requests) = ScriptedBackend::recording([
             narrate("Someone arrives."),
@@ -12304,8 +12428,11 @@ mod tests {
             2,
             "an empty group retains the difference without running an inference"
         );
-        let group = store.character_group_id(first.character_id).await.unwrap();
-        let empty = store.presence_narration(group).await.unwrap();
+        let interaction_group = store
+            .character_interaction_group_id(first.character_id)
+            .await
+            .unwrap();
+        let empty = store.presence_narration(interaction_group).await.unwrap();
         assert_eq!(
             empty.last_announced_character_ids,
             [first.character_id, second.character_id]
@@ -12327,7 +12454,7 @@ mod tests {
         );
         assert!(
             !store
-                .presence_narration(group)
+                .presence_narration(interaction_group)
                 .await
                 .unwrap()
                 .waiting_for_return
@@ -12335,7 +12462,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn group_tools_reject_foreign_worlds_before_compaction_or_mutation() {
+    async fn interaction_group_tools_reject_foreign_worlds_before_compaction_or_mutation() {
         for case in 0..2 {
             let (backend, requests) = ScriptedBackend::recording([]);
             let responses = Arc::clone(&backend.responses);
@@ -12345,22 +12472,33 @@ mod tests {
                 .await
                 .unwrap();
             let mut scenario = Scenario::hut();
-            let mut second_group = scenario.groups[0].clone();
-            second_group.name = "other group".into();
-            scenario.npcs[0].group = second_group.name.clone();
-            scenario.groups.push(second_group);
+            let mut second_interaction_group = scenario.interaction_groups[0].clone();
+            second_interaction_group.name = "other group".into();
+            scenario.npcs[0].interaction_group = second_interaction_group.name.clone();
+            scenario.interaction_groups.push(second_interaction_group);
             let other = store.install_scenario(&owner, &scenario).await.unwrap();
             game.start_world(World::install(&game.worlds, other.world_id));
-            let foreign_groups: Vec<i64> =
-                sqlx::query_scalar("SELECT id FROM \"group\" WHERE world_id = ? ORDER BY id")
-                    .bind(other.world_id)
-                    .fetch_all(&store.pool())
+            let foreign_interaction_groups: Vec<i64> = sqlx::query_scalar(
+                "SELECT id FROM interaction_group WHERE world_id = ? ORDER BY id",
+            )
+            .bind(other.world_id)
+            .fetch_all(&store.pool())
+            .await
+            .unwrap();
+            let local_interaction_group = store
+                .character_interaction_group_id(member.character_id)
+                .await
+                .unwrap();
+            // Every potential merge source exceeds the real preparation threshold.
+            for interaction_group in [
+                local_interaction_group,
+                foreign_interaction_groups[0],
+                foreign_interaction_groups[1],
+            ] {
+                let chat = store
+                    .interaction_group_chat(interaction_group)
                     .await
                     .unwrap();
-            let local_group = store.character_group_id(member.character_id).await.unwrap();
-            // Every potential merge source exceeds the real preparation threshold.
-            for group in [local_group, foreign_groups[0], foreign_groups[1]] {
-                let chat = store.group_chat(group).await.unwrap();
                 let sequence = store
                     .begin_sequence(chat.world_id(), "source history")
                     .await
@@ -12378,9 +12516,9 @@ mod tests {
                 store.finish_sequence(sequence.id, None).await.unwrap();
             }
             let characters: Vec<i64> = sqlx::query_scalar(
-                "SELECT character_id FROM character_group WHERE group_id = ? ORDER BY character_id",
+                "SELECT character_id FROM character_interaction_group WHERE interaction_group_id = ? ORDER BY character_id",
             )
-            .bind(foreign_groups[0])
+            .bind(foreign_interaction_groups[0])
             .fetch_all(&store.pool())
             .await
             .unwrap();
@@ -12394,17 +12532,17 @@ mod tests {
                     "move_to_group",
                     serde_json::json!({
                     "character_ids": [member.character_id],
-                    "group_id": foreign_groups[0],
+                    "group_id": foreign_interaction_groups[0],
                     }),
                 ),
             };
-            let before_groups: Vec<(i64, i64, Option<String>)> =
-                sqlx::query_as("SELECT id, chat_id, retired_at FROM \"group\" ORDER BY id")
+            let before_interaction_groups: Vec<(i64, i64, Option<String>)> =
+                sqlx::query_as("SELECT id, chat_id, retired_at FROM interaction_group ORDER BY id")
                     .fetch_all(&store.pool())
                     .await
                     .unwrap();
             let before_members: Vec<(i64, i64)> = sqlx::query_as(
-                "SELECT character_id, group_id FROM character_group ORDER BY character_id",
+                "SELECT character_id, interaction_group_id FROM character_interaction_group ORDER BY character_id",
             )
             .fetch_all(&store.pool())
             .await
@@ -12433,19 +12571,19 @@ mod tests {
             game.player_message(member.clone(), "Look around.")
                 .await
                 .unwrap();
-            let after_groups: Vec<(i64, i64, Option<String>)> =
-                sqlx::query_as("SELECT id, chat_id, retired_at FROM \"group\" ORDER BY id")
+            let after_interaction_groups: Vec<(i64, i64, Option<String>)> =
+                sqlx::query_as("SELECT id, chat_id, retired_at FROM interaction_group ORDER BY id")
                     .fetch_all(&store.pool())
                     .await
                     .unwrap();
             let after_members: Vec<(i64, i64)> = sqlx::query_as(
-                "SELECT character_id, group_id FROM character_group ORDER BY character_id",
+                "SELECT character_id, interaction_group_id FROM character_interaction_group ORDER BY character_id",
             )
             .fetch_all(&store.pool())
             .await
             .unwrap();
             assert_eq!(
-                after_groups, before_groups,
+                after_interaction_groups, before_interaction_groups,
                 "group structure changed in case {case}"
             );
             assert_eq!(
@@ -12467,7 +12605,7 @@ mod tests {
                 "case {case} ran extra model work"
             );
             let statuses: Vec<String> = sqlx::query_scalar("SELECT tool_execution.status FROM tool_execution JOIN inference ON inference.id = tool_execution.inference_id WHERE inference.agent_id = ? ORDER BY tool_execution.ordinal")
-                .bind(store.group_chat(local_group).await.unwrap().agent_id())
+                .bind(store.interaction_group_chat(local_interaction_group).await.unwrap().agent_id())
                 .fetch_all(&store.pool()).await.unwrap();
             assert_eq!(
                 statuses,
@@ -12479,7 +12617,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn party_presence_reports_group_members_and_online_state() {
+    async fn party_presence_reports_interaction_group_members_and_online_state() {
         let (backend, _recorded_requests) = ScriptedBackend::recording([]);
         let (game, store, _db, first, second) = two_player_bread_thief_game(backend).await;
         let first_connection = game.connect(&first).await.unwrap();
@@ -12489,7 +12627,7 @@ mod tests {
             .iter()
             .map(|member| (member.online, member.name.as_str()))
             .collect();
-        // Bread Thief's group also has Mara and Toma (NPCs, never online).
+        // Bread Thief's interaction group also has Mara and Toma (NPCs, never online).
         assert_eq!(
             party.len(),
             4,
@@ -12515,11 +12653,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn live_narration_does_not_cross_groups_sharing_one_location() {
+    async fn live_narration_does_not_cross_interaction_groups_sharing_one_location() {
         let (backend, _) = ScriptedBackend::recording([]);
         let script = Arc::clone(&backend.responses);
         let (game, store, _db, first, second) = two_player_bread_thief_game(backend).await;
-        let group_id = store.character_group_id(first.character_id).await.unwrap();
+        let interaction_group_id = store
+            .character_interaction_group_id(first.character_id)
+            .await
+            .unwrap();
         let split = serde_json::json!({
             "character_ids": [second.character_id], "current_group_name": "outside the hut", "new_group_name": "inside the hut" })
         .to_string();
@@ -12543,7 +12684,7 @@ mod tests {
             ])),
             narrate("The group splits up."),
             narrate("You arrive on your own."),
-            // Mara and Toma, left with the first group, hear it.
+            // Mara and Toma, left with the first interaction group, hear it.
             do_nothing(),
             do_nothing(),
             response(Content::ToolCalls(vec![ToolCall {
@@ -12568,10 +12709,13 @@ mod tests {
             .mark_character_present(second.character_id)
             .await
             .unwrap();
-        let presence = store.presence_narration(group_id).await.unwrap();
+        let presence = store
+            .presence_narration(interaction_group_id)
+            .await
+            .unwrap();
         store
             .announce_presence(
-                group_id,
+                interaction_group_id,
                 &[first.character_id, second.character_id],
                 presence.generation,
             )
@@ -12613,12 +12757,21 @@ mod tests {
             "the arrival is narrated only to the group arrived in"
         );
         assert_ne!(
-            store.character_group_id(first.character_id).await.unwrap(),
-            store.character_group_id(second.character_id).await.unwrap()
+            store
+                .character_interaction_group_id(first.character_id)
+                .await
+                .unwrap(),
+            store
+                .character_interaction_group_id(second.character_id)
+                .await
+                .unwrap()
         );
         for member in [&first, &second] {
-            let group = store.character_group_id(member.character_id).await.unwrap();
-            let presence = store.presence_narration(group).await.unwrap();
+            let interaction_group = store
+                .character_interaction_group_id(member.character_id)
+                .await
+                .unwrap();
+            let presence = store.presence_narration(interaction_group).await.unwrap();
             assert_eq!(presence.last_announced_character_ids, [member.character_id]);
             assert!(!presence.waiting_for_return);
         }

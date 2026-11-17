@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT character.id FROM character_interaction_group JOIN character ON character.id = character_interaction_group.character_id WHERE character_interaction_group.interaction_group_id = ? AND character.role = 'npc' AND character.deleted = 0 ORDER BY character.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3bf3aceba7ec4eaf6de17d27d21e3bdd7bb438f140373d1eaeec93a7ec056a9c"
+}

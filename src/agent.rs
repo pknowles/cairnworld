@@ -417,7 +417,7 @@ struct TurnRun<'a, 't, B: Backend> {
     definitions: Vec<ToolDefinition>,
     ending_tools: Vec<String>,
     /// The grouping proposals accepted so far, applied when the turn ends.
-    accepted: std::sync::Mutex<crate::store::AcceptedGroupChanges>,
+    accepted: std::sync::Mutex<crate::store::AcceptedInteractionGroupChanges>,
 }
 
 impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
@@ -454,7 +454,9 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
             invocation_id,
             definitions,
             ending_tools,
-            accepted: std::sync::Mutex::new(crate::store::AcceptedGroupChanges::default()),
+            accepted: std::sync::Mutex::new(
+                crate::store::AcceptedInteractionGroupChanges::default(),
+            ),
         })
     }
 
@@ -551,7 +553,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
     }
 
     async fn settle(&self, completion: Completion, used_tools: bool) -> Result<Settled> {
-        self.apply_accepted_group_changes().await?;
+        self.apply_accepted_interaction_group_changes().await?;
         self.backend
             .after_agent(self.store, self.turn.chat, &self.turn.events)
             .await
@@ -694,23 +696,23 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
                 .await
                 .with_context(|| format!("delivering result of tool call {call_id}"))
             {
-                // Every call has its result except a deferred group change,
+                // Every call has its result except a deferred interaction group change,
                 // which reports the failure.
                 return Err(close_failed_calls(self.store, inference_id, None, error).await);
             }
         }
         if !batch.pending_changes.is_empty() {
-            self.record_group_proposals(inference_id, batch.pending_changes)
+            self.record_interaction_group_proposals(inference_id, batch.pending_changes)
                 .await?;
         }
         Ok(batch.ended)
     }
 
     /// Grouping proposals are not applied while the turn runs (design.md's "Tool boundary"): the
-    /// GM narrates to the group it perceived the move in, and the groups change when the turn
+    /// GM narrates to the interaction group it perceived the move in, and the interaction groups change when the turn
     /// ends. Each is checked now, and answered, so the model can correct a mistake. A failure
     /// leaves each call without a result, so the calls are closed with it.
-    async fn record_group_proposals(
+    async fn record_interaction_group_proposals(
         &self,
         inference_id: i64,
         pending_changes: Vec<(String, i64, TopologyChange)>,
@@ -745,9 +747,9 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
         }
     }
 
-    /// The turn is over: the groups its accepted proposals change change now, after the joined
-    /// groups' chats have been compacted if they are large.
-    async fn apply_accepted_group_changes(&self) -> Result<()> {
+    /// The turn is over: the interaction groups its accepted proposals change change now, after the joined
+    /// interaction groups' chats have been compacted if they are large.
+    async fn apply_accepted_interaction_group_changes(&self) -> Result<()> {
         let accepted = std::mem::take(
             &mut *self
                 .accepted
@@ -899,12 +901,12 @@ async fn close_failed_calls(
     }
 }
 
-/// Before a merge commits, each source group's own chat may need
-/// compacting first (design.md's "Groups and shared GM history": "Before
+/// Before a merge commits, each source interaction group's own chat may need
+/// compacting first (design.md's "Interaction groups and shared GM history": "Before
 /// committing a merge, each incoming chat's unique suffix is eligible for
 /// compaction if its raw-message count exceeds `merge_chat_messages`...
 /// Run these jobs before capturing the final parent cuts, so their
-/// activation entries belong to the inherited history" and "group changes
+/// activation entries belong to the inherited history" and "interaction group changes
 /// wait for affected pending compactions"). This runs before
 /// `apply_topology_changes`'s own transaction - no database transaction may
 /// span inference execution - so `apply_merge` naturally reads each source
@@ -1928,8 +1930,8 @@ mod tests {
             installed,
             ..
         } = TestWorld::hut("agent-test", "warden@example.test", "Warden").await;
-        let original_group_id = store
-            .character_group_id(installed.member.character_id)
+        let original_interaction_group_id = store
+            .character_interaction_group_id(installed.member.character_id)
             .await
             .unwrap();
         let toma_id: i64 = sqlx::query_scalar("SELECT id FROM character WHERE name = 'Toma'")
@@ -1944,7 +1946,10 @@ mod tests {
             .begin_sequence(installed.world_id, "split")
             .await
             .unwrap();
-        let gm_history = store.group_chat(original_group_id).await.unwrap();
+        let gm_history = store
+            .interaction_group_chat(original_interaction_group_id)
+            .await
+            .unwrap();
         let split_invocation = store
             .start_invocation(
                 Some(split_trigger.id),
@@ -1980,9 +1985,9 @@ mod tests {
                     "split-1".to_string(),
                     executions[0],
                     tools::TopologyChange {
-                        group_id: original_group_id,
-                        target_group_id: None,
-                        split: tools::SplitGroup {
+                        interaction_group_id: original_interaction_group_id,
+                        target_interaction_group_id: None,
+                        split: tools::SplitInteractionGroup {
                             character_ids: vec![toma_id],
                             current_name: "player side".into(),
                             target_name: "Toma side".into(),
@@ -1994,7 +1999,7 @@ mod tests {
             .await
             .unwrap();
 
-        let mut accepted = crate::store::AcceptedGroupChanges::default();
+        let mut accepted = crate::store::AcceptedInteractionGroupChanges::default();
         store
             .record_topology_proposals(&mut accepted, changes)
             .await
@@ -2008,13 +2013,20 @@ mod tests {
             .await
             .unwrap();
 
-        let over_group_id = store
-            .character_group_id(installed.member.character_id)
+        let over_interaction_group_id = store
+            .character_interaction_group_id(installed.member.character_id)
             .await
             .unwrap();
-        let under_group_id = store.character_group_id(toma_id).await.unwrap();
-        let over_history = store.group_chat(over_group_id).await.unwrap();
-        let under_history = store.group_chat(under_group_id).await.unwrap();
+        let under_interaction_group_id =
+            store.character_interaction_group_id(toma_id).await.unwrap();
+        let over_history = store
+            .interaction_group_chat(over_interaction_group_id)
+            .await
+            .unwrap();
+        let under_history = store
+            .interaction_group_chat(under_interaction_group_id)
+            .await
+            .unwrap();
 
         // Seed the player's side with two raw messages - over a
         // merge_chat_messages threshold of 1; Toma's side stays empty.
@@ -2084,7 +2096,10 @@ mod tests {
         let backend = scheduler.foreground();
         let turn = Turn {
             events: tokio::sync::broadcast::channel(256).0,
-            chat: store.group_chat(over_group_id).await.unwrap(),
+            chat: store
+                .interaction_group_chat(over_interaction_group_id)
+                .await
+                .unwrap(),
             static_messages: &[],
             dynamic_context: DynamicContext::Fixed(&[]),
             tools: &[],
@@ -2125,9 +2140,9 @@ mod tests {
             "merge-1".to_string(),
             merge_executions[0],
             tools::TopologyChange {
-                group_id: over_group_id,
-                target_group_id: Some(under_group_id),
-                split: tools::SplitGroup {
+                interaction_group_id: over_interaction_group_id,
+                target_interaction_group_id: Some(under_interaction_group_id),
+                split: tools::SplitInteractionGroup {
                     character_ids: vec![installed.member.character_id],
                     current_name: "merged".into(),
                     target_name: "merged".into(),
@@ -2139,7 +2154,7 @@ mod tests {
             .resolve_topology_changes(merge_inference, changes)
             .await
             .unwrap();
-        let mut accepted = crate::store::AcceptedGroupChanges::default();
+        let mut accepted = crate::store::AcceptedInteractionGroupChanges::default();
         store
             .record_topology_proposals(&mut accepted, changes)
             .await

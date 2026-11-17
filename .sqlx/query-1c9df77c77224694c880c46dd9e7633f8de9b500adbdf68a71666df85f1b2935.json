@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT character.name FROM character_interaction_group JOIN character ON character.id = character_interaction_group.character_id WHERE character_interaction_group.interaction_group_id = ? AND character.deleted = 0",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1c9df77c77224694c880c46dd9e7633f8de9b500adbdf68a71666df85f1b2935"
+}

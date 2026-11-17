@@ -184,11 +184,11 @@ pub struct Limits {
     /// Before committing a merge, a source chat's own unique suffix (not
     /// counting shared ancestors) is compacted first when it exceeds this
     /// many raw messages, preserving `keep_raw_messages` at the end
-    /// (design.md's "Groups and shared GM history": "Before committing a
+    /// (design.md's "Interaction groups and shared GM history": "Before committing a
     /// merge, each incoming chat's unique suffix is eligible for
     /// compaction if its raw-message count exceeds `merge_chat_messages`").
     pub merge_chat_messages: usize,
-    /// A group departure (or first arrival after an empty period) delays
+    /// An interaction group departure (or first arrival after an empty period) delays
     /// narration this long so a brief reconnect never announces a departure
     /// that did not really happen (design.md's Membership and presence).
     pub presence_departure_seconds: u64,

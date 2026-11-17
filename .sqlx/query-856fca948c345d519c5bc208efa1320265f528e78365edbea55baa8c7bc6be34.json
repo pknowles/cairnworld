@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) FROM interaction_group WHERE world_id = ? AND name = ? AND retired_at IS NULL AND id NOT IN (SELECT value FROM json_each(?)) AND EXISTS (SELECT 1 FROM character_interaction_group WHERE interaction_group_id = interaction_group.id)",
+  "describe": {
+    "columns": [
+      {
+        "name": "COUNT(*)",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "856fca948c345d519c5bc208efa1320265f528e78365edbea55baa8c7bc6be34"
+}

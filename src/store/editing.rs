@@ -5,7 +5,7 @@
 use anyhow::{Context, Result};
 use sqlx::{Sqlite, Transaction};
 
-use crate::scenario::{Group, Notes};
+use crate::scenario::{InteractionGroup, Notes};
 use crate::tools::reject;
 
 use super::{
@@ -84,7 +84,7 @@ impl Store {
         Ok(Changed {
             kind: kind.as_str(),
             id,
-            group: None,
+            interaction_group: None,
         })
     }
 
@@ -255,11 +255,11 @@ impl Store {
         Ok(())
     }
 
-    /// Put NPCs together in a group at a location, writing where in the
-    /// location they are to each of them. The group is new, unless the name is
-    /// that of a group one of them is already in, which is then kept. A group
-    /// left without a member goes. Returns the group.
-    pub async fn group_npcs(
+    /// Put NPCs together in an interaction group at a location, writing where in the
+    /// location they are to each of them. The interaction group is new, unless the name is
+    /// that of an interaction group one of them is already in, which is then kept. An interaction group
+    /// left without a member goes. Returns the interaction group.
+    pub async fn interaction_group_npcs(
         &self,
         world_id: i64,
         npc_ids: &[i64],
@@ -289,19 +289,32 @@ impl Store {
             location_id,
         )
         .await?;
-        let current = Self::groups_of(&mut transaction, npc_ids).await?;
-        let new_group =
-            Self::group_to_join(&mut transaction, world_id, name, location_id, &current).await?;
-        Self::move_npcs(&mut transaction, npc_ids, &current, new_group, description).await?;
+        let current = Self::interaction_groups_of(&mut transaction, npc_ids).await?;
+        let new_interaction_group = Self::interaction_group_to_join(
+            &mut transaction,
+            world_id,
+            name,
+            location_id,
+            &current,
+        )
+        .await?;
+        Self::move_npcs(
+            &mut transaction,
+            npc_ids,
+            &current,
+            new_interaction_group,
+            description,
+        )
+        .await?;
         transaction
             .commit()
             .await
             .with_context(|| format!("committing grouping in world {world_id}"))?;
-        Ok(new_group)
+        Ok(new_interaction_group)
     }
 
-    /// The group each NPC is in now, in the order given.
-    async fn groups_of(
+    /// The interaction group each NPC is in now, in the order given.
+    async fn interaction_groups_of(
         transaction: &mut Transaction<'_, Sqlite>,
         npc_ids: &[i64],
     ) -> Result<Vec<i64>> {
@@ -309,7 +322,7 @@ impl Store {
         for &npc in npc_ids {
             current.push(
                 sqlx::query_scalar!(
-                    "SELECT group_id FROM character_group WHERE character_id = ?",
+                    "SELECT interaction_group_id FROM character_interaction_group WHERE character_id = ?",
                     npc,
                 )
                 .fetch_one(&mut **transaction)
@@ -320,9 +333,9 @@ impl Store {
         Ok(current)
     }
 
-    /// The group the NPCs are put in: a new one, or the one of that name one of them is
+    /// The interaction group the NPCs are put in: a new one, or the one of that name one of them is
     /// already in, moved to the location.
-    async fn group_to_join(
+    async fn interaction_group_to_join(
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
         name: &str,
@@ -333,7 +346,7 @@ impl Store {
             // One of them is in it: keep it, which leaves no group by that name behind.
             Some(existing) if current.contains(&existing) => {
                 sqlx::query!(
-                    "UPDATE \"group\" SET location_id = ? WHERE id = ?",
+                    "UPDATE interaction_group SET location_id = ? WHERE id = ?",
                     location_id,
                     existing,
                 )
@@ -346,36 +359,42 @@ impl Store {
                 "Group {existing} is already called `{name}`; name the new group something else."
             )),
             None => {
-                let group = Group {
+                let interaction_group = InteractionGroup {
                     name: name.to_string(),
                     location: String::new(),
                     notes: Notes::default(),
                 };
-                Self::insert_group(transaction, world_id, location_id, &group).await
+                Self::insert_interaction_group(
+                    transaction,
+                    world_id,
+                    location_id,
+                    &interaction_group,
+                )
+                .await
             }
         }
     }
 
-    /// Move the NPCs into the group, writing where in the location each is. A group goes with
+    /// Move the NPCs into the interaction group, writing where in the location each is. An interaction group goes with
     /// its last character.
     async fn move_npcs(
         transaction: &mut Transaction<'_, Sqlite>,
         npc_ids: &[i64],
         current: &[i64],
-        new_group: i64,
+        new_interaction_group: i64,
         description: &str,
     ) -> Result<()> {
         for (&npc, &old) in npc_ids.iter().zip(current) {
             sqlx::query!(
-                "UPDATE character_group SET group_id = ?, description = ? WHERE character_id = ?",
-                new_group,
+                "UPDATE character_interaction_group SET interaction_group_id = ?, description = ? WHERE character_id = ?",
+                new_interaction_group,
                 description,
                 npc,
             )
             .execute(&mut **transaction)
             .await
             .context("moving an NPC to another group")?;
-            if old != new_group && Self::active_members(transaction, old).await? == 0 {
+            if old != new_interaction_group && Self::active_members(transaction, old).await? == 0 {
                 Self::flag_deleted(transaction, ObjectKind::Group, old).await?;
             }
             Self::clear_review(transaction, ObjectKind::Npc, npc).await?;
@@ -432,7 +451,7 @@ impl Store {
         Ok(Changed {
             kind: kind.as_str(),
             id,
-            group: None,
+            interaction_group: None,
         })
     }
 
@@ -442,7 +461,7 @@ impl Store {
         Self::flag_deleted(transaction, ObjectKind::Item, id).await
     }
 
-    /// A location with items or groups in it is not deleted; its connections go with it.
+    /// A location with items or interaction groups in it is not deleted; its connections go with it.
     async fn delete_location(transaction: &mut Transaction<'_, Sqlite>, id: i64) -> Result<()> {
         let lying_here = sqlx::query_scalar!(
             "SELECT item.name FROM item_location JOIN item ON item.id = item_location.item_id \
@@ -458,20 +477,23 @@ impl Store {
                 lying_here.join(", ")
             ));
         }
-        let groups = sqlx::query!(
-            "SELECT id, name FROM \"group\" WHERE location_id = ? AND deleted = 0",
+        let interaction_groups = sqlx::query!(
+            "SELECT id, name FROM interaction_group WHERE location_id = ? AND deleted = 0",
             id,
         )
         .fetch_all(&mut **transaction)
         .await
         .context("finding the groups at a location")?;
-        // A group is never empty, so one here still has characters.
-        if !groups.is_empty() {
+        // An interaction group is never empty, so one here still has characters.
+        if !interaction_groups.is_empty() {
             return reject(format!(
                 "These groups are at location {id}: {}. Move or delete their NPCs first.",
-                groups
+                interaction_groups
                     .iter()
-                    .map(|group| format!("{} ({})", group.name, group.id))
+                    .map(|interaction_group| format!(
+                        "{} ({})",
+                        interaction_group.name, interaction_group.id
+                    ))
                     .collect::<Vec<_>>()
                     .join(", ")
             ));
@@ -490,7 +512,7 @@ impl Store {
         Self::flag_deleted(transaction, ObjectKind::Location, id).await
     }
 
-    /// An NPC carrying items is not deleted; its group goes with its last character.
+    /// An NPC carrying items is not deleted; its interaction group goes with its last character.
     async fn delete_npc(transaction: &mut Transaction<'_, Sqlite>, id: i64) -> Result<()> {
         let carried = sqlx::query!(
             "SELECT item.id, item.name FROM item_character \
@@ -511,18 +533,18 @@ impl Store {
                     .join(", ")
             ));
         }
-        let group = sqlx::query_scalar!(
-            "SELECT group_id FROM character_group WHERE character_id = ?",
+        let interaction_group = sqlx::query_scalar!(
+            "SELECT interaction_group_id FROM character_interaction_group WHERE character_id = ?",
             id,
         )
         .fetch_optional(&mut **transaction)
         .await
         .context("finding an NPC's group")?;
         Self::flag_deleted(transaction, ObjectKind::Npc, id).await?;
-        if let Some(group) = group
-            && Self::active_members(transaction, group).await? == 0
+        if let Some(interaction_group) = interaction_group
+            && Self::active_members(transaction, interaction_group).await? == 0
         {
-            Self::flag_deleted(transaction, ObjectKind::Group, group).await?;
+            Self::flag_deleted(transaction, ObjectKind::Group, interaction_group).await?;
         }
         Ok(())
     }
@@ -583,7 +605,7 @@ impl Store {
                     .await
             }
             ObjectKind::Group => {
-                sqlx::query!("UPDATE \"group\" SET deleted = 1 WHERE id = ?", id)
+                sqlx::query!("UPDATE interaction_group SET deleted = 1 WHERE id = ?", id)
                     .execute(&mut **transaction)
                     .await
             }
@@ -607,20 +629,20 @@ impl Store {
         Self::clear_review(transaction, kind, id).await
     }
 
-    /// How many characters that are not deleted are in the group.
+    /// How many characters that are not deleted are in the interaction group.
     async fn active_members(
         transaction: &mut Transaction<'_, Sqlite>,
-        group_id: i64,
+        interaction_group_id: i64,
     ) -> Result<i64> {
         sqlx::query_scalar!(
-            "SELECT COUNT(*) FROM character_group \
-             JOIN character ON character.id = character_group.character_id \
-             WHERE character_group.group_id = ? AND character.deleted = 0",
-            group_id,
+            "SELECT COUNT(*) FROM character_interaction_group \
+             JOIN character ON character.id = character_interaction_group.character_id \
+             WHERE character_interaction_group.interaction_group_id = ? AND character.deleted = 0",
+            interaction_group_id,
         )
         .fetch_one(&mut **transaction)
         .await
-        .with_context(|| format!("counting the members of group {group_id}"))
+        .with_context(|| format!("counting the members of group {interaction_group_id}"))
     }
 
     /// The NPC holding an item changed with it, so its review no longer holds.
@@ -732,7 +754,7 @@ mod id_tests {
         let (store, _db, world) = world_creating_objects().await;
         let hut = create(&store, world, ObjectKind::Location, location_fields("hut")).await;
         let yard = create(&store, world, ObjectKind::Location, location_fields("yard")).await;
-        let (_, toma) = group_with_npc(&store, world, "family", hut, "Toma").await;
+        let (_, toma) = interaction_group_with_npc(&store, world, "family", hut, "Toma").await;
         set_stage(&store, world, "review").await;
         store
             .set_reviewed(world, ObjectKind::Npc, toma, true)
@@ -835,18 +857,24 @@ mod id_tests {
     async fn deletion_flags_an_npc_and_removes_it_from_scheduling() {
         let (store, _db, world) = world_creating_objects().await;
         let hut = create(&store, world, ObjectKind::Location, location_fields("hut")).await;
-        let (_, toma) = group_with_npc(&store, world, "family", hut, "Toma").await;
+        let (_, toma) = interaction_group_with_npc(&store, world, "family", hut, "Toma").await;
         let mara = create(&store, world, ObjectKind::Npc, npc_at("Mara", hut)).await;
         let kin = store
-            .group_npcs(world, &[toma, mara], "kin", hut, "by the fire")
+            .interaction_group_npcs(world, &[toma, mara], "kin", hut, "by the fire")
             .await
             .unwrap();
-        assert_eq!(store.group_npc_ids(kin).await.unwrap(), vec![toma, mara]);
+        assert_eq!(
+            store.interaction_group_npc_ids(kin).await.unwrap(),
+            vec![toma, mara]
+        );
         store
             .delete_object(world, ObjectKind::Npc, toma)
             .await
             .unwrap();
-        assert_eq!(store.group_npc_ids(kin).await.unwrap(), vec![mara]);
+        assert_eq!(
+            store.interaction_group_npc_ids(kin).await.unwrap(),
+            vec![mara]
+        );
         assert!(store.npc_scene(mara).await.unwrap().present.is_empty());
         let error = store
             .create_object(world, ObjectKind::Npc, &npc_at("Toma", hut))
@@ -856,40 +884,50 @@ mod id_tests {
     }
 
     #[tokio::test]
-    async fn grouping_under_the_name_of_a_members_own_group_keeps_that_group() {
+    async fn grouping_under_the_name_of_a_members_own_interaction_group_keeps_that_interaction_group()
+     {
         let (store, _db, world) = world_creating_objects().await;
         let hut = create(&store, world, ObjectKind::Location, location_fields("hut")).await;
         let yard = create(&store, world, ObjectKind::Location, location_fields("yard")).await;
-        let (family, toma) = group_with_npc(&store, world, "family", hut, "Toma").await;
-        let (guild, mara) = group_with_npc(&store, world, "guild", hut, "Mara").await;
-        let (_, kin) = group_with_npc(&store, world, "kin", hut, "Kai").await;
-        // A name that belongs to a group none of them is in is refused.
+        let (family, toma) = interaction_group_with_npc(&store, world, "family", hut, "Toma").await;
+        let (guild, mara) = interaction_group_with_npc(&store, world, "guild", hut, "Mara").await;
+        let (_, kin) = interaction_group_with_npc(&store, world, "kin", hut, "Kai").await;
+        // A name that belongs to an interaction group none of them is in is refused.
         let error = store
-            .group_npcs(world, &[toma, mara], "kin", yard, "by the well")
+            .interaction_group_npcs(world, &[toma, mara], "kin", yard, "by the well")
             .await
             .unwrap_err();
         assert!(
             format!("{error:#}").contains("is already called `kin`"),
             "{error:#}"
         );
-        // The name of one of their own groups keeps that group, now at the new location.
+        // The name of one of their own interaction groups keeps that interaction group, now at the new location.
         let kept = store
-            .group_npcs(world, &[toma, mara], "family", yard, "by the well")
+            .interaction_group_npcs(world, &[toma, mara], "family", yard, "by the well")
             .await
             .unwrap();
         assert_eq!(kept, family);
-        assert_eq!(store.group_npc_ids(family).await.unwrap(), vec![toma, mara]);
-        assert!(store.group_npc_ids(guild).await.unwrap().is_empty());
+        assert_eq!(
+            store.interaction_group_npc_ids(family).await.unwrap(),
+            vec![toma, mara]
+        );
+        assert!(
+            store
+                .interaction_group_npc_ids(guild)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         let _ = kin;
     }
 
     #[tokio::test]
-    async fn a_group_goes_with_its_last_npc_whether_moved_or_deleted() {
+    async fn a_interaction_group_goes_with_its_last_npc_whether_moved_or_deleted() {
         let (store, _db, world) = world_creating_objects().await;
         let hut = create(&store, world, ObjectKind::Location, location_fields("hut")).await;
-        let (family, toma) = group_with_npc(&store, world, "family", hut, "Toma").await;
-        let (guild, mara) = group_with_npc(&store, world, "guild", hut, "Mara").await;
-        let groups = |store: &crate::store::Store| {
+        let (family, toma) = interaction_group_with_npc(&store, world, "family", hut, "Toma").await;
+        let (guild, mara) = interaction_group_with_npc(&store, world, "guild", hut, "Mara").await;
+        let interaction_groups = |store: &crate::store::Store| {
             let store = store.clone();
             async move {
                 store
@@ -902,9 +940,9 @@ mod id_tests {
                     .collect::<Vec<_>>()
             }
         };
-        assert_eq!(groups(&store).await, ["family", "guild"]);
+        assert_eq!(interaction_groups(&store).await, ["family", "guild"]);
 
-        // A group has no update: NPCs move between groups instead.
+        // An interaction group has no update: NPCs move between interaction groups instead.
         let error = store
             .update_object(
                 world,
@@ -922,22 +960,25 @@ mod id_tests {
             "{error:#}"
         );
 
-        // Moving the last NPC out takes the group with it.
+        // Moving the last NPC out takes the interaction group with it.
         let merged = store
-            .group_npcs(world, &[toma, mara], "merged", hut, "by the fire")
+            .interaction_group_npcs(world, &[toma, mara], "merged", hut, "by the fire")
             .await
             .unwrap();
-        assert_eq!(groups(&store).await, ["merged"]);
-        assert_eq!(store.group_npc_ids(merged).await.unwrap(), vec![toma, mara]);
+        assert_eq!(interaction_groups(&store).await, ["merged"]);
+        assert_eq!(
+            store.interaction_group_npc_ids(merged).await.unwrap(),
+            vec![toma, mara]
+        );
         let _ = (family, guild);
 
-        // Deleting the last NPC takes the group as well.
+        // Deleting the last NPC takes the interaction group as well.
         for npc in [toma, mara] {
             store
                 .delete_object(world, ObjectKind::Npc, npc)
                 .await
                 .unwrap();
         }
-        assert!(groups(&store).await.is_empty());
+        assert!(interaction_groups(&store).await.is_empty());
     }
 }

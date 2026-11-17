@@ -28,7 +28,7 @@ pub struct RecordedCompletion<'a> {
     pub model: &'a str,
     pub compact_before_next_input_tokens: usize,
     /// The character this completion answers, when it may only be told what that character
-    /// perceived (a merged GM history is cut to the groups they were in).
+    /// perceived (a merged GM history is cut to the interaction groups they were in).
     pub perceiver: Option<i64>,
 }
 
