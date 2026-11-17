@@ -174,7 +174,7 @@ pub struct Turn<'a> {
     pub sampling: Sampling,
     pub model: &'a str,
     /// The character this turn answers and may only tell what they perceived.
-    pub perceiver: Option<&'a str>,
+    pub perceiver: Option<i64>,
 }
 
 /// A settled turn's final completion: a plain-text reply, or the tool calls

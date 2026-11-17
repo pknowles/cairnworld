@@ -29,7 +29,7 @@ pub struct RecordedCompletion<'a> {
     pub compact_before_next_input_tokens: usize,
     /// The character this completion answers, when it may only be told what that character
     /// perceived (a merged GM history is cut to the groups they were in).
-    pub perceiver: Option<&'a str>,
+    pub perceiver: Option<i64>,
 }
 
 /// Runs one recipe as an ordinary chat turn and finishes it through
@@ -139,7 +139,7 @@ pub async fn segments(
     static_messages: &[Message],
     dynamic_context: &[&str],
     tools: &[ToolDefinition],
-    perceiver: Option<&str>,
+    perceiver: Option<i64>,
 ) -> Result<Vec<Segment>> {
     let mut segments = Vec::new();
     for message in static_messages {

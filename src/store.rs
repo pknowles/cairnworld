@@ -4317,12 +4317,12 @@ impl Store {
         self.history_live_segments(branch, None).await
     }
 
-    /// As `live_segments`, for a GM answering the character named `perceiver`: a merged
+    /// As `live_segments`, for a GM answering the character `perceiver`: a merged
     /// history is cut to the groups that character was in.
     pub async fn live_segments_for(
         &self,
         branch: AgentBranch,
-        perceiver: Option<&str>,
+        perceiver: Option<i64>,
     ) -> Result<Vec<Segment>> {
         self.history_live_segments(branch, perceiver).await
     }
@@ -10730,14 +10730,16 @@ mod tests {
             .create_player_character(owner.id, installed.world_id)
             .await
             .unwrap();
-        let name = character_name(&store, newcomer.character_id).await;
         let group = store
             .character_group_id(newcomer.character_id)
             .await
             .unwrap();
         assert_eq!(group, start, "the newcomer joins the starting group");
         let segments = store
-            .live_segments_for(store.group_branch(group).await.unwrap(), Some(&name))
+            .live_segments_for(
+                store.group_branch(group).await.unwrap(),
+                Some(newcomer.character_id),
+            )
             .await
             .unwrap();
         let shown_before = segments.iter().any(|segment| {

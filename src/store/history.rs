@@ -10,8 +10,11 @@ use sqlx::{FromRow, Sqlite, SqliteConnection, Transaction};
 
 use super::Store;
 
-/// SQL for the names of the characters now in the `"group"` row it is part of.
-pub(super) const PARTICIPANTS: &str = "SELECT COALESCE(group_concat(member, ', '), '') FROM (      SELECT character.name AS member FROM character_group      JOIN character ON character.id = character_group.character_id      WHERE character_group.group_id = \"group\".id ORDER BY character.id)";
+/// A character in a chat, by the ID that identifies them and the name a model reads.
+struct Member {
+    id: i64,
+    name: String,
+}
 
 // `PositionRange` and `Segment` live in `crate::inspection` (shared with the
 // browser); re-export the range since this module builds and consumes it.
@@ -316,10 +319,10 @@ impl Store {
         Ok(first_branch == Some(entry.branch_id) && entry.position == 0)
     }
 
-    /// The names of the characters a chat belongs to: as recorded when it stopped being its
-    /// group's current chat, or read from the group while it still is. The group's own name is
-    /// for Developer Mode; a model is told who was there.
-    async fn chat_members(&self, branch_id: i64) -> Result<String> {
+    /// The characters a chat belongs to: as recorded when it stopped being its group's current
+    /// chat, or read from the group while it still is. The group's own name is for Developer
+    /// Mode; a model is told who was there.
+    async fn chat_members(&self, branch_id: i64) -> Result<Vec<Member>> {
         let closed = sqlx::query_scalar!(
             "SELECT group_name IS NOT NULL AS \"closed!: bool\" FROM history_branch WHERE id = ?",
             branch_id,
@@ -328,22 +331,23 @@ impl Store {
         .await
         .with_context(|| format!("checking whether chat {branch_id} is closed"))?;
         if closed {
-            let names: Vec<String> = sqlx::query_scalar!(
-                "SELECT character.name FROM chat_participant                  JOIN character ON character.id = chat_participant.character_id                  WHERE chat_participant.branch_id = ? ORDER BY character.id",
+            return sqlx::query_as!(
+                Member,
+                "SELECT character.id, character.name FROM chat_participant                  JOIN character ON character.id = chat_participant.character_id                  WHERE chat_participant.branch_id = ? ORDER BY character.id",
                 branch_id,
             )
             .fetch_all(&self.pool)
             .await
-            .with_context(|| format!("loading the characters of chat {branch_id}"))?;
-            return Ok(names.join(", "));
+            .with_context(|| format!("loading the characters of chat {branch_id}"));
         }
-        sqlx::query_scalar(&format!(
-            "SELECT ({PARTICIPANTS}) FROM \"group\" WHERE branch_id = ?1"
-        ))
-        .bind(branch_id)
-        .fetch_one(&self.pool)
+        sqlx::query_as!(
+            Member,
+            "SELECT character.id, character.name FROM \"group\"              JOIN character_group ON character_group.group_id = \"group\".id              JOIN character ON character.id = character_group.character_id              WHERE \"group\".branch_id = ? ORDER BY character.id",
+            branch_id,
+        )
+        .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading the group of chat {branch_id}"))
+        .with_context(|| format!("loading the characters of the group using chat {branch_id}"))
     }
 
     /// The live history is, per branch touched by the bounded-parent
@@ -364,7 +368,7 @@ impl Store {
     pub async fn history_live_segments(
         &self,
         branch: AgentBranch,
-        perceiver: Option<&str>,
+        perceiver: Option<i64>,
     ) -> Result<Vec<Segment>> {
         let mut segments = Vec::new();
         let cut = self.current_cut(branch.branch_id).await?;
@@ -375,11 +379,12 @@ impl Store {
                 let members = self.chat_members(branch_id).await?;
                 // A character is shown only the groups it was in: what happened elsewhere it
                 // did not perceive, and deciding that is not left to the model.
-                if perceiver.is_some_and(|name| !members.split(", ").any(|member| member == name)) {
+                if perceiver.is_some_and(|id| !members.iter().any(|member| member.id == id)) {
                     continue;
                 }
+                let names: Vec<&str> = members.iter().map(|member| member.name.as_str()).collect();
                 let text = self
-                    .store_prompt_text(&format!("GM history for {members}:"))
+                    .store_prompt_text(&format!("GM history for {}:", names.join(", ")))
                     .await?;
                 segments.push(Segment::Provenance { provenance: text });
             }

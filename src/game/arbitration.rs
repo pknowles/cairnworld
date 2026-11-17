@@ -335,7 +335,7 @@ where
                     sampling: self.game.sampling.clone(),
                     model: &self.game.model,
                     // An answer tells the asker only what they perceived.
-                    perceiver: self.asking().then_some(self.actor.as_str()),
+                    perceiver: self.asking().then_some(pending.character_id),
                 },
             )
             .await
