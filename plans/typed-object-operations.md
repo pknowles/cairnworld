@@ -140,6 +140,11 @@ because it is a rule about NPCs, not about the tool.
 8. **Documents**: design.md's Storyteller tools paragraph states the layering and cites the
    declaration. Its Questioner paragraph says where the flag is stored. implementation_reference.md's
    world-creation entry reflects the modules.
+9. **Intent in code**: doc comments say why, from this plan, so it's not needed afterwards. The
+   tool layer's module comment covers why the merged tools exist (the declaration's schema
+   duplication) and why its translation is hand-written (tuning the schema for context size). Each
+   object module says it owns everything about its type. The shared-query macro says why it exists
+   (one definition, still checked by sqlx).
 
 ## Verification
 

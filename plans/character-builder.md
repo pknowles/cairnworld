@@ -114,6 +114,10 @@ offered once the world is complete, as now.
    test that a joining player has a builder and no character until `ready_to_begin`, and that the
    character is then in a set with a position.
 5. **Documents**: design.md's character and creation sections, and implementation_reference.md.
+6. **Intent in code**: doc comments on `player_character`, `player_character_in_game`,
+   `character_builder` and `PlayerCharacter` say why they are separate, from this plan and the
+   decision log: an ID names exactly one thing, the in-game character is complete from creation,
+   and its interacting set and position always exist. That way the plan is not needed afterwards.
 
 ## Verification
 

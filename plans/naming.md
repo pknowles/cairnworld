@@ -72,8 +72,18 @@ turn", and if they show an agent turn, "agent turn".
    (`the_gm_regroups_characters_as_they_move`), one at a time on the GPU. Read each run's
    transcript for whether the Storyteller and the GM treat the sets as interacting characters and
    not factions. This is a separate commit, so a prompt regression bisects to it.
-4. **Documents**: design.md, implementation_reference.md and the plans use the new names. Ask the
-   user to update user_declarations.md's own uses of "group" (agents may not edit it).
+4. **Documents**: design.md, implementation_reference.md and the plans use the new names. design.md
+   defines the two turns in one place, and the doc comments on `ChatTurn` and `AgentTurn` say the
+   same: a **chat-turn** is everything one event (a player message, entering the world, a
+   deadline) triggers, across all agents, recorded as one `chat_turn` row. An **agent turn** is one
+   agent's run of inferences and tool calls until it stops calling tools, recorded as one
+   `agent_turn` row. A chat-turn contains many agent turns, nested through tool calls, and they
+   share its inference budget. Both differ from the RPG game turns of game time (declarations,
+   Game turns and time). Ask the user to update user_declarations.md's own uses of "group", and
+   line 1811's "full agent turns" (meaning chat-turns); agents may not edit it.
+5. **Intent in code**: each renamed type and module gets a doc comment saying what its data is
+   and why it is named that way, taken from this plan (for example, why "interacting characters"
+   and not "group"), so the plan is not needed afterwards.
 
 ## Verification
 
