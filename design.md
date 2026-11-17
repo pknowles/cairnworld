@@ -637,8 +637,10 @@ rendered window; reloading a saved page reproduces its geometry and scroll ancho
 Cache eviction must not strand scrolling: continuations retain the snapshot
 and position keys, and a missing checkpoint is regenerated in bounded chunks
 with progress under the same snapshot. It does not force a new graph or lose
-the selected row. Measure the existing world-filtered query/index access path
-before adding denormalized world ownership solely for inspection performance.
+the selected row. Reuse `history_branch.id` for chat IDs and filter worlds through
+the existing `history_branch.agent_id` to `agent.world_id` relationship. The
+inspector does not require another world column or composite agent/world foreign
+key. Measure SQL work separately from layout work and returned page size.
 
 Message history scrolls continuously across chats along a path, independently
 of graph paging. At a fork choose by recorded PC participants, then total
