@@ -6,10 +6,6 @@ checklist for each complete slice. In particular, checks like "Check the order
 of implementation works and that the plan doesn't require features that aren't
 there yet". Remove and archive only verified completions.
 
-- [One GM agent per group](gm-per-group.md): finish verification of the existing
-  ownership, inherited split/merge context and group-lifetime implementation.
-  The graph and continuous history navigation are separate work below; they
-  are not prerequisites for Character builder, the renames or Unified game time.
 - [Character builder](character-builder.md): character creation works on a
   builder, and the character is created complete with its interacting set and
   position; the `character_group` table goes.
