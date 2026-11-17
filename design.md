@@ -634,6 +634,11 @@ They are disposable rendering data, not gameplay state. The
 records why the reviewed libraries do not expose the required continuation API,
 the selected application-owned state and its source references. Keep a bounded
 rendered window; reloading a saved page reproduces its geometry and scroll anchor.
+Cache eviction must not strand scrolling: continuations retain the snapshot
+and position keys, and a missing checkpoint is regenerated in bounded chunks
+with progress under the same snapshot. It does not force a new graph or lose
+the selected row. Measure the existing world-filtered query/index access path
+before adding denormalized world ownership solely for inspection performance.
 
 Message history scrolls continuously across chats along a path, independently
 of graph paging. At a fork choose by recorded PC participants, then total
