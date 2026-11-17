@@ -174,6 +174,7 @@ Storyteller plan's later steps depend on this ownership correction.
    graph, one-group history selection, scroll navigation and named clickable
    boundaries. Share ordinary chat rendering/paging with other agents. The graph
    is graphical, not merely a list of headings saying "continues from".
+   Decisions on step 4 (user, 2026-11-16; quotes in user_exerpts.md): show the stored data as it is. A name is shown on the object that stores it and not repeated elsewhere, so a group with several chats is drawn as one container carrying the group's name with its chats as nodes inside it; a name recorded on each chat (`history_branch.group_name`) is shown on that chat. There is no boundary to click or hop across: the graph shows the network and the history scrolls on through the chats along a path, like a git graph. The preferred-path rule (most player characters, then most characters) only chooses the direction where the path forks. The inline item that marks a split or merge names the other group(s) and jumps to them. Step 2's "store source participant IDs" was not done: only a text list of names is recorded (`history_branch.participants`), so the preferred-path rule needs the participant IDs recorded first.
 5. Tests: split and merge produce the right agents and chat references; replaced
    group rows are absent and their GMs take no new gameplay turns; existing GM scenario tests pass unchanged in
    behaviour. Include shared ancestry, cross-world rejection and the navigation
