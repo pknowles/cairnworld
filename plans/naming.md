@@ -29,7 +29,7 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
 | `Group`, table `"group"`, `group_id` columns | `InteractingCharacters`, `interacting_characters`, `interacting_characters_id` | The characters who can interact, their shared chat, and the coarse location that bounds them |
 | `character.group_id` (from the character builder plan), `character_group.description` | `character.interacting_characters_id`, `character.position` | Which set a character is in, and where it is |
 | `store/topology.rs`, `TopologyChange(s)` | `store/interacting_characters.rs`, `MembershipChange(s)` | Characters leaving and joining sets |
-| `group_npcs` (Rust and tool) | **new**: a name without "group", chosen in the prompt step | Model-facing |
+| `group_npcs` (Rust and tool) | `within_interaction_range` (the user's choice, 2026-11-16) | Model-facing. Rejected by the user: `make_npcs_interact` (implies they are interacting), `place_npcs_together` (sounds like it moves them), `let_npcs_interact` (could be used to try to prevent interaction), `put_npcs_in_earshot` |
 | `game/root_turn.rs`, `RootTurn`, `begin_root_turn`, `finish_root_turn` | `game/chat_turn.rs`, `ChatTurn`, `begin_chat_turn`, `finish_chat_turn` | The declared "chat-turn": everything one event triggers, across all agents |
 | table `sequence`, `sequence_id`, `Sequence*` types | `chat_turn`, `chat_turn_id`, `ChatTurn*` | The record of a chat-turn |
 | `agent::Turn` | `AgentTurn` | One agent's turn: inferences and tool calls until it stops calling tools |
