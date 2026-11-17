@@ -7096,14 +7096,23 @@ mod tests {
         // The group joined has a new chat holding both sources, and the one it replaced says
         // whose it was.
         let together = store.character_group_id(toma).await.unwrap();
-        let closed: (String, String) = sqlx::query_as(
-            "SELECT group_name, participants FROM history_branch WHERE id = (SELECT parent_branch_id              FROM history_parent WHERE branch_id = (SELECT branch_id FROM \"group\" WHERE id = ?)              ORDER BY ordinal LIMIT 1)",
-        )
+        let closed_chat = "(SELECT parent_branch_id FROM history_parent WHERE branch_id = (SELECT branch_id FROM \"group\" WHERE id = ?) ORDER BY ordinal LIMIT 1)";
+        let closed_name: String = sqlx::query_scalar(&format!(
+            "SELECT group_name FROM history_branch WHERE id = {closed_chat}"
+        ))
         .bind(together)
         .fetch_one(&store.pool())
         .await
         .unwrap();
-        assert_eq!(closed, ("Toma by the fire".to_string(), "Toma".to_string()));
+        let closed_participants: Vec<i64> = sqlx::query_scalar(&format!(
+            "SELECT character_id FROM chat_participant WHERE branch_id = {closed_chat}"
+        ))
+        .bind(together)
+        .fetch_all(&store.pool())
+        .await
+        .unwrap();
+        assert_eq!(closed_name, "Toma by the fire");
+        assert_eq!(closed_participants, vec![toma]);
         let parents: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM history_parent WHERE branch_id = (SELECT branch_id FROM \"group\" WHERE id = ?)",
         )

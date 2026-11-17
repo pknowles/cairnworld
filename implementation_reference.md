@@ -303,8 +303,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   through_position)` is the bounded-parent list `split_group`/`move_to_group` populate
   (`Store::replace_chat`, `spawn_group_branch`): a group whose characters change gets a new chat
   continuing its old one (each chat is a new GM agent's), plus the source's chat when characters join; a new
-  group's chat continues the source's. A chat records its group's name and participants (`history_branch.group_name`,
-  `participants`, migration 0023) when it stops being the group's current chat, for the history
+  group's chat continues the source's. A chat records its group's name (`history_branch.group_name`) and its characters as IDs
+  (`chat_participant`, migration 0027) when it stops being the group's current chat, for the history
   labels; `Store::live_segments_for` cuts a merged history to the chats one character was in, for
   a GM answering their ask. A trigger makes both
   chats share one world, and `CHECK (parent_branch_id < branch_id)` makes cycles
