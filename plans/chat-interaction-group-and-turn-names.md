@@ -2,10 +2,10 @@
 
 Pending implementation and verification. Comes before [Character builder](character-builder.md)
 (which removes `character_group`), before Unified game time and before any
-parallel inspector implementation. The `character_group` table and its `group_id`
-column are not renamed here, because the builder removes them; the builder uses the
-new names for what replaces them. Done so far: the "branch" to "chat" renames
-(migration 0028). Also precedes
+parallel inspector implementation. The `character_group` table is renamed here
+like everything else (to `character_interaction_group`, column
+`interaction_group_id`) until the builder removes it; the builder is written with the
+new names. Done so far: the "branch" to "chat" renames (migration 0028). Also precedes
 [Typed object operations](typed-object-operations.md) (which builds on these names).
 
 ## Goal and authority
