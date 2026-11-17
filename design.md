@@ -616,20 +616,34 @@ context, rather than an implicit choice of the first resulting group. A merge
 has one resulting group. Source-chat compaction settles before taking cuts;
 no database transaction spans inference execution.
 
-**Developer navigation.** The group/GM view draws a git-style graph of groups
-and split/merge edges. Selecting a group opens only its GM chat's own entries,
-with ordinary paging, expandable inline compaction summaries and inference links.
-Additional model prompt/context belongs in the inference view. The graph and
-named split/merge boundary entries use the same source references as inference
-assembly, rather than a second graph representation.
+**Developer navigation.** The group/GM view is an infinitely scrolling network
+of chat nodes and their split/merge edges. Represent a stored group's containment
+of several chats separately; show a name on the object storing it, following the
+user's 2026-11-16 clarification. Selecting a chat opens its own entries, expandable
+compaction markers and inference links. Additional prompt/context belongs in the
+inference view. Use the same recorded source edges and cuts as context assembly,
+not another canonical graph or copied transcript.
 
-Scrolling past the beginning/end can navigate to a predecessor/successor chat.
-Choose among adjacent groups by most player characters, then most characters in
-total; either path is valid after a final tie. These are the groups' retained
-memberships, not changing memberships of a reused group. Boundary entries name
-and link the other related groups, so alternative paths remain available. Loading
-another chat during navigation does not change message ownership or flatten all
-source chats into the selected group's chat.
+Page the world's GM nodes by descending chat ID under a fixed snapshot; parents
+precede children in storage, so no full-graph sort is required. Layout consumes
+one node and its parents at a time, retaining a serializable frontier of open
+lanes. Inspection-derived checkpoints resume that state across HTTP requests
+without open database cursors, full-prefix replay or a cursor per drawn branch.
+They are disposable rendering data, not gameplay state. The
+[implementation plan](plans/gm-per-group.md#inspector-implementation-decision-api-review-2026-11-17)
+records why the reviewed libraries do not expose the required continuation API,
+the selected application-owned state and its source references. Keep a bounded
+rendered window; reloading a saved page reproduces its geometry and scroll anchor.
+
+Message history scrolls continuously across chats along a path, independently
+of graph paging. At a fork choose by recorded PC participants, then total
+participants; either path is valid after a final tie. Preserve that chosen edge
+for reverse paging. Split/merge markers name and link alternatives but require
+no click to continue. Respect source cuts and message identity; do not flatten
+the ancestry union into the selected chat. Deep-linked messages open directly;
+a cold graph seek may need paged metadata traversal to establish its lanes and
+must show progress without fetching all preceding transcripts. Refreshing the
+network starts a new snapshot instead of changing a partially paged layout.
 
 **Context order.** Like a git history with merges: every branch reachable from
 the head appears once, with the longest prefix any path reaches, in branch
