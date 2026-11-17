@@ -500,7 +500,7 @@ There is no single world GM selecting among several group chats.
 A group exists only while its characters interact together, and keeps its identity
 while it has characters. Characters who join it become part of it. Characters who
 leave form a new group or join another existing group at the same location. A group
-is deleted when its last character leaves, after settling its work. Its GM
+is retired (its record is kept for Developer Mode) when its last character leaves, after settling its work. Its GM
 agent/chat survives independently, retaining its label, participant IDs and
 source-chat relationships for context and inspection.
 Only a GM attached to an existing group takes gameplay turns. Gameplay resolves
@@ -535,7 +535,7 @@ current_group_name, joined_group_name)` moves them into another group at the sam
 validates that they are distinct members of the GM's group. They are two tools because the meaning
 differs: with an optional destination on one tool the GM left it out or avoided the tool when it
 meant to join a group (experiments/0009-group-tools.md). The group they leave keeps its identity
-with the characters who remain, and is deleted if none remain once all of the GM's calls in that reply are applied. The new group of a split starts
+with the characters who remain, and is retired if none remain once all of the GM's calls in that reply are applied. The new group of a split starts
 from a chat that continues the history of the group they left, through its settled position. The
 destination of a move keeps its identity and its chat gains the history of the group the
 characters come from (below). The tools return the ids of the groups involved.
@@ -554,7 +554,7 @@ one chat, so a group that changes often has a chain of GM agents, each taking no
 replaced.
 
 **Merge.** There is no separate merge tool. When `move_to_group` names every character of the GM's
-group, that group is emptied and deleted and the destination group gains its history. With a
+group, that group is emptied and retired and the destination group gains its history. With a
 merge tool beside `move_to_group` the GM chose to merge the whole group when one character joined
 another, 2 of 2 times, and with it withheld it moved only that character, 2 of 2.
 
