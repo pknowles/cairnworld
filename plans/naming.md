@@ -39,6 +39,7 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
 | `Segment`, "recipe" in design.md and comments | `PromptPart`, "prompt parts" | A stored piece of a model's input |
 | `NpcStep` | `NpcResponseStep` | One step of collecting NPC responses |
 | `store/npc.rs` | **new**: `store/npc_responses.rs` | It holds NPC response collection; `store/npc.rs` becomes the NPC object module in the typed-operations plan |
+| `Change`, `Changed` (store/editing.rs) | `ObjectChange`, `ChangedObject` | A tool call's create, update or delete of a world object, and its result. Typed object operations removes both later; until then they get a specific name |
 | `Advance` | `FinishedStep` | What a finished world-creation step produced |
 | `prompts::Shared` with one `tools` field | `Prompts::shared_tools`, prompts.toml `[shared_tools.*]` | Removes a one-field wrapper |
 | `game/authoring.rs` | `game/object_tools.rs` | The Storyteller's and Questioner's object tools |
