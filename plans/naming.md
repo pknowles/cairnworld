@@ -60,10 +60,14 @@ turn", and if they show an agent turn, "agent turn".
    RENAME`), recreating the `summary_content` view and the `history_parent_same_world` trigger if
    they reference renamed names. Then the Rust renames and `cargo sqlx prepare`. Measured scope:
    about 500 `sequence_id`/`invocation_id` references across 24 source files, and 480 `group_id`
-   references across 21. The text the model sees doesn't change in this step.
-3. **Prompts**: prompts.toml uses "group" 42 times, and tool names include `group_npcs`. Rewrite
-   them to "interacting characters" per [prompt standards](../prompt_standards.md), including its
-   review checklist. Then one real-model run each of world creation
+   references across 21. The text the model sees doesn't change in this step, so string literals
+   that reach a model keep the old words until step 3.
+3. **Everything the model sees**: not only prompts.toml (42 uses of "group"), but every text built
+   in code that reaches a model: tool names (`group_npcs`, `split_group`, …), argument and schema
+   field names (`group_name`, …), tool result and refusal strings ("in new group 7"), and the keys
+   and labels of context packets. Find them with `grep -n '"[^"]*group' src` and the tool
+   definitions. Rewrite them to "interacting characters" per
+   [prompt standards](../prompt_standards.md), including its review checklist. Then one real-model run each of world creation
    (`the_real_model_creates_and_reviews_core_objects_from_a_summary`) and GM regrouping
    (`the_gm_regroups_characters_as_they_move`), one at a time on the GPU. Read each run's
    transcript for whether the Storyteller and the GM treat the sets as interacting characters and
@@ -74,7 +78,8 @@ turn", and if they show an agent turn, "agent turn".
 ## Verification
 
 - The default suite, `cargo xtask quality`, and clippy for the server, the WASM library and xtask.
-- `grep -w` finds none of the old names in src, migrations after the rename migration, prompts.toml
-  or design.md.
+- After step 2: `grep -w` finds none of the old identifiers in src or in queries; old words remain
+  only in model-facing strings. After step 3: none in src, prompts.toml or design.md either, apart
+  from migrations before the rename migration.
 - Step 3's two real-model runs, read in full.
 - Self-review against the AGENTS.md checklist before each commit.

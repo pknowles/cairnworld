@@ -56,10 +56,29 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
   the world's start in place of `owner_start`. This holds until the Storyteller's entry placement
   exists ([storyteller-gameplay.md](storyteller-gameplay.md)). `owner_start`,
   `place_waiting_adventurers` and `join_world_unplaced` go.
-- **The player's agent** belongs to the member from joining, as now. Its link to a character exists
-  only once the character does. Before that, the code that needs "this player's character" works
-  with the builder instead, as two distinct states and not as an empty character ID. Step 1 lists
-  every place that reads `PlayerAgent::character_id` or `player_character`, to decide that shape.
+- **A player's two states, decided here before any migration.** Today one type, `PlayerAgent`
+  (member, world, user, character, agent), is loaded on every request by
+  `active_player_character`, which looks the player up by the character ID in the URL. It is carried
+  by `WorldEvent::PlayerMessage` and `Enter`, and passed to many store functions. The target:
+  - `character_builder` holds the member, the player's agent and the sheet so far.
+    `player_character` (member, character, agent) is created at `ready_to_begin`, with the same
+    agent, so the player's chat continues unbroken. The builder row is deleted in that same
+    transaction.
+  - A player is addressed by **their agent's ID**, which exists in both states, not by a character
+    ID. The access lookup returns `Player::Creating(CharacterBuilder)` or `Player::Playing(PlayerAgent)`.
+    `PlayerAgent` keeps its non-optional `character_id`.
+  - Everything that needs a character (scene, presence, the GM, opening narration, actions) takes
+    `PlayerAgent`, so the compiler refuses it for a player still creating. The creation tools and
+    `ready_to_begin` take `CharacterBuilder`. `PlayerInterface::Creating` is chosen by the variant,
+    not by reading `ready` from the sheet.
+  - While creating, a player has no scene: there is no location until the character enters. Their
+    page shows the creation chat only. This matches the declarations: creation happens first, then
+    the Storyteller places the character.
+  - The browser URL, the Join shortcut ([user_declarations.md:1641](../user_declarations.md#L1641),
+    World detail page: "a shortcut Join button to enter the world with that character") and the
+    websocket use the agent ID.
+  Step 1's audit checks every `PlayerAgent` use against this split, and stops to ask the user if one
+  fits neither variant.
 
 Character creation starts only once the world is complete (design.md: DetailObjectsCreated "makes
 character creation available"), so `ready_to_begin` always has a set to place the character in.
@@ -71,8 +90,8 @@ offered once the world is complete, as now.
 1. **Audit**: list every read and write of `character_group`, `player_character`,
    `PlayerAgent::character_id`, the Adventurer sheet (`player_sheet`, `store_sheet`), and the
    character-creation tools (`roll_hit_protection`, `roll_attributes`, `ready_to_begin`,
-   `is_ready_to_begin`). Write the list into this plan with what each becomes, then settle the
-   player agent's two states.
+   `is_ready_to_begin`). Write the list into this plan with what each becomes under the two-state
+   shape above.
 2. **Migration**: create `character_builder`, and the world's start (set and position) in place of
    `world_starting_location`, filled from each existing world's owner start. Add the set and
    position columns to `character`,
