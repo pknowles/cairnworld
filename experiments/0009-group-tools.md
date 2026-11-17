@@ -94,3 +94,21 @@ measured use. What the input showed: the scene packet lists every character with
 way to bring Toma into the crowd is to move the crowd into Toma's group, a backwards phrasing for
 "Toma is now in range". Not tested: whether the GM sees range changing at all (thinking is off, so
 its reasoning is not visible), and a result text that says who is now in range of whom.
+
+## 2026-11-17: does leaving the group name out of the GM's scene packet change regrouping?
+
+The GM's scene packet used to name each other group at the location. Models do not need the name (user,
+2026-11-16), so it was removed. `the_gm_regroups_characters_as_they_move`, 3 seeds of 4 cases, same code
+except that one arm sent each other group's name in `other_groups` (confirmed in the recorded request):
+
+| Case | Without the name | With the name |
+|---|---|---|
+| a character joins Toma | right 3/3 | right 3/3 |
+| a crowd joins Toma | wrong 3/3 (splits instead) | wrong 3/3 (splits instead) |
+| a character walks off | right 3/3 | right 3/3 |
+| a character walks back | wrong 3/3 | wrong 2/3 |
+
+6 of 12 right without the name, 7 of 12 with it; the only difference is one seed of "walks back". Two
+further runs of the code without the name gave the same result as each other, so a repeat of one
+arm is not independent evidence. Not shown: that the name matters. The two wrong cases fail in both arms,
+and the earlier 11 of 12 above was measured before this session's other changes.
