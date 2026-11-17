@@ -20,7 +20,7 @@ store. The store takes `(ObjectKind, Fields)` and works out which table and fiel
 `ensure_exists` and `flag_deleted`. Reviews are stored by kind as well. `Fields` is all optional,
 so the store reads it through `need()` and `Fields::check`. Each object's code is spread across
 `store/authoring.rs`, `store/editing.rs`, `store/review.rs`, `store.rs` (export) and `scenario.rs`
-(its struct), so a new NPC field touches about 15 places in 8 files.
+(its struct), so a new NPC field is edited in many places across several files.
 
 The user's decisions ([user_exerpts.md, 2026-11-16](../user_exerpts.md)):
 
@@ -96,6 +96,17 @@ browser's vocabulary for the URL, and its list is different from the tools' list
 includes Adventurers. It stays in the web layer. The store's `world_object_details`
 ([store.rs](../src/store.rs), a match on `ObjectType`) becomes one function per type in the type's
 module, and [web.rs](../src/web.rs) does the one match from the URL.
+
+What `Change`, `change_object` and `Changed` do today, read from
+[store/editing.rs](../src/store/editing.rs) and [game/authoring.rs](../src/game/authoring.rs):
+`Change` holds one tool call's arguments (create, update or delete, with the kind and fields or ID).
+`change_object` only dispatches it to `create_object`, `update_object` or `delete_object`, each of
+which opens, checks and commits its own transaction. Nothing is staged across calls, and nothing is
+rolled back beyond that one transaction. `Changed` returns the kind's label, the ID and, for a new
+NPC, the set made with it. The tool layer formats the result text from it and publishes
+`DevEvent::Changed`. The typed operations return the ID (and, for `Npc::create`, the new set's ID),
+and the tool layer already knows the kind, so nothing is lost. Step 4 confirms this against the
+code as it is then.
 
 **Removed:** `Change`, `Store::change_object`, `Changed`, `Created`, `create_object`,
 `update_object`, `apply_update`, `delete_object`, `describe_object`, `find_by_name`,
