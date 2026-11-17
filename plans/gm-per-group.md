@@ -7,14 +7,14 @@ Pending remaining implementation and verification; not a completed plan.
 The user prioritized game time over waiting for the graph on 2026-11-17.
 Finish verification of the existing GM ownership implementation in the main
 sequence in [todo.md](todo.md), then proceed through Character builder and the
-[chat, interacting-character and turn renames](chat-interacting-characters-and-turn-names.md)
+[chat, interaction-group and turn renames](chat-interaction-group-and-turn-names.md)
 to Unified game time. The graph and continuous history view are independent
 inspector work: neither is a prerequisite for that sequence. Keep the current
 chat browser usable until the complete replacement is verified; no temporary
 replacement interface is required.
 
 The inspector can be implemented in a separately assigned worktree without GPU
-inference, after the [chat, interacting-character and turn rename plan](chat-interacting-characters-and-turn-names.md)
+inference, after the [chat, interaction-group and turn rename plan](chat-interaction-group-and-turn-names.md)
 is completed, verified and committed. The inspector worktree must include those
 commits before parallel inspector work starts. That plan owns the shared chat/source
 renames; this plan uses its target names. Reuse the existing chat records and IDs
@@ -47,7 +47,7 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
 
 ## Target model
 
-- A group's GM is the agent of its current chat (`interacting_characters.chat_id`); `chat.interacting_characters_id`
+- An interaction group's GM is the agent of its current chat (`interaction_group.chat_id`); `chat.interaction_group_id`
   names the group each of its chats belongs to. `world_gm` is gone. A GM is an ordinary agent with
   an `agent_history` chat; nothing but a group's GM is called a GM.
 - A group keeps its identity while it has characters. Changing its participants
@@ -184,7 +184,7 @@ References, including exact infinite-scrolling DAG implementations:
   `chat_source(source_chat_id, chat_id)` unless that exact index already exists.
   It finds chats that continue a selected source chat. The rename plan owns the table/
   column renames; this index adds no new chat or relationship.
-  Preserve `interacting_characters_id` as the chat's recorded group identity when an empty live
+  Preserve `interaction_group_id` as the chat's recorded group identity when an empty live
   group is deleted: its foreign key must not require that live row to survive or
   clear the chat's GM classification. Follow the current fresh-schema policy.
 - `GraphFrontier` owns the ordered lane slots waiting for parent chat IDs.
