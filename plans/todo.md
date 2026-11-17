@@ -13,8 +13,8 @@ there yet". Remove and archive only verified completions.
   inspector work starts. Before game time, which writes much new
   character, group and turn code that would otherwise need renaming straight away.
   Model-facing wording is chosen and verified separately from code identifiers.
-  The `character_group` table and its `group_id` column keep their names until the
-  Character builder below removes them; the builder is written with the new names.
+  The `character_group` table is renamed like everything else (to
+  `character_interaction_group`) until the Character builder below removes it.
 - [Character builder](character-builder.md): character creation works on a
   builder, and the character is created complete with its interacting set and
   position; the `character_group` table goes.
