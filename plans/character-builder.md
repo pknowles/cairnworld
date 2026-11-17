@@ -1,6 +1,7 @@
 # Character builder
 
-Pending implementation and verification. Comes before [Naming](naming.md) and
+Pending implementation and verification. Comes before the
+[chat, interacting-character and turn renames](chat-interacting-characters-and-turn-names.md) and
 [Typed object operations](typed-object-operations.md).
 
 ## Goal and authority

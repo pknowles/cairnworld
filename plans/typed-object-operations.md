@@ -1,7 +1,8 @@
 # Typed object operations
 
 Pending implementation and verification. Comes after [Character builder](character-builder.md)
-and [Naming](naming.md), and uses their names: `InteractingCharacters` for what is now a group,
+and the [chat, interacting-character and turn renames](chat-interacting-characters-and-turn-names.md),
+and uses their names: `InteractingCharacters` for what is now a group,
 and `store/npc.rs` for NPC objects (its current contents become `store/npc_responses.rs`).
 
 ## Goal and authority
