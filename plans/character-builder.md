@@ -75,6 +75,11 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
     `PlayerCharacter::Building(CharacterBuilder)` or `PlayerCharacter::InGame(PlayerAgent)`.
     `PlayerAgent` keeps its non-optional `character_id` (the in-game character). The agent is the
     same in both states, so the player's chat continues unbroken.
+  - Every list entry has exactly one of a builder row or an in-game row. `ready_to_begin` is the
+    only code that switches between them, in one transaction. The access lookup reads both anyway,
+    so it returns an error naming the entry when it finds both or neither. That's fail-fast in Rust,
+    with no database trigger (user, 2026-11-16: "less lines is better to maintain … make sure we
+    don't over-engineer").
   - Everything that needs a character (scene, presence, the GM, opening narration, actions) takes
     `PlayerAgent`, so the compiler refuses it for a player still creating. The creation tools and
     `ready_to_begin` take `CharacterBuilder`. `PlayerInterface::Creating` is chosen by the variant,
