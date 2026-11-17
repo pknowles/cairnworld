@@ -6,10 +6,7 @@
 use anyhow::{Context, Result, ensure};
 use sqlx::{Sqlite, SqliteConnection, Transaction, types::Json};
 
-use super::{
-    AgentBranch, MessageOrigin, PresenceNarration, PresenceNarrationRow, Store,
-    history::PARTICIPANTS,
-};
+use super::{AgentBranch, MessageOrigin, PresenceNarration, PresenceNarrationRow, Store};
 use crate::{
     llm::Message,
     tools::{self, Rejection, reject, rejection_text},
@@ -432,14 +429,20 @@ impl Store {
         transaction: &mut Transaction<'_, Sqlite>,
         group_id: i64,
     ) -> Result<()> {
-        sqlx::query(&format!(
-            "UPDATE history_branch SET group_name = \"group\".name, participants = ({PARTICIPANTS}) \
-             FROM \"group\" WHERE \"group\".id = ?1 AND history_branch.id = \"group\".branch_id"
-        ))
-        .bind(group_id)
+        sqlx::query!(
+            "UPDATE history_branch SET group_name = \"group\".name              FROM \"group\" WHERE \"group\".id = ?1 AND history_branch.id = \"group\".branch_id",
+            group_id,
+        )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("recording group {group_id}'s chat label"))?;
+        .with_context(|| format!("recording group {group_id}'s chat name"))?;
+        sqlx::query!(
+            "INSERT INTO chat_participant (branch_id, character_id)              SELECT \"group\".branch_id, character_group.character_id FROM \"group\"              JOIN character_group ON character_group.group_id = \"group\".id              WHERE \"group\".id = ?",
+            group_id,
+        )
+        .execute(&mut **transaction)
+        .await
+        .with_context(|| format!("recording group {group_id}'s chat participants"))?;
         Ok(())
     }
 

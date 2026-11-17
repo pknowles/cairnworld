@@ -316,17 +316,25 @@ impl Store {
         Ok(first_branch == Some(entry.branch_id) && entry.position == 0)
     }
 
-    /// The group and the characters a chat belongs to: as recorded when it stopped being its
-    /// group's current chat, or read from the group while it still is.
+    /// The group and the names of the characters a chat belongs to: as recorded when it stopped
+    /// being its group's current chat, or read from the group while it still is.
     async fn chat_label(&self, branch_id: i64) -> Result<(String, String)> {
-        let recorded: (Option<String>, Option<String>) =
-            sqlx::query_as("SELECT group_name, participants FROM history_branch WHERE id = ?")
-                .bind(branch_id)
-                .fetch_one(&self.pool)
-                .await
-                .with_context(|| format!("loading the label of chat {branch_id}"))?;
-        if let (Some(name), Some(participants)) = recorded {
-            return Ok((name, participants));
+        let recorded: Option<String> = sqlx::query_scalar!(
+            "SELECT group_name FROM history_branch WHERE id = ?",
+            branch_id
+        )
+        .fetch_one(&self.pool)
+        .await
+        .with_context(|| format!("loading the group name of chat {branch_id}"))?;
+        if let Some(name) = recorded {
+            let names: Vec<String> = sqlx::query_scalar!(
+                "SELECT character.name FROM chat_participant                  JOIN character ON character.id = chat_participant.character_id                  WHERE chat_participant.branch_id = ? ORDER BY character.id",
+                branch_id,
+            )
+            .fetch_all(&self.pool)
+            .await
+            .with_context(|| format!("loading the characters of chat {branch_id}"))?;
+            return Ok((name, names.join(", ")));
         }
         sqlx::query_as(&format!(
             "SELECT name, ({PARTICIPANTS}) FROM \"group\" WHERE branch_id = ?1"

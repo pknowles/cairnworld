@@ -4795,16 +4795,19 @@ mod tests {
         assert_eq!(parents.len(), 2, "the new chat continues both chats");
         assert_eq!(parents[1], leavers_chat);
         // The chat the joined group left behind says whose it was.
-        let (name, participants): (String, String) =
-            sqlx::query_as("SELECT group_name, participants FROM history_branch WHERE id = ?")
+        let name: String = sqlx::query_scalar("SELECT group_name FROM history_branch WHERE id = ?")
+            .bind(parents[0])
+            .fetch_one(&store.pool())
+            .await
+            .unwrap();
+        let participants: Vec<i64> =
+            sqlx::query_scalar("SELECT character_id FROM chat_participant WHERE branch_id = ?")
                 .bind(parents[0])
-                .fetch_one(&store.pool())
+                .fetch_all(&store.pool())
                 .await
                 .unwrap();
-        assert_eq!(
-            (name.as_str(), participants.as_str()),
-            ("inside the hut", "Toma")
-        );
+        assert_eq!(name, "inside the hut");
+        assert_eq!(participants, vec![character_named(&store, "Toma").await]);
     }
 
     /// The GM's next turn after a merge sees what each side did apart and
