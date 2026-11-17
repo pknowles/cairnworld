@@ -6,16 +6,21 @@ Pending remaining implementation and verification; not a completed plan.
 
 The user prioritized game time over waiting for the graph on 2026-11-17.
 Finish verification of the existing GM ownership implementation in the main
-sequence in [todo.md](todo.md), then proceed through Character builder and Naming
+sequence in [todo.md](todo.md), then proceed through Character builder and the
+[chat, interacting-character and turn renames](chat-interacting-characters-and-turn-names.md)
 to Unified game time. The graph and continuous history view are independent
 inspector work: neither is a prerequisite for that sequence. Keep the current
 chat browser usable until the complete replacement is verified; no temporary
 replacement interface is required.
 
 The inspector can be implemented in a separately assigned worktree without GPU
-inference. Coordinate inspection API changes and Naming renames with the main
-agent. Use the existing chat records, IDs, source relationships and world
-relationship. This work does not add `world_id` to `history_branch`, a composite
+inference, after the [chat, interacting-character and turn rename plan](chat-interacting-characters-and-turn-names.md)
+is completed, verified and committed. The inspector worktree must include those
+commits before parallel inspector work starts. That plan owns the shared chat/source
+renames; this plan uses its target names. Reuse the existing chat records and IDs
+after renaming, not another representation. Apply the final names to all new
+schema/API/UI work from the start; do not retain
+old-name aliases. This work does not add `world_id` to `chat`, a composite
 agent/world foreign key, or a replacement chat ID. Those are excluded changes,
 not optional prerequisites or later steps in this plan.
 
@@ -42,7 +47,7 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
 
 ## Target model
 
-- A group's GM is the agent of its current chat (`group.branch_id`); `history_branch.group_id`
+- A group's GM is the agent of its current chat (`interacting_characters.chat_id`); `chat.interacting_characters_id`
   names the group each of its chats belongs to. `world_gm` is gone. A GM is an ordinary agent with
   an `agent_history` chat; nothing but a group's GM is called a GM.
 - A group keeps its identity while it has characters. Changing its participants
@@ -83,7 +88,7 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
 | Materialize inherited message references into each new chat | Linear reads | Requires copying/reference expansion and shared-ancestor/summary deduplication at each transition; no demonstrated simplification. |
 | Summarize every source into a fresh chat | Small initial context | Forces lossy compaction even when histories are small, contrary to the declaration; rejected. |
 
-Use the existing same-world `history_parent` source references and their
+Use the existing same-world source references (renamed `chat_source`) and their
 immutable cuts and acyclic ancestry. Do not remove foreign-history checks: arbitrary agents and
 foreign-world chats must remain inaccessible. Reuse the existing traversal,
 shared-ancestor deduplication and captured input ranges with corrected ownership.
@@ -125,7 +130,8 @@ The user called the storage representation an implementation detail on
 2026-11-10 and specified authentic group containers/chat nodes on 2026-11-16
 (user_exerpts.md). Earlier alternative discussions remain in that decision log;
 they are not instructions to replace this representation. The remaining work
-replaces `gm_branch_graph`/stacked sections and implements continuous paging.
+replaces the existing stacked sections and implements continuous paging through
+the renamed `gm_chat_graph` inspection API.
 Keep existing source compaction and context privacy; this inspector work does
 not introduce a new summarization or history-filtering policy.
 
@@ -159,23 +165,26 @@ References, including exact infinite-scrolling DAG implementations:
 
 - The network is the world's GM chats, not just one selected chat's ancestry.
   Return chat IDs, owning group IDs/available labels, recorded participant counts
-  and ordered `(parent_chat_id, through_position)` edges. A shared ancestor is
+  and ordered `(source_chat_id, through_position)` edges. A shared ancestor is
   one node with several edges. Message text is fetched only in the history pane.
 - Capture a world-scoped snapshot upper chat ID and page by descending chat ID,
   using keyset predicates and LIMIT (existing inspection default 50, maximum 200).
-  `history_parent` requires parent IDs smaller than child IDs, so this is already
+  `chat_source` requires source IDs smaller than the continuing chat's ID, so this is already
   child-before-parent topological order. Filter to the authorized world's GM
   chats in SQL. Fetch the page's parent edges/counts in bounded set queries, not
   a recursive all-ancestor expansion or one query per node. Reuse
-  `history_branch.id` as the chat ID and join through `history_branch.agent_id`
+  `chat.id` as the chat ID and join through `chat.agent_id`
   to filter by `agent.world_id`. There is no new chat identifier or copied world
   field. Record EXPLAIN QUERY PLAN and page timings on interleaved multi-world
   fixtures. LIMIT bounds returned nodes, not rows examined by SQLite; do not
   assume the join sorts all chats, or promise constant database work per page.
   A measured performance problem needs a separate concrete proposal; it is not
   authorization for the excluded schema changes above.
-  Add `(parent_branch_id, branch_id)` for reverse-edge lookup if absent.
-  Preserve `group_id` as the chat's recorded group identity when an empty live
+  This inspector task adds the reverse lookup index on
+  `chat_source(source_chat_id, chat_id)` unless that exact index already exists.
+  It finds chats that continue a selected source chat. The rename plan owns the table/
+  column renames; this index adds no new chat or relationship.
+  Preserve `interacting_characters_id` as the chat's recorded group identity when an empty live
   group is deleted: its foreign key must not require that live row to survive or
   clear the chat's GM classification. Follow the current fresh-schema policy.
 - `GraphFrontier` owns the ordered lane slots waiting for parent chat IDs.
@@ -270,7 +279,7 @@ The graph is not part of the completion gate for ownership verification.
 1. Verify the existing group/GM selectors, split/merge, history validation and
    compaction against the aligned design. Correct demonstrated gaps rather than
    reimplementing completed ownership work.
-2. Preserve the implemented schema: `group.branch_id` selects its current chat;
+2. Preserve the implemented ownership: the group's current-chat field selects its chat;
    that chat's agent is its GM. Reuse same-world source references and
    `chat_participant` IDs. Verify the group-lifetime constraints specified above.
    Keep recorded provenance and exact reconstruction; do not rewrite
@@ -293,7 +302,8 @@ The graph is not part of the completion gate for ownership verification.
    inspection checkpoints, graph layout and continuous history path specified
    above as one inspector slice. Reuse ordinary message rendering and scroll
    anchoring, not the old all-ancestor raw-history selector. Remove stacked
-   sections and their obsolete branch-selection parameter when this lands.
+   sections and obsolete selection plumbing when this lands. Retained/new
+   selection fields and deep links use the agreed `chat`/`chat_id` names.
 2. Exercise the graph, paging, navigation and authorization cases below through
    the real inspection endpoints and browser using stored scenario data; GPU
    inference is not needed for inspector changes. Keep ownership regression

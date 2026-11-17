@@ -9,14 +9,16 @@ there yet". Remove and archive only verified completions.
 - [One GM agent per group](gm-per-group.md): finish verification of the existing
   ownership, inherited split/merge context and group-lifetime implementation.
   The graph and continuous history navigation are separate work below; they
-  are not prerequisites for Character builder, Naming or Unified game time.
+  are not prerequisites for Character builder, the renames or Unified game time.
 - [Character builder](character-builder.md): character creation works on a
   builder, and the character is created complete with its interacting set and
   position; the `character_group` table goes.
-- [Naming](naming.md): names from the declarations or the data they hold,
-  chiefly "group" to "interacting characters", which models misread as a
-  faction. Before game time, which writes much new character, group and turn
-  code that would otherwise need renaming straight away.
+- [Chat, interacting-character and turn names](chat-interacting-characters-and-turn-names.md): names from the declarations or the data they hold,
+  including "group" to "interacting characters" and consistent chat/source
+  names across the schema, Rust, inspection API, cursors, URLs and UI. Owns
+  the shared renames. Must be completed, verified and committed before parallel
+  inspector work starts. Before game time, which writes much new
+  character, group and turn code that would otherwise need renaming straight away.
 - [Unified game time](unified-game-time.md): resolve the explicit timing design
   questions, then implement character activities, short-resource ready-times,
   EndTurn, individual initiative, player deadlines and timed effects. Supplies
@@ -72,8 +74,10 @@ there yet". Remove and archive only verified completions.
   implement the full infinitely scrolling graph and cross-chat history view
   independently of the ordered gameplay work above. The user explicitly
   prioritized game time over waiting for this view (2026-11-17). It can run in
-  a separately assigned worktree; coordinate shared inspection APIs and the
-  Naming changes before merging. It does not require GPU inference. Preserve
+  a separately assigned worktree only after the rename plan above is completed,
+  verified and committed, with those commits included before implementation
+  starts. Coordinate shared inspection APIs; all new inspector schema/API/UI
+  uses the canonical chat/source names. It does not require GPU inference. Preserve
   existing chat browsing until its replacement is verified; do not build an
   intermediate interface just to discard it. Graph completion does not gate
   game time, and its pending status must remain visible until verified.
