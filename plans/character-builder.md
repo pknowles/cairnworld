@@ -60,13 +60,21 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
   (member, world, user, character, agent), is loaded on every request by
   `active_player_character`, which looks the player up by the character ID in the URL. It is carried
   by `WorldEvent::PlayerMessage` and `Enter`, and passed to many store functions. The target:
-  - `character_builder` holds the member, the player's agent and the sheet so far.
-    `player_character` (member, character, agent) is created at `ready_to_begin`, with the same
-    agent, so the player's chat continues unbroken. The builder row is deleted in that same
-    transaction.
-  - A player is addressed by **their agent's ID**, which exists in both states, not by a character
-    ID. The access lookup returns `Player::Creating(CharacterBuilder)` or `Player::Playing(PlayerAgent)`.
-    `PlayerAgent` keeps its non-optional `character_id`.
+  - Two separate things, kept apart in the schema and the code, so no ID is reused to stand for
+    another (user, 2026-11-16: "don't overload it … make an indirection table that maps the
+    player's character list to the in-game character"):
+    - **`player_character`**: an entry in the player's character list, as the World detail page
+      shows it. It is created on joining, and holds its own `id`, the member and the player's
+      agent. Its `id` is what the URL, the Join shortcut and the websocket use.
+    - **`character`**: the in-game character, created complete at `ready_to_begin`.
+    - **`player_character_in_game`** (`player_character_id` primary key, `character_id` unique)
+      maps one to the other. Its row is inserted at `ready_to_begin`.
+    - **`character_builder`** (`player_character_id` primary key, the sheet so far) is deleted in
+      that same transaction.
+  - In Rust, the access lookup takes the `player_character` ID and returns
+    `PlayerCharacter::Building(CharacterBuilder)` or `PlayerCharacter::InGame(PlayerAgent)`.
+    `PlayerAgent` keeps its non-optional `character_id` (the in-game character). The agent is the
+    same in both states, so the player's chat continues unbroken.
   - Everything that needs a character (scene, presence, the GM, opening narration, actions) takes
     `PlayerAgent`, so the compiler refuses it for a player still creating. The creation tools and
     `ready_to_begin` take `CharacterBuilder`. `PlayerInterface::Creating` is chosen by the variant,
@@ -76,7 +84,7 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
     the Storyteller places the character.
   - The browser URL, the Join shortcut ([user_declarations.md:1641](../user_declarations.md#L1641),
     World detail page: "a shortcut Join button to enter the world with that character") and the
-    websocket use the agent ID.
+    websocket use the `player_character` ID.
   Step 1's audit checks every `PlayerAgent` use against this split, and stops to ask the user if one
   fits neither variant.
 
@@ -92,12 +100,13 @@ offered once the world is complete, as now.
    character-creation tools (`roll_hit_protection`, `roll_attributes`, `ready_to_begin`,
    `is_ready_to_begin`). Write the list into this plan with what each becomes under the two-state
    shape above.
-2. **Migration**: create `character_builder`, and the world's start (set and position) in place of
-   `world_starting_location`, filled from each existing world's owner start. Add the set and
-   position columns to `character`,
-   copied from `character_group`, then drop `character_group`. Move each Adventurer whose sheet is
-   not yet `ready` (including an owner's unplaced one in a world still being created) into a
-   builder. Then `cargo sqlx prepare`.
+2. **Migration**: create the world's start (set and position) in place of
+   `world_starting_location`, filled from each existing world's owner start. Rebuild
+   `player_character` with its own `id` (member, agent), and create `player_character_in_game` from
+   the old rows and `character_builder`. Add the set and position columns to `character`, copied
+   from `character_group`, then drop `character_group`. Move each Adventurer whose sheet is not yet
+   `ready` (including an owner's unplaced one in a world still being created) into a builder, with no
+   in-game row, and delete its character row. Then `cargo sqlx prepare`.
 3. **Code**: the creation tools work on the builder. `ready_to_begin` creates the character. Every
    `character_group` query uses the columns.
 4. **Tests**: the existing character-creation and joining tests (`ready_to_begin` tests in
