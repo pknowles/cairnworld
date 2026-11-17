@@ -4818,18 +4818,14 @@ mod tests {
         let (store, _db, member, ..) = split_then_merge_groups().await;
         let merged = store.character_group_id(member.character_id).await.unwrap();
         let branch = store.group_branch(merged).await.unwrap();
-        let player = store.character_name(member.character_id).await.unwrap();
+        let toma = character_named(&store, "Toma").await;
         for (perceiver, sees, hidden) in [
             (
-                Some(player.as_str()),
+                Some(member.character_id),
                 "the password is heron",
                 Some("hid the lantern"),
             ),
-            (
-                Some("Toma"),
-                "hid the lantern",
-                Some("the password is heron"),
-            ),
+            (Some(toma), "hid the lantern", Some("the password is heron")),
             (None, "the password is heron", None),
         ] {
             let segments = store.live_segments_for(branch, perceiver).await.unwrap();
