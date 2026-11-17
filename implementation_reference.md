@@ -305,8 +305,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   continuing its old one (each chat is a new GM agent's), plus the source's chat when characters join; a new
   group's chat continues the source's. A chat records its group's name (`history_branch.group_name`) and its characters as IDs
   (`chat_participant`, migration 0027) when it stops being the group's current chat, for the history
-  labels; `Store::live_segments_for` cuts a merged history to the chats one character was in, for
-  a GM answering their ask. A trigger makes both
+  labels; `Store::live_segments_for` cuts a merged history to the chats the asking character (by ID) was in,
+  for a GM answering their ask; each chat is labelled `GM history for <its characters' names>:`. A trigger makes both
   chats share one world, and `CHECK (parent_branch_id < branch_id)` makes cycles
   unrepresentable, so readers never check either. When a reply's grouping calls apply, the chats they make continue the reply's chat through its last
   entry, after the calls' results (`apply_topology_changes`). `Store::request_for_segments` accepts
@@ -880,8 +880,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `NarrationTools` and delivered after the player agent settles as `NarrationText`
   entries (`only` / `except` recipients); `Narration::restrict_to` keeps speech
   privacy. The GM scene packet carries character ids and leaves out empty fields (`prompts::drop_blanks`), and
-  `other_groups`: each other active group at the location as id, name and its characters (id, name,
-  position text) so the GM can merge. The global
+  `other_groups`: each other active group at the location as id and its characters (id, name,
+  position text) so the GM can merge; a group's name is for Developer Mode, not shown to models. The global
   `[game] characters_share_narration` rule (`GameSettings`, on by default) is never told to
   the GM: `Narration::players_share` makes `append_group_narration_in` show every perceiving
   player character the first account a player received; `narrate_characters` is exempt.

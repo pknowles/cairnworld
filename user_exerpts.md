@@ -1720,3 +1720,21 @@ whether scrolling past a chat's end should hop automatically or through a clicka
 Agent reading, not said by the user: the history view scrolls on across chats along one path
 through the graph with the declared inline marker where it splits or merges; the preferred-path
 rule only chooses a direction at a fork.
+
+## 2026-11-16: participants are IDs; models read characters, not the group name
+
+On recorded chat participants and what models are shown:
+
+> participants must be character IDs. don't store text. useless
+
+> models do not need to see the group name. it's just for dev mode. models care which characters
+> are in a group
+
+Asked whether models should also stop writing the group name (three tool arguments):
+
+> lol what would populate it then. it is for dev mode. for me to see. I may or may not keep it -
+> already said in the user decs
+
+Result: `chat_participant` holds the character IDs of a closed chat; the group name stays stored
+and written by the model for Developer Mode, and models are not shown it. On the privacy filter
+that cut a merged history by character name: "this is something for you to fix, not report".
