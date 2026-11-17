@@ -45,7 +45,7 @@ pub trait Backend {
     async fn before_agent(
         &self,
         _store: &crate::store::Store,
-        _branch: crate::store::AgentBranch,
+        _chat: crate::store::AgentChat,
         _events: &tokio::sync::broadcast::Sender<crate::inspection::DevEvent>,
     ) -> Result<()> {
         Ok(())
@@ -54,7 +54,7 @@ pub trait Backend {
     async fn after_agent(
         &self,
         _store: &crate::store::Store,
-        _branch: crate::store::AgentBranch,
+        _chat: crate::store::AgentChat,
         _events: &tokio::sync::broadcast::Sender<crate::inspection::DevEvent>,
     ) -> Result<()> {
         Ok(())

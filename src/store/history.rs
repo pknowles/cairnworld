@@ -1,9 +1,9 @@
 //! The shared raw-history backbone: allocating positions, indexing entries,
-//! and traversing bounded parent branches. design.md's Chat schema and
-//! "Raw history queries traverse bounded parent branches, then their own
+//! and traversing bounded parent chats. design.md's Chat schema and
+//! "Raw history queries traverse bounded parent chats, then their own
 //! entries in position order" define the contract this module implements
 //! once, so context assembly (live segments) and raw inspection paging both
-//! walk the same selector instead of duplicating branch logic.
+//! walk the same selector instead of duplicating chat logic.
 
 use anyhow::{Context, Result, ensure};
 use sqlx::{FromRow, Sqlite, SqliteConnection, Transaction};
@@ -21,17 +21,17 @@ struct Member {
 pub use crate::inspection::PositionRange;
 use crate::inspection::Segment;
 
-/// One branch proven to belong to one world and agent. The Store resolves this
+/// One chat proven to belong to one world and agent. The Store resolves this
 /// once at the boundary where a caller selects a history; all later readers
 /// receive the proof rather than raw IDs they would need to validate again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AgentBranch {
+pub struct AgentChat {
     pub(super) world_id: i64,
     pub(super) agent_id: i64,
-    pub(super) branch_id: i64,
+    pub(super) chat_id: i64,
 }
 
-impl AgentBranch {
+impl AgentChat {
     pub fn agent_id(self) -> i64 {
         self.agent_id
     }
@@ -40,28 +40,28 @@ impl AgentBranch {
         self.world_id
     }
 
-    pub fn branch_id(self) -> i64 {
-        self.branch_id
+    pub fn chat_id(self) -> i64 {
+        self.chat_id
     }
 }
 
-/// An immutable snapshot of an [`AgentBranch`] for a raw-history page. It is
+/// An immutable snapshot of an [`AgentChat`] for a raw-history page. It is
 /// intentionally private: browser data becomes one only after `resume`
 /// validates its owner, cut and next key against the selected history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RawCursor {
-    branch: AgentBranch,
+    chat: AgentChat,
     cut: i64,
-    next_branch_id: i64,
+    next_chat_id: i64,
     next_position: i64,
-    /// Pages the entries strictly before `(next_branch_id, next_position)`
+    /// Pages the entries strictly before `(next_chat_id, next_position)`
     /// instead of the entries from it onwards.
     backward: bool,
 }
 
 impl RawCursor {
-    pub(super) fn branch(self) -> AgentBranch {
-        self.branch
+    pub(super) fn chat(self) -> AgentChat {
+        self.chat
     }
 
     pub(super) fn cut(self) -> i64 {
@@ -96,11 +96,11 @@ impl EntryKind {
     }
 }
 
-/// One row of the raw history index, resolved to its branch/position.
+/// One row of the raw history index, resolved to its chat/position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HistoryEntry {
     pub id: i64,
-    pub branch_id: i64,
+    pub chat_id: i64,
     pub position: i64,
     pub kind: EntryKind,
 }
@@ -108,7 +108,7 @@ pub struct HistoryEntry {
 #[derive(Debug, FromRow)]
 struct HistoryEntryRow {
     id: i64,
-    branch_id: i64,
+    chat_id: i64,
     position: i64,
     kind: String,
 }
@@ -119,7 +119,7 @@ impl TryFrom<HistoryEntryRow> for HistoryEntry {
     fn try_from(row: HistoryEntryRow) -> Result<Self> {
         Ok(Self {
             id: row.id,
-            branch_id: row.branch_id,
+            chat_id: row.chat_id,
             position: row.position,
             kind: EntryKind::parse(&row.kind)?,
         })
@@ -127,22 +127,22 @@ impl TryFrom<HistoryEntryRow> for HistoryEntry {
 }
 
 impl Store {
-    /// Allocate the next position in `branch_id` and return it, using
-    /// UPDATE...RETURNING so concurrent writers to the same branch serialize
+    /// Allocate the next position in `chat_id` and return it, using
+    /// UPDATE...RETURNING so concurrent writers to the same chat serialize
     /// on the row rather than racing a separate SELECT MAX.
     pub(super) async fn allocate_position(
         transaction: &mut Transaction<'_, Sqlite>,
-        branch_id: i64,
+        chat_id: i64,
     ) -> Result<i64> {
         let position: i64 = sqlx::query_scalar!(
-            "UPDATE history_branch SET next_position = next_position + 1 \
+            "UPDATE chat SET next_position = next_position + 1 \
              WHERE id = ? RETURNING next_position - 1",
-            branch_id,
+            chat_id,
         )
         .fetch_optional(&mut **transaction)
         .await
-        .with_context(|| format!("allocating history position on branch {branch_id}"))?
-        .with_context(|| format!("history branch {branch_id} does not exist"))?;
+        .with_context(|| format!("allocating history position on chat {chat_id}"))?
+        .with_context(|| format!("history chat {chat_id} does not exist"))?;
         Ok(position)
     }
 
@@ -152,20 +152,20 @@ impl Store {
     /// reuses as its own primary key.
     pub(super) async fn insert_history_entry(
         transaction: &mut Transaction<'_, Sqlite>,
-        branch_id: i64,
+        chat_id: i64,
         position: i64,
         kind: EntryKind,
     ) -> Result<i64> {
         let kind = kind.as_str();
         let result = sqlx::query!(
-            "INSERT INTO history_entry (branch_id, position, kind) VALUES (?, ?, ?)",
-            branch_id,
+            "INSERT INTO history_entry (chat_id, position, kind) VALUES (?, ?, ?)",
+            chat_id,
             position,
             kind,
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("inserting history entry on branch {branch_id}"))?;
+        .with_context(|| format!("inserting history entry on chat {chat_id}"))?;
         Ok(result.last_insert_rowid())
     }
 
@@ -174,52 +174,52 @@ impl Store {
     /// summary activation).
     pub(super) async fn append_history_entry(
         transaction: &mut Transaction<'_, Sqlite>,
-        branch_id: i64,
+        chat_id: i64,
         kind: EntryKind,
     ) -> Result<(i64, i64)> {
-        let position = Self::allocate_position(transaction, branch_id).await?;
-        let id = Self::insert_history_entry(transaction, branch_id, position, kind).await?;
+        let position = Self::allocate_position(transaction, chat_id).await?;
+        let id = Self::insert_history_entry(transaction, chat_id, position, kind).await?;
         Ok((id, position))
     }
 
-    /// Every branch reachable from `head`, each bounded to the furthest
+    /// Every chat reachable from `head`, each bounded to the furthest
     /// position any path from `head` reaches it through (several paths to
-    /// one branch collapse to its longest prefix - the union of prefixes -
+    /// one chat collapse to its longest prefix - the union of prefixes -
     /// so nothing downstream needs to deduplicate), in ancestor-first order.
-    /// One query: `history_parent`'s keys guarantee every parent exists,
-    /// shares this branch's agent and has a strictly smaller id, so a plain
-    /// `ORDER BY branch_id` is already a valid topological (ancestors-first)
+    /// One query: `chat_source`'s keys guarantee every parent exists,
+    /// shares this chat's agent and has a strictly smaller id, so a plain
+    /// `ORDER BY chat_id` is already a valid topological (ancestors-first)
     /// order, and the recursion always terminates without a visited-set of
     /// its own.
-    async fn reach(&self, branch: AgentBranch, cut: i64) -> Result<Vec<(i64, i64)>> {
+    async fn reach(&self, chat: AgentChat, cut: i64) -> Result<Vec<(i64, i64)>> {
         // The seed is two Rust integers; parent keys/cuts are NOT NULL. Every
         // aggregate group therefore contains at least one non-null cut.
         let rows = sqlx::query!(
-            "WITH RECURSIVE reach(branch_id, cut) AS ( \
+            "WITH RECURSIVE reach(chat_id, cut) AS ( \
                  SELECT ?, ? \
                  UNION \
-                 SELECT p.parent_branch_id, p.through_position \
-                 FROM history_parent p JOIN reach r ON p.branch_id = r.branch_id \
+                 SELECT p.source_chat_id, p.through_position \
+                 FROM chat_source p JOIN reach r ON p.chat_id = r.chat_id \
              ) \
-             SELECT branch_id AS \"branch_id!: i64\", MAX(cut) AS \"cut!: i64\" FROM reach GROUP BY branch_id ORDER BY branch_id",
-            branch.branch_id,
+             SELECT chat_id AS \"chat_id!: i64\", MAX(cut) AS \"cut!: i64\" FROM reach GROUP BY chat_id ORDER BY chat_id",
+            chat.chat_id,
             cut,
         )
-        .map(|row| (row.branch_id, row.cut))
+        .map(|row| (row.chat_id, row.cut))
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("computing reach of branch {}", branch.branch_id))?;
+        .with_context(|| format!("computing reach of chat {}", chat.chat_id))?;
         Ok(rows)
     }
 
     /// One page of raw history entries reachable from the cursor's fixed
     /// head, ancestor-first
     /// then by position (`reach`'s order), selected and paged entirely in
-    /// SQL: `after` resumes a keyset scan at `(branch_id, position)` rather
+    /// SQL: `after` resumes a keyset scan at `(chat_id, position)` rather
     /// than loading and re-slicing every entry on every page. Inference
     /// entries remain present so the raw history can link to every recorded
     /// model call, including tool-only calls. Returns up to `limit` entries plus, when there are
-    /// more, the `(branch_id, position)` to resume after.
+    /// more, the `(chat_id, position)` to resume after.
     ///
     /// The cursor's next position must be within its head's reach; a stale or
     /// foreign cursor is rejected rather than silently treated as end-of-history.
@@ -229,34 +229,34 @@ impl Store {
         limit: i64,
     ) -> Result<(Vec<HistoryEntry>, Option<(i64, i64)>)> {
         let limit_plus_one = limit + 1;
-        let reach = serde_json::to_string(&self.reach(cursor.branch, cursor.cut).await?)
+        let reach = serde_json::to_string(&self.reach(cursor.chat, cursor.cut).await?)
             .context("serializing raw history reach")?;
         if cursor.backward {
             // The `limit` entries just before the cursor, still oldest first.
             let mut rows = sqlx::query_as::<_, HistoryEntryRow>(
                 "WITH bounded AS ( \
-                     SELECT json_extract(value, '$[0]') AS branch_id, \
+                     SELECT json_extract(value, '$[0]') AS chat_id, \
                             json_extract(value, '$[1]') AS cut \
                      FROM json_each(?) \
                  ) \
-                 SELECT history_entry.id, history_entry.branch_id, history_entry.position, history_entry.kind \
+                 SELECT history_entry.id, history_entry.chat_id, history_entry.position, history_entry.kind \
                  FROM history_entry \
-                 JOIN bounded ON bounded.branch_id = history_entry.branch_id \
+                 JOIN bounded ON bounded.chat_id = history_entry.chat_id \
                      AND history_entry.position <= bounded.cut \
-                 WHERE (history_entry.branch_id < ? \
-                          OR (history_entry.branch_id = ? AND history_entry.position < ?)) \
-                 ORDER BY history_entry.branch_id DESC, history_entry.position DESC \
+                 WHERE (history_entry.chat_id < ? \
+                          OR (history_entry.chat_id = ? AND history_entry.position < ?)) \
+                 ORDER BY history_entry.chat_id DESC, history_entry.position DESC \
                  LIMIT ?",
             )
             .bind(&reach)
-            .bind(cursor.next_branch_id)
-            .bind(cursor.next_branch_id)
+            .bind(cursor.next_chat_id)
+            .bind(cursor.next_chat_id)
             .bind(cursor.next_position)
             .bind(limit)
             .fetch_all(&self.pool)
             .await
             .with_context(|| {
-                format!("loading earlier raw history from branch {}", cursor.branch.branch_id)
+                format!("loading earlier raw history from chat {}", cursor.chat.chat_id)
             })?;
             rows.reverse();
             let entries = rows
@@ -268,27 +268,27 @@ impl Store {
         let rows = sqlx::query_as!(
             HistoryEntryRow,
             "WITH bounded AS ( \
-                 SELECT json_extract(value, '$[0]') AS branch_id, \
+                 SELECT json_extract(value, '$[0]') AS chat_id, \
                         json_extract(value, '$[1]') AS cut \
                  FROM json_each(?) \
              ) \
-             SELECT history_entry.id, history_entry.branch_id, history_entry.position, history_entry.kind \
+             SELECT history_entry.id, history_entry.chat_id, history_entry.position, history_entry.kind \
              FROM history_entry \
-             JOIN bounded ON bounded.branch_id = history_entry.branch_id \
+             JOIN bounded ON bounded.chat_id = history_entry.chat_id \
                  AND history_entry.position <= bounded.cut \
-             WHERE (history_entry.branch_id > ? \
-                      OR (history_entry.branch_id = ? AND history_entry.position >= ?)) \
-             ORDER BY history_entry.branch_id, history_entry.position \
+             WHERE (history_entry.chat_id > ? \
+                      OR (history_entry.chat_id = ? AND history_entry.position >= ?)) \
+             ORDER BY history_entry.chat_id, history_entry.position \
              LIMIT ?",
             reach,
-            cursor.next_branch_id,
-            cursor.next_branch_id,
+            cursor.next_chat_id,
+            cursor.next_chat_id,
             cursor.next_position,
             limit_plus_one,
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading raw history page from branch {}", cursor.branch.branch_id))?;
+        .with_context(|| format!("loading raw history page from chat {}", cursor.chat.chat_id))?;
         let mut entries: Vec<HistoryEntry> = rows
             .into_iter()
             .map(HistoryEntry::try_from)
@@ -297,7 +297,7 @@ impl Store {
             > usize::try_from(limit).context("raw history page limit must not be negative")?
         {
             let next_entry = entries.pop().expect("checked len above");
-            Some((next_entry.branch_id, next_entry.position))
+            Some((next_entry.chat_id, next_entry.position))
         } else {
             None
         };
@@ -311,72 +311,72 @@ impl Store {
         cursor: RawCursor,
         entry: HistoryEntry,
     ) -> Result<bool> {
-        let first_branch = self
-            .reach(cursor.branch, cursor.cut)
+        let first_chat = self
+            .reach(cursor.chat, cursor.cut)
             .await?
             .first()
-            .map(|(branch_id, _)| *branch_id);
-        Ok(first_branch == Some(entry.branch_id) && entry.position == 0)
+            .map(|(chat_id, _)| *chat_id);
+        Ok(first_chat == Some(entry.chat_id) && entry.position == 0)
     }
 
     /// The characters a chat belongs to: as recorded when it stopped being its group's current
     /// chat, or read from the group while it still is. The group's own name is for Developer
     /// Mode; a model is told who was there.
-    async fn chat_members(&self, branch_id: i64) -> Result<Vec<Member>> {
+    async fn chat_members(&self, chat_id: i64) -> Result<Vec<Member>> {
         let closed = sqlx::query_scalar!(
-            "SELECT group_name IS NOT NULL AS \"closed!: bool\" FROM history_branch WHERE id = ?",
-            branch_id,
+            "SELECT group_name IS NOT NULL AS \"closed!: bool\" FROM chat WHERE id = ?",
+            chat_id,
         )
         .fetch_one(&self.pool)
         .await
-        .with_context(|| format!("checking whether chat {branch_id} is closed"))?;
+        .with_context(|| format!("checking whether chat {chat_id} is closed"))?;
         if closed {
             return sqlx::query_as!(
                 Member,
-                "SELECT character.id, character.name FROM chat_participant                  JOIN character ON character.id = chat_participant.character_id                  WHERE chat_participant.branch_id = ? ORDER BY character.id",
-                branch_id,
+                "SELECT character.id, character.name FROM chat_participant                  JOIN character ON character.id = chat_participant.character_id                  WHERE chat_participant.chat_id = ? ORDER BY character.id",
+                chat_id,
             )
             .fetch_all(&self.pool)
             .await
-            .with_context(|| format!("loading the characters of chat {branch_id}"));
+            .with_context(|| format!("loading the characters of chat {chat_id}"));
         }
         sqlx::query_as!(
             Member,
-            "SELECT character.id, character.name FROM \"group\"              JOIN character_group ON character_group.group_id = \"group\".id              JOIN character ON character.id = character_group.character_id              WHERE \"group\".branch_id = ? ORDER BY character.id",
-            branch_id,
+            "SELECT character.id, character.name FROM \"group\"              JOIN character_group ON character_group.group_id = \"group\".id              JOIN character ON character.id = character_group.character_id              WHERE \"group\".chat_id = ? ORDER BY character.id",
+            chat_id,
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading the characters of the group using chat {branch_id}"))
+        .with_context(|| format!("loading the characters of the group using chat {chat_id}"))
     }
 
-    /// The live history is, per branch touched by the bounded-parent
-    /// traversal, that branch's own newest disjoint summary (if any)
+    /// The live history is, per chat touched by the bounded-parent
+    /// traversal, that chat's own newest disjoint summary (if any)
     /// followed by every one of its raw messages not covered by any selected
-    /// summary. A merge can bring in several branches, each with its own
+    /// summary. A merge can bring in several chats, each with its own
     /// independent summary covering its own disjoint range - unlike a plain
-    /// linear branch, "the newest summary in the whole traversal" is not
-    /// enough, since an older parent branch's summary is never superseded by
-    /// a sibling branch's newer one. Older messages remain stored for replay
+    /// linear chat, "the newest summary in the whole traversal" is not
+    /// enough, since an older parent chat's summary is never superseded by
+    /// a sibling chat's newer one. Older messages remain stored for replay
     /// and debugging.
     ///
     /// Unlike raw inspection, this never loads a covered or non-message
-    /// entry: one query finds each reached branch's newest summary (if any)
-    /// within its bounded cut, `covered_ranges` decoding (bounded by branch
-    /// count, not entry count) finds how far it covers *this* branch, and a
-    /// second query per branch selects only the uncovered message positions.
+    /// entry: one query finds each reached chat's newest summary (if any)
+    /// within its bounded cut, `covered_ranges` decoding (bounded by chat
+    /// count, not entry count) finds how far it covers *this* chat, and a
+    /// second query per chat selects only the uncovered message positions.
     pub async fn history_live_segments(
         &self,
-        branch: AgentBranch,
+        chat: AgentChat,
         perceiver: Option<i64>,
     ) -> Result<Vec<Segment>> {
         let mut segments = Vec::new();
-        let cut = self.current_cut(branch.branch_id).await?;
-        let reached = self.reach(branch, cut).await?;
-        let branched = reached.len() > 1;
-        for (branch_id, cut) in reached {
-            if branched {
-                let members = self.chat_members(branch_id).await?;
+        let cut = self.current_cut(chat.chat_id).await?;
+        let reached = self.reach(chat, cut).await?;
+        let spans_several_chats = reached.len() > 1;
+        for (chat_id, cut) in reached {
+            if spans_several_chats {
+                let members = self.chat_members(chat_id).await?;
                 // A character is shown only the groups it was in: what happened elsewhere it
                 // did not perceive, and deciding that is not left to the model.
                 if perceiver.is_some_and(|id| !members.iter().any(|member| member.id == id)) {
@@ -392,19 +392,19 @@ impl Store {
                 "SELECT summary.id, summary.covered_ranges \
                  FROM history_entry \
                  JOIN summary ON summary.history_entry_id = history_entry.id \
-                 WHERE history_entry.branch_id = ? AND history_entry.position = ( \
+                 WHERE history_entry.chat_id = ? AND history_entry.position = ( \
                      SELECT MAX(he.position) FROM history_entry he \
                      JOIN summary s ON s.history_entry_id = he.id \
-                     WHERE he.branch_id = ? AND he.position <= ? \
+                     WHERE he.chat_id = ? AND he.position <= ? \
                  )",
-                branch_id,
-                branch_id,
+                chat_id,
+                chat_id,
                 cut,
             )
             .map(|row| (row.id, row.covered_ranges))
             .fetch_optional(&self.pool)
             .await
-            .with_context(|| format!("loading latest summary for branch {branch_id}"))?;
+            .with_context(|| format!("loading latest summary for chat {chat_id}"))?;
             // Not covered by the selected summary, not merely positioned
             // after it: a summary activation's own position in the unified
             // index can land after messages it does not cover, since it is
@@ -418,7 +418,7 @@ impl Store {
                     });
                     covered_ranges
                         .iter()
-                        .filter(|range| range.branch_id == branch_id)
+                        .filter(|range| range.chat_id == chat_id)
                         .map(|range| range.last_position)
                         .max()
                 }
@@ -427,20 +427,20 @@ impl Store {
             let covered_through = covered_through.unwrap_or(-1);
             let range: (Option<i64>, Option<i64>) = sqlx::query!(
                 "SELECT MIN(position) AS \"first_position?: i64\", MAX(position) AS \"last_position?: i64\" FROM history_entry \
-                 WHERE branch_id = ? AND kind = 'message' AND position <= ? \
+                 WHERE chat_id = ? AND kind = 'message' AND position <= ? \
                  AND position > ?",
-                branch_id,
+                chat_id,
                 cut,
                 covered_through,
             )
             .map(|row| (row.first_position, row.last_position))
             .fetch_one(&self.pool)
             .await
-            .with_context(|| format!("finding uncovered message range for branch {branch_id}"))?;
+            .with_context(|| format!("finding uncovered message range for chat {chat_id}"))?;
             if let (Some(first_position), Some(last_position)) = range {
                 segments.push(Segment::Messages {
                     messages: PositionRange {
-                        branch_id,
+                        chat_id,
                         first_position,
                         last_position,
                     },
@@ -450,140 +450,134 @@ impl Store {
         Ok(segments)
     }
 
-    async fn current_cut(&self, branch_id: i64) -> Result<i64> {
-        let next_position: i64 = sqlx::query_scalar!(
-            "SELECT next_position FROM history_branch WHERE id = ?",
-            branch_id,
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .with_context(|| format!("loading history branch {branch_id}"))?
-        .with_context(|| format!("history branch {branch_id} does not exist"))?;
+    async fn current_cut(&self, chat_id: i64) -> Result<i64> {
+        let next_position: i64 =
+            sqlx::query_scalar!("SELECT next_position FROM chat WHERE id = ?", chat_id,)
+                .fetch_optional(&self.pool)
+                .await
+                .with_context(|| format!("loading history chat {chat_id}"))?
+                .with_context(|| format!("history chat {chat_id} does not exist"))?;
         Ok(next_position - 1)
     }
 
-    /// Resolve an ordinary agent's one writable branch. This is not a browser
-    /// boundary: both its world and branch come from durable relationships.
-    pub async fn agent_branch(&self, agent_id: i64) -> Result<AgentBranch> {
+    /// Resolve an ordinary agent's one writable chat. This is not a browser
+    /// boundary: both its world and chat come from durable relationships.
+    pub async fn agent_chat(&self, agent_id: i64) -> Result<AgentChat> {
         let row: Option<(i64, i64)> = sqlx::query!(
-            "SELECT agent.world_id, agent_history.branch_id FROM agent \
+            "SELECT agent.world_id, agent_history.chat_id FROM agent \
              JOIN agent_history ON agent_history.agent_id = agent.id WHERE agent.id = ?",
             agent_id,
         )
-        .map(|row| (row.world_id, row.branch_id))
+        .map(|row| (row.world_id, row.chat_id))
         .fetch_optional(&self.pool)
         .await
-        .with_context(|| format!("loading history branch for agent {agent_id}"))?;
-        let (world_id, branch_id) =
-            row.with_context(|| format!("agent {agent_id} has no history branch"))?;
-        Ok(AgentBranch {
+        .with_context(|| format!("loading history chat for agent {agent_id}"))?;
+        let (world_id, chat_id) =
+            row.with_context(|| format!("agent {agent_id} has no history chat"))?;
+        Ok(AgentChat {
             world_id,
             agent_id,
-            branch_id,
+            chat_id,
         })
     }
 
     /// Resolve a group's current GM and its chat.
-    pub async fn group_branch(&self, group_id: i64) -> Result<AgentBranch> {
+    pub async fn group_chat(&self, group_id: i64) -> Result<AgentChat> {
         let row: Option<(i64, i64, i64)> = sqlx::query!(
-            "SELECT \"group\".world_id, history_branch.agent_id, \"group\".branch_id \
-             FROM \"group\" JOIN history_branch ON history_branch.id = \"group\".branch_id \
+            "SELECT \"group\".world_id, chat.agent_id, \"group\".chat_id \
+             FROM \"group\" JOIN chat ON chat.id = \"group\".chat_id \
              WHERE \"group\".id = ?",
             group_id,
         )
-        .map(|row| (row.world_id, row.agent_id, row.branch_id))
+        .map(|row| (row.world_id, row.agent_id, row.chat_id))
         .fetch_optional(&self.pool)
         .await
         .with_context(|| format!("loading GM history for group {group_id}"))?;
-        let (world_id, agent_id, branch_id) =
+        let (world_id, agent_id, chat_id) =
             row.with_context(|| format!("group {group_id} does not exist"))?;
-        Ok(AgentBranch {
+        Ok(AgentChat {
             world_id,
             agent_id,
-            branch_id,
+            chat_id,
         })
     }
 
-    /// Resolve an exact stored branch, including a retired group's history.
-    /// Browser-selected identifiers must use `branch_for_viewer` instead.
-    pub async fn history_branch(&self, branch_id: i64) -> Result<AgentBranch> {
-        let (world_id, agent_id, branch_id) = sqlx::query!(
-            "SELECT agent.world_id, history_branch.agent_id, history_branch.id AS branch_id \
-             FROM history_branch JOIN agent ON agent.id = history_branch.agent_id \
-             WHERE history_branch.id = ?",
-            branch_id,
+    /// Resolve an exact stored chat, including a retired group's history.
+    /// Browser-selected identifiers must use `chat_for_viewer` instead.
+    pub async fn chat(&self, chat_id: i64) -> Result<AgentChat> {
+        let (world_id, agent_id, chat_id) = sqlx::query!(
+            "SELECT agent.world_id, chat.agent_id, chat.id AS chat_id \
+             FROM chat JOIN agent ON agent.id = chat.agent_id \
+             WHERE chat.id = ?",
+            chat_id,
         )
-        .map(|row| (row.world_id, row.agent_id, row.branch_id))
+        .map(|row| (row.world_id, row.agent_id, row.chat_id))
         .fetch_optional(&self.pool)
         .await
-        .with_context(|| format!("loading history branch {branch_id}"))?
-        .with_context(|| format!("history branch {branch_id} does not exist"))?;
-        Ok(AgentBranch {
+        .with_context(|| format!("loading history chat {chat_id}"))?
+        .with_context(|| format!("history chat {chat_id} does not exist"))?;
+        Ok(AgentChat {
             world_id,
             agent_id,
-            branch_id,
+            chat_id,
         })
     }
 
-    /// Validate a browser-selected branch against its authorized world and
+    /// Validate a browser-selected chat against its authorized world and
     /// requested agent before any reader receives it.
-    pub async fn branch_for_viewer(
+    pub async fn chat_for_viewer(
         &self,
         viewer_id: i64,
         world_id: i64,
         agent_id: i64,
-        branch_id: i64,
-    ) -> Result<AgentBranch> {
+        chat_id: i64,
+    ) -> Result<AgentChat> {
         self.inspecting(viewer_id, world_id).await?;
         let exists: Option<i64> = sqlx::query_scalar!(
-            "SELECT history_branch.id FROM history_branch \
-             JOIN agent ON agent.id = history_branch.agent_id \
-             WHERE history_branch.id = ? AND history_branch.agent_id = ? AND agent.world_id = ?",
-            branch_id,
+            "SELECT chat.id FROM chat \
+             JOIN agent ON agent.id = chat.agent_id \
+             WHERE chat.id = ? AND chat.agent_id = ? AND agent.world_id = ?",
+            chat_id,
             agent_id,
             world_id,
         )
         .fetch_optional(&self.pool)
         .await
-        .with_context(|| format!("validating history branch {branch_id}"))?;
+        .with_context(|| format!("validating history chat {chat_id}"))?;
         ensure!(
             exists.is_some(),
-            "history branch {branch_id} does not belong to agent {agent_id} in world {world_id}"
+            "history chat {chat_id} does not belong to agent {agent_id} in world {world_id}"
         );
-        Ok(AgentBranch {
+        Ok(AgentChat {
             world_id,
             agent_id,
-            branch_id,
+            chat_id,
         })
     }
 
-    pub(super) async fn first_raw_cursor(&self, branch: AgentBranch) -> Result<RawCursor> {
-        let cut = self.current_cut(branch.branch_id).await?;
-        let (next_branch_id, _) = self
-            .reach(branch, cut)
+    pub(super) async fn first_raw_cursor(&self, chat: AgentChat) -> Result<RawCursor> {
+        let cut = self.current_cut(chat.chat_id).await?;
+        let (next_chat_id, _) = self
+            .reach(chat, cut)
             .await?
             .into_iter()
             .next()
-            .expect("a branch always reaches itself");
+            .expect("a chat always reaches itself");
         Ok(RawCursor {
-            branch,
+            chat,
             cut,
-            next_branch_id,
+            next_chat_id,
             next_position: 0,
             backward: false,
         })
     }
 
-    pub(super) async fn raw_cursor_at(
-        &self,
-        branch: AgentBranch,
-        entry_id: i64,
-    ) -> Result<RawCursor> {
-        let cut = self.current_cut(branch.branch_id).await?;
+    pub(super) async fn raw_cursor_at(&self, chat: AgentChat, entry_id: i64) -> Result<RawCursor> {
+        let cut = self.current_cut(chat.chat_id).await?;
         let position: i64 = sqlx::query_scalar!(
-            "SELECT position FROM history_entry WHERE id = ? AND branch_id = ? AND position <= ?",
+            "SELECT position FROM history_entry WHERE id = ? AND chat_id = ? AND position <= ?",
             entry_id,
-            branch.branch_id,
+            chat.chat_id,
             cut,
         )
         .fetch_optional(&self.pool)
@@ -591,14 +585,14 @@ impl Store {
         .with_context(|| format!("locating history entry {entry_id}"))?
         .with_context(|| {
             format!(
-                "history entry {entry_id} is not visible on branch {}",
-                branch.branch_id
+                "history entry {entry_id} is not visible on chat {}",
+                chat.chat_id
             )
         })?;
         Ok(RawCursor {
-            branch,
+            chat,
             cut,
-            next_branch_id: branch.branch_id,
+            next_chat_id: chat.chat_id,
             next_position: position,
             backward: false,
         })
@@ -606,28 +600,28 @@ impl Store {
 
     pub(super) async fn resume_raw_cursor(
         &self,
-        branch: AgentBranch,
+        chat: AgentChat,
         cut: i64,
-        next_branch_id: i64,
+        next_chat_id: i64,
         next_position: i64,
         backward: bool,
     ) -> Result<RawCursor> {
         ensure!(
-            cut <= self.current_cut(branch.branch_id).await?,
-            "raw history cursor cut {cut} is beyond branch {}'s current head",
-            branch.branch_id
+            cut <= self.current_cut(chat.chat_id).await?,
+            "raw history cursor cut {cut} is beyond chat {}'s current head",
+            chat.chat_id
         );
-        let reach = self.reach(branch, cut).await?;
+        let reach = self.reach(chat, cut).await?;
         ensure!(
-            reach.into_iter().any(|(reached_branch, reached_cut)| {
-                reached_branch == next_branch_id && next_position <= reached_cut
+            reach.into_iter().any(|(reached_chat, reached_cut)| {
+                reached_chat == next_chat_id && next_position <= reached_cut
             }),
-            "raw history cursor position {next_position} on branch {next_branch_id} is outside this history"
+            "raw history cursor position {next_position} on chat {next_chat_id} is outside this history"
         );
         Ok(RawCursor {
-            branch,
+            chat,
             cut,
-            next_branch_id,
+            next_chat_id,
             next_position,
             backward,
         })
@@ -635,18 +629,18 @@ impl Store {
 }
 
 /// Reuse the caller's connection so reads observe its uncommitted writes too.
-pub(super) async fn branch_for_agent(
+pub(super) async fn chat_for_agent(
     connection: &mut SqliteConnection,
     agent_id: i64,
 ) -> Result<i64> {
     sqlx::query_scalar!(
-        "SELECT branch_id FROM agent_history WHERE agent_id = ?",
+        "SELECT chat_id FROM agent_history WHERE agent_id = ?",
         agent_id,
     )
     .fetch_optional(connection)
     .await
-    .with_context(|| format!("loading history branch for agent {agent_id}"))?
-    .with_context(|| format!("agent {agent_id} has no history branch"))
+    .with_context(|| format!("loading history chat for agent {agent_id}"))?
+    .with_context(|| format!("agent {agent_id} has no history chat"))
 }
 
 #[cfg(test)]
@@ -655,15 +649,15 @@ mod tests {
     use crate::store::TestDatabase;
 
     /// A chat of its own agent, as every chat has.
-    async fn new_chat(store: &Store, world: i64) -> AgentBranch {
+    async fn new_chat(store: &Store, world: i64) -> AgentChat {
         let agent = store.create_agent(world).await.unwrap();
-        store.agent_branch(agent).await.unwrap()
+        store.agent_chat(agent).await.unwrap()
     }
 
-    async fn add_entries(store: &Store, branch_id: i64, count: i64) {
+    async fn add_entries(store: &Store, chat_id: i64, count: i64) {
         let mut transaction = store.pool.begin().await.unwrap();
         for _ in 0..count {
-            Store::append_history_entry(&mut transaction, branch_id, EntryKind::Inference)
+            Store::append_history_entry(&mut transaction, chat_id, EntryKind::Inference)
                 .await
                 .unwrap();
         }
@@ -672,18 +666,18 @@ mod tests {
 
     async fn link_parent(
         store: &Store,
-        branch_id: i64,
+        chat_id: i64,
         ordinal: i64,
-        parent_branch_id: i64,
+        source_chat_id: i64,
         through_position: i64,
     ) -> sqlx::Result<()> {
         sqlx::query(
-            "INSERT INTO history_parent (branch_id, ordinal, parent_branch_id, through_position) \
+            "INSERT INTO chat_source (chat_id, ordinal, source_chat_id, through_position) \
              VALUES (?, ?, ?, ?)",
         )
-        .bind(branch_id)
+        .bind(chat_id)
         .bind(ordinal)
-        .bind(parent_branch_id)
+        .bind(source_chat_id)
         .bind(through_position)
         .execute(&store.pool)
         .await
@@ -697,18 +691,18 @@ mod tests {
         let world = store.create_world("test").await.unwrap();
 
         let root = new_chat(&store, world).await;
-        add_entries(&store, root.branch_id, 3).await; // positions 0,1,2
+        add_entries(&store, root.chat_id, 3).await; // positions 0,1,2
 
         let child = new_chat(&store, world).await;
-        link_parent(&store, child.branch_id, 0, root.branch_id, 1)
+        link_parent(&store, child.chat_id, 0, root.chat_id, 1)
             .await
             .unwrap(); // bounded through position 1 (2 entries)
-        add_entries(&store, child.branch_id, 2).await; // positions 0,1
+        add_entries(&store, child.chat_id, 2).await; // positions 0,1
 
         let reach = store.reach(child, 1).await.unwrap();
         assert_eq!(
             reach,
-            vec![(root.branch_id, 1), (child.branch_id, 1)],
+            vec![(root.chat_id, 1), (child.chat_id, 1)],
             "the parent contributes only its bounded prefix before the child"
         );
     }
@@ -722,26 +716,26 @@ mod tests {
         // root -> mid -> leaf, and leaf also references root directly. The
         // direct root reference must not re-emit what mid already carried.
         let root = new_chat(&store, world).await;
-        add_entries(&store, root.branch_id, 2).await; // 0,1
+        add_entries(&store, root.chat_id, 2).await; // 0,1
 
         let mid = new_chat(&store, world).await;
-        link_parent(&store, mid.branch_id, 0, root.branch_id, 1)
+        link_parent(&store, mid.chat_id, 0, root.chat_id, 1)
             .await
             .unwrap();
-        add_entries(&store, mid.branch_id, 1).await; // mid position 0
+        add_entries(&store, mid.chat_id, 1).await; // mid position 0
 
         let leaf = new_chat(&store, world).await;
-        link_parent(&store, leaf.branch_id, 0, mid.branch_id, 0)
+        link_parent(&store, leaf.chat_id, 0, mid.chat_id, 0)
             .await
             .unwrap();
-        link_parent(&store, leaf.branch_id, 1, root.branch_id, 1)
+        link_parent(&store, leaf.chat_id, 1, root.chat_id, 1)
             .await
             .unwrap(); // same range mid already covered
-        add_entries(&store, leaf.branch_id, 1).await; // leaf position 0
+        add_entries(&store, leaf.chat_id, 1).await; // leaf position 0
 
         assert_eq!(
             store.reach(leaf, 0).await.unwrap(),
-            vec![(root.branch_id, 1), (mid.branch_id, 0), (leaf.branch_id, 0)],
+            vec![(root.chat_id, 1), (mid.chat_id, 0), (leaf.chat_id, 0)],
             "shared parents appear once at their longest reached cut"
         );
     }
@@ -754,9 +748,9 @@ mod tests {
         let store = Store::open(db.path()).await.unwrap();
         let world = store.create_world("test").await.unwrap();
         let other_world = store.create_world("other").await.unwrap();
-        let parent = new_chat(&store, world).await.branch_id;
-        let foreign = new_chat(&store, other_world).await.branch_id;
-        let child = new_chat(&store, world).await.branch_id;
+        let parent = new_chat(&store, world).await.chat_id;
+        let foreign = new_chat(&store, other_world).await.chat_id;
+        let child = new_chat(&store, world).await.chat_id;
 
         link_parent(&store, child, 0, foreign, 0)
             .await
@@ -769,25 +763,22 @@ mod tests {
             .expect("an older chat of another agent in the same world is the valid link");
     }
 
-    /// Ownership is carried by AgentBranch; an ordinary agent's constructor
-    /// obtains both its world and writable branch from durable relationships.
+    /// Ownership is carried by AgentChat; an ordinary agent's constructor
+    /// obtains both its world and writable chat from durable relationships.
     #[tokio::test]
-    async fn agent_branch_resolves_an_agents_owned_history() {
+    async fn agent_chat_resolves_an_agents_owned_history() {
         let db = TestDatabase::new("history-test");
         let store = Store::open(db.path()).await.unwrap();
         let world = store.create_world("test").await.unwrap();
         let agent = store.create_agent(world).await.unwrap();
-        let branch = store.agent_branch(agent).await.unwrap();
-        assert_eq!(branch.world_id(), world);
-        assert_eq!(
-            store.history_branch(branch.branch_id()).await.unwrap(),
-            branch
-        );
-        assert!(store.history_branch(i64::MAX).await.is_err());
+        let chat = store.agent_chat(agent).await.unwrap();
+        assert_eq!(chat.world_id(), world);
+        assert_eq!(store.chat(chat.chat_id()).await.unwrap(), chat);
+        assert!(store.chat(i64::MAX).await.is_err());
     }
 
     #[tokio::test]
-    async fn branch_lookup_observes_the_callers_uncommitted_history() {
+    async fn chat_lookup_observes_the_callers_uncommitted_history() {
         let db = TestDatabase::new("history-test");
         let store = Store::open(db.path()).await.unwrap();
         let world = store.create_world("test").await.unwrap();
@@ -798,27 +789,24 @@ mod tests {
             .await
             .unwrap()
             .last_insert_rowid();
-        let branch = Store::create_agent_history(&mut transaction, agent)
+        let chat = Store::create_agent_history(&mut transaction, agent)
             .await
             .unwrap();
-        assert_eq!(
-            branch_for_agent(&mut transaction, agent).await.unwrap(),
-            branch
-        );
+        assert_eq!(chat_for_agent(&mut transaction, agent).await.unwrap(), chat);
         transaction.rollback().await.unwrap();
         {
             let mut connection = store.pool.acquire().await.unwrap();
-            let error = branch_for_agent(&mut connection, agent).await.unwrap_err();
-            assert!(format!("{error:#}").contains(&format!("agent {agent} has no history branch")));
+            let error = chat_for_agent(&mut connection, agent).await.unwrap_err();
+            assert!(format!("{error:#}").contains(&format!("agent {agent} has no history chat")));
         }
         let committed_agent = store.create_agent(world).await.unwrap();
-        let committed_branch = store.agent_branch(committed_agent).await.unwrap();
+        let committed_chat = store.agent_chat(committed_agent).await.unwrap();
         let mut connection = store.pool.acquire().await.unwrap();
         assert_eq!(
-            branch_for_agent(&mut connection, committed_agent)
+            chat_for_agent(&mut connection, committed_agent)
                 .await
                 .unwrap(),
-            committed_branch.branch_id(),
+            committed_chat.chat_id(),
         );
     }
 }

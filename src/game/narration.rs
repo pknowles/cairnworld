@@ -462,10 +462,10 @@ where
         call: &CallContext,
     ) -> Result<Narration> {
         let world = self.world(scope.world_id)?;
-        let branch = self.store.group_branch(group_id).await?;
+        let chat = self.store.group_chat(group_id).await?;
         let scene = self
             .store
-            .gm_scene(scope.world_id, branch.branch_id())
+            .gm_scene(scope.world_id, chat.chat_id())
             .await
             .context("loading the group GM's scene")?;
         let scene_packet = Self::gm_packet(&scene)?;
@@ -474,7 +474,7 @@ where
         let narrate = NarrationTools::new(self, scope)?;
         let reminder = narrate.reminder()?;
         self.store
-            .append_instruction(branch, &Message::text(Role::User, request), sequence_id)
+            .append_instruction(chat, &Message::text(Role::User, request), sequence_id)
             .await
             .context("storing the GM's narration request")?;
         let settled = self
@@ -483,7 +483,7 @@ where
                 call,
                 agent::Turn {
                     events: world.events.clone(),
-                    branch,
+                    chat,
                     static_messages: &[role],
                     dynamic_context: agent::DynamicContext::Fixed(&[scene_packet.as_str()]),
                     tools: &narrate.tools,

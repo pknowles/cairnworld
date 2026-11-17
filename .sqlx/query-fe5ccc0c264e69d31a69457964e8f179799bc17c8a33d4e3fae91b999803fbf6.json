@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT history_entry.position FROM message JOIN history_entry ON history_entry.id = message.id WHERE history_entry.chat_id = ? AND history_entry.position > ? ORDER BY history_entry.position DESC LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "position",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fe5ccc0c264e69d31a69457964e8f179799bc17c8a33d4e3fae91b999803fbf6"
+}

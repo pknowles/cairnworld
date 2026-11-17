@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO pending_compaction (chat_id, position, sequence_id, cause_inference_id, next_input_tokens, sampling, model) VALUES (?, (SELECT position FROM history_entry WHERE id = ?), ?, ?, ?, ?, ?) ON CONFLICT(chat_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "a21e67d9cf4ffdfd6450a8ce317976a82098c62d07fe44d9da4e873013e9d578"
+}

@@ -6,8 +6,8 @@ use crate::inspection::{DevEvent, ObjectType};
 #[cfg(feature = "hydrate")]
 use {
     crate::inspection::{
-        AgentInfo, BranchGroup, BranchNode, BranchParent, Content, MessageContent, MessageOrigin,
-        RawHistoryCursor, RawHistoryEntry, RawHistoryPageResponse, RecordedAction,
+        AgentInfo, ChatNode, ChatSource, Content, InteractingCharactersLabel, MessageContent,
+        MessageOrigin, RawHistoryCursor, RawHistoryEntry, RawHistoryPageResponse, RecordedAction,
         RecordedInference, RecordedOutcome, Request, Response, Role, SequenceInspection,
         SequenceNode, ToolCall, WorldObjects,
     },
@@ -138,7 +138,7 @@ pub enum InspectSelection {
     Inference(i64),
     AgentHistory {
         agent_id: i64,
-        branch_id: Option<i64>,
+        chat_id: Option<i64>,
         entry_id: Option<i64>,
     },
     Agents,
@@ -195,7 +195,7 @@ impl InspectSelection {
             "inference" => Self::Inference(required("id")?),
             "history" => Self::AgentHistory {
                 agent_id: required("agent")?,
-                branch_id: optional("branch")?,
+                chat_id: optional("chat")?,
                 entry_id: optional("entry")?,
             },
             "agents" => Self::Agents,
@@ -222,7 +222,7 @@ impl InspectSelection {
         if selection.is_none() && query.get("inspect").is_none() {
             return Ok(());
         }
-        for name in ["inspect", "id", "agent", "branch", "entry", "type"] {
+        for name in ["inspect", "id", "agent", "chat", "entry", "type"] {
             query.delete(name);
         }
         if let Some(selection) = selection {
@@ -247,13 +247,13 @@ impl InspectSelection {
             }
             Self::AgentHistory {
                 agent_id,
-                branch_id,
+                chat_id,
                 entry_id,
             } => {
                 query.set("inspect", "history");
                 query.set("agent", &agent_id.to_string());
-                if let Some(branch_id) = branch_id {
-                    query.set("branch", &branch_id.to_string());
+                if let Some(chat_id) = chat_id {
+                    query.set("chat", &chat_id.to_string());
                 }
                 if let Some(entry_id) = entry_id {
                     query.set("entry", &entry_id.to_string());
@@ -334,16 +334,16 @@ impl InspectSelection {
     }
 }
 
-/// One branch's own paged entries inside the whole-DAG response from
-/// `/inspect/agents/:id/branches`, keyed separately from every sibling
-/// branch's paging state - a merge's shared ancestor is one `BranchSection`
+/// One chat's own paged entries inside the whole-DAG response from
+/// `/inspect/agents/:id/chats`, keyed separately from every sibling
+/// chat's paging state - a merge's shared ancestor is one `ChatSection`
 /// referenced by more than one child, never duplicated.
 #[cfg(feature = "hydrate")]
 #[derive(Clone, Debug)]
-struct BranchSection {
-    branch_id: i64,
-    parents: Vec<BranchParent>,
-    head: Option<BranchGroup>,
+struct ChatSection {
+    chat_id: i64,
+    parents: Vec<ChatSource>,
+    head: Option<InteractingCharactersLabel>,
     entries: Vec<RawHistoryEntry>,
     cursor: Option<RawHistoryCursor>,
     earlier: Option<RawHistoryCursor>,
@@ -360,12 +360,12 @@ enum InspectData {
         nodes: Vec<SequenceNode>,
     },
     Inference(RecordedInference),
-    /// `branches` is never empty: a plain player/NPC/Storyteller agent has
+    /// `chats` is never empty: a plain player/NPC/Storyteller agent has
     /// exactly one section here, with no parents and no head, rendered
     /// exactly as the single linear view always has been.
     AgentHistory {
         agent_id: i64,
-        branches: Vec<BranchSection>,
+        chats: Vec<ChatSection>,
     },
     Agents(Vec<AgentInfo>),
     Objects(WorldObjects),
@@ -612,16 +612,16 @@ fn fetch_selection(
         ),
         InspectSelection::AgentHistory {
             agent_id,
-            branch_id,
+            chat_id,
             entry_id,
         } => fetch_json(
-            format!("/world/{world_id}/inspect/agents/{agent_id}/branches"),
-            "agent branch graph",
-            move |nodes: Vec<BranchNode>| {
-                fetch_branch_sections(
+            format!("/world/{world_id}/inspect/agents/{agent_id}/chats"),
+            "agent chat graph",
+            move |nodes: Vec<ChatNode>| {
+                fetch_chat_sections(
                     world_id,
                     agent_id,
-                    branch_id,
+                    chat_id,
                     entry_id,
                     nodes,
                     apply,
@@ -655,47 +655,47 @@ fn fetch_selection(
     }
 }
 
-/// Fetches every branch's own first history page and combines them into
+/// Fetches every chat's own first history page and combines them into
 /// one `InspectData::AgentHistory` once all have arrived - a single
 /// linear agent has exactly one node here, so this costs one extra small
 /// unpaged request over the old direct history fetch, not an extra round
 /// trip for the common case (both requests fire in parallel).
 #[cfg(feature = "hydrate")]
-fn fetch_branch_sections(
+fn fetch_chat_sections(
     world_id: i64,
     agent_id: i64,
-    selected_branch: Option<i64>,
+    selected_chat: Option<i64>,
     selected_entry: Option<i64>,
-    nodes: Vec<BranchNode>,
+    nodes: Vec<ChatNode>,
     apply: impl Fn(InspectData) + Clone + 'static,
     error: RwSignal<Option<String>>,
 ) {
     let remaining = Rc::new(RefCell::new(nodes.len()));
-    let sections: Rc<RefCell<Vec<Option<BranchSection>>>> =
+    let sections: Rc<RefCell<Vec<Option<ChatSection>>>> =
         Rc::new(RefCell::new(vec![None; nodes.len()]));
     for (index, node) in nodes.into_iter().enumerate() {
         let remaining = remaining.clone();
         let sections = sections.clone();
         let apply = apply.clone();
-        let BranchNode {
-            branch_id,
+        let ChatNode {
+            chat_id,
             parents,
             head,
         } = node;
-        let entry = (selected_branch == Some(branch_id))
+        let entry = (selected_chat == Some(chat_id))
             .then_some(selected_entry)
             .flatten();
         fetch_json(
             format!(
-                "/world/{world_id}/inspect/agents/{agent_id}/history?branch={branch_id}{}",
+                "/world/{world_id}/inspect/agents/{agent_id}/history?chat={chat_id}{}",
                 entry
                     .map(|entry| format!("&entry={entry}"))
                     .unwrap_or_default()
             ),
             "agent chat history",
             move |page: RawHistoryPageResponse| {
-                sections.borrow_mut()[index] = Some(BranchSection {
-                    branch_id,
+                sections.borrow_mut()[index] = Some(ChatSection {
+                    chat_id,
                     parents: parents.clone(),
                     head: head.clone(),
                     entries: page.entries,
@@ -704,12 +704,12 @@ fn fetch_branch_sections(
                 });
                 *remaining.borrow_mut() -= 1;
                 if *remaining.borrow() == 0 {
-                    let branches = sections
+                    let chats = sections
                         .borrow_mut()
                         .iter_mut()
-                        .map(|section| section.take().expect("every branch section was filled"))
+                        .map(|section| section.take().expect("every chat section was filled"))
                         .collect();
-                    apply(InspectData::AgentHistory { agent_id, branches });
+                    apply(InspectData::AgentHistory { agent_id, chats });
                 }
             },
             error,
@@ -736,7 +736,7 @@ fn changed_matches(
         }
         InspectData::Inference(inference) => inference_id == Some(inference.id),
         // A history page is a durable timeline for this world. Changed
-        // events do not carry every affected branch, so refresh an open
+        // events do not carry every affected chat, so refresh an open
         // history for any committed world change rather than leaving it
         // stale until the developer reopens it.
         InspectData::AgentHistory { .. } => true,
@@ -932,7 +932,7 @@ fn running_sequence_node(
         inference: RecordedInference {
             id: inference_id,
             agent_id,
-            branch_id: 0,
+            chat_id: 0,
             history_entry_id: 0,
             sequence_id,
             parent_inference_id,
@@ -1231,8 +1231,8 @@ fn inspect_pane(
                         Some(InspectData::Inference(inference)) => view! {
                             <InferenceCard inference selection agents live_tokens/>
                         }.into_any(),
-                        Some(InspectData::AgentHistory { agent_id, branches }) => view! {
-                            <AgentHistoryView world_id agent_id branches agents selection/>
+                        Some(InspectData::AgentHistory { agent_id, chats }) => view! {
+                            <AgentHistoryView world_id agent_id chats agents selection/>
                         }.into_any(),
                         Some(InspectData::Agents(agents)) => view! {
                             <AgentsList agents selection/>
@@ -1636,7 +1636,7 @@ fn InferenceSummaryCard(
 ) -> impl IntoView {
     let inference_id = inference.id;
     let agent_id = inference.agent_id;
-    let branch_id = inference.branch_id;
+    let chat_id = inference.chat_id;
     let history_entry_id = inference.history_entry_id;
     let is_running = matches!(inference.outcome, RecordedOutcome::Running);
     let (outcome_text, outcome_content) = match inference.outcome {
@@ -1651,7 +1651,7 @@ fn InferenceSummaryCard(
     view! {
         <div class="flex flex-col gap-1">
             <div class="flex flex-wrap items-center gap-1">
-                <button class="font-semibold text-left hover:underline" on:click=move |_| selection.set(Some(InspectSelection::AgentHistory { agent_id, branch_id: Some(branch_id), entry_id: Some(history_entry_id) }))>
+                <button class="font-semibold text-left hover:underline" on:click=move |_| selection.set(Some(InspectSelection::AgentHistory { agent_id, chat_id: Some(chat_id), entry_id: Some(history_entry_id) }))>
                     {move || agent_label(agent_id, agents)}
                 </button>
                 <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Inference(inference_id)))>
@@ -1710,7 +1710,7 @@ fn InferenceCard(
         <div class="flex flex-col gap-2">
             <InferenceHeader
                 agent_id=inference.agent_id
-                branch_id=inference.branch_id
+                chat_id=inference.chat_id
                 history_entry_id=inference.history_entry_id
                 sequence_id=inference.sequence_id
                 parent_inference_id=inference.parent_inference_id
@@ -1780,7 +1780,7 @@ fn outcome_parts(
 #[component]
 fn InferenceHeader(
     agent_id: i64,
-    branch_id: i64,
+    chat_id: i64,
     history_entry_id: i64,
     sequence_id: Option<i64>,
     parent_inference_id: Option<i64>,
@@ -1795,7 +1795,7 @@ fn InferenceHeader(
     view! {
         <div class="flex flex-wrap items-center gap-2">
             <h3 class="text-sm font-semibold">"Inference"</h3>
-            <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::AgentHistory { agent_id, branch_id: Some(branch_id), entry_id: Some(history_entry_id) }))>
+            <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::AgentHistory { agent_id, chat_id: Some(chat_id), entry_id: Some(history_entry_id) }))>
                 {move || agent_label(agent_id, agents)}
             </button>
             {parent_inference_id.map(|parent| view! {
@@ -1941,17 +1941,17 @@ fn running_text(
 fn AgentHistoryView(
     world_id: i64,
     agent_id: i64,
-    branches: Vec<BranchSection>,
+    chats: Vec<ChatSection>,
     agents: RwSignal<Vec<AgentInfo>>,
     selection: RwSignal<Option<InspectSelection>>,
 ) -> impl IntoView {
-    let single = branches.len() == 1;
-    let order: Vec<i64> = branches.iter().map(|section| section.branch_id).collect();
+    let single = chats.len() == 1;
+    let order: Vec<i64> = chats.iter().map(|section| section.chat_id).collect();
     view! {
         <div class="flex flex-col gap-3">
             <h3 class="text-sm font-semibold">{move || format!("{} chat history", agent_label(agent_id, agents))}</h3>
-            {branches.into_iter().map(|section| view! {
-                <BranchSectionView world_id agent_id agents section order=order.clone() show_heading=!single selection/>
+            {chats.into_iter().map(|section| view! {
+                <ChatSectionView world_id agent_id agents section order=order.clone() show_heading=!single selection/>
             }).collect_view()}
         </div>
     }
@@ -1964,16 +1964,16 @@ fn AgentHistoryView(
 /// and the chats it continues from.
 #[cfg(feature = "hydrate")]
 #[component]
-fn BranchSectionView(
+fn ChatSectionView(
     world_id: i64,
     agent_id: i64,
     agents: RwSignal<Vec<AgentInfo>>,
-    section: BranchSection,
+    section: ChatSection,
     order: Vec<i64>,
     show_heading: bool,
     selection: RwSignal<Option<InspectSelection>>,
 ) -> impl IntoView {
-    let branch_id = section.branch_id;
+    let chat_id = section.chat_id;
     let entries = RwSignal::new(section.entries);
     let later = RwSignal::new(section.cursor);
     let earlier = RwSignal::new(section.earlier);
@@ -2081,8 +2081,8 @@ fn BranchSectionView(
     let heading = show_heading.then(|| {
         let number = |id: i64| order.iter().position(|&other| other == id).map_or(0, |index| index + 1);
         let label = match section.head.as_ref() {
-            Some(head) => format!("Chat {} - {} (current)", number(branch_id), head.group_name),
-            None => format!("Chat {} - earlier", number(branch_id)),
+            Some(head) => format!("Chat {} - {} (current)", number(chat_id), head.group_name),
+            None => format!("Chat {} - earlier", number(chat_id)),
         };
         let parents = section.parents.clone();
         view! {
@@ -2093,7 +2093,7 @@ fn BranchSectionView(
                         {format!(
                             "continues from {}",
                             parents.iter()
-                                .map(|parent| format!("chat {} @{}", number(parent.branch_id), parent.through_position))
+                                .map(|parent| format!("chat {} @{}", number(parent.chat_id), parent.through_position))
                                 .collect::<Vec<_>>()
                                 .join(", "),
                         )}
@@ -2268,7 +2268,7 @@ fn AgentsList(
         <ul class="flex flex-col gap-1 text-sm">
             {agents.into_iter().map(|agent| view! {
                 <li>
-                    <button class="btn btn-ghost btn-sm w-full justify-start" on:click=move |_| selection.set(Some(InspectSelection::AgentHistory { agent_id: agent.id, branch_id: None, entry_id: None }))>
+                    <button class="btn btn-ghost btn-sm w-full justify-start" on:click=move |_| selection.set(Some(InspectSelection::AgentHistory { agent_id: agent.id, chat_id: None, entry_id: None }))>
                         {agent_info_label(&agent)}
                     </button>
                 </li>

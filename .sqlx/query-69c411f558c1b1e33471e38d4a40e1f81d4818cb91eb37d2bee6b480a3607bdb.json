@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT next_position - 1 FROM chat WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "next_position - 1",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "69c411f558c1b1e33471e38d4a40e1f81d4818cb91eb37d2bee6b480a3607bdb"
+}

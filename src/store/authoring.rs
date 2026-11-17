@@ -311,16 +311,16 @@ impl Store {
         location_id: i64,
         group: &Group,
     ) -> Result<i64> {
-        let branch_id = Self::new_group_chat(transaction, world_id, &[]).await?;
+        let chat_id = Self::new_group_chat(transaction, world_id, &[]).await?;
         let gm_notes = Json(&group.notes.gm);
         let storyteller_notes = Json(&group.notes.storyteller);
         let group_id = sqlx::query!(
-            "INSERT INTO \"group\" (world_id, name, location_id, branch_id, gm_notes, storyteller_notes, scene_narrated) \
+            "INSERT INTO \"group\" (world_id, name, location_id, chat_id, gm_notes, storyteller_notes, scene_narrated) \
              VALUES (?, ?, ?, ?, ?, ?, 0)",
             world_id,
             group.name,
             location_id,
-            branch_id,
+            chat_id,
             gm_notes,
             storyteller_notes,
         )
@@ -328,7 +328,7 @@ impl Store {
         .await
         .with_context(|| format!("creating group {}", group.name))?
         .last_insert_rowid();
-        Self::attach_chat(transaction, branch_id, group_id).await?;
+        Self::attach_chat(transaction, chat_id, group_id).await?;
         Ok(group_id)
     }
 

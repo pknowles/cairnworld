@@ -8,7 +8,7 @@ use rand::seq::IndexedRandom;
 use sqlx::{Sqlite, Transaction};
 
 use super::{
-    AgentBranch, CharacterActor, PendingAction, SceneItem, Store, interruption::CallClosure,
+    AgentChat, CharacterActor, PendingAction, SceneItem, Store, interruption::CallClosure,
 };
 use crate::llm::{Content, Message, MessageContent, ToolCall};
 
@@ -153,7 +153,7 @@ pub struct DecisionClaim {
     pub root_sequence_id: i64,
     pub sequence_id: i64,
     pub invocation_id: i64,
-    pub branch: AgentBranch,
+    pub chat: AgentChat,
 }
 
 /// One selected utterance, now a pending action for the GM.
@@ -296,7 +296,7 @@ impl Store {
                     "SELECT npc_agent.character_id AS \"character_id!: i64\" \
                      FROM message \
                      JOIN history_entry ON history_entry.id = message.id \
-                     JOIN agent_history ON agent_history.branch_id = history_entry.branch_id \
+                     JOIN agent_history ON agent_history.chat_id = history_entry.chat_id \
                      JOIN npc_agent ON npc_agent.agent_id = agent_history.agent_id \
                      JOIN character_group ON character_group.character_id = npc_agent.character_id \
                      WHERE message.id = ? AND character_group.group_id = ?",
@@ -596,12 +596,12 @@ impl Store {
         .fetch_one(&mut *transaction)
         .await
         .context("finding the NPC's agent")?;
-        let branch_id = super::history::branch_for_agent(&mut transaction, agent_id).await?;
+        let chat_id = super::history::chat_for_agent(&mut transaction, agent_id).await?;
         let invocation_id = sqlx::query_scalar!(
-            "INSERT INTO invocation (sequence_id, agent_id, branch_id) VALUES (?, ?, ?) RETURNING id",
+            "INSERT INTO invocation (sequence_id, agent_id, chat_id) VALUES (?, ?, ?) RETURNING id",
             sequence_id,
             agent_id,
-            branch_id,
+            chat_id,
         )
         .fetch_one(&mut *transaction)
         .await
@@ -629,10 +629,10 @@ impl Store {
             root_sequence_id: collection.root_sequence_id,
             sequence_id,
             invocation_id,
-            branch: AgentBranch {
+            chat: AgentChat {
                 world_id: collection.world_id,
                 agent_id,
-                branch_id,
+                chat_id,
             },
         })
     }
@@ -671,7 +671,7 @@ impl Store {
                 let messages = sqlx::query_scalar!(
                     "SELECT npc_response_source.message_id FROM npc_response_source \
                      JOIN history_entry ON history_entry.id = npc_response_source.message_id \
-                     JOIN agent_history ON agent_history.branch_id = history_entry.branch_id \
+                     JOIN agent_history ON agent_history.chat_id = history_entry.chat_id \
                      JOIN npc_agent ON npc_agent.agent_id = agent_history.agent_id \
                      WHERE npc_response_source.collection_id = ?1 \
                        AND (?2 IS NULL OR npc_agent.character_id = ?2)",
@@ -714,7 +714,7 @@ impl Store {
             .context("finishing an NPC decision")?;
         Self::record_decision_call(
             &mut transaction,
-            claim.branch.branch_id,
+            claim.chat.chat_id,
             claim.invocation_id,
             inference_id,
             call,
@@ -733,7 +733,7 @@ impl Store {
     /// invocation that asked for it. Returns the call's tool execution.
     async fn record_decision_call(
         transaction: &mut Transaction<'_, Sqlite>,
-        branch_id: i64,
+        chat_id: i64,
         invocation_id: i64,
         inference_id: i64,
         call: &ToolCall,
@@ -748,7 +748,7 @@ impl Store {
         .context("recording the decision call")?;
         let (_, content_id) = Self::insert_message(
             transaction,
-            branch_id,
+            chat_id,
             &Message::tool_result(call.id.clone(), result.to_string()),
             Some(inference_id),
             Some(execution_id),
@@ -776,7 +776,7 @@ impl Store {
     }
 
     /// The history an NPC reads and writes.
-    pub async fn npc_branch(&self, character_id: i64) -> Result<AgentBranch> {
+    pub async fn npc_chat(&self, character_id: i64) -> Result<AgentChat> {
         let mut transaction = self
             .pool
             .begin()
@@ -791,11 +791,11 @@ impl Store {
         .await
         .context("finding the NPC's agent")?
         .with_context(|| format!("character {character_id} is not an NPC"))?;
-        let branch_id = super::history::branch_for_agent(&mut transaction, row.agent_id).await?;
-        Ok(AgentBranch {
+        let chat_id = super::history::chat_for_agent(&mut transaction, row.agent_id).await?;
+        Ok(AgentChat {
             world_id: row.world_id,
             agent_id: row.agent_id,
-            branch_id,
+            chat_id,
         })
     }
 
@@ -804,7 +804,7 @@ impl Store {
     /// execution, which a proposed reaction is requested by.
     pub async fn record_reaction(
         &self,
-        branch: AgentBranch,
+        chat: AgentChat,
         invocation_id: i64,
         inference_id: i64,
         call: &ToolCall,
@@ -813,7 +813,7 @@ impl Store {
         let mut transaction = self.pool.begin().await.context("recording a reaction")?;
         let execution_id = Self::record_decision_call(
             &mut transaction,
-            branch.branch_id,
+            chat.chat_id,
             invocation_id,
             inference_id,
             call,

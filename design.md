@@ -230,25 +230,25 @@ transaction; no payload is published before that transaction commits.
 | --- | --- |
 | `recorded_content` | `id, body` where body serializes the existing content enum and reasoning once. No uniqueness constraint on body. |
 | `text` | Immutable prompt, tool-schema and formatter artifacts, reused by equality. Ordinary conversation text is in recorded_content, not interned here. |
-| `history_branch` | `id, agent_id, next_position`; positions are allocated by UPDATE/RETURNING in the insertion transaction. |
-| `history_parent` | Ordered immutable references to source chats through recorded positions; primary key `(branch_id, ordinal)`. A source predates its child. GM chat inheritance connects the agents of related groups in the same world; it does not require one agent to own both chats. Validate authorized GM ancestry and world identity, preserving acyclic relationships and exact cuts. |
-| `agent_history` | `agent_id PRIMARY KEY, branch_id UNIQUE`; the single writable branch of a linear player, NPC, Storyteller or sandbox history. GM heads instead belong to groups. |
-| `history_entry` | `id, branch_id, position, kind`; unique `(branch_id, position)`, kind is message, inference or summary. This is the raw history index, not a duplicate transcript. |
+| `chat` | `id, agent_id, next_position`; positions are allocated by UPDATE/RETURNING in the insertion transaction. |
+| `chat_source` | Ordered immutable references to source chats through recorded positions; primary key `(chat_id, ordinal)`. A source predates its child. GM chat inheritance connects the agents of related groups in the same world; it does not require one agent to own both chats. Validate authorized GM ancestry and world identity, preserving acyclic relationships and exact cuts. |
+| `agent_history` | `agent_id PRIMARY KEY, chat_id UNIQUE`; the single writable chat of a linear player, NPC, Storyteller or sandbox history. GM heads instead belong to groups. |
+| `history_entry` | `id, chat_id, position, kind`; unique `(chat_id, position)`, kind is message, inference or summary. This is the raw history index, not a duplicate transcript. |
 | `message` | `id` is also its history_entry ID; `role, content, source_inference_id, source_tool_execution_id, trigger_sequence_id`. `content` is a plain `recorded_content` reference - every message uses its whole content, so no typed selection is needed. Only applicable provenance fields are set. |
 | `inference` | Its start has a unique `history_entry_id`; input recipe and outcome remain on inference. Completion updates that row, not the original position. |
-| `summary` | Its activation has a unique `history_entry_id`; `inference_id, covered_ranges, reason, retained_messages` stores ordered branch/position ranges of original messages replaced and the compaction metadata. No summary text column. |
-| `pending_compaction` | Keyed by branch ID; immutable input head/cut, source invocation, sampling/model and static recipe. Completion inserts a summary activation and deletes the obligation atomically. |
+| `summary` | Its activation has a unique `history_entry_id`; `inference_id, covered_ranges, reason, retained_messages` stores ordered chat/position ranges of original messages replaced and the compaction metadata. No summary text column. |
+| `pending_compaction` | Keyed by chat ID; immutable input head/cut, source invocation, sampling/model and static recipe. Completion inserts a summary activation and deletes the obligation atomically. |
 
 Normal chat completion writes the inference outcome, its assistant message
 reference and any due compaction obligation in one transaction. Summary completion
 writes the outcome, summary activation and obligation removal together.
 Detached replay writes only the outcome. The three producer operations share the
 private content insertion code; they do not perform a later copy-and-link step.
-History selection resolves one `AgentBranch` containing its world, agent and
-branch. Turns, invocation creation, deferred-work admission and capacity recovery
+History selection resolves one `AgentChat` containing its world, agent and
+chat. Turns, invocation creation, deferred-work admission and capacity recovery
 carry that value instead of independently supplied identifiers or an optional
-branch selector. Persisted compaction jobs derive the same ownership from their
-history branch; replay selects the recorded branch. Group activity is still
+chat selector. Persisted compaction jobs derive the same ownership from their
+history chat; replay selects the recorded chat. Group activity is still
 validated when topology changes commit. Shared history queries accept the
 caller's SQLite connection, including a transaction's existing connection.
 Unexpected summary output remains a recorded response with a failed invocation,
@@ -267,16 +267,16 @@ ID shared by their history entry, execution and action. Original JSON arguments
 remain intact inside the model output; names, IDs and argument fragments do not
 get separate interned rows.
 
-Raw history queries traverse bounded parent branches, then their own entries in
+Raw history queries traverse bounded parent chats, then their own entries in
 position order. They return typed entries and an opaque cursor containing the
-selected head/cut and the next branch/position in that traversal. The cursor is
+selected head/cut and the next chat/position in that traversal. The cursor is
 world-validated. Message-free histories can therefore contain failed inferences;
 summary coverage never determines the activation marker's position. The view
 updates a running inference in place when its outcome arrives.
 
 Alternatives: unrelated table IDs cannot establish order; a second universal
 world event log would duplicate existing payloads/causal records; one typed
-history index gives all chat views the same actual order. Branches are plain
+history index gives all chat views the same actual order. Chats are plain
 parent/range references over that index, not a second history implementation.
 
 ## Inference records and reconstruction
@@ -301,7 +301,7 @@ recorded result, rather than repeating arguments/results in each view.
 
 `segments` is a JSON array describing the input in order, e.g.
 `[{text: <id>}, {summary: <id>},
-{messages: {branch: <id>, first_position: <n>, last_position: <m>}},
+{messages: {chat: <id>, first_position: <n>, last_position: <m>}},
 {text: <id>}]`. Reconstruction resolves the references; `input_hash` is the
 hash of the fully assembled application request crossing the backend boundary.
 Reconstruction must match that evidence. Dev mode also retains evidence from
@@ -491,8 +491,8 @@ one transaction before exposing them to play.
 Authority: GM interaction, Game state / Group, Character actions / Travel,
 and Developer Mode's group/GM graph and history navigation. A group's GM is an
 agent with one chat, resolved through the same `agent_history` relationship as
-other agents; the group points at its current chat (`group.branch_id`), whose agent
-is its GM. A chat records the group it belongs to (`history_branch.group_id`), so a chat the group
+other agents; the group points at its current chat (`group.chat_id`), whose agent
+is its GM. A chat records the group it belongs to (`chat.group_id`), so a chat the group
 has replaced still names its group, and an agent whose chat has a group is a GM. The group is the gameplay owner;
 graph nodes visualize groups and their GM chats, not another ownership layer.
 There is no single world GM selecting among several group chats.
@@ -545,7 +545,7 @@ arrive and those already in the group, so when characters join a group its GM ch
 of the group they come from, through its settled position, as a merge has always meant
 (user_declarations.md, Groups). That history typically holds a compaction summary and the
 messages since, which is simply what the chat contains. Each such source is compacted first
-when it is large, as a merge prepares (`TopologyChanges::joined_branches`). The inherited history
+when it is large, as a merge prepares (`TopologyChanges::joined_chats`). The inherited history
 is labelled with the group it came from. A chat's participants never change: whenever the
 characters of a group change, its GM agent and chat are closed (recording the group's name and
 participants) and a new GM agent with a new chat continues it, together with the source's chat when
@@ -628,7 +628,7 @@ Page the world's GM nodes by descending chat ID under a fixed snapshot; parents
 precede children in storage, so no full-graph sort is required. Layout consumes
 one node and its parents at a time, retaining a serializable frontier of open
 lanes. Inspection-derived checkpoints resume that state across HTTP requests
-without open database cursors, full-prefix replay or a cursor per drawn branch.
+without open database cursors, full-prefix replay or a cursor per drawn chat.
 They are disposable rendering data, not gameplay state. The
 [implementation plan](plans/gm-per-group.md#inspector-implementation-decision-api-review-2026-11-17)
 records why the reviewed libraries do not expose the required continuation API,
@@ -637,8 +637,8 @@ rendered window; reloading a saved page reproduces its geometry and scroll ancho
 Cache eviction must not strand scrolling: continuations retain the snapshot
 and position keys, and a missing checkpoint is regenerated in bounded chunks
 with progress under the same snapshot. It does not force a new graph or lose
-the selected row. Reuse `history_branch.id` for chat IDs and filter worlds through
-the existing `history_branch.agent_id` to `agent.world_id` relationship. The
+the selected row. Reuse `chat.id` for chat IDs and filter worlds through
+the existing `chat.agent_id` to `agent.world_id` relationship. The
 inspector does not require another world column or composite agent/world foreign
 key. Measure SQL work separately from layout work and returned page size.
 
@@ -652,16 +652,16 @@ a cold graph seek may need paged metadata traversal to establish its lanes and
 must show progress without fetching all preceding transcripts. Refreshing the
 network starts a new snapshot instead of changing a partially paged layout.
 
-**Context order.** Like a git history with merges: every branch reachable from
-the head appears once, with the longest prefix any path reaches, in branch
+**Context order.** Like a git history with merges: every chat reachable from
+the head appears once, with the longest prefix any path reaches, in chat
 creation order (ancestors always first, since a parent predates its child), and
-each branch in position order. Shared ancestors therefore appear once, while
-distinct entries with equal text are preserved. Compute this reach from branch
+each chat in position order. Shared ancestors therefore appear once, while
+distinct entries with equal text are preserved. Compute this reach from chat
 metadata before loading entries; ordinary inference fetches only selected
 summaries and the retained raw ranges, not every historical message. A bounded
-cut applies only to that branch's own entries. Thus root `[a,b]`, left suffix
+cut applies only to that chat's own entries. Thus root `[a,b]`, left suffix
 `[c,d]`, right suffix `[e]`, merge suffix `[f]` assembles `[a,b,c,d,e,f]`;
-wall-clock interleaving never changes it. Labels identify branch/group provenance
+wall-clock interleaving never changes it. Labels identify chat/group provenance
 without adding another model role: each lists the characters who were in that chat, as IDs
 recorded on the chat at each join, split and deletion. The group's name is for Developer Mode and is not shown to models. A GM answering one character's ask is shown only the groups that
 character was in, since a character may only learn what they perceived (Observed Events). Input recipes record the resulting ordered
@@ -669,7 +669,7 @@ ranges, not a pointer to a mutable current head.
 
 **Summaries.** Resolve each summary's covered ranges to original message IDs.
 For the selected head, compute the ordered range list above; adjacent ranges
-from the same branch coalesce. Match coverage using these range coordinates,
+from the same chat coalesce. Match coverage using these range coordinates,
 without reading discarded message bodies. A
 summary is eligible only if its complete coverage matches a contiguous span of
 that stream and it was activated by the selected historical cut. Scan the range list left to
@@ -678,9 +678,9 @@ identical-coverage ties by latest activation. Advance beyond the entire span,
 so overlapping summaries never repeat their common ancestors. Otherwise emit
 the raw message. This same selector handles linear histories.
 
-Before committing a merge, each incoming branch's
+Before committing a merge, each incoming chat's
 unique suffix is eligible for compaction if its raw-message count exceeds
-`merge_branch_messages` (default 64). Compact its oldest messages while preserving
+`merge_chat_messages` (default 64). Compact its oldest messages while preserving
 `keep_raw_messages` raw messages at the end; if no eligible prefix remains, use
 the raw suffix. The count is explicit message units; no
 estimated tokens or happy-path tokenization. Shared ancestor material is kept
@@ -695,7 +695,7 @@ cuts are durable before execution, so restart cannot lose the merge's work.
 
 Alternatives: a location-owned history conflates distinct groups and loses
 travelling context; copying transcripts loses shared ancestry and duplicates
-storage; bounded immutable branches support the declared split/merge behavior
+storage; bounded immutable chats support the declared split/merge behavior
 with the existing SQLite content/recipe machinery. The chosen representation
 uses no graph database, generic workflow engine or location-handoff histories.
 
@@ -730,7 +730,7 @@ Every inference input is assembled fresh, in this order:
    history - it is always current, so it never goes stale in the transcript.
 3. Selected summaries, marked as summaries of earlier history.
 4. Raw history after those summaries: the chat's recent messages for a player or NPC;
-   ordered, shared-ancestor-aware branches for a merged GM history.
+   ordered, shared-ancestor-aware chats for a merged GM history.
 
 Each history message carries who sent it and implies who else received it: a
 player's own words, this agent's own replies, another agent's message (named),
@@ -815,8 +815,8 @@ Connection presence uses short-lived state locks; membership writes use short
 Store transactions. Both run independently of model work, so a long inference
 cannot postpone a disconnect or ban.
 
-Deferred compaction/recap use the existing inference admission policy. A branch's
-next inference waits for its own compaction; unrelated branches can use remaining
+Deferred compaction/recap use the existing inference admission policy. A chat's
+next inference waits for its own compaction; unrelated chats can use remaining
 capacity. Group topology transitions wait for the source histories to settle.
 No SQLite transaction is held across an inference. Game mutation
 and its result commit together before narration is broadcast. Web and MCP call
@@ -952,7 +952,7 @@ views and developer clients, not a pane rendered for humans.
 
 Keep the character game URL and encode inspection in its query string:
 `?inspect=turn&id=42&entry=97`, `?inspect=inference&id=9`,
-`?inspect=history&agent=3&branch=8&entry=97`, or `?inspect=objects&type=item&id=5`.
+`?inspect=history&agent=3&chat=8&entry=97`, or `?inspect=objects&type=item&id=5`.
 A shared `InspectSelection` enum parses/serializes these fields using the browser
 URL API; unknown/invalid selections show an error. Navigation uses pushState;
 popstate only updates the selection signal and does not push another entry.
@@ -976,10 +976,10 @@ one pane using CSS visibility, leaving both mounted and preserving the draft.
 
 Authority: Agent syntax and tool calls, Debugging and Telemetry, Developer Mode.
 `sequence(id, world_id, trigger, started_at, finished_at, error)` is one external
-trigger and its lifecycle. `invocation(id, sequence_id, agent_id, branch_id,
+trigger and its lifecycle. `invocation(id, sequence_id, agent_id, chat_id,
 parent_tool_execution_id, cause_inference_id, started_at, finished_at, outcome)`
-is one agent loop; branch_id is its starting branch and each inference records
-its actual branch. Root invocation has no parent tool; deferred compaction has
+is one agent loop; chat_id is its starting chat and each inference records
+its actual chat. Root invocation has no parent tool; deferred compaction has
 its triggering inference as cause. `inference.invocation_id` plus ordinal orders
 successive inferences within that invocation.
 
@@ -1051,7 +1051,7 @@ errored. Players see only system failures, without Developer Mode: a failed
 sequence's `sequence.error` where it happened: after the last message that
 existed when it failed (`sequence.error_position`, recorded with the failure), for
 a failure that descends from one of their triggers (their own, or one on their
-current group's GM branch).
+current group's GM chat).
 
 This shared lifecycle applies to player, GM and NPC execution. Admission,
 drain order and crash cleanup replace full arbitrary crash continuation.
@@ -1212,7 +1212,7 @@ another inference for that agent, but does not delay the completed reply:
    matters to keep, what is supplied separately). Newer messages are excluded -
    the agent's history is effectively truncated for this one inference.
 3. Run it through the normal recorded inference path; store the `summary` row
-   with exact covered branch ranges and a separate activation entry.
+   with exact covered chat ranges and a separate activation entry.
 
 The trigger uses the completed inference's model-reported `input_tokens` plus
 `output_tokens`; it adds no tokenization work. Those are measured units, not
@@ -1421,14 +1421,14 @@ Authority: World detail page's recap after 60 seconds of absence, deferred
 priority and durable jobs; Agents / Player agents' separate histories.
 The proposed owner is the character (see Product decisions).
 `pending_recap(character_id PRIMARY KEY, absence_generation, due_at,
-head_branch_id, through_position, static_segments, model, sampling)` is written
+head_chat_id, through_position, static_segments, model, sampling)` is written
 with the last-disconnect transition. Return before due_at cancels it. At due_at
 it becomes runnable only if the same absence generation is still current.
 `character_recap(character_id PRIMARY KEY, inference_id, absence_generation)`
 references the completed text output; no second recap payload is stored.
 
 Reuse the existing inference admission with a concrete
-`DeferredWork::Compaction(branch_id)|Recap(character_id)` enum and its existing
+`DeferredWork::Compaction(chat_id)|Recap(character_id)` enum and its existing
 Notify mechanism. Each variant loads/finishes its own typed obligation; do not
 merge different job fields into a sparse generic jobs table. Recap assembly uses
 its frozen character history and recorded public character/world context, with

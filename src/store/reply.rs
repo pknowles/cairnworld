@@ -57,7 +57,7 @@ impl Store {
         .await
         .context("finding the asked player's agent")?
         .with_context(|| format!("character {character_id} is not a player character"))?;
-        let branch_id = super::history::branch_for_agent(&mut transaction, agent_id).await?;
+        let chat_id = super::history::chat_for_agent(&mut transaction, agent_id).await?;
         let content_id = Self::content_in(
             &mut transaction,
             &MessageContent::Text(question.to_string()),
@@ -66,7 +66,7 @@ impl Store {
         .await?;
         Self::insert_message_with_content(
             &mut transaction,
-            branch_id,
+            chat_id,
             (Role::Narration, MessageOrigin::Conversation),
             content_id,
             None,
@@ -217,7 +217,7 @@ impl Store {
     pub async fn reactions_to(&self, world_id: i64, action_id: i64) -> Result<Vec<PendingAction>> {
         sqlx::query_as!(
             PendingAction,
-            "SELECT world_id, id, sequence_id, requesting_tool_execution_id, character_id,              gm_agent_id, gm_branch_id, tool, args FROM pending_action              WHERE world_id = ? AND reacts_to = ? ORDER BY id",
+            "SELECT world_id, id, sequence_id, requesting_tool_execution_id, character_id,              gm_agent_id, gm_chat_id, tool, args FROM pending_action              WHERE world_id = ? AND reacts_to = ? ORDER BY id",
             world_id,
             action_id,
         )
@@ -234,7 +234,7 @@ impl Store {
     ) -> Result<Option<PendingAction>> {
         sqlx::query_as!(
             PendingAction,
-            "SELECT world_id, id, sequence_id, requesting_tool_execution_id, character_id,              gm_agent_id, gm_branch_id, tool, args FROM pending_action              WHERE world_id = ? AND id = ?",
+            "SELECT world_id, id, sequence_id, requesting_tool_execution_id, character_id,              gm_agent_id, gm_chat_id, tool, args FROM pending_action              WHERE world_id = ? AND id = ?",
             world_id,
             action_id,
         )

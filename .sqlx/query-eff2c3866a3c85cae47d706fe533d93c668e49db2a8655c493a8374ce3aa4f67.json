@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT 1 FROM agent_history JOIN history_entry ON history_entry.chat_id = agent_history.chat_id JOIN message ON message.id = history_entry.id WHERE agent_history.agent_id = ? AND message.role = ? LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "1",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "eff2c3866a3c85cae47d706fe533d93c668e49db2a8655c493a8374ce3aa4f67"
+}

@@ -181,13 +181,13 @@ pub struct Limits {
     pub compact_before_next_input_tokens: usize,
     /// Exact number of newest raw messages retained after a summary.
     pub keep_raw_messages: usize,
-    /// Before committing a merge, a source branch's own unique suffix (not
+    /// Before committing a merge, a source chat's own unique suffix (not
     /// counting shared ancestors) is compacted first when it exceeds this
     /// many raw messages, preserving `keep_raw_messages` at the end
     /// (design.md's "Groups and shared GM history": "Before committing a
-    /// merge, each incoming branch's unique suffix is eligible for
-    /// compaction if its raw-message count exceeds `merge_branch_messages`").
-    pub merge_branch_messages: usize,
+    /// merge, each incoming chat's unique suffix is eligible for
+    /// compaction if its raw-message count exceeds `merge_chat_messages`").
+    pub merge_chat_messages: usize,
     /// A group departure (or first arrival after an empty period) delays
     /// narration this long so a brief reconnect never announces a departure
     /// that did not really happen (design.md's Membership and presence).
@@ -204,7 +204,7 @@ impl Default for Limits {
             max_output_tokens: 1_024,
             compact_before_next_input_tokens: 15_360,
             keep_raw_messages: 32,
-            merge_branch_messages: 64,
+            merge_chat_messages: 64,
             presence_departure_seconds: 60,
         }
     }
@@ -253,8 +253,8 @@ impl Limits {
             "limits.keep_raw_messages must be greater than zero"
         );
         ensure!(
-            self.merge_branch_messages > 0,
-            "limits.merge_branch_messages must be greater than zero"
+            self.merge_chat_messages > 0,
+            "limits.merge_chat_messages must be greater than zero"
         );
         self.cache_context_tokens()?;
         Ok(())
@@ -457,7 +457,7 @@ characters_share_narration = true
             max_output_tokens: 1_024,
             compact_before_next_input_tokens: 800,
             keep_raw_messages: 1,
-            merge_branch_messages: 64,
+            merge_chat_messages: 64,
             presence_departure_seconds: 60,
         };
 
@@ -475,7 +475,7 @@ characters_share_narration = true
             max_output_tokens: 200,
             compact_before_next_input_tokens: 801,
             keep_raw_messages: 1,
-            merge_branch_messages: 64,
+            merge_chat_messages: 64,
             presence_departure_seconds: 60,
         };
 

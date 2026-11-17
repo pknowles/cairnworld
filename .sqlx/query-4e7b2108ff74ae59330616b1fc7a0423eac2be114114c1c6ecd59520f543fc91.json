@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT character.id, character.name FROM chat_participant                  JOIN character ON character.id = chat_participant.character_id                  WHERE chat_participant.chat_id = ? ORDER BY character.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "4e7b2108ff74ae59330616b1fc7a0423eac2be114114c1c6ecd59520f543fc91"
+}

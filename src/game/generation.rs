@@ -22,7 +22,7 @@ use crate::{
     llm::{Backend, Content, Message, Role, Sampling},
     prompts,
     settings::Limits,
-    store::{Advance, AgentBranch, Generation, GenerationStage, ReviewEntry},
+    store::{Advance, AgentChat, Generation, GenerationStage, ReviewEntry},
     tools::{Tool, ToolFuture, ToolOutcome},
     world::World,
 };
@@ -326,11 +326,11 @@ enum ContextKind {
     Review,
 }
 
-/// One agent turn: the request goes into the branch's history as an
+/// One agent turn: the request goes into the chat's history as an
 /// instruction and the agent answers, ending with a tool call only when it has
 /// tools.
 struct Request {
-    branch: AgentBranch,
+    chat: AgentChat,
     role: String,
     text: String,
     /// Current state shown with every inference of this request, read again
@@ -345,9 +345,9 @@ struct Request {
 
 impl Request {
     /// A request for a plain-text reply.
-    fn reply(branch: AgentBranch, role: &str, text: String) -> Self {
+    fn reply(chat: AgentChat, role: &str, text: String) -> Self {
         Self {
-            branch,
+            chat,
             role: role.to_string(),
             text,
             context: ContextKind::None,
@@ -880,7 +880,7 @@ where
     async fn generation_turn(&self, scope: &StepScope, request: Request) -> Result<Settled> {
         self.store
             .append_instruction(
-                request.branch,
+                request.chat,
                 &Message::text(Role::User, request.text.clone()),
                 scope.sequence_id,
             )
@@ -984,7 +984,7 @@ where
     ) -> agent::Turn<'a> {
         agent::Turn {
             events: scope.world.events.clone(),
-            branch: request.branch,
+            chat: request.chat,
             static_messages: role,
             dynamic_context,
             tools: &request.tools,

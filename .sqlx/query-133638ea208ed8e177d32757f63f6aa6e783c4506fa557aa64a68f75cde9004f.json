@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MAX(position) AS \"position!: i64\" FROM history_entry WHERE chat_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "position!: i64",
+        "ordinal": 0,
+        "type_info": "Null"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "133638ea208ed8e177d32757f63f6aa6e783c4506fa557aa64a68f75cde9004f"
+}

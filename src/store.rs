@@ -15,7 +15,7 @@ pub use authoring::{Fields, ObjectKind};
 pub use editing::Change;
 pub use generation::{Advance, Generation, GenerationStage};
 use history::EntryKind;
-pub use history::{AgentBranch, PositionRange, RawCursor};
+pub use history::{AgentChat, PositionRange, RawCursor};
 pub use npc::{Decision, NpcStep, ResponseCollection, with_eagerness};
 pub use prompt::PromptEvidence;
 pub use reply::{AFK_AFTER_MISSES, ReplyDeadline};
@@ -27,10 +27,10 @@ pub use topology::AcceptedGroupChanges;
 // crate::inspection's doc comment. Re-exported here since this module's
 // queries build and return them.
 pub use crate::inspection::{
-    AgentInfo, BranchGroup, BranchNode, BranchParent, GameObject, InferenceMessage, MessageOrigin,
-    ObjectField, ObjectLink, ObjectType, RawHistoryCursor, RawHistoryEntry, RawHistoryPageResponse,
-    RecordedAction, RecordedInference, RecordedOutcome, Segment, SequenceInspection, SequenceNode,
-    SequenceSummary, WorldObjectCursor, WorldObjects,
+    AgentInfo, ChatNode, ChatSource, GameObject, InferenceMessage, InteractingCharactersLabel,
+    MessageOrigin, ObjectField, ObjectLink, ObjectType, RawHistoryCursor, RawHistoryEntry,
+    RawHistoryPageResponse, RecordedAction, RecordedInference, RecordedOutcome, Segment,
+    SequenceInspection, SequenceNode, SequenceSummary, WorldObjectCursor, WorldObjects,
 };
 
 use std::{collections::HashMap, path::Path};
@@ -543,7 +543,7 @@ pub struct PendingAction {
     pub requesting_tool_execution_id: i64,
     pub character_id: i64,
     pub gm_agent_id: i64,
-    pub gm_branch_id: i64,
+    pub gm_chat_id: i64,
     pub tool: String,
     pub args: String,
 }
@@ -694,7 +694,7 @@ struct PendingActionRow {
     requesting_tool_execution_id: i64,
     character_id: i64,
     gm_agent_id: i64,
-    gm_branch_id: i64,
+    gm_chat_id: i64,
     tool: String,
     args: String,
 }
@@ -718,7 +718,7 @@ impl From<PendingActionRow> for PendingAction {
             requesting_tool_execution_id: row.requesting_tool_execution_id,
             character_id: row.character_id,
             gm_agent_id: row.gm_agent_id,
-            gm_branch_id: row.gm_branch_id,
+            gm_chat_id: row.gm_chat_id,
             tool: row.tool,
             args: row.args,
         }
@@ -785,7 +785,7 @@ pub struct InferenceInput<'a> {
 struct InferenceRow {
     id: i64,
     agent_id: i64,
-    branch_id: i64,
+    chat_id: i64,
     history_entry_id: i64,
     sequence_id: Option<i64>,
     invocation_id: i64,
@@ -977,8 +977,8 @@ impl TryFrom<SummaryRow> for Summary {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PendingCompaction {
-    pub branch: AgentBranch,
-    /// The branch position this obligation covers: the reply (or
+    pub chat: AgentChat,
+    /// The chat position this obligation covers: the reply (or
     /// capacity-rejected history) that made compaction due.
     pub position: i64,
     /// The sequence whose final reply queued this job, carried onto the
@@ -1015,7 +1015,7 @@ pub struct CompactionPolicy<'a> {
 struct PendingCompactionRow {
     world_id: i64,
     agent_id: i64,
-    branch_id: i64,
+    chat_id: i64,
     position: i64,
     sequence_id: Option<i64>,
     cause_inference_id: Option<i64>,
@@ -1030,10 +1030,10 @@ impl TryFrom<PendingCompactionRow> for PendingCompaction {
 
     fn try_from(row: PendingCompactionRow) -> Result<Self> {
         Ok(Self {
-            branch: AgentBranch {
+            chat: AgentChat {
                 world_id: row.world_id,
                 agent_id: row.agent_id,
-                branch_id: row.branch_id,
+                chat_id: row.chat_id,
             },
             position: row.position,
             sequence_id: row.sequence_id,
@@ -1115,7 +1115,7 @@ impl Store {
         Ok(agent_id)
     }
 
-    /// Create the one writable history branch every chat agent needs
+    /// Create the one writable history chat every chat agent needs
     /// (`create_agent`'s single choke point, plus scenario installation's
     /// direct `agent` inserts for location GMs, NPCs and the initial player
     /// character). A GM agent gets one as well, for its group's chat.
@@ -1123,20 +1123,20 @@ impl Store {
         transaction: &mut Transaction<'_, Sqlite>,
         agent_id: i64,
     ) -> Result<i64> {
-        let branch_id = sqlx::query!("INSERT INTO history_branch (agent_id) VALUES (?)", agent_id,)
+        let chat_id = sqlx::query!("INSERT INTO chat (agent_id) VALUES (?)", agent_id,)
             .execute(&mut **transaction)
             .await
-            .with_context(|| format!("creating history branch for agent {agent_id}"))?
+            .with_context(|| format!("creating history chat for agent {agent_id}"))?
             .last_insert_rowid();
         sqlx::query!(
-            "INSERT INTO agent_history (agent_id, branch_id) VALUES (?, ?)",
+            "INSERT INTO agent_history (agent_id, chat_id) VALUES (?, ?)",
             agent_id,
-            branch_id,
+            chat_id,
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("linking history branch for agent {agent_id}"))?;
-        Ok(branch_id)
+        .with_context(|| format!("linking history chat for agent {agent_id}"))?;
+        Ok(chat_id)
     }
 
     /// Toggle the world's developer inspection views, in either direction, as
@@ -1456,22 +1456,22 @@ impl Store {
     /// sequence (`parent_tool_execution_id` NULL, `cause_inference_id` NULL),
     /// a nested call spawned by an exact tool_execution, or deferred
     /// compaction (its triggering inference as `cause_inference_id`).
-    /// The selected branch fixes this invocation's world and agent too.
+    /// The selected chat fixes this invocation's world and agent too.
     pub async fn start_invocation(
         &self,
         sequence_id: Option<i64>,
-        branch: AgentBranch,
+        chat: AgentChat,
         parent_tool_execution_id: Option<i64>,
         cause_inference_id: Option<i64>,
     ) -> Result<i64> {
-        let agent_id = branch.agent_id();
-        let branch_id = branch.branch_id();
+        let agent_id = chat.agent_id();
+        let chat_id = chat.chat_id();
         let result = sqlx::query!(
-            "INSERT INTO invocation (sequence_id, agent_id, branch_id, parent_tool_execution_id, cause_inference_id) \
+            "INSERT INTO invocation (sequence_id, agent_id, chat_id, parent_tool_execution_id, cause_inference_id) \
              VALUES (?, ?, ?, ?, ?)",
             sequence_id,
             agent_id,
-            branch_id,
+            chat_id,
             parent_tool_execution_id,
             cause_inference_id,
         )
@@ -2050,45 +2050,45 @@ impl Store {
     /// This agent's chat, with its ordered bounded parents (the chats it continues) and, when
     /// a non-retired group currently uses it as its chat, that group's identity. A plain
     /// player/NPC/Storyteller agent's has no parents and no group.
-    pub async fn gm_branch_graph(
+    pub async fn gm_chat_graph(
         &self,
         viewer_id: i64,
         world_id: i64,
         agent_id: i64,
-    ) -> Result<Vec<BranchNode>> {
+    ) -> Result<Vec<ChatNode>> {
         self.inspecting(viewer_id, world_id).await?;
         ensure!(
             self.world_id_for_agent(agent_id).await? == world_id,
             "agent {agent_id} is not in world {world_id}"
         );
-        let branch_ids: Vec<i64> = sqlx::query_scalar!(
-            "SELECT id FROM history_branch WHERE agent_id = ? ORDER BY id",
+        let chat_ids: Vec<i64> = sqlx::query_scalar!(
+            "SELECT id FROM chat WHERE agent_id = ? ORDER BY id",
             agent_id,
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading branches for agent {agent_id}"))?;
-        let mut nodes = Vec::with_capacity(branch_ids.len());
-        for branch_id in branch_ids {
+        .with_context(|| format!("loading chats for agent {agent_id}"))?;
+        let mut nodes = Vec::with_capacity(chat_ids.len());
+        for chat_id in chat_ids {
             let parents = sqlx::query_as!(
-                BranchParent,
-                "SELECT parent_branch_id AS branch_id, through_position FROM history_parent \
-                 WHERE branch_id = ? ORDER BY ordinal",
-                branch_id,
+                ChatSource,
+                "SELECT source_chat_id AS chat_id, through_position FROM chat_source \
+                 WHERE chat_id = ? ORDER BY ordinal",
+                chat_id,
             )
             .fetch_all(&self.pool)
             .await
-            .with_context(|| format!("loading parents of branch {branch_id}"))?;
+            .with_context(|| format!("loading parents of chat {chat_id}"))?;
             let head = sqlx::query_as!(
-                BranchGroup,
-                "SELECT id AS group_id, name AS group_name FROM \"group\" WHERE branch_id = ? AND retired_at IS NULL",
-                branch_id,
+                InteractingCharactersLabel,
+                "SELECT id AS group_id, name AS group_name FROM \"group\" WHERE chat_id = ? AND retired_at IS NULL",
+                chat_id,
             )
             .fetch_optional(&self.pool)
             .await
-            .with_context(|| format!("checking current group head for branch {branch_id}"))?;
-            nodes.push(BranchNode {
-                branch_id,
+            .with_context(|| format!("checking current group head for chat {chat_id}"))?;
+            nodes.push(ChatNode {
+                chat_id,
                 parents,
                 head,
             });
@@ -2339,11 +2339,11 @@ impl Store {
                AND player_character.character_id = ? AND player_character.agent_id = ? \
                AND sequence.error IS NOT NULL AND (? IS NULL OR sequence.id = ?) \
                AND sequence.error_position > ? \
-               AND (history_entry.branch_id = (SELECT branch_id FROM agent_history WHERE agent_id = player_character.agent_id) \
-                    OR (history_entry.branch_id = \"group\".branch_id \
+               AND (history_entry.chat_id = (SELECT chat_id FROM agent_history WHERE agent_id = player_character.agent_id) \
+                    OR (history_entry.chat_id = \"group\".chat_id \
                         AND NOT EXISTS (SELECT 1 FROM message AS player_turn \
                             JOIN history_entry AS player_entry ON player_entry.id = player_turn.id \
-                            JOIN agent_history ON agent_history.branch_id = player_entry.branch_id \
+                            JOIN agent_history ON agent_history.chat_id = player_entry.chat_id \
                             JOIN player_character AS turn_owner ON turn_owner.agent_id = agent_history.agent_id \
                             WHERE player_turn.trigger_sequence_id = ancestry.ancestor_id))) \
              GROUP BY sequence.id ORDER BY sequence.error_position",
@@ -2454,7 +2454,7 @@ impl Store {
             serde_json::to_string(&Role::Assistant).context("encoding assistant role")?;
         let reply: Option<i64> = sqlx::query_scalar!(
             "SELECT 1 FROM agent_history \
-             JOIN history_entry ON history_entry.branch_id = agent_history.branch_id \
+             JOIN history_entry ON history_entry.chat_id = agent_history.chat_id \
              JOIN message ON message.id = history_entry.id \
              WHERE agent_history.agent_id = ? AND message.role = ? LIMIT 1",
             agent_id,
@@ -2549,7 +2549,7 @@ impl Store {
              FROM world_member AS member \
              JOIN player_character ON player_character.member_id = member.id \
              JOIN agent_history ON agent_history.agent_id = player_character.agent_id \
-             JOIN history_entry ON history_entry.branch_id = agent_history.branch_id \
+             JOIN history_entry ON history_entry.chat_id = agent_history.chat_id \
              JOIN message ON message.id = history_entry.id \
              LEFT JOIN inference ON inference.id = message.source_inference_id \
              WHERE member.id = ? AND member.world_id = ? AND member.user_id = ? \
@@ -2723,10 +2723,10 @@ impl Store {
             let content_id =
                 Self::content_in(transaction, &MessageContent::Text(text.text.clone()), "").await?;
             for hearer in receivers {
-                let branch_id = history::branch_for_agent(transaction, hearer.agent_id).await?;
+                let chat_id = history::chat_for_agent(transaction, hearer.agent_id).await?;
                 let message_id = Self::insert_message_with_content(
                     transaction,
-                    branch_id,
+                    chat_id,
                     (Role::Narration, MessageOrigin::Conversation),
                     content_id,
                     Some(narration.inference_id),
@@ -2798,9 +2798,9 @@ impl Store {
     }
 
     /// Load the context a group's GM may use to judge one action. This is
-    /// addressed through the group's own branch, never a model-provided
+    /// addressed through the group's own chat, never a model-provided
     /// location id.
-    pub async fn gm_scene(&self, world_id: i64, branch_id: i64) -> Result<GmScene> {
+    pub async fn gm_scene(&self, world_id: i64, chat_id: i64) -> Result<GmScene> {
         let (group_id, location_id, location_name, location_description, gm_notes, group_gm_notes): (
             i64,
             i64,
@@ -2812,14 +2812,14 @@ impl Store {
             "SELECT \"group\".id AS group_id, location.id AS location_id, location.name AS location_name, location.description AS location_description, location.gm_notes, \
                     \"group\".gm_notes AS group_gm_notes \
              FROM \"group\" JOIN location ON location.id = \"group\".location_id \
-             WHERE \"group\".branch_id = ? AND \"group\".world_id = ?",
-            branch_id,
+             WHERE \"group\".chat_id = ? AND \"group\".world_id = ?",
+            chat_id,
             world_id,
         ).map(|row| (row.group_id, row.location_id, row.location_name, row.location_description, row.gm_notes, row.group_gm_notes,))
         .fetch_optional(&self.pool)
         .await
         .context("loading group GM scene")?
-        .with_context(|| format!("branch {branch_id} is not a group's GM history in world {world_id}"))?;
+        .with_context(|| format!("chat {chat_id} is not a group's GM history in world {world_id}"))?;
         Ok(GmScene {
             location_name,
             location_description,
@@ -3173,17 +3173,17 @@ impl Store {
         requesting_tool_execution_id: i64,
         (tool, args): (&str, &str),
     ) -> Result<PendingAction> {
-        let (character_id, gm_agent_id, gm_branch_id): (i64, i64, i64) = sqlx::query!(
-            "SELECT character.id, history_branch.agent_id, \"group\".branch_id \
+        let (character_id, gm_agent_id, gm_chat_id): (i64, i64, i64) = sqlx::query!(
+            "SELECT character.id, chat.agent_id, \"group\".chat_id \
              FROM character \
              JOIN character_group ON character_group.character_id = character.id \
              JOIN \"group\" ON \"group\".id = character_group.group_id \
-             JOIN history_branch ON history_branch.id = \"group\".branch_id \
+             JOIN chat ON chat.id = \"group\".chat_id \
              WHERE character.id = ? AND character.world_id = ?",
             actor.character_id,
             actor.world_id,
         )
-        .map(|row| (row.id, row.agent_id, row.branch_id))
+        .map(|row| (row.id, row.agent_id, row.chat_id))
         .fetch_optional(&mut **transaction)
         .await
         .context("resolving action character and group GM")?
@@ -3215,7 +3215,7 @@ impl Store {
         .with_context(|| format!("allocating action id in world {}", actor.world_id))?;
         sqlx::query!(
             "INSERT INTO pending_action \
-             (world_id, id, sequence_id, requesting_tool_execution_id, character_id, gm_agent_id, gm_branch_id, tool, args) \
+             (world_id, id, sequence_id, requesting_tool_execution_id, character_id, gm_agent_id, gm_chat_id, tool, args) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             actor.world_id,
             action_id,
@@ -3223,7 +3223,7 @@ impl Store {
             requesting_tool_execution_id,
             character_id,
             gm_agent_id,
-            gm_branch_id,
+            gm_chat_id,
             tool,
             args,
         )
@@ -3237,7 +3237,7 @@ impl Store {
             requesting_tool_execution_id,
             character_id,
             gm_agent_id,
-            gm_branch_id,
+            gm_chat_id,
             tool: tool.to_string(),
             args: args.to_string(),
         })
@@ -3272,7 +3272,7 @@ impl Store {
         let transaction = &mut owned;
         let pending: Option<PendingAction> = sqlx::query_as!(
             PendingActionRow,
-            "SELECT world_id, id, sequence_id, requesting_tool_execution_id, character_id, gm_agent_id, gm_branch_id, tool, args \
+            "SELECT world_id, id, sequence_id, requesting_tool_execution_id, character_id, gm_agent_id, gm_chat_id, tool, args \
              FROM pending_action WHERE world_id = ? AND id = ? AND gm_agent_id = ?",
             world_id,
             action_id,
@@ -3976,20 +3976,20 @@ impl Store {
     /// human player's message.
     pub async fn append_instruction(
         &self,
-        branch: AgentBranch,
+        chat: AgentChat,
         message: &Message,
         trigger_sequence_id: i64,
     ) -> Result<i64> {
         let mut transaction = self.pool.begin().await.with_context(|| {
             format!(
-                "starting event transaction for agent {} on branch {}",
-                branch.agent_id(),
-                branch.branch_id()
+                "starting event transaction for agent {} on chat {}",
+                chat.agent_id(),
+                chat.chat_id()
             )
         })?;
         let (message_id, _) = Self::insert_message(
             &mut transaction,
-            branch.branch_id(),
+            chat.chat_id(),
             message,
             None,
             None,
@@ -3999,9 +3999,9 @@ impl Store {
         .await?;
         transaction.commit().await.with_context(|| {
             format!(
-                "committing event for agent {} on branch {}",
-                branch.agent_id(),
-                branch.branch_id()
+                "committing event for agent {} on chat {}",
+                chat.agent_id(),
+                chat.chat_id()
             )
         })?;
         Ok(message_id)
@@ -4020,10 +4020,10 @@ impl Store {
             .begin()
             .await
             .with_context(|| format!("starting message transaction for agent {agent_id}"))?;
-        let branch_id = history::branch_for_agent(&mut transaction, agent_id).await?;
+        let chat_id = history::chat_for_agent(&mut transaction, agent_id).await?;
         let (message_id, _content_id) = Self::insert_message(
             &mut transaction,
-            branch_id,
+            chat_id,
             message,
             source_inference_id,
             source_tool_execution_id,
@@ -4054,21 +4054,21 @@ impl Store {
         let mut transaction = self.pool.begin().await.with_context(|| {
             format!("starting tool result transaction for tool_execution {tool_execution_id}")
         })?;
-        // The branch the triggering inference's own history_entry lives on,
+        // The chat the triggering inference's own history_entry lives on,
         // rather than a fresh agent_history lookup.
-        let branch_id: i64 = sqlx::query_scalar!(
-            "SELECT history_entry.branch_id FROM inference \
+        let chat_id: i64 = sqlx::query_scalar!(
+            "SELECT history_entry.chat_id FROM inference \
              JOIN history_entry ON history_entry.id = inference.history_entry_id \
              WHERE inference.id = ?",
             source_inference_id,
         )
         .fetch_optional(&mut *transaction)
         .await
-        .context("loading tool result's source inference branch")?
+        .context("loading tool result's source inference chat")?
         .with_context(|| format!("inference {source_inference_id} does not exist"))?;
         let (_message_id, content_id) = Self::insert_message(
             &mut transaction,
-            branch_id,
+            chat_id,
             message,
             Some(source_inference_id),
             Some(tool_execution_id),
@@ -4096,7 +4096,7 @@ impl Store {
         Ok(())
     }
 
-    /// Allocate this branch's next history entry and insert the message row
+    /// Allocate this chat's next history entry and insert the message row
     /// sharing its id, inside an already-open transaction. Shared by every
     /// message-producing path (player input, tool-loop turns, and the final
     /// reply written by `finish_chat_inference`). Returns the message's own
@@ -4105,7 +4105,7 @@ impl Store {
     /// does not re-derive or re-store it.
     async fn insert_message(
         transaction: &mut Transaction<'_, Sqlite>,
-        branch_id: i64,
+        chat_id: i64,
         message: &Message,
         source_inference_id: Option<i64>,
         source_tool_execution_id: Option<i64>,
@@ -4115,7 +4115,7 @@ impl Store {
         let content = Self::content_in(transaction, &message.content, &message.reasoning).await?;
         let message_id = Self::insert_message_with_content(
             transaction,
-            branch_id,
+            chat_id,
             (message.role.clone(), origin),
             content,
             source_inference_id,
@@ -4133,7 +4133,7 @@ impl Store {
     /// Chat schema: "every recipient references that same selection").
     async fn insert_message_with_content(
         transaction: &mut Transaction<'_, Sqlite>,
-        branch_id: i64,
+        chat_id: i64,
         (role, origin): (Role, MessageOrigin),
         content: i64,
         source_inference_id: Option<i64>,
@@ -4141,7 +4141,7 @@ impl Store {
         trigger_sequence_id: Option<i64>,
     ) -> Result<i64> {
         let (history_entry_id, _position) =
-            Self::append_history_entry(transaction, branch_id, EntryKind::Message).await?;
+            Self::append_history_entry(transaction, chat_id, EntryKind::Message).await?;
         let role = serde_json::to_string(&role).context("serializing message role")?;
         let origin = origin.as_str();
         sqlx::query!(
@@ -4157,22 +4157,22 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("appending message {history_entry_id} on branch {branch_id}"))?;
+        .with_context(|| format!("appending message {history_entry_id} on chat {chat_id}"))?;
         Ok(history_entry_id)
     }
 
-    /// History branches retain their ownership after a group is retired.
+    /// History chats retain their ownership after a group is retired.
     /// Decode that identity once for both ordinary and GM compaction jobs.
     pub async fn pending_compactions(&self) -> Result<Vec<PendingCompaction>> {
         let rows = sqlx::query_as!(
             PendingCompactionRow,
-            "SELECT agent.world_id, history_branch.agent_id, \
-                    pending_compaction.branch_id, position, sequence_id, cause_inference_id, pending_compaction.reason, \
+            "SELECT agent.world_id, chat.agent_id, \
+                    pending_compaction.chat_id, position, sequence_id, cause_inference_id, pending_compaction.reason, \
                     next_input_tokens, sampling, model \
              FROM pending_compaction \
-             JOIN history_branch ON history_branch.id = pending_compaction.branch_id \
-             JOIN agent ON agent.id = history_branch.agent_id \
-             ORDER BY pending_compaction.branch_id",
+             JOIN chat ON chat.id = pending_compaction.chat_id \
+             JOIN agent ON agent.id = chat.agent_id \
+             ORDER BY pending_compaction.chat_id",
         )
         .fetch_all(&self.pool)
         .await
@@ -4180,34 +4180,34 @@ impl Store {
         rows.into_iter().map(PendingCompaction::try_from).collect()
     }
 
-    /// As `pending_compaction_for_branch`, for test assertions on an ordinary
-    /// agent's single history branch. Production callers must carry an
-    /// explicit branch.
+    /// As `pending_compaction_for_chat`, for test assertions on an ordinary
+    /// agent's single history chat. Production callers must carry an
+    /// explicit chat.
     #[cfg(test)]
     pub async fn pending_compaction(&self, agent_id: i64) -> Result<Option<PendingCompaction>> {
-        self.pending_compaction_for_branch(self.agent_branch(agent_id).await?.branch_id())
+        self.pending_compaction_for_chat(self.agent_chat(agent_id).await?.chat_id())
             .await
     }
 
-    /// As `pending_compactions`, for one already-known branch.
-    pub async fn pending_compaction_for_branch(
+    /// As `pending_compactions`, for one already-known chat.
+    pub async fn pending_compaction_for_chat(
         &self,
-        branch_id: i64,
+        chat_id: i64,
     ) -> Result<Option<PendingCompaction>> {
         sqlx::query_as!(
             PendingCompactionRow,
-            "SELECT agent.world_id, history_branch.agent_id, \
-                    pending_compaction.branch_id, position, sequence_id, cause_inference_id, pending_compaction.reason, \
+            "SELECT agent.world_id, chat.agent_id, \
+                    pending_compaction.chat_id, position, sequence_id, cause_inference_id, pending_compaction.reason, \
                     next_input_tokens, sampling, model \
              FROM pending_compaction \
-             JOIN history_branch ON history_branch.id = pending_compaction.branch_id \
-             JOIN agent ON agent.id = history_branch.agent_id \
-             WHERE pending_compaction.branch_id = ?",
-            branch_id,
+             JOIN chat ON chat.id = pending_compaction.chat_id \
+             JOIN agent ON agent.id = chat.agent_id \
+             WHERE pending_compaction.chat_id = ?",
+            chat_id,
         )
         .fetch_optional(&self.pool)
         .await
-        .with_context(|| format!("loading pending compaction for branch {branch_id}"))?
+        .with_context(|| format!("loading pending compaction for chat {chat_id}"))?
         .map(PendingCompaction::try_from)
         .transpose()
     }
@@ -4221,20 +4221,18 @@ impl Store {
     /// the compaction; `None` for a merge, which no inference caused.
     pub async fn enqueue_capacity_compaction(
         &self,
-        branch: AgentBranch,
+        chat: AgentChat,
         requested_tokens: usize,
         rejected_inference_id: Option<i64>,
         policy: CompactionPolicy<'_>,
     ) -> Result<()> {
-        let branch_id = branch.branch_id();
-        let agent_id = branch.agent_id();
-        let position: i64 = sqlx::query_scalar!(
-            "SELECT next_position - 1 FROM history_branch WHERE id = ?",
-            branch_id,
-        )
-        .fetch_one(&self.pool)
-        .await
-        .with_context(|| format!("finding history to compact for agent {agent_id}"))?;
+        let chat_id = chat.chat_id();
+        let agent_id = chat.agent_id();
+        let position: i64 =
+            sqlx::query_scalar!("SELECT next_position - 1 FROM chat WHERE id = ?", chat_id,)
+                .fetch_one(&self.pool)
+                .await
+                .with_context(|| format!("finding history to compact for agent {agent_id}"))?;
         ensure!(
             position >= 0,
             "model request for agent {agent_id} exceeded fixed context capacity before any history existed to compact"
@@ -4244,8 +4242,8 @@ impl Store {
         let requested_tokens = i64::try_from(requested_tokens)
             .context("capacity-rejected input token count is too large")?;
         sqlx::query!(
-            "INSERT INTO pending_compaction (branch_id, position, sequence_id, cause_inference_id, reason, next_input_tokens, sampling, model) VALUES (?, ?, ?, ?, 'capacity_recovery', ?, ?, ?) ON CONFLICT(branch_id) DO NOTHING",
-            branch_id,
+            "INSERT INTO pending_compaction (chat_id, position, sequence_id, cause_inference_id, reason, next_input_tokens, sampling, model) VALUES (?, ?, ?, ?, 'capacity_recovery', ?, ?, ?) ON CONFLICT(chat_id) DO NOTHING",
+            chat_id,
             position,
             policy.sequence_id,
             rejected_inference_id,
@@ -4284,58 +4282,58 @@ impl Store {
     }
 
     /// The summary currently selected as this agent's live point-in-time
-    /// replacement: the newest activation on its branch. A convenience over
-    /// `latest_summary_for_branch`; production callers already have the branch_id and use that
+    /// replacement: the newest activation on its chat. A convenience over
+    /// `latest_summary_for_chat`; production callers already have the chat_id and use that
     /// directly instead.
     #[cfg(test)]
     pub async fn latest_summary(&self, agent_id: i64) -> Result<Option<Summary>> {
-        let branch_id = self.agent_branch(agent_id).await?.branch_id();
-        self.latest_summary_for_branch(branch_id).await
+        let chat_id = self.agent_chat(agent_id).await?.chat_id();
+        self.latest_summary_for_chat(chat_id).await
     }
 
-    /// As `latest_summary`, for an already-known branch.
-    pub async fn latest_summary_for_branch(&self, branch_id: i64) -> Result<Option<Summary>> {
+    /// As `latest_summary`, for an already-known chat.
+    pub async fn latest_summary_for_chat(&self, chat_id: i64) -> Result<Option<Summary>> {
         let row = sqlx::query_as!(
             SummaryRow,
             "SELECT summary.id, summary.history_entry_id, summary.agent_id, summary.covered_ranges, \
                     json_extract(summary.body, '$.content.value') AS \"content?: _\", summary.inference_id, summary.reason, summary.retained_messages \
              FROM summary_content AS summary \
              JOIN history_entry ON history_entry.id = summary.history_entry_id \
-             WHERE history_entry.branch_id = ? ORDER BY history_entry.position DESC LIMIT 1",
-            branch_id,
+             WHERE history_entry.chat_id = ? ORDER BY history_entry.position DESC LIMIT 1",
+            chat_id,
         )
         .fetch_optional(&self.pool)
         .await
-        .with_context(|| format!("loading latest summary for branch {branch_id}"))?;
+        .with_context(|| format!("loading latest summary for chat {chat_id}"))?;
         row.map(Summary::try_from).transpose()
     }
 
-    /// Load live history through a branch whose ownership was established at
+    /// Load live history through a chat whose ownership was established at
     /// the turn/inspection boundary.
     #[cfg(test)]
-    pub async fn live_segments(&self, branch: AgentBranch) -> Result<Vec<Segment>> {
-        self.history_live_segments(branch, None).await
+    pub async fn live_segments(&self, chat: AgentChat) -> Result<Vec<Segment>> {
+        self.history_live_segments(chat, None).await
     }
 
     /// As `live_segments`, for a GM answering the character `perceiver`: a merged
     /// history is cut to the groups that character was in.
     pub async fn live_segments_for(
         &self,
-        branch: AgentBranch,
+        chat: AgentChat,
         perceiver: Option<i64>,
     ) -> Result<Vec<Segment>> {
-        self.history_live_segments(branch, perceiver).await
+        self.history_live_segments(chat, perceiver).await
     }
 
-    /// This branch's own raw message count not yet covered by its own newest
+    /// This chat's own raw message count not yet covered by its own newest
     /// summary - its unique suffix, since a shared ancestor's messages live
-    /// on the ancestor's own branch, never copied onto this one (design.md's
-    /// merge eligibility check: "each incoming branch's unique suffix is
+    /// on the ancestor's own chat, never copied onto this one (design.md's
+    /// merge eligibility check: "each incoming chat's unique suffix is
     /// eligible for compaction if its raw-message count exceeds
-    /// merge_branch_messages").
-    pub async fn uncovered_message_count(&self, branch_id: i64) -> Result<i64> {
+    /// merge_chat_messages").
+    pub async fn uncovered_message_count(&self, chat_id: i64) -> Result<i64> {
         let covered = self
-            .latest_summary_for_branch(branch_id)
+            .latest_summary_for_chat(chat_id)
             .await?
             .map_or(-1, |summary| {
                 summary
@@ -4346,27 +4344,23 @@ impl Store {
         sqlx::query_scalar!(
             "SELECT COUNT(*) FROM message \
              JOIN history_entry ON history_entry.id = message.id \
-             WHERE history_entry.branch_id = ? AND history_entry.position > ?",
-            branch_id,
+             WHERE history_entry.chat_id = ? AND history_entry.position > ?",
+            chat_id,
             covered,
         )
         .fetch_one(&self.pool)
         .await
-        .with_context(|| format!("counting uncovered messages for branch {branch_id}"))
+        .with_context(|| format!("counting uncovered messages for chat {chat_id}"))
     }
 
     /// Find the newest raw suffix containing exactly `keep_raw_messages`
     /// message entries, or every available one when there are fewer (none
     /// when it is zero, so everything uncovered is to be summarised). Returns
-    /// the branch position just before that suffix starts (the new covered
+    /// the chat position just before that suffix starts (the new covered
     /// cut), or the already-covered position when there is nothing to split.
-    pub async fn raw_split_for_branch(
-        &self,
-        branch_id: i64,
-        keep_raw_messages: usize,
-    ) -> Result<i64> {
+    pub async fn raw_split_for_chat(&self, chat_id: i64, keep_raw_messages: usize) -> Result<i64> {
         let covered = self
-            .latest_summary_for_branch(branch_id)
+            .latest_summary_for_chat(chat_id)
             .await?
             .map_or(-1, |summary| {
                 summary
@@ -4380,27 +4374,27 @@ impl Store {
             let newest = sqlx::query_scalar!(
                 "SELECT MAX(history_entry.position) AS \"newest: i64\" FROM message \
                  JOIN history_entry ON history_entry.id = message.id \
-                 WHERE history_entry.branch_id = ? AND history_entry.position > ?",
-                branch_id,
+                 WHERE history_entry.chat_id = ? AND history_entry.position > ?",
+                chat_id,
                 covered,
             )
             .fetch_one(&self.pool)
             .await
-            .with_context(|| format!("finding the newest message of branch {branch_id}"))?;
+            .with_context(|| format!("finding the newest message of chat {chat_id}"))?;
             return Ok(newest.unwrap_or(covered));
         }
         let rows = sqlx::query_scalar!(
             "SELECT history_entry.position FROM message \
              JOIN history_entry ON history_entry.id = message.id \
-             WHERE history_entry.branch_id = ? AND history_entry.position > ? \
+             WHERE history_entry.chat_id = ? AND history_entry.position > ? \
              ORDER BY history_entry.position DESC LIMIT ?",
-            branch_id,
+            chat_id,
             covered,
             keep_raw_messages,
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading the recent raw messages of branch {branch_id}"))?;
+        .with_context(|| format!("loading the recent raw messages of chat {chat_id}"))?;
         let split = rows.last().map_or(covered, |position| position - 1);
         if split <= covered {
             return Ok(split);
@@ -4410,24 +4404,24 @@ impl Store {
         // raw messages; they are summarised with their call.
         let tool = serde_json::to_string(&Role::Tool).context("encoding the tool role")?;
         let first_other = sqlx::query_scalar!(
-            "SELECT MIN(history_entry.position) AS \"position: i64\" FROM history_entry              WHERE history_entry.branch_id = ? AND history_entry.position > ?                AND NOT EXISTS (SELECT 1 FROM message                                WHERE message.id = history_entry.id AND message.role = ?)",
-            branch_id,
+            "SELECT MIN(history_entry.position) AS \"position: i64\" FROM history_entry              WHERE history_entry.chat_id = ? AND history_entry.position > ?                AND NOT EXISTS (SELECT 1 FROM message                                WHERE message.id = history_entry.id AND message.role = ?)",
+            chat_id,
             split,
             tool,
         )
         .fetch_one(&self.pool)
         .await
-        .with_context(|| format!("checking the cut of branch {branch_id} for tool results"))?;
+        .with_context(|| format!("checking the cut of chat {chat_id} for tool results"))?;
         match first_other {
             Some(position) => Ok(position - 1),
             // Nothing but tool results follows, so all of it goes with its calls.
             None => sqlx::query_scalar!(
-                "SELECT MAX(position) AS \"position!: i64\" FROM history_entry WHERE branch_id = ?",
-                branch_id,
+                "SELECT MAX(position) AS \"position!: i64\" FROM history_entry WHERE chat_id = ?",
+                chat_id,
             )
             .fetch_one(&self.pool)
             .await
-            .with_context(|| format!("finding the end of branch {branch_id}")),
+            .with_context(|| format!("finding the end of chat {chat_id}")),
         }
     }
 
@@ -4437,16 +4431,16 @@ impl Store {
     /// agent's chat. Anything else, in this world or another, is foreign.
     async fn own_and_continued_chats(&self, agent_id: i64) -> Result<Vec<(i64, i64)>> {
         sqlx::query!(
-            "WITH RECURSIVE ancestry(branch_id) AS ( \
-                 SELECT branch_id FROM agent_history WHERE agent_id = ? \
+            "WITH RECURSIVE ancestry(chat_id) AS ( \
+                 SELECT chat_id FROM agent_history WHERE agent_id = ? \
                  UNION \
-                 SELECT p.parent_branch_id FROM history_parent p JOIN ancestry a ON p.branch_id = a.branch_id \
+                 SELECT p.source_chat_id FROM chat_source p JOIN ancestry a ON p.chat_id = a.chat_id \
              ) \
-             SELECT history_branch.id AS \"branch_id!: i64\", history_branch.agent_id \
-             FROM ancestry JOIN history_branch ON history_branch.id = ancestry.branch_id",
+             SELECT chat.id AS \"chat_id!: i64\", chat.agent_id \
+             FROM ancestry JOIN chat ON chat.id = ancestry.chat_id",
             agent_id,
         )
-        .map(|row| (row.branch_id, row.agent_id))
+        .map(|row| (row.chat_id, row.agent_id))
         .fetch_all(&self.pool)
         .await
         .with_context(|| format!("loading the chats agent {agent_id} continues"))
@@ -4563,7 +4557,7 @@ impl Store {
     }
 
     /// The messages in a range of a chat the agent continues. The range is a span of the
-    /// branch's unified position index, not a contiguous run of messages: an inference
+    /// chat's unified position index, not a contiguous run of messages: an inference
     /// start or summary activation between two messages occupies a position in range without
     /// being a message row. Only every message-kind entry in range missing its message row is
     /// real corruption.
@@ -4574,9 +4568,9 @@ impl Store {
         range: &PositionRange,
     ) -> Result<Vec<Message>> {
         ensure!(
-            chats.iter().any(|(chat, _)| *chat == range.branch_id),
-            "inference for agent {agent_id} references messages from branch {}, which it does not continue",
-            range.branch_id
+            chats.iter().any(|(chat, _)| *chat == range.chat_id),
+            "inference for agent {agent_id} references messages from chat {}, which it does not continue",
+            range.chat_id
         );
         ensure!(
             range.first_position <= range.last_position,
@@ -4589,9 +4583,9 @@ impl Store {
             "SELECT message.id, message.role, message.origin, message.content, \
                     message.reply_rejected AS \"reply_rejected: bool\" FROM message \
              JOIN history_entry ON history_entry.id = message.id \
-             WHERE history_entry.branch_id = ? AND history_entry.position BETWEEN ? AND ? \
+             WHERE history_entry.chat_id = ? AND history_entry.position BETWEEN ? AND ? \
              ORDER BY history_entry.position",
-            range.branch_id,
+            range.chat_id,
             range.first_position,
             range.last_position,
         )
@@ -4599,14 +4593,14 @@ impl Store {
         .await
         .with_context(|| {
             format!(
-                "loading messages {}..={} on branch {}",
-                range.first_position, range.last_position, range.branch_id
+                "loading messages {}..={} on chat {}",
+                range.first_position, range.last_position, range.chat_id
             )
         })?;
         let expected: i64 = sqlx::query_scalar!(
             "SELECT COUNT(*) FROM history_entry \
-             WHERE branch_id = ? AND position BETWEEN ? AND ? AND kind = 'message'",
-            range.branch_id,
+             WHERE chat_id = ? AND position BETWEEN ? AND ? AND kind = 'message'",
+            range.chat_id,
             range.first_position,
             range.last_position,
         )
@@ -4614,17 +4608,17 @@ impl Store {
         .await
         .with_context(|| {
             format!(
-                "counting message entries {}..={} on branch {}",
-                range.first_position, range.last_position, range.branch_id
+                "counting message entries {}..={} on chat {}",
+                range.first_position, range.last_position, range.chat_id
             )
         })?;
         ensure!(
             i64::try_from(rows.len()).context("message row count exceeds SQLite range")?
                 == expected,
-            "message range {}..={} on branch {} has missing rows",
+            "message range {}..={} on chat {} has missing rows",
             range.first_position,
             range.last_position,
-            range.branch_id
+            range.chat_id
         );
         let mut messages = Vec::new();
         for row in rows {
@@ -4742,21 +4736,21 @@ impl Store {
             .begin()
             .await
             .context("starting inference-start transaction")?;
-        // The invocation already resolved its branch at start_invocation time; every
-        // inference within it appends to that same branch
-        // (migrations/0001_recording.sql's invocation.branch_id: "the branch
+        // The invocation already resolved its chat at start_invocation time; every
+        // inference within it appends to that same chat
+        // (migrations/0001_recording.sql's invocation.chat_id: "the chat
         // it started on; each inference within it records its own actual
-        // branch").
-        let branch_id: i64 = sqlx::query_scalar!(
-            "SELECT branch_id FROM invocation WHERE id = ?",
+        // chat").
+        let chat_id: i64 = sqlx::query_scalar!(
+            "SELECT chat_id FROM invocation WHERE id = ?",
             input.invocation_id,
         )
         .fetch_optional(&mut *transaction)
         .await
-        .context("loading invocation branch")?
+        .context("loading invocation chat")?
         .with_context(|| format!("invocation {} does not exist", input.invocation_id))?;
         let (history_entry_id, _position) =
-            Self::append_history_entry(&mut transaction, branch_id, EntryKind::Inference).await?;
+            Self::append_history_entry(&mut transaction, chat_id, EntryKind::Inference).await?;
         // Successive inferences within one invocation are ordered by ordinal
         // (design.md: "`inference.invocation_id` plus ordinal orders
         // successive inferences within that invocation"); allocated as one
@@ -4936,17 +4930,17 @@ impl Store {
             duration_ms,
         )
         .await?;
-        // The branch this exact inference's own history_entry already lives
+        // The chat this exact inference's own history_entry already lives
         // on, rather than a fresh agent_history lookup.
-        let branch_id: i64 = sqlx::query_scalar!(
-            "SELECT history_entry.branch_id FROM inference \
+        let chat_id: i64 = sqlx::query_scalar!(
+            "SELECT history_entry.chat_id FROM inference \
              JOIN history_entry ON history_entry.id = inference.history_entry_id \
              WHERE inference.id = ?",
             id,
         )
         .fetch_optional(&mut *transaction)
         .await
-        .context("loading inference's own branch")?
+        .context("loading inference's own chat")?
         .with_context(|| format!("inference {id} does not exist"))?;
         if !is_error {
             // The message reuses the output content row this inference
@@ -4957,7 +4951,7 @@ impl Store {
             // from that inference").
             let message_id = Self::insert_message_with_content(
                 &mut transaction,
-                branch_id,
+                chat_id,
                 (Role::Assistant, MessageOrigin::Conversation),
                 output.expect("response outcome has content"),
                 Some(id),
@@ -4970,7 +4964,7 @@ impl Store {
             {
                 Self::enqueue_threshold_compaction(
                     &mut transaction,
-                    (branch_id, message_id, id),
+                    (chat_id, message_id, id),
                     next_input_tokens,
                     &policy,
                 )
@@ -5011,11 +5005,11 @@ impl Store {
             .context("completed inference input plus output token count overflowed")
     }
 
-    /// Queue a compaction of the branch, caused by the inference whose reply is the message
-    /// `(branch, message, inference)`, unless one is queued already.
+    /// Queue a compaction of the chat, caused by the inference whose reply is the message
+    /// `(chat, message, inference)`, unless one is queued already.
     async fn enqueue_threshold_compaction(
         transaction: &mut Transaction<'_, Sqlite>,
-        (branch_id, message_id, inference_id): (i64, i64, i64),
+        (chat_id, message_id, inference_id): (i64, i64, i64),
         next_input_tokens: usize,
         policy: &CompactionPolicy<'_>,
     ) -> Result<()> {
@@ -5024,8 +5018,8 @@ impl Store {
         let next_input_tokens =
             i64::try_from(next_input_tokens).context("next-input token count is too large")?;
         sqlx::query!(
-            "INSERT INTO pending_compaction (branch_id, position, sequence_id, cause_inference_id, next_input_tokens, sampling, model) VALUES (?, (SELECT position FROM history_entry WHERE id = ?), ?, ?, ?, ?, ?) ON CONFLICT(branch_id) DO NOTHING",
-            branch_id,
+            "INSERT INTO pending_compaction (chat_id, position, sequence_id, cause_inference_id, next_input_tokens, sampling, model) VALUES (?, (SELECT position FROM history_entry WHERE id = ?), ?, ?, ?, ?, ?) ON CONFLICT(chat_id) DO NOTHING",
+            chat_id,
             message_id,
             policy.sequence_id,
             inference_id,
@@ -5058,7 +5052,7 @@ impl Store {
         covered_ranges: Option<&[PositionRange]>,
         (reason, retained_messages): (&str, i64),
     ) -> Result<()> {
-        let branch_id = job.branch.branch_id();
+        let chat_id = job.chat.chat_id();
         let duration_ms =
             i64::try_from(duration_ms).context("inference duration exceeds SQLite range")?;
         let is_error = matches!(outcome, InferenceOutcome::Error(_));
@@ -5083,7 +5077,7 @@ impl Store {
             if let Some(covered_ranges) = covered_ranges {
                 let (summary_entry_id, _position) = Self::append_history_entry(
                     &mut transaction,
-                    job.branch.branch_id(),
+                    job.chat.chat_id(),
                     EntryKind::Summary,
                 )
                 .await?;
@@ -5102,22 +5096,17 @@ impl Store {
                 .context("storing summary activation")?;
             }
             let result = sqlx::query!(
-                "DELETE FROM pending_compaction WHERE branch_id = ? AND position = ?",
-                branch_id,
+                "DELETE FROM pending_compaction WHERE chat_id = ? AND position = ?",
+                chat_id,
                 job.position,
             )
             .execute(&mut *transaction)
             .await
-            .with_context(|| {
-                format!(
-                    "retiring compaction job for branch {}",
-                    job.branch.branch_id()
-                )
-            })?;
+            .with_context(|| format!("retiring compaction job for chat {}", job.chat.chat_id()))?;
             ensure!(
                 result.rows_affected() == 1,
-                "compaction job for branch {} changed before it could complete",
-                job.branch.branch_id()
+                "compaction job for chat {} changed before it could complete",
+                job.chat.chat_id()
             );
         }
         transaction
@@ -5130,30 +5119,25 @@ impl Store {
     /// Retire a compaction obligation with no history outside its retained
     /// recent messages. No compaction occurred, so it creates no history event.
     pub async fn abandon_pending_compaction(&self, job: &PendingCompaction) -> Result<()> {
-        let branch_id = job.branch.branch_id();
+        let chat_id = job.chat.chat_id();
         let mut transaction = self.pool.begin().await.with_context(|| {
             format!(
-                "starting compaction abandonment for branch {}",
-                job.branch.branch_id()
+                "starting compaction abandonment for chat {}",
+                job.chat.chat_id()
             )
         })?;
         let result = sqlx::query!(
-            "DELETE FROM pending_compaction WHERE branch_id = ? AND position = ?",
-            branch_id,
+            "DELETE FROM pending_compaction WHERE chat_id = ? AND position = ?",
+            chat_id,
             job.position,
         )
         .execute(&mut *transaction)
         .await
-        .with_context(|| {
-            format!(
-                "retiring compaction job for branch {}",
-                job.branch.branch_id()
-            )
-        })?;
+        .with_context(|| format!("retiring compaction job for chat {}", job.chat.chat_id()))?;
         ensure!(
             result.rows_affected() == 1,
-            "compaction job for branch {} changed before it could complete",
-            job.branch.branch_id()
+            "compaction job for chat {} changed before it could complete",
+            job.chat.chat_id()
         );
         transaction
             .commit()
@@ -5189,7 +5173,7 @@ impl Store {
     pub async fn reconstruct_inference(&self, id: i64) -> Result<RecordedInference> {
         let row = sqlx::query_as!(
             InferenceRow,
-            "SELECT inference.id, inference.agent_id, history_entry.branch_id, inference.history_entry_id, inference.sequence_id, inference.invocation_id, invocation.cause_inference_id, inference.segments, inference.sampling, inference.output, inference.error, inference.input_hash, inference.input_tokens, inference.output_tokens, inference.duration_ms, inference.model \
+            "SELECT inference.id, inference.agent_id, history_entry.chat_id, inference.history_entry_id, inference.sequence_id, inference.invocation_id, invocation.cause_inference_id, inference.segments, inference.sampling, inference.output, inference.error, inference.input_hash, inference.input_tokens, inference.output_tokens, inference.duration_ms, inference.model \
              FROM inference JOIN history_entry ON history_entry.id = inference.history_entry_id JOIN invocation ON invocation.id = inference.invocation_id WHERE inference.id = ?",
             id,
         )
@@ -5229,7 +5213,7 @@ impl Store {
         Ok(RecordedInference {
             id: row.id,
             agent_id: row.agent_id,
-            branch_id: row.branch_id,
+            chat_id: row.chat_id,
             history_entry_id: row.history_entry_id,
             sequence_id: row.sequence_id,
             parent_inference_id,
@@ -5583,7 +5567,7 @@ impl Store {
              LEFT JOIN character AS pc ON pc.id = player_character.character_id \
              LEFT JOIN npc_agent ON npc_agent.agent_id = agent.id \
              LEFT JOIN character AS npc ON npc.id = npc_agent.character_id \
-             LEFT JOIN history_branch AS gm_chat ON gm_chat.agent_id = agent.id \
+             LEFT JOIN chat AS gm_chat ON gm_chat.agent_id = agent.id \
              LEFT JOIN \"group\" AS gm_group ON gm_group.id = gm_chat.group_id \
              LEFT JOIN world_role_agent ON world_role_agent.agent_id = agent.id \
              WHERE agent.world_id = ? ORDER BY agent.id",
@@ -5603,8 +5587,8 @@ impl Store {
     /// contain failed inferences"). This is the raw record, not context
     /// assembly - no summary folding.
     ///
-    /// Resolve the first page's branch at the browser boundary. The optional
-    /// query parameter exists only because an ordinary agent has one branch
+    /// Resolve the first page's chat at the browser boundary. The optional
+    /// query parameter exists only because an ordinary agent has one chat
     /// while a GM history must name one of its group heads; the returned value
     /// removes that choice from every page reader.
     pub async fn first_raw_history_cursor(
@@ -5612,24 +5596,24 @@ impl Store {
         viewer_id: i64,
         world_id: i64,
         agent_id: i64,
-        requested_branch_id: Option<i64>,
+        requested_chat_id: Option<i64>,
     ) -> Result<RawCursor> {
-        let branch = match requested_branch_id {
-            Some(branch_id) => {
-                self.branch_for_viewer(viewer_id, world_id, agent_id, branch_id)
+        let chat = match requested_chat_id {
+            Some(chat_id) => {
+                self.chat_for_viewer(viewer_id, world_id, agent_id, chat_id)
                     .await?
             }
             None => {
                 self.inspecting(viewer_id, world_id).await?;
-                let branch = self.agent_branch(agent_id).await?;
+                let chat = self.agent_chat(agent_id).await?;
                 ensure!(
-                    branch.world_id() == world_id,
+                    chat.world_id() == world_id,
                     "agent {agent_id} is not in world {world_id}"
                 );
-                branch
+                chat
             }
         };
-        self.first_raw_cursor(branch).await
+        self.first_raw_cursor(chat).await
     }
 
     pub async fn raw_history_cursor_at(
@@ -5637,13 +5621,13 @@ impl Store {
         viewer_id: i64,
         world_id: i64,
         agent_id: i64,
-        branch_id: i64,
+        chat_id: i64,
         entry_id: i64,
     ) -> Result<RawCursor> {
-        let branch = self
-            .branch_for_viewer(viewer_id, world_id, agent_id, branch_id)
+        let chat = self
+            .chat_for_viewer(viewer_id, world_id, agent_id, chat_id)
             .await?;
-        self.raw_cursor_at(branch, entry_id).await
+        self.raw_cursor_at(chat, entry_id).await
     }
 
     /// Validate a browser-returned raw cursor before it can select a page.
@@ -5654,13 +5638,13 @@ impl Store {
         agent_id: i64,
         cursor: RawHistoryCursor,
     ) -> Result<RawCursor> {
-        let branch = self
-            .branch_for_viewer(viewer_id, world_id, agent_id, cursor.branch_id)
+        let chat = self
+            .chat_for_viewer(viewer_id, world_id, agent_id, cursor.chat_id)
             .await?;
         self.resume_raw_cursor(
-            branch,
+            chat,
             cursor.cut,
-            cursor.next_branch_id,
+            cursor.next_chat_id,
             cursor.next_position,
             cursor.backward,
         )
@@ -5689,19 +5673,18 @@ impl Store {
         cursor: RawCursor,
         limit: i64,
     ) -> Result<RawHistoryPageResponse> {
-        self.inspecting(viewer_id, cursor.branch().world_id())
-            .await?;
+        self.inspecting(viewer_id, cursor.chat().world_id()).await?;
         let (page, next) = self.raw_page(cursor, limit).await?;
-        let cursor_at = |next_branch_id, next_position, backward| RawHistoryCursor {
-            branch_id: cursor.branch().branch_id(),
+        let cursor_at = |next_chat_id, next_position, backward| RawHistoryCursor {
+            chat_id: cursor.chat().chat_id(),
             cut: cursor.cut(),
-            next_branch_id,
+            next_chat_id,
             next_position,
             backward,
         };
         let earlier = match page.first() {
             Some(first) if !self.starts_history(cursor, *first).await? => {
-                Some(cursor_at(first.branch_id, first.position, true))
+                Some(cursor_at(first.chat_id, first.position, true))
             }
             _ => None,
         };
@@ -5711,7 +5694,7 @@ impl Store {
         }
         Ok(RawHistoryPageResponse {
             entries,
-            cursor: next.map(|(branch_id, position)| cursor_at(branch_id, position, false)),
+            cursor: next.map(|(chat_id, position)| cursor_at(chat_id, position, false)),
             earlier,
         })
     }
@@ -6016,13 +5999,13 @@ impl Store {
         agent_id: i64,
         position: i64,
     ) -> Option<i64> {
-        let branch_id = self.agent_branch(agent_id).await.unwrap().branch_id();
+        let chat_id = self.agent_chat(agent_id).await.unwrap().chat_id();
         sqlx::query_scalar(
             "SELECT message.source_inference_id FROM message \
              JOIN history_entry ON history_entry.id = message.id \
-             WHERE history_entry.branch_id = ? AND history_entry.position = ?",
+             WHERE history_entry.chat_id = ? AND history_entry.position = ?",
         )
-        .bind(branch_id)
+        .bind(chat_id)
         .bind(position)
         .fetch_one(&self.pool)
         .await
@@ -6054,13 +6037,13 @@ impl Store {
 #[cfg(test)]
 pub(crate) async fn record_tool_call_for_test(
     store: &Store,
-    branch: AgentBranch,
+    chat: AgentChat,
     sequence_id: Option<i64>,
     call_id: &str,
     tool: &str,
     arguments: &str,
 ) -> i64 {
-    let agent_id = branch.agent_id();
+    let agent_id = chat.agent_id();
     let request = Request {
         messages: vec![],
         tools: vec![],
@@ -6073,14 +6056,14 @@ pub(crate) async fn record_tool_call_for_test(
         Some(id) => id,
         None => {
             store
-                .begin_sequence(branch.world_id(), "test tool call")
+                .begin_sequence(chat.world_id(), "test tool call")
                 .await
                 .unwrap()
                 .id
         }
     };
     let invocation_id = store
-        .start_invocation(Some(sequence_id), branch, None, None)
+        .start_invocation(Some(sequence_id), chat, None, None)
         .await
         .unwrap();
     let inference_id = store
@@ -6122,7 +6105,7 @@ pub(crate) async fn record_tool_call_for_test(
 /// state the agent loop leaves while the batch runs.
 pub(crate) async fn record_tool_batch_for_test(
     store: &Store,
-    branch: AgentBranch,
+    chat: AgentChat,
     sequence_id: i64,
     names: &[&str],
 ) -> (i64, Vec<i64>) {
@@ -6131,12 +6114,12 @@ pub(crate) async fn record_tool_batch_for_test(
         ..Default::default()
     };
     let invocation_id = store
-        .start_invocation(Some(sequence_id), branch, None, None)
+        .start_invocation(Some(sequence_id), chat, None, None)
         .await
         .unwrap();
     let inference_id = store
         .start_inference(InferenceInput {
-            agent_id: branch.agent_id(),
+            agent_id: chat.agent_id(),
             sequence_id: Some(sequence_id),
             invocation_id,
             segments: &[],
@@ -6160,7 +6143,7 @@ pub(crate) async fn record_tool_batch_for_test(
     store
         .finish_chat_inference(
             inference_id,
-            branch.agent_id(),
+            chat.agent_id(),
             InferenceOutcome::Response(Response {
                 content: Content::ToolCalls(calls),
                 reasoning: String::new(),
@@ -6203,12 +6186,12 @@ mod tests {
         model: &str,
         duration_ms: u64,
     ) -> Result<i64> {
-        let branch = store.agent_branch(agent_id).await?;
+        let chat = store.agent_chat(agent_id).await?;
         let sequence = store
-            .begin_sequence(branch.world_id(), "test inference")
+            .begin_sequence(chat.world_id(), "test inference")
             .await?;
         let invocation_id = store
-            .start_invocation(Some(sequence.id), branch, None, None)
+            .start_invocation(Some(sequence.id), chat, None, None)
             .await?;
         let inference_id = store
             .start_inference(InferenceInput {
@@ -6234,12 +6217,12 @@ mod tests {
         content: &str,
         covers_through_position: i64,
     ) -> Result<i64> {
-        let branch = store.agent_branch(agent_id).await?;
-        let branch_id = branch.branch_id();
+        let chat = store.agent_chat(agent_id).await?;
+        let chat_id = chat.chat_id();
         let sampling = Sampling::default();
         store
             .enqueue_capacity_compaction(
-                branch,
+                chat,
                 1,
                 None,
                 CompactionPolicy {
@@ -6252,14 +6235,14 @@ mod tests {
             )
             .await?;
         let job = store
-            .pending_compaction_for_branch(branch_id)
+            .pending_compaction_for_chat(chat_id)
             .await?
             .context("test summary did not queue compaction")?;
         let sequence = store
-            .begin_sequence(branch.world_id(), "test summary")
+            .begin_sequence(chat.world_id(), "test summary")
             .await?;
         let invocation_id = store
-            .start_invocation(Some(sequence.id), branch, None, None)
+            .start_invocation(Some(sequence.id), chat, None, None)
             .await?;
         let inference_id = store
             .start_inference(InferenceInput {
@@ -6281,7 +6264,7 @@ mod tests {
                 }),
                 1,
                 Some(&[PositionRange {
-                    branch_id,
+                    chat_id,
                     first_position: 0,
                     last_position: covers_through_position,
                 }]),
@@ -6289,7 +6272,7 @@ mod tests {
             )
             .await?;
         store
-            .latest_summary_for_branch(branch_id)
+            .latest_summary_for_chat(chat_id)
             .await?
             .context("completed test summary was not activated")
             .map(|summary| summary.id)
@@ -6708,7 +6691,7 @@ mod tests {
                 role: Role::System,
             },
             store
-                .live_segments(store.agent_branch(agent).await.unwrap())
+                .live_segments(store.agent_chat(agent).await.unwrap())
                 .await
                 .unwrap()
                 .pop()
@@ -6725,14 +6708,14 @@ mod tests {
             )
             .await
             .expect("request should assemble");
-        let branch_id = store.agent_branch(agent).await.unwrap().branch_id();
+        let chat_id = store.agent_chat(agent).await.unwrap().chat_id();
         let stored_reasoning: String = sqlx::query_scalar(
             "SELECT json_extract(recorded_content.body, '$.reasoning') FROM message \
              JOIN history_entry ON history_entry.id = message.id \
              JOIN recorded_content ON recorded_content.id = message.content \
-             WHERE history_entry.branch_id = ? AND history_entry.position = 1",
+             WHERE history_entry.chat_id = ? AND history_entry.position = 1",
         )
-        .bind(branch_id)
+        .bind(chat_id)
         .fetch_one(&store.pool)
         .await
         .expect("assistant reasoning should persist");
@@ -6865,7 +6848,7 @@ mod tests {
         assert_eq!(members.len(), 1);
         assert_eq!(members[0].characters.len(), 2);
         let gm_history = store
-            .group_branch(
+            .group_chat(
                 store
                     .character_group_id(installed.member.character_id)
                     .await
@@ -6874,7 +6857,7 @@ mod tests {
             .await
             .unwrap();
         let gm_scene = store
-            .gm_scene(installed.world_id, gm_history.branch_id())
+            .gm_scene(installed.world_id, gm_history.chat_id())
             .await
             .unwrap();
         assert_eq!(
@@ -6918,14 +6901,14 @@ mod tests {
             )
             .await
             .unwrap();
-        let branch = store.agent_branch(installed.member.agent_id).await.unwrap();
+        let chat = store.agent_chat(installed.member.agent_id).await.unwrap();
         let sequence = store
             .begin_sequence(installed.world_id, "internal instruction")
             .await
             .unwrap();
         store
             .append_instruction(
-                branch,
+                chat,
                 &Message::text(Role::User, "Speak directly to the player."),
                 sequence.id,
             )
@@ -7094,16 +7077,16 @@ mod tests {
         // The group joined has a new chat holding both sources, and the one it replaced says
         // whose it was.
         let together = store.character_group_id(toma).await.unwrap();
-        let closed_chat = "(SELECT parent_branch_id FROM history_parent WHERE branch_id = (SELECT branch_id FROM \"group\" WHERE id = ?) ORDER BY ordinal LIMIT 1)";
+        let closed_chat = "(SELECT source_chat_id FROM chat_source WHERE chat_id = (SELECT chat_id FROM \"group\" WHERE id = ?) ORDER BY ordinal LIMIT 1)";
         let closed_name: String = sqlx::query_scalar(&format!(
-            "SELECT group_name FROM history_branch WHERE id = {closed_chat}"
+            "SELECT group_name FROM chat WHERE id = {closed_chat}"
         ))
         .bind(together)
         .fetch_one(&store.pool())
         .await
         .unwrap();
         let closed_participants: Vec<i64> = sqlx::query_scalar(&format!(
-            "SELECT character_id FROM chat_participant WHERE branch_id = {closed_chat}"
+            "SELECT character_id FROM chat_participant WHERE chat_id = {closed_chat}"
         ))
         .bind(together)
         .fetch_all(&store.pool())
@@ -7112,7 +7095,7 @@ mod tests {
         assert_eq!(closed_name, "Toma by the fire");
         assert_eq!(closed_participants, vec![toma]);
         let parents: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM history_parent WHERE branch_id = (SELECT branch_id FROM \"group\" WHERE id = ?)",
+            "SELECT COUNT(*) FROM chat_source WHERE chat_id = (SELECT chat_id FROM \"group\" WHERE id = ?)",
         )
         .bind(together)
         .fetch_one(&store.pool())
@@ -7222,11 +7205,11 @@ mod tests {
                 (
                     WorldGroup {
                         id: group,
-                        branch: store.group_branch(group).await.unwrap(),
+                        chat: store.group_chat(group).await.unwrap(),
                     },
                     Some(WorldGroup {
                         id: target,
-                        branch: store.group_branch(target).await.unwrap(),
+                        chat: store.group_chat(target).await.unwrap(),
                     }),
                     tools::SplitGroup {
                         character_ids: ids,
@@ -7288,7 +7271,7 @@ mod tests {
             .unwrap();
         let source = WorldGroup {
             id: original,
-            branch: store.group_branch(original).await.unwrap(),
+            chat: store.group_chat(original).await.unwrap(),
         };
         let mut transaction = store.pool.begin().await.unwrap();
         Store::apply_split(
@@ -7617,14 +7600,14 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["Mara", "Toma"]
         );
-        let gm_branch_id: i64 =
-            sqlx::query_scalar("SELECT branch_id FROM \"group\" WHERE world_id = ?")
+        let gm_chat_id: i64 =
+            sqlx::query_scalar("SELECT chat_id FROM \"group\" WHERE world_id = ?")
                 .bind(installed.world_id)
                 .fetch_one(&store.pool)
                 .await
                 .unwrap();
         let gm_scene = store
-            .gm_scene(installed.world_id, gm_branch_id)
+            .gm_scene(installed.world_id, gm_chat_id)
             .await
             .unwrap();
         assert_eq!(gm_scene.location_name, player_scene.location_name);
@@ -7676,7 +7659,7 @@ mod tests {
         let args = r#"{"description":"look through the rear window"}"#;
         let requesting_tool_execution_id = record_tool_call_for_test(
             &store,
-            store.agent_branch(installed.member.agent_id).await.unwrap(),
+            store.agent_chat(installed.member.agent_id).await.unwrap(),
             Some(sequence.id),
             "call-1",
             "attempt",
@@ -7698,10 +7681,10 @@ mod tests {
         assert_eq!(action.args, args);
         assert_eq!(action.sequence_id, sequence.id);
         let group_gm: i64 = sqlx::query_scalar(
-            "SELECT history_branch.agent_id FROM player_character \
+            "SELECT chat.agent_id FROM player_character \
              JOIN character_group ON character_group.character_id = player_character.character_id \
              JOIN \"group\" ON \"group\".id = character_group.group_id \
-             JOIN history_branch ON history_branch.id = \"group\".branch_id \
+             JOIN chat ON chat.id = \"group\".chat_id \
              WHERE player_character.member_id = ?",
         )
         .bind(installed.member.member_id)
@@ -7712,7 +7695,7 @@ mod tests {
 
         let approving_tool_execution_id = record_tool_call_for_test(
             &store,
-            store.history_branch(action.gm_branch_id).await.unwrap(),
+            store.chat(action.gm_chat_id).await.unwrap(),
             Some(sequence.id),
             "approve-1",
             "approve_action",
@@ -7823,10 +7806,10 @@ mod tests {
             .begin_sequence(installed.world_id, "player message")
             .await
             .unwrap();
-        let branch = store.agent_branch(installed.member.agent_id).await.unwrap();
+        let chat = store.agent_chat(installed.member.agent_id).await.unwrap();
         let requesting = record_tool_call_for_test(
             &store,
-            branch,
+            chat,
             Some(sequence.id),
             "call-1",
             "take",
@@ -7845,7 +7828,7 @@ mod tests {
             .unwrap();
         let approving = record_tool_call_for_test(
             &store,
-            store.history_branch(action.gm_branch_id).await.unwrap(),
+            store.chat(action.gm_chat_id).await.unwrap(),
             Some(sequence.id),
             "approve-1",
             "approve_action",
@@ -7903,9 +7886,9 @@ mod tests {
                 .begin_sequence(installed.world_id, "player message")
                 .await
                 .unwrap();
-            let branch = store.agent_branch(installed.member.agent_id).await.unwrap();
+            let chat = store.agent_chat(installed.member.agent_id).await.unwrap();
             let requesting =
-                record_tool_call_for_test(&store, branch, Some(sequence.id), "call-1", tool, args)
+                record_tool_call_for_test(&store, chat, Some(sequence.id), "call-1", tool, args)
                     .await;
             let action = store
                 .create_pending_action(
@@ -7919,7 +7902,7 @@ mod tests {
                 .unwrap();
             let approving = record_tool_call_for_test(
                 &store,
-                store.history_branch(action.gm_branch_id).await.unwrap(),
+                store.chat(action.gm_chat_id).await.unwrap(),
                 Some(sequence.id),
                 "approve-1",
                 "approve_action",
@@ -7976,10 +7959,10 @@ mod tests {
             .begin_sequence(installed.world_id, "player message")
             .await
             .unwrap();
-        let branch = store.agent_branch(guest_member.agent_id).await.unwrap();
+        let chat = store.agent_chat(guest_member.agent_id).await.unwrap();
         let args = r#"{"item":"flour sack"}"#;
         let call =
-            record_tool_call_for_test(&store, branch, Some(sequence.id), "c1", "take", args).await;
+            record_tool_call_for_test(&store, chat, Some(sequence.id), "c1", "take", args).await;
         let actor = store.player_actor(&guest_member).await.unwrap();
         let pending = store
             .create_pending_action(&actor, sequence.id, call, "take", args)
@@ -7993,7 +7976,7 @@ mod tests {
 
         // Authority held from before the removal does not allow a new submission...
         let second_call =
-            record_tool_call_for_test(&store, branch, Some(sequence.id), "c2", "take", args).await;
+            record_tool_call_for_test(&store, chat, Some(sequence.id), "c2", "take", args).await;
         store
             .create_pending_action(&actor, sequence.id, second_call, "take", args)
             .await
@@ -8001,7 +7984,7 @@ mod tests {
         // ...or let an action submitted earlier take effect.
         let approving = record_tool_call_for_test(
             &store,
-            store.history_branch(pending.gm_branch_id).await.unwrap(),
+            store.chat(pending.gm_chat_id).await.unwrap(),
             Some(sequence.id),
             "a1",
             "approve_action",
@@ -8044,7 +8027,7 @@ mod tests {
             .unwrap();
         let requesting_tool_execution_id = record_tool_call_for_test(
             &store,
-            store.agent_branch(installed.member.agent_id).await.unwrap(),
+            store.agent_chat(installed.member.agent_id).await.unwrap(),
             Some(sequence.id),
             "call-1",
             "take",
@@ -8063,7 +8046,7 @@ mod tests {
             .unwrap();
         let approving_tool_execution_id = record_tool_call_for_test(
             &store,
-            store.history_branch(action.gm_branch_id).await.unwrap(),
+            store.chat(action.gm_chat_id).await.unwrap(),
             Some(sequence.id),
             "approve-1",
             "approve_action",
@@ -8162,7 +8145,7 @@ mod tests {
             .unwrap();
         let requesting_tool_execution_id = record_tool_call_for_test(
             &store,
-            store.agent_branch(installed.member.agent_id).await.unwrap(),
+            store.agent_chat(installed.member.agent_id).await.unwrap(),
             Some(sequence.id),
             "call-1",
             "take",
@@ -8181,7 +8164,7 @@ mod tests {
             .unwrap();
         let approving_tool_execution_id = record_tool_call_for_test(
             &store,
-            store.history_branch(action.gm_branch_id).await.unwrap(),
+            store.chat(action.gm_chat_id).await.unwrap(),
             Some(sequence.id),
             "approve-1",
             "approve_action",
@@ -8201,7 +8184,7 @@ mod tests {
             .unwrap();
         let reject_tool_execution_id = record_tool_call_for_test(
             &store,
-            store.history_branch(action.gm_branch_id).await.unwrap(),
+            store.chat(action.gm_chat_id).await.unwrap(),
             Some(sequence.id),
             "reject-1",
             "reject_action",
@@ -8260,7 +8243,7 @@ mod tests {
     async fn inference_identity_survives_execution_failure_and_restart() {
         let (store, db, agent, segments, request) = store_with_history().await;
         let invocation_id = store
-            .start_invocation(None, store.agent_branch(agent).await.unwrap(), None, None)
+            .start_invocation(None, store.agent_chat(agent).await.unwrap(), None, None)
             .await
             .unwrap();
         let id = store
@@ -8388,7 +8371,7 @@ mod tests {
         let world = store.create_world("test world").await.unwrap();
         let agent = store.create_agent(world).await.unwrap();
         let invocation = store
-            .start_invocation(None, store.agent_branch(agent).await.unwrap(), None, None)
+            .start_invocation(None, store.agent_chat(agent).await.unwrap(), None, None)
             .await
             .unwrap();
         let inference_id = store
@@ -8445,7 +8428,7 @@ mod tests {
         // (design.md's Chat schema: "No uniqueness constraint on body") -
         // sharing must be an explicit reference, not accidental interning.
         let other_invocation = store
-            .start_invocation(None, store.agent_branch(agent).await.unwrap(), None, None)
+            .start_invocation(None, store.agent_chat(agent).await.unwrap(), None, None)
             .await
             .unwrap();
         let other_inference_id = store
@@ -8592,7 +8575,7 @@ mod tests {
         let delivered: Vec<(i64, i64)> = sqlx::query_as(
             "SELECT agent_history.agent_id, message.content FROM message \
              JOIN history_entry ON history_entry.id = message.id \
-             JOIN agent_history ON agent_history.branch_id = history_entry.branch_id \
+             JOIN agent_history ON agent_history.chat_id = history_entry.chat_id \
              WHERE agent_history.agent_id IN (?, ?) AND message.role = ? \
              ORDER BY message.id",
         )
@@ -8710,11 +8693,11 @@ mod tests {
             .execute(&store.pool)
             .await
             .unwrap();
-        let branch_id = store.agent_branch(agent).await.unwrap().branch_id();
+        let chat_id = store.agent_chat(agent).await.unwrap().chat_id();
         sqlx::query(
-            "DELETE FROM message WHERE id = (SELECT id FROM history_entry WHERE branch_id = ? AND position = 1)",
+            "DELETE FROM message WHERE id = (SELECT id FROM history_entry WHERE chat_id = ? AND position = 1)",
         )
-        .bind(branch_id)
+        .bind(chat_id)
         .execute(&store.pool)
         .await
         .unwrap();
@@ -8754,10 +8737,10 @@ mod tests {
             .await
             .unwrap();
         let other = store.create_agent(world).await.unwrap();
-        let other_branch = store.agent_branch(other).await.unwrap().branch_id();
-        let own_branch = store.agent_branch(agent).await.unwrap().branch_id();
+        let other_chat = store.agent_chat(other).await.unwrap().chat_id();
+        let own_chat = store.agent_chat(agent).await.unwrap().chat_id();
         if let Segment::Messages { messages } = &mut segments[1] {
-            messages.branch_id = other_branch;
+            messages.chat_id = other_chat;
         }
         let id = record_inference(
             &store,
@@ -8772,11 +8755,11 @@ mod tests {
         .expect("failed inference should persist");
         assert!(
             format!("{:#}", store.reconstruct_inference(id).await.unwrap_err())
-                .contains("references messages from branch")
+                .contains("references messages from chat")
         );
 
         if let Segment::Messages { messages } = &mut segments[1] {
-            messages.branch_id = own_branch;
+            messages.chat_id = own_chat;
         }
         sqlx::query("UPDATE inference SET segments = ? WHERE id = ?")
             .bind(serde_json::to_string(&segments).unwrap())
@@ -8794,7 +8777,7 @@ mod tests {
     /// Every `Segment::Messages` range must be of the agent's own chat or one it continues -
     /// a merge's recipe can carry several. This proves it checks every one, not only the first.
     #[tokio::test]
-    async fn request_for_segments_rejects_a_foreign_branch_among_several_message_ranges() {
+    async fn request_for_segments_rejects_a_foreign_chat_among_several_message_ranges() {
         let (store, _db, agent, segments, request) = store_with_history().await;
         record_inference(
             &store,
@@ -8813,7 +8796,7 @@ mod tests {
             .await
             .unwrap();
         let other = store.create_agent(world).await.unwrap();
-        let other_branch = store.agent_branch(other).await.unwrap().branch_id();
+        let other_chat = store.agent_chat(other).await.unwrap().chat_id();
         let Segment::Messages {
             messages: own_range,
         } = segments[1].clone()
@@ -8826,7 +8809,7 @@ mod tests {
             },
             Segment::Messages {
                 messages: PositionRange {
-                    branch_id: other_branch,
+                    chat_id: other_chat,
                     first_position: 0,
                     last_position: 0,
                 },
@@ -8837,11 +8820,11 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            format!("{error:#}").contains(&format!("branch {other_branch}")),
+            format!("{error:#}").contains(&format!("chat {other_chat}")),
             "the second, foreign range must be caught even though the first is agent's own: {error:#}"
         );
         // The valid range alone must still succeed, confirming the rejection
-        // above is really about the foreign branch, not something else in
+        // above is really about the foreign chat, not something else in
         // the recipe.
         store
             .request_for_segments(
@@ -8874,7 +8857,7 @@ mod tests {
             .await
             .unwrap();
         let history = store
-            .live_segments(store.agent_branch(agent).await.unwrap())
+            .live_segments(store.agent_chat(agent).await.unwrap())
             .await
             .unwrap();
         // The summary covers only position 0 ("What is beneath the
@@ -8945,7 +8928,7 @@ mod tests {
         let reply_invocation = store
             .start_invocation(
                 Some(trigger.id),
-                store.agent_branch(agent).await.unwrap(),
+                store.agent_chat(agent).await.unwrap(),
                 None,
                 None,
             )
@@ -9003,7 +8986,7 @@ mod tests {
         let compaction_invocation = store
             .start_invocation(
                 job.sequence_id,
-                store.agent_branch(agent).await.unwrap(),
+                store.agent_chat(agent).await.unwrap(),
                 None,
                 Some(reply_inference),
             )
@@ -9024,7 +9007,7 @@ mod tests {
             })
             .await
             .unwrap();
-        let branch_id = store.agent_branch(agent).await.unwrap().branch_id();
+        let chat_id = store.agent_chat(agent).await.unwrap().chat_id();
         store
             .finish_summary_inference(
                 summary_inference,
@@ -9035,7 +9018,7 @@ mod tests {
                 }),
                 1,
                 Some(&[PositionRange {
-                    branch_id,
+                    chat_id,
                     first_position: 0,
                     last_position: job.position,
                 }]),
@@ -9051,7 +9034,7 @@ mod tests {
         );
         assert_eq!(
             store
-                .latest_summary_for_branch(branch_id)
+                .latest_summary_for_chat(chat_id)
                 .await
                 .unwrap()
                 .unwrap()
@@ -9062,7 +9045,7 @@ mod tests {
 
     /// A group's GM chat compacts like any other chat. Drives two real over-
     /// threshold replies on the same group chat and confirms: the job is
-    /// visible to both `pending_compaction_for_branch` and the unfiltered
+    /// visible to both `pending_compaction_for_chat` and the unfiltered
     /// `pending_compactions()`; a second over-threshold reply while the first
     /// job is still pending does not collide (`ON CONFLICT DO NOTHING`); and
     /// resolving the job through `compaction::run`'s real shape (an
@@ -9083,16 +9066,16 @@ mod tests {
             .character_group_id(installed.member.character_id)
             .await
             .unwrap();
-        let gm_history = store.group_branch(group_id).await.unwrap();
+        let gm_history = store.group_chat(group_id).await.unwrap();
 
         assert_eq!(
-            store.agent_branch(gm_history.agent_id()).await.unwrap(),
+            store.agent_chat(gm_history.agent_id()).await.unwrap(),
             gm_history,
             "a GM agent's chat is its agent_history, as for every agent"
         );
         assert!(
             store
-                .pending_compaction_for_branch(gm_history.branch_id())
+                .pending_compaction_for_chat(gm_history.chat_id())
                 .await
                 .unwrap()
                 .is_none(),
@@ -9106,7 +9089,7 @@ mod tests {
         let reply_invocation = store
             .start_invocation(
                 Some(trigger.id),
-                store.history_branch(gm_history.branch_id()).await.unwrap(),
+                store.chat(gm_history.chat_id()).await.unwrap(),
                 None,
                 None,
             )
@@ -9148,29 +9131,29 @@ mod tests {
             .unwrap();
 
         let job = store
-            .pending_compaction_for_branch(gm_history.branch_id())
+            .pending_compaction_for_chat(gm_history.chat_id())
             .await
             .unwrap()
-            .expect("the over-threshold GM reply queued compaction on its own branch");
-        assert_eq!(job.branch, store.group_branch(group_id).await.unwrap());
+            .expect("the over-threshold GM reply queued compaction on its own chat");
+        assert_eq!(job.chat, store.group_chat(group_id).await.unwrap());
         assert!(
             store
                 .pending_compactions()
                 .await
                 .unwrap()
                 .iter()
-                .any(|job| job.branch.branch_id() == gm_history.branch_id()),
+                .any(|job| job.chat.chat_id() == gm_history.chat_id()),
             "the unfiltered listing (used at startup recovery) must also see a GM chat's job"
         );
 
-        // A second over-threshold reply on the same branch while the first
+        // A second over-threshold reply on the same chat while the first
         // job is still pending must not collide (finish_chat_inference's own
-        // INSERT has ON CONFLICT(branch_id) DO NOTHING, matching
+        // INSERT has ON CONFLICT(chat_id) DO NOTHING, matching
         // enqueue_capacity_compaction's sibling).
         let second_invocation = store
             .start_invocation(
                 Some(trigger.id),
-                store.history_branch(gm_history.branch_id()).await.unwrap(),
+                store.chat(gm_history.chat_id()).await.unwrap(),
                 None,
                 None,
             )
@@ -9212,7 +9195,7 @@ mod tests {
             .expect("a second over-threshold reply must not collide with the still-pending job");
         assert_eq!(
             store
-                .pending_compaction_for_branch(gm_history.branch_id())
+                .pending_compaction_for_chat(gm_history.chat_id())
                 .await
                 .unwrap()
                 .unwrap()
@@ -9221,15 +9204,15 @@ mod tests {
             "the first job's row must stand unchanged, not be silently replaced"
         );
 
-        // Resolve the job exactly as compaction::run does: an explicit branch on invocation
+        // Resolve the job exactly as compaction::run does: an explicit chat on invocation
         // start.
         let compaction_invocation = store
-            .start_invocation(job.sequence_id, job.branch, None, Some(reply_inference))
+            .start_invocation(job.sequence_id, job.chat, None, Some(reply_inference))
             .await
             .unwrap();
         let summary_inference = store
             .start_inference(InferenceInput {
-                agent_id: job.branch.agent_id(),
+                agent_id: job.chat.agent_id(),
                 sequence_id: job.sequence_id,
                 invocation_id: compaction_invocation,
                 segments: &[],
@@ -9252,7 +9235,7 @@ mod tests {
                 }),
                 1,
                 Some(&[PositionRange {
-                    branch_id: job.branch.branch_id(),
+                    chat_id: job.chat.chat_id(),
                     first_position: 0,
                     last_position: job.position,
                 }]),
@@ -9263,7 +9246,7 @@ mod tests {
 
         assert!(
             store
-                .pending_compaction_for_branch(gm_history.branch_id())
+                .pending_compaction_for_chat(gm_history.chat_id())
                 .await
                 .unwrap()
                 .is_none(),
@@ -9271,7 +9254,7 @@ mod tests {
         );
         assert_eq!(
             store
-                .latest_summary_for_branch(gm_history.branch_id())
+                .latest_summary_for_chat(gm_history.chat_id())
                 .await
                 .unwrap()
                 .unwrap()
@@ -9280,14 +9263,14 @@ mod tests {
         );
     }
 
-    /// After a merge, the merged branch's parents each carry their own
+    /// After a merge, the merged chat's parents each carry their own
     /// independent summary over their own disjoint range. `live_segments`
     /// must surface both - not just the single newest one across the whole
     /// traversal - or the model silently loses one parent's compaction and
     /// pays full raw-message cost for it (plans/developer-inspection.md's
     /// D5 "longest-disjoint-summary selector").
     #[tokio::test]
-    async fn live_segments_after_a_merge_carries_each_parent_branchs_own_summary() {
+    async fn live_segments_after_a_merge_carries_each_parent_chats_own_summary() {
         let db = database();
         let store = Store::open(db.path()).await.unwrap();
         let owner = store
@@ -9308,22 +9291,22 @@ mod tests {
             .await
             .unwrap();
 
-        // Two independent group branches, each with one settled message and
+        // Two independent group chats, each with one settled message and
         // its own summary covering it - mirroring what a real compaction
         // would leave behind on each side before they ever merge.
-        async fn seed_branch(
+        async fn seed_chat(
             store: &Store,
             world_id: i64,
-            branch_id: i64,
+            chat_id: i64,
             text: &str,
             summary_text: &str,
         ) {
-            let agent_id = store.history_branch(branch_id).await.unwrap().agent_id();
+            let agent_id = store.chat(chat_id).await.unwrap().agent_id();
             let trigger = store.begin_sequence(world_id, "seed").await.unwrap();
             let invocation = store
                 .start_invocation(
                     Some(trigger.id),
-                    store.history_branch(branch_id).await.unwrap(),
+                    store.chat(chat_id).await.unwrap(),
                     None,
                     None,
                 )
@@ -9364,12 +9347,12 @@ mod tests {
                 .await
                 .unwrap();
             let job = store
-                .pending_compaction_for_branch(branch_id)
+                .pending_compaction_for_chat(chat_id)
                 .await
                 .unwrap()
-                .expect("the settled reply must have queued compaction on its own branch");
+                .expect("the settled reply must have queued compaction on its own chat");
             let summary_invocation = store
-                .start_invocation(job.sequence_id, job.branch, None, Some(inference))
+                .start_invocation(job.sequence_id, job.chat, None, Some(inference))
                 .await
                 .unwrap();
             let summary_inference = store
@@ -9397,7 +9380,7 @@ mod tests {
                     }),
                     1,
                     Some(&[PositionRange {
-                        branch_id,
+                        chat_id,
                         first_position: 0,
                         last_position: job.position,
                     }]),
@@ -9408,7 +9391,7 @@ mod tests {
         }
 
         let mut left_setup = store.pool().begin().await.unwrap();
-        let (_left_group_id, left_branch_id) = Store::spawn_group_branch(
+        let (_left_group_id, left_chat_id) = Store::spawn_group_chat(
             &mut left_setup,
             installed.world_id,
             location_id,
@@ -9419,7 +9402,7 @@ mod tests {
         .unwrap();
         left_setup.commit().await.unwrap();
         let mut right_setup = store.pool().begin().await.unwrap();
-        let (_right_group_id, right_branch_id) = Store::spawn_group_branch(
+        let (_right_group_id, right_chat_id) = Store::spawn_group_chat(
             &mut right_setup,
             installed.world_id,
             location_id,
@@ -9430,18 +9413,18 @@ mod tests {
         .unwrap();
         right_setup.commit().await.unwrap();
 
-        seed_branch(
+        seed_chat(
             &store,
             installed.world_id,
-            left_branch_id,
+            left_chat_id,
             "The left group settles in.",
             "Earlier, the left group arrived.",
         )
         .await;
-        seed_branch(
+        seed_chat(
             &store,
             installed.world_id,
-            right_branch_id,
+            right_chat_id,
             "The right group settles in.",
             "Earlier, the right group arrived.",
         )
@@ -9449,33 +9432,30 @@ mod tests {
 
         let mut transaction = store.pool().begin().await.unwrap();
         let left_through: i64 =
-            sqlx::query_scalar("SELECT next_position - 1 FROM history_branch WHERE id = ?")
-                .bind(left_branch_id)
+            sqlx::query_scalar("SELECT next_position - 1 FROM chat WHERE id = ?")
+                .bind(left_chat_id)
                 .fetch_one(&mut *transaction)
                 .await
                 .unwrap();
         let right_through: i64 =
-            sqlx::query_scalar("SELECT next_position - 1 FROM history_branch WHERE id = ?")
-                .bind(right_branch_id)
+            sqlx::query_scalar("SELECT next_position - 1 FROM chat WHERE id = ?")
+                .bind(right_chat_id)
                 .fetch_one(&mut *transaction)
                 .await
                 .unwrap();
-        let (merged_group_id, _merged_branch_id) = Store::spawn_group_branch(
+        let (merged_group_id, _merged_chat_id) = Store::spawn_group_chat(
             &mut transaction,
             installed.world_id,
             location_id,
             "merged",
-            &[
-                (left_branch_id, left_through),
-                (right_branch_id, right_through),
-            ],
+            &[(left_chat_id, left_through), (right_chat_id, right_through)],
         )
         .await
         .unwrap();
         transaction.commit().await.unwrap();
 
         let segments = store
-            .live_segments(store.group_branch(merged_group_id).await.unwrap())
+            .live_segments(store.group_chat(merged_group_id).await.unwrap())
             .await
             .unwrap();
         let summary_count = segments
@@ -9484,7 +9464,7 @@ mod tests {
             .count();
         assert_eq!(
             summary_count, 2,
-            "both parent branches' independent summaries must survive the merge, not just the newest one: {segments:?}"
+            "both parent chats' independent summaries must survive the merge, not just the newest one: {segments:?}"
         );
         let message_segments: Vec<&PositionRange> = segments
             .iter()
@@ -9495,15 +9475,15 @@ mod tests {
             .collect();
         assert!(
             message_segments.is_empty(),
-            "every message on both branches is already covered by its own branch's summary: {segments:?}"
+            "every message on both chats is already covered by its own chat's summary: {segments:?}"
         );
     }
 
-    /// A plain player agent's branch graph is its one branch, no parents, no
+    /// A plain player agent's chat graph is its one chat, no parents, no
     /// group head - the trivial case every non-GM agent must keep rendering
     /// as today's single linear view.
     #[tokio::test]
-    async fn gm_branch_graph_is_one_parentless_headless_branch_for_a_plain_agent() {
+    async fn gm_chat_graph_is_one_parentless_headless_chat_for_a_plain_agent() {
         let db = database();
         let store = Store::open(db.path()).await.unwrap();
         let owner = store
@@ -9511,7 +9491,7 @@ mod tests {
             .await
             .unwrap();
         let installed = store
-            .install_scenario(&owner, &test_scenario("plain agent branch graph"))
+            .install_scenario(&owner, &test_scenario("plain agent chat graph"))
             .await
             .unwrap();
         let world_id = installed.world_id;
@@ -9522,18 +9502,18 @@ mod tests {
             .unwrap();
 
         let nodes = store
-            .gm_branch_graph(owner.id, world_id, player_agent_id)
+            .gm_chat_graph(owner.id, world_id, player_agent_id)
             .await
             .unwrap();
 
         assert_eq!(
             nodes.len(),
             1,
-            "a plain agent has exactly one branch: {nodes:?}"
+            "a plain agent has exactly one chat: {nodes:?}"
         );
         assert!(
             nodes[0].parents.is_empty(),
-            "a plain agent's branch has no parents: {nodes:?}"
+            "a plain agent's chat has no parents: {nodes:?}"
         );
         assert!(
             nodes[0].head.is_none(),
@@ -9545,7 +9525,7 @@ mod tests {
     /// closed source chat from its exact cut (a group's chats form its history, one per GM
     /// agent), while the source GM's chat is closed: no current group, no parents.
     #[tokio::test]
-    async fn gm_branch_graph_shows_a_split_as_a_closed_source_and_two_new_gms() {
+    async fn gm_chat_graph_shows_a_split_as_a_closed_source_and_two_new_gms() {
         let TestWorld {
             db: _db,
             store,
@@ -9561,7 +9541,7 @@ mod tests {
             .fetch_one(&store.pool())
             .await
             .unwrap();
-        let gm_history = store.group_branch(original_group_id).await.unwrap();
+        let gm_history = store.group_chat(original_group_id).await.unwrap();
         store
             .set_developer_mode(owner.id, installed.world_id, true)
             .await
@@ -9574,7 +9554,7 @@ mod tests {
         let invocation = store
             .start_invocation(
                 Some(trigger.id),
-                store.history_branch(gm_history.branch_id()).await.unwrap(),
+                store.chat(gm_history.chat_id()).await.unwrap(),
                 None,
                 None,
             )
@@ -9625,17 +9605,17 @@ mod tests {
         // The new chats continue the source through the split's own result, so they never
         // inherit a call without its answer.
         let source_through_position: i64 =
-            sqlx::query_scalar("SELECT next_position - 1 FROM history_branch WHERE id = ?")
-                .bind(gm_history.branch_id())
+            sqlx::query_scalar("SELECT next_position - 1 FROM chat WHERE id = ?")
+                .bind(gm_history.chat_id())
                 .fetch_one(&store.pool())
                 .await
                 .unwrap();
         let answered: Option<i64> = sqlx::query_scalar(
             "SELECT message.source_tool_execution_id FROM message \
              JOIN history_entry ON history_entry.id = message.id \
-             WHERE history_entry.branch_id = ? AND history_entry.position = ?",
+             WHERE history_entry.chat_id = ? AND history_entry.position = ?",
         )
-        .bind(gm_history.branch_id())
+        .bind(gm_history.chat_id())
         .bind(source_through_position)
         .fetch_one(&store.pool())
         .await
@@ -9643,7 +9623,7 @@ mod tests {
         assert_eq!(answered, Some(executions[0]));
 
         let source_nodes = store
-            .gm_branch_graph(owner.id, installed.world_id, gm_history.agent_id())
+            .gm_chat_graph(owner.id, installed.world_id, gm_history.agent_id())
             .await
             .unwrap();
         assert_eq!(
@@ -9658,21 +9638,21 @@ mod tests {
 
         for character_id in [installed.member.character_id, toma_id] {
             let group_id = store.character_group_id(character_id).await.unwrap();
-            let gm = store.group_branch(group_id).await.unwrap();
+            let gm = store.group_chat(group_id).await.unwrap();
             assert_ne!(
                 gm.agent_id(),
                 gm_history.agent_id(),
                 "a group whose characters changed has a new GM agent"
             );
             let nodes = store
-                .gm_branch_graph(owner.id, installed.world_id, gm.agent_id())
+                .gm_chat_graph(owner.id, installed.world_id, gm.agent_id())
                 .await
                 .unwrap();
             assert_eq!(nodes.len(), 1, "one chat per GM agent: {nodes:?}");
             assert_eq!(
                 nodes[0].parents,
-                vec![BranchParent {
-                    branch_id: gm_history.branch_id(),
+                vec![ChatSource {
+                    chat_id: gm_history.chat_id(),
                     through_position: source_through_position
                 }],
                 "each resulting chat continues the exact source cut"
@@ -9700,7 +9680,7 @@ mod tests {
             .request_for_segments(
                 agent,
                 &store
-                    .live_segments(store.agent_branch(agent).await.unwrap())
+                    .live_segments(store.agent_chat(agent).await.unwrap())
                     .await
                     .unwrap(),
                 Sampling {
@@ -9735,7 +9715,7 @@ mod tests {
             .append_message(agent, &Message::text(Role::User, "And then?"))
             .await
             .unwrap();
-        let branch_id = store.agent_branch(agent).await.unwrap().branch_id();
+        let chat_id = store.agent_chat(agent).await.unwrap().chat_id();
         let new_position: i64 =
             sqlx::query_scalar("SELECT position FROM history_entry WHERE id = ?")
                 .bind(new_message)
@@ -9746,7 +9726,7 @@ mod tests {
             Segment::Summary { summary },
             Segment::Messages {
                 messages: PositionRange {
-                    branch_id,
+                    chat_id,
                     first_position: new_position,
                     last_position: new_position,
                 },
@@ -9801,8 +9781,8 @@ mod tests {
             .unwrap_err();
         assert!(format!("{error:#}").contains("references summary"));
 
-        let branch = store.agent_branch(agent).await.unwrap();
-        let cursor = store.first_raw_cursor(branch).await.unwrap();
+        let chat = store.agent_chat(agent).await.unwrap();
+        let cursor = store.first_raw_cursor(chat).await.unwrap();
         let (entries, _) = store.raw_page(cursor, 100).await.unwrap();
         let summary_entry = entries
             .into_iter()
@@ -9818,10 +9798,7 @@ mod tests {
         .execute(&store.pool)
         .await
         .unwrap();
-        let latest_error = store
-            .latest_summary_for_branch(branch_id)
-            .await
-            .unwrap_err();
+        let latest_error = store.latest_summary_for_chat(chat_id).await.unwrap_err();
         assert!(format!("{latest_error:#}").contains("has no text content"));
         let request_error = store
             .request_for_segments(agent, &summary_only_recipe, Sampling::default())
@@ -9843,10 +9820,7 @@ mod tests {
         .execute(&store.pool)
         .await
         .unwrap();
-        store
-            .latest_summary_for_branch(branch_id)
-            .await
-            .unwrap_err();
+        store.latest_summary_for_chat(chat_id).await.unwrap_err();
         store
             .request_for_segments(agent, &summary_only_recipe, Sampling::default())
             .await
@@ -9860,7 +9834,7 @@ mod tests {
     #[tokio::test]
     async fn an_assembled_request_must_be_a_well_formed_conversation() {
         let (store, _db, agent, ..) = store_with_history().await;
-        let branch_id = store.agent_branch(agent).await.unwrap().branch_id();
+        let chat_id = store.agent_chat(agent).await.unwrap().chat_id();
         let prompt = store.store_prompt_text("Guide.").await.unwrap();
         let system = Segment::Text {
             text: prompt,
@@ -9868,7 +9842,7 @@ mod tests {
         };
         let history = Segment::Messages {
             messages: PositionRange {
-                branch_id,
+                chat_id,
                 first_position: 0,
                 last_position: 1,
             },
@@ -10018,7 +9992,7 @@ mod tests {
         let other_invocation = store
             .start_invocation(
                 Some(other_sequence.id),
-                store.agent_branch(other_agent).await.unwrap(),
+                store.agent_chat(other_agent).await.unwrap(),
                 None,
                 None,
             )
@@ -10057,14 +10031,14 @@ mod tests {
         assert!(format!("{agent_error:#}").contains("is not in world"));
 
         let local_agent = store.create_agent(world_id).await.unwrap();
-        let foreign_branch = store.agent_branch(other_agent).await.unwrap().branch_id();
-        let branch_error = store
-            .branch_for_viewer(owner.id, world_id, local_agent, foreign_branch)
+        let foreign_chat = store.agent_chat(other_agent).await.unwrap().chat_id();
+        let chat_error = store
+            .chat_for_viewer(owner.id, world_id, local_agent, foreign_chat)
             .await
             .unwrap_err();
         assert!(
-            format!("{branch_error:#}").contains("does not belong to agent"),
-            "a browser cannot select another agent's branch: {branch_error:#}"
+            format!("{chat_error:#}").contains("does not belong to agent"),
+            "a browser cannot select another agent's chat: {chat_error:#}"
         );
     }
 
@@ -10090,7 +10064,7 @@ mod tests {
                 role: Role::System,
             },
             store
-                .live_segments(store.agent_branch(agent).await.unwrap())
+                .live_segments(store.agent_chat(agent).await.unwrap())
                 .await
                 .unwrap()
                 .pop()
@@ -10107,7 +10081,7 @@ mod tests {
         let root_invocation = store
             .start_invocation(
                 Some(sequence.id),
-                store.agent_branch(agent).await.unwrap(),
+                store.agent_chat(agent).await.unwrap(),
                 None,
                 None,
             )
@@ -10145,7 +10119,7 @@ mod tests {
         let child_invocation = store
             .start_invocation(
                 Some(sequence.id),
-                store.agent_branch(agent).await.unwrap(),
+                store.agent_chat(agent).await.unwrap(),
                 Some(parent_tool_execution_id),
                 None,
             )
@@ -10205,7 +10179,7 @@ mod tests {
         }
         // A failed inference for this agent.
         let failed_invocation = store
-            .start_invocation(None, store.agent_branch(agent).await.unwrap(), None, None)
+            .start_invocation(None, store.agent_chat(agent).await.unwrap(), None, None)
             .await
             .unwrap();
         let failed = store
@@ -10229,7 +10203,7 @@ mod tests {
             .unwrap();
         // A compaction covering the first two messages.
         let summary_invocation = store
-            .start_invocation(None, store.agent_branch(agent).await.unwrap(), None, None)
+            .start_invocation(None, store.agent_chat(agent).await.unwrap(), None, None)
             .await
             .unwrap();
         let summary_inference = store
@@ -10247,10 +10221,10 @@ mod tests {
             })
             .await
             .unwrap();
-        let branch_id = store.agent_branch(agent).await.unwrap().branch_id();
+        let chat_id = store.agent_chat(agent).await.unwrap().chat_id();
         store
             .enqueue_capacity_compaction(
-                store.history_branch(branch_id).await.unwrap(),
+                store.chat(chat_id).await.unwrap(),
                 1,
                 None,
                 CompactionPolicy {
@@ -10264,7 +10238,7 @@ mod tests {
             .await
             .unwrap();
         let job = store
-            .pending_compaction_for_branch(branch_id)
+            .pending_compaction_for_chat(chat_id)
             .await
             .unwrap()
             .unwrap();
@@ -10278,7 +10252,7 @@ mod tests {
                 }),
                 1,
                 Some(&[PositionRange {
-                    branch_id,
+                    chat_id,
                     first_position: 0,
                     last_position: 1,
                 }]),
@@ -10312,7 +10286,7 @@ mod tests {
             page.iter().any(|entry| matches!(
                 entry,
                 RawHistoryEntry::Summary { covered_ranges, .. }
-                    if covered_ranges == &[PositionRange { branch_id, first_position: 0, last_position: 1 }]
+                    if covered_ranges == &[PositionRange { chat_id, first_position: 0, last_position: 1 }]
             )),
             "the summary marker sits at its compaction point: {page:?}"
         );
@@ -10380,7 +10354,7 @@ mod tests {
             .raw_history_window(
                 owner.id,
                 store
-                    .raw_history_cursor_at(owner.id, world_id, agent, branch_id, messages[2])
+                    .raw_history_cursor_at(owner.id, world_id, agent, chat_id, messages[2])
                     .await
                     .unwrap(),
                 2,
@@ -10506,12 +10480,12 @@ mod tests {
             .append_message(agent, &Message::text(Role::User, "only message"))
             .await
             .unwrap();
-        let branch_id = store.agent_branch(agent).await.unwrap().branch_id();
-        // A position well past this agent's one real entry, on its real branch.
+        let chat_id = store.agent_chat(agent).await.unwrap().chat_id();
+        // A position well past this agent's one real entry, on its real chat.
         let bogus_cursor = RawHistoryCursor {
-            branch_id,
+            chat_id,
             cut: 0,
-            next_branch_id: branch_id,
+            next_chat_id: chat_id,
             next_position: 999,
             backward: false,
         };
@@ -10712,7 +10686,7 @@ mod tests {
             )
             .await
             .unwrap();
-        let before = store.group_branch(start).await.unwrap();
+        let before = store.group_chat(start).await.unwrap();
         let sequence = store
             .begin_sequence(installed.world_id, "before the newcomer")
             .await
@@ -10737,13 +10711,13 @@ mod tests {
         assert_eq!(group, start, "the newcomer joins the starting group");
         let segments = store
             .live_segments_for(
-                store.group_branch(group).await.unwrap(),
+                store.group_chat(group).await.unwrap(),
                 Some(newcomer.character_id),
             )
             .await
             .unwrap();
         let shown_before = segments.iter().any(|segment| {
-            matches!(segment, Segment::Messages { messages } if messages.branch_id == before.branch_id())
+            matches!(segment, Segment::Messages { messages } if messages.chat_id == before.chat_id())
         });
         assert!(
             !shown_before,

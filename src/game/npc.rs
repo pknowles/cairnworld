@@ -14,7 +14,7 @@ use crate::{
     inspection::DevEvent,
     llm::{Backend, Message, Role, ToolCall},
     prompts,
-    store::{AgentBranch, Decision, NpcStep, ResponseCollection, with_eagerness},
+    store::{AgentChat, Decision, NpcStep, ResponseCollection, with_eagerness},
     world::{ChatChange, World},
 };
 
@@ -80,7 +80,7 @@ where
             // answering, so a character that has said its piece lets others act.
             self.store
                 .append_instruction(
-                    claim.branch,
+                    claim.chat,
                     &Message::text(Role::User, &prompts::current()?.npc.before_deciding),
                     claim.sequence_id,
                 )
@@ -88,7 +88,7 @@ where
             let (decision_inference, call, decision) = self
                 .ask_npc(
                     world,
-                    claim.branch,
+                    claim.chat,
                     claim.sequence_id,
                     claim.invocation_id,
                     character_id,
@@ -121,14 +121,14 @@ where
     pub(super) async fn ask_npc(
         self: &Arc<Self>,
         world: &Arc<World>,
-        branch: AgentBranch,
+        chat: AgentChat,
         sequence_id: i64,
         invocation_id: i64,
         character_id: i64,
         inference_id: &mut Option<i64>,
     ) -> Result<(i64, ToolCall, Decision)> {
         self.backend
-            .before_agent(&self.store, branch, &world.events)
+            .before_agent(&self.store, chat, &world.events)
             .await
             .context("waiting for earlier deferred work for this NPC")?;
         let scene = serde_json::to_string(&self.store.npc_scene(character_id).await?)
@@ -152,7 +152,7 @@ where
             &self.backend,
             RecordedCompletion {
                 events: world.events.clone(),
-                branch,
+                chat,
                 sequence_id: Some(sequence_id),
                 invocation_id,
                 static_messages: &[Message::text(Role::System, &prompts.npc.role)],

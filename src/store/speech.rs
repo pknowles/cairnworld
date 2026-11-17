@@ -61,7 +61,7 @@ impl std::error::Error for InvalidHearing {}
 struct Member {
     id: i64,
     name: String,
-    branch_id: i64,
+    chat_id: i64,
     is_npc: bool,
 }
 
@@ -133,7 +133,7 @@ pub(super) struct SpeechPlan {
     speaker_id: i64,
     speaker_name: String,
     prefix: Option<String>,
-    npc_speaker_branch: Option<i64>,
+    npc_speaker_chat: Option<i64>,
     /// Everyone who hears it except the speaker. A player speaker gets no copy:
     /// their call holds the words and the result says who heard them.
     hearers: Vec<Member>,
@@ -191,7 +191,7 @@ impl Store {
     ) -> Result<Vec<Member>> {
         let rows = sqlx::query!(
             "SELECT character.id AS \"id!: i64\", character.name AS \"name!\", \
-                    agent_history.branch_id AS \"branch_id!: i64\", \
+                    agent_history.chat_id AS \"chat_id!: i64\", \
                     npc_agent.agent_id IS NOT NULL AS \"is_npc!: bool\" \
              FROM character_group \
              JOIN character ON character.id = character_group.character_id \
@@ -212,7 +212,7 @@ impl Store {
             .map(|row| Member {
                 id: row.id,
                 name: row.name,
-                branch_id: row.branch_id,
+                chat_id: row.chat_id,
                 is_npc: row.is_npc,
             })
             .collect())
@@ -242,7 +242,7 @@ impl Store {
              FROM action \
              JOIN message ON message.action_id = action.id \
              JOIN history_entry ON history_entry.id = message.id \
-             JOIN agent_history ON agent_history.branch_id = history_entry.branch_id \
+             JOIN agent_history ON agent_history.chat_id = history_entry.chat_id \
              LEFT JOIN player_character ON player_character.agent_id = agent_history.agent_id \
              LEFT JOIN npc_agent ON npc_agent.agent_id = agent_history.agent_id \
              WHERE action.requesting_tool_execution_id = ?",
@@ -381,7 +381,7 @@ impl Store {
         let speaker_name = speaker.name.clone();
         // An NPC speaker is not inside a call that could report the outcome, so
         // it still gets a copy written with everyone else's.
-        let npc_speaker_branch = speaker.is_npc.then_some(speaker.branch_id);
+        let npc_speaker_chat = speaker.is_npc.then_some(speaker.chat_id);
         let hearers = members
             .into_iter()
             .filter(|member| hearer_ids.contains(&member.id))
@@ -392,7 +392,7 @@ impl Store {
             group_id,
             speaker_id,
             speaker_name,
-            npc_speaker_branch,
+            npc_speaker_chat,
             prefix: hearing
                 .prefix
                 .as_deref()
@@ -430,7 +430,7 @@ impl Store {
         for hearer in &plan.hearers {
             let message_id = Self::append_speech_message(
                 transaction,
-                hearer.branch_id,
+                hearer.chat_id,
                 action_id,
                 words_content_id,
                 sequence_id,
@@ -440,10 +440,10 @@ impl Store {
                 heard_by_npcs.push(message_id);
             }
         }
-        if let Some(branch_id) = plan.npc_speaker_branch {
+        if let Some(chat_id) = plan.npc_speaker_chat {
             Self::append_speech_message(
                 transaction,
-                branch_id,
+                chat_id,
                 action_id,
                 words_content_id,
                 sequence_id,
@@ -455,14 +455,14 @@ impl Store {
 
     async fn append_speech_message(
         transaction: &mut Transaction<'_, Sqlite>,
-        branch_id: i64,
+        chat_id: i64,
         action_id: i64,
         words_content_id: i64,
         sequence_id: i64,
     ) -> Result<i64> {
         let message_id = Self::insert_message_with_content(
             transaction,
-            branch_id,
+            chat_id,
             (Role::Speech, MessageOrigin::Conversation),
             words_content_id,
             None,
@@ -500,7 +500,7 @@ impl Store {
             return Ok(None);
         };
         let heard_by = sqlx::query_scalar!(
-            "SELECT DISTINCT character.name AS \"name!: String\" FROM message              JOIN history_entry ON history_entry.id = message.id              JOIN agent_history ON agent_history.branch_id = history_entry.branch_id              LEFT JOIN player_character ON player_character.agent_id = agent_history.agent_id              LEFT JOIN npc_agent ON npc_agent.agent_id = agent_history.agent_id              JOIN character ON character.id = COALESCE(player_character.character_id, npc_agent.character_id)              WHERE message.action_id = ? AND character.id <> ? ORDER BY character.name",
+            "SELECT DISTINCT character.name AS \"name!: String\" FROM message              JOIN history_entry ON history_entry.id = message.id              JOIN agent_history ON agent_history.chat_id = history_entry.chat_id              LEFT JOIN player_character ON player_character.agent_id = agent_history.agent_id              LEFT JOIN npc_agent ON npc_agent.agent_id = agent_history.agent_id              JOIN character ON character.id = COALESCE(player_character.character_id, npc_agent.character_id)              WHERE message.action_id = ? AND character.id <> ? ORDER BY character.name",
             speech.action_id,
             speech.speaker_character_id,
         )

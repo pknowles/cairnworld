@@ -19,8 +19,8 @@ evaluate each against the standards.
 What it owns today (read from the code):
 - the limit on concurrent inferences for one model, with foreground (player-visible) work admitted
   before deferred work (`running`, `foreground_waiting`, `Admission`, `ForegroundWaiter`);
-- the lifecycle of chat-compaction jobs: the pending set per chat (`deferred_branches`), failures,
-  resuming stored jobs at startup (`resume`), waiting for one chat's job (`wait_for_branch`),
+- the lifecycle of chat-compaction jobs: the pending set per chat (`deferred_chats`), failures,
+  resuming stored jobs at startup (`resume`), waiting for one chat's job (`wait_for_chat`),
   stopping at shutdown (`stopping`, `stop_independent_work`, `finish_deferred_jobs`).
 
 `ScheduledBackend` wraps the backend with a priority, so callers use it as a `Backend`.

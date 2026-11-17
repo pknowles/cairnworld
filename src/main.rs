@@ -594,11 +594,11 @@ async fn run_chat(
     let events = world::World::get(&worlds, world)?.events.clone();
     let backend = load_game_backend(&store, &worlds, &model, limits, allow_cpu).await?;
     eprintln!("Model loaded. Type a message, or /quit to exit.");
-    let branch = store.agent_branch(agent).await?;
+    let chat = store.agent_chat(agent).await?;
     let chat = Chat {
         store,
         agent,
-        branch,
+        chat,
         events,
         backend,
         static_messages: system
@@ -620,7 +620,7 @@ async fn run_chat(
 struct Chat {
     store: Store,
     agent: i64,
-    branch: store::AgentBranch,
+    chat: store::AgentChat,
     events: tokio::sync::broadcast::Sender<inspection::DevEvent>,
     backend: ScheduledBackend<MistralRsBackend>,
     static_messages: Vec<Message>,
@@ -636,7 +636,7 @@ impl Chat {
         // Do this before appending the next user row: an earlier compaction
         // must never see a newer chat message in the history it summarizes.
         self.backend
-            .before_agent(&self.store, self.branch, &self.events)
+            .before_agent(&self.store, self.chat, &self.events)
             .await
             .context("finishing earlier deferred work for this chat")?;
 
@@ -654,7 +654,7 @@ impl Chat {
             &budget,
             agent::Turn {
                 events: self.events.clone(),
-                branch: self.branch,
+                chat: self.chat,
                 static_messages: &self.static_messages,
                 dynamic_context: agent::DynamicContext::Fixed(&[]),
                 tools: &tools,
@@ -759,16 +759,16 @@ async fn replay_detached(
     recorded: &store::RecordedInference,
     model_path: &str,
 ) -> Result<llm::Response> {
-    let branch = store
-        .history_branch(recorded.branch_id)
+    let chat = store
+        .chat(recorded.chat_id)
         .await
-        .context("resolving replayed inference's history branch")?;
+        .context("resolving replayed inference's history chat")?;
     let sequence = store
-        .begin_sequence(branch.world_id(), "detached replay")
+        .begin_sequence(chat.world_id(), "detached replay")
         .await
         .context("starting detached replay sequence")?;
     let invocation_id = store
-        .start_invocation(Some(sequence.id), branch, None, None)
+        .start_invocation(Some(sequence.id), chat, None, None)
         .await
         .context("starting detached replay invocation")?;
     let run = context::run_recipe(
