@@ -641,8 +641,8 @@ summaries and the retained raw ranges, not every historical message. A bounded
 cut applies only to that branch's own entries. Thus root `[a,b]`, left suffix
 `[c,d]`, right suffix `[e]`, merge suffix `[f]` assembles `[a,b,c,d,e,f]`;
 wall-clock interleaving never changes it. Labels identify branch/group provenance
-without adding another model role: each names its group and lists its participants,
-recorded on the chat at each join, split and deletion. A GM answering one character's ask is shown only the groups that
+without adding another model role: each lists the characters who were in that chat, as IDs
+recorded on the chat at each join, split and deletion. The group's name is for Developer Mode and is not shown to models. A GM answering one character's ask is shown only the groups that
 character was in, since a character may only learn what they perceived (Observed Events). Input recipes record the resulting ordered
 ranges, not a pointer to a mutable current head.
 

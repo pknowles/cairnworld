@@ -4361,7 +4361,6 @@ mod tests {
             seen_by_with_mara.other_groups,
             [crate::store::OtherGroup {
                 id: toma_group,
-                name: "inside the hut".to_string(),
                 characters: vec![member(toma_id, "Toma")],
             }]
         );
@@ -4942,12 +4941,12 @@ mod tests {
             !says("only knows the cellar"),
             "another world's history leaked in"
         );
-        // Each side's history is labelled with its group, by the name the group had.
+        // Each side's history is labelled with the characters who were in it, not the group's name.
         let labels: Vec<&str> = requests[0]
             .messages
             .iter()
             .filter_map(|message| match &message.content {
-                MessageContent::Text(text) if text.starts_with("GM history for group") => {
+                MessageContent::Text(text) if text.starts_with("GM history for ") => {
                     Some(text.as_str())
                 }
                 _ => None,
@@ -4958,11 +4957,7 @@ mod tests {
             "the merged histories are unlabelled: {labels:?}"
         );
         assert!(
-            labels.iter().all(|label| !label.contains("retired")),
-            "{labels:?}"
-        );
-        assert!(
-            labels.iter().any(|label| label.ends_with("(Toma):")),
+            labels.iter().any(|label| label.ends_with(" Toma:")),
             "a label should say who was in the group: {labels:?}"
         );
     }
