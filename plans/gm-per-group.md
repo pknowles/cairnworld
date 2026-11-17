@@ -1,6 +1,23 @@
 # One GM agent per group
 
-Pending implementation and verification.
+Pending remaining implementation and verification; not a completed plan.
+
+## Scheduling and scope
+
+The user prioritized game time over waiting for the graph on 2026-11-17.
+Finish verification of the existing GM ownership implementation in the main
+sequence in [todo.md](todo.md), then proceed through Character builder and Naming
+to Unified game time. The graph and continuous history view are independent
+inspector work: neither is a prerequisite for that sequence. Keep the current
+chat browser usable until the complete replacement is verified; no temporary
+replacement interface is required.
+
+The inspector can be implemented in a separately assigned worktree without GPU
+inference. Coordinate inspection API changes and Naming renames with the main
+agent. Use the existing chat records, IDs, source relationships and world
+relationship. This work does not add `world_id` to `history_branch`, a composite
+agent/world foreign key, or a replacement chat ID. Those are excluded changes,
+not optional prerequisites or later steps in this plan.
 
 ## Goal and authority
 
@@ -34,7 +51,7 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
   existing group. A group is deleted when its last
   character leaves; its GM agent/chat retains the participant IDs, labels and source
   relationships needed for inspection. Only GMs attached to existing groups take
-  gameplay turns; recorded inferences and compaction belong to durable chats.
+  gameplay turns; recorded inferences and compaction belong to stored chats.
 - Preserve each chat's own messages separately from its inherited context.
   Inference assembly follows bounded source references, includes shared ancestry
   once and uses the existing compaction policy. Selecting a group in the
@@ -149,16 +166,16 @@ References, including exact infinite-scrolling DAG implementations:
   `history_parent` requires parent IDs smaller than child IDs, so this is already
   child-before-parent topological order. Filter to the authorized world's GM
   chats in SQL. Fetch the page's parent edges/counts in bounded set queries, not
-  a recursive all-ancestor expansion or one query per node. First measure the
-  existing `agent.world_id` join and candidate indexes with EXPLAIN QUERY PLAN
-  and interleaved multi-world fixtures. Require stable keyset results without
-  scanning unrelated worlds or repeatedly sorting the world's whole history.
+  a recursive all-ancestor expansion or one query per node. Reuse
+  `history_branch.id` as the chat ID and join through `history_branch.agent_id`
+  to filter by `agent.world_id`. There is no new chat identifier or copied world
+  field. Record EXPLAIN QUERY PLAN and page timings on interleaved multi-world
+  fixtures. LIMIT bounds returned nodes, not rows examined by SQLite; do not
+  assume the join sorts all chats, or promise constant database work per page.
+  A measured performance problem needs a separate concrete proposal; it is not
+  authorization for the excluded schema changes above.
   Add `(parent_branch_id, branch_id)` for reverse-edge lookup if absent.
-  Only if those measurements establish that the join cannot meet the paging
-  bound, add immutable `history_branch.world_id` with a composite agent/world
-  foreign key and a `(world_id, id)` GM-chat index. That is an explicit measured
-  access-path correction, not a prerequisite assumed from reading the schema.
-  Preserve `group_id` as durable chat provenance when an empty live
+  Preserve `group_id` as the chat's recorded group identity when an empty live
   group is deleted: its foreign key must not require that live row to survive or
   clear the chat's GM classification. Follow the current fresh-schema policy.
 - `GraphFrontier` owns the ordered lane slots waiting for parent chat IDs.
@@ -187,8 +204,9 @@ References, including exact infinite-scrolling DAG implementations:
   Restore the same graph position/lanes; do not force a refresh or lose the scroll
   anchor merely because cached layout expired. Never
   drop an edge/lane silently to meet a limit. Measure wide graphs as well as
-  long ones. A page's work may scale with the open frontier and its own edges,
-  not all earlier pages or message count.
+  long ones. A page's layout work may scale with the open frontier and its own
+  edges, not all earlier pages or message count. Measure database query work
+  separately; bounded layout and response sizes do not imply bounded SQL reads.
 - Leptos renders the returned geometry as SVG alongside clickable chat rows.
   An unloaded parent continues to the viewport edge and connects when loaded;
   it is not a root or a terminated edge. Group containers continue across page
@@ -244,42 +262,52 @@ checks are not permission to ship a disconnected library demo as the feature.
 
 ## Build order
 
-The NPC gameplay and Storyteller branches are merged. Coordinate changes to
-groups, split/move and inspection with the other plans in todo.md; the
-Storyteller plan's later steps depend on this ownership correction.
+Ownership verification and inspector implementation are separate work below.
+The graph is not part of the completion gate for ownership verification.
 
-1. Trace the group/GM selectors, split/merge, history validation, compaction and
-   inspector against the aligned design. The declarations and this task authorize
-   the ownership/graph correction; do not implement the old world-GM model again.
+### Ownership verification in the main sequence
+
+1. Verify the existing group/GM selectors, split/merge, history validation and
+   compaction against the aligned design. Correct demonstrated gaps rather than
+   reimplementing completed ownership work.
 2. Preserve the implemented schema: `group.branch_id` selects its current chat;
    that chat's agent is its GM. Reuse same-world source references and
-   `chat_participant` IDs. Implement/measure the paging queries before changing
-   world ownership indexing; add inspection checkpoints and lifetime constraints
-   as specified above. Keep recorded provenance and exact reconstruction; do not rewrite
+   `chat_participant` IDs. Verify the group-lifetime constraints specified above.
+   Keep recorded provenance and exact reconstruction; do not rewrite
    old inputs or introduce another group-to-GM selector.
-3. Game: the grouping calls of a reply are worked out together; a split creates a
+3. Verify gameplay: the grouping calls of a reply are worked out together; a split creates a
    new group with its own GM agent/chat, a join adds the arriving history to the
    destination's chat, and a group is deleted when its last character leaves; GM turns select
    the group's GM agent. Successor work uses its actual agent's invocation under
    the same trigger/budget, not a source invocation reassigned to another agent.
    Shutdown, replay and admission retain their existing behaviour.
-4. Implement the graph pages, layout state and continuous history path specified
+4. Run the existing ownership scenarios and the first four verification cases
+   below, then self-review. Record the verified ownership in
+   implementation_reference.md and remove only the ownership item from todo.md.
+   Keep this plan and the independent inspector item pending. No graph/browser
+   pagination result is required to finish ownership verification.
+
+### Independent inspector implementation
+
+1. Implement the paging queries using the existing chat ID and agent/world join,
+   inspection checkpoints, graph layout and continuous history path specified
    above as one inspector slice. Reuse ordinary message rendering and scroll
    anchoring, not the old all-ancestor raw-history selector. Remove stacked
    sections and their obsolete branch-selection parameter when this lands.
-5. Tests: split and merge produce the right agents and chat references; replaced
-   group rows are absent and their GMs take no new gameplay turns; existing GM scenario tests pass unchanged in
-   behaviour. Include shared ancestry, cross-world rejection and the navigation
-   cases below. Remove obsolete multi-chat selectors/UI/tests as their replacement
+2. Exercise the graph, paging, navigation and authorization cases below through
+   the real inspection endpoints and browser using stored scenario data; GPU
+   inference is not needed for inspector changes. Keep ownership regression
+   tests passing. Remove obsolete selectors/UI/tests as their replacement
    lands, rather than shipping both systems or compatibility fallbacks.
-6. Documentation: design.md, implementation_reference.md, remove this plan once
-   archived. Update only implemented behaviour in implementation_reference.md.
+3. Update implementation_reference.md with implemented inspection behavior and
+   check design.md remains aligned. After self-review and verification, remove
+   the inspector todo item and archive this plan once both parts are verified.
 
 ## Verification
 
 | Case | Required outcome |
 | --- | --- |
-| Group deletion and durable history | Each populated group retains its identity and points at its current GM chat; only emptied groups disappear. Closed chats, participant IDs, recorded responses and inference evidence remain inspectable. |
+| Group deletion and retained history | Each populated group retains its identity and points at its current GM chat; only emptied groups disappear. Closed chats, participant IDs, recorded responses and inference evidence remain inspectable. |
 | Calls in one reply | Two characters moved into one group by two calls both join it, and the group keeps its id. A group whose last character is moved out and into which another character is moved in the same reply continues with that character. A call that cannot be satisfied is refused with a reason while the others apply. |
 | Joining brings history | After characters join, the destination GM's captured input contains the arriving chat's history with recorded character-ID provenance and the shared ancestor once. Group names remain developer labels. |
 | Split then merge | New own messages appear only in their group's chat; captured GM input contains the required source context, with the shared ancestor once. Expandable compaction and old inference reconstruction remain valid. |
@@ -294,6 +322,7 @@ Storyteller plan's later steps depend on this ownership correction.
 | Scope | Foreign-world or unrelated-agent ancestry and inspection requests fail without exposing private content. |
 
 Reuse existing split/merge/presence tests and the Developer Mode browser check.
-Inspect actual requests from a real GM scene across a split and merge. Keep
-unchanged game outcomes, complete the prompt-standards review for affected model
-context and AGENTS.md's self-review, and respect the five-minute testing budget.
+Ownership or model-context changes require actual requests from a real GM scene
+across a split and merge and the prompt-standards review. Inspector-only changes
+exercise the inspection endpoints and browser without new inference. Complete
+AGENTS.md's self-review and respect the five-minute testing budget.
