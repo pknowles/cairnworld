@@ -1687,3 +1687,18 @@ On turns:
 
 A chat-turn is everything one event triggers, across all agents (the declarations' chat-turn). An
 agent turn is one agent's run of inferences and tool calls until it stops calling tools.
+
+On the tool now called `group_npcs`. Agent proposals `make_npcs_interact`, `place_npcs_together`,
+`let_npcs_interact` and `put_npcs_in_earshot` were each rejected:
+
+> make_npcs_interact implies they ARE interacting
+
+> place_npcs_together - sounds like it moves them into a location
+
+> let_npcs_interact - closer, but this might be used to attempt to prevent npcs from interacting
+> despite them being within interacting range
+
+> we're going back to my suggestion [within_interaction_range]
+
+Agent note, not said by the user: "range" can suggest distance, which the declarations do not model
+(position is text); the user chose the name anyway.
