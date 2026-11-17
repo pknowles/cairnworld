@@ -316,17 +316,18 @@ impl Store {
         Ok(first_branch == Some(entry.branch_id) && entry.position == 0)
     }
 
-    /// The group and the names of the characters a chat belongs to: as recorded when it stopped
-    /// being its group's current chat, or read from the group while it still is.
-    async fn chat_label(&self, branch_id: i64) -> Result<(String, String)> {
-        let recorded: Option<String> = sqlx::query_scalar!(
-            "SELECT group_name FROM history_branch WHERE id = ?",
-            branch_id
+    /// The names of the characters a chat belongs to: as recorded when it stopped being its
+    /// group's current chat, or read from the group while it still is. The group's own name is
+    /// for Developer Mode; a model is told who was there.
+    async fn chat_members(&self, branch_id: i64) -> Result<String> {
+        let closed = sqlx::query_scalar!(
+            "SELECT group_name IS NOT NULL AS \"closed!: bool\" FROM history_branch WHERE id = ?",
+            branch_id,
         )
         .fetch_one(&self.pool)
         .await
-        .with_context(|| format!("loading the group name of chat {branch_id}"))?;
-        if let Some(name) = recorded {
+        .with_context(|| format!("checking whether chat {branch_id} is closed"))?;
+        if closed {
             let names: Vec<String> = sqlx::query_scalar!(
                 "SELECT character.name FROM chat_participant                  JOIN character ON character.id = chat_participant.character_id                  WHERE chat_participant.branch_id = ? ORDER BY character.id",
                 branch_id,
@@ -334,10 +335,10 @@ impl Store {
             .fetch_all(&self.pool)
             .await
             .with_context(|| format!("loading the characters of chat {branch_id}"))?;
-            return Ok((name, names.join(", ")));
+            return Ok(names.join(", "));
         }
-        sqlx::query_as(&format!(
-            "SELECT name, ({PARTICIPANTS}) FROM \"group\" WHERE branch_id = ?1"
+        sqlx::query_scalar(&format!(
+            "SELECT ({PARTICIPANTS}) FROM \"group\" WHERE branch_id = ?1"
         ))
         .bind(branch_id)
         .fetch_one(&self.pool)
@@ -371,14 +372,14 @@ impl Store {
         let branched = reached.len() > 1;
         for (branch_id, cut) in reached {
             if branched {
-                let (name, members) = self.chat_label(branch_id).await?;
+                let members = self.chat_members(branch_id).await?;
                 // A character is shown only the groups it was in: what happened elsewhere it
                 // did not perceive, and deciding that is not left to the model.
                 if perceiver.is_some_and(|name| !members.split(", ").any(|member| member == name)) {
                     continue;
                 }
                 let text = self
-                    .store_prompt_text(&format!("GM history for group {name:?} ({members}):"))
+                    .store_prompt_text(&format!("GM history for {members}:"))
                     .await?;
                 segments.push(Segment::Provenance { provenance: text });
             }

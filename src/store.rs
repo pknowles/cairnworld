@@ -642,15 +642,14 @@ pub struct GmScene {
     /// them all alike.
     pub characters: Vec<GmSceneCharacter>,
     /// The other active groups at this location, which this GM can merge with. A
-    /// group has no position within a location, so only its name and characters
-    /// are shown.
+    /// group has no position within a location, so only its characters are shown. Its name
+    /// is for Developer Mode, not the model.
     pub other_groups: Vec<OtherGroup>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct OtherGroup {
     pub id: i64,
-    pub name: String,
     pub characters: Vec<GroupMember>,
 }
 
@@ -2841,7 +2840,7 @@ impl Store {
         group_id: i64,
     ) -> Result<Vec<OtherGroup>> {
         let rows = sqlx::query!(
-            "SELECT \"group\".id AS group_id, \"group\".name AS group_name, character.id AS character_id, character.name AS name, character_group.description AS position              FROM \"group\"              JOIN character_group ON character_group.group_id = \"group\".id              JOIN character ON character.id = character_group.character_id              WHERE \"group\".world_id = ? AND \"group\".location_id = ? AND \"group\".id != ?                AND \"group\".retired_at IS NULL              ORDER BY \"group\".id, character.id",
+            "SELECT \"group\".id AS group_id, character.id AS character_id, character.name AS name, character_group.description AS position              FROM \"group\"              JOIN character_group ON character_group.group_id = \"group\".id              JOIN character ON character.id = character_group.character_id              WHERE \"group\".world_id = ? AND \"group\".location_id = ? AND \"group\".id != ?                AND \"group\".retired_at IS NULL              ORDER BY \"group\".id, character.id",
             world_id,
             location_id,
             group_id,
@@ -2860,7 +2859,6 @@ impl Store {
                 Some(group) if group.id == row.group_id => group.characters.push(member),
                 _ => groups.push(OtherGroup {
                     id: row.group_id,
-                    name: row.group_name,
                     characters: vec![member],
                 }),
             }
