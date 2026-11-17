@@ -1655,3 +1655,35 @@ On renaming `agent::Turn`:
 > a turn is a very specific thing in LLM terminology. are you renaming away from the right term?
 > Invocation sounds like a once-off thing. a turn can have multiple inferences. be careful. get it
 > right.
+
+On how a player's character is identified before the in-game character exists (the agent had
+proposed addressing the player by their agent's ID, because that ID exists both while the character
+is being built and after):
+
+> don't overload it. that'd be digging a deeper tangled hole. make an indirection table that maps
+> the player's character list to the in-game character. just need a nice way to differentiate both
+> in the code.
+
+> why do you think I metioned indirection; the indirection can be null for when it's being created.
+> you could have a separeate builder id entry. or make character support being partially there, but
+> that might break RAII across the rest of the game. there's still the placeholder idea.
+
+> eh. whatever I don't like reusing the agent ID. note the intent, reasoning, frustration. use it.
+> move on
+
+Intent: an ID names exactly one thing. Reusing the agent's ID to also mean "this player's character
+slot" ties two lifetimes together and makes every later change to agents a change to player access.
+The user was frustrated that the agent reached for reuse instead of the indirection the user had
+already pointed to. Decision (plans/character-builder.md): `player_character` is the player's list
+entry with its own ID; `player_character_in_game` maps it to the in-game `character` once it exists;
+`character_builder` holds the sheet while building. Rejected: a partially built `character` (breaks
+complete-at-initialization for the rest of the game); a placeholder location or set (a special case
+every world query must skip).
+
+On turns:
+
+> chat turn and agent turn sound fine. make sure the distinction is documented. as always, plans
+> must list their intent, reasoning and move those into comments in code
+
+A chat-turn is everything one event triggers, across all agents (the declarations' chat-turn). An
+agent turn is one agent's run of inferences and tool calls until it stops calling tools.

@@ -6,12 +6,22 @@ checklist for each complete slice. In particular, checks like "Check the order
 of implementation works and that the plan doesn't require features that aren't
 there yet". Remove and archive only verified completions.
 
+- [One GM agent per group](gm-per-group.md): fixes a design mistake (one GM
+  agent holding a chat per group); each group owns its GM agent/chat, with
+  inherited split/merge context, a group graph and history navigation. Moved
+  up because it rewrites the history and inspector code the quality gate flags.
+  In progress; finished first because naming renames the same code.
 - [Character builder](character-builder.md): character creation works on a
   builder, and the character is created complete with its interacting set and
   position; the `character_group` table goes.
 - [Naming](naming.md): names from the declarations or the data they hold,
   chiefly "group" to "interacting characters", which models misread as a
-  faction. Early, because every reader pays for a bad name.
+  faction. Before game time, which writes much new character, group and turn
+  code that would otherwise need renaming straight away.
+- [Unified game time](unified-game-time.md): resolve the explicit timing design
+  questions, then implement character activities, short-resource ready-times,
+  EndTurn, individual initiative, player deadlines and timed effects. Supplies
+  timing/admission for the movement and world-authoring features below.
 - [Typed object operations](typed-object-operations.md): one module per object
   type with typed operations; "kind" exists only in the tool layer, which
   translates the merged `*_object` tools by hand; reviewed becomes a flag on
@@ -19,15 +29,7 @@ there yet". Remove and archive only verified completions.
   the same code.
 - [Design reviews](design-reviews.md): the inference scheduler and the world
   worker, reviewed for where their data and responsibilities belong before any
-  rename.
-- [One GM agent per group](gm-per-group.md): fixes a design mistake (one GM
-  agent holding a chat per group); each group owns its GM agent/chat, with
-  inherited split/merge context, a group graph and history navigation. Moved
-  up because it rewrites the history and inspector code the quality gate flags.
-- [Unified game time](unified-game-time.md): resolve the explicit timing design
-  questions, then implement character activities, short-resource ready-times,
-  EndTurn, individual initiative, player deadlines and timed effects. Supplies
-  timing/admission for the movement and world-authoring features below.
+  rename. Blocks nothing, so after game time.
 - [GM editing and lookup](gm-editing.md): whole-field and exact-text editing,
   persistent within-location placement/local notes, shared subnotes and object links
   (also in scenario import/export), hierarchical reads/search

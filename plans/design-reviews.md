@@ -46,4 +46,6 @@ Questions:
 ## Output
 
 For each: a short write-up in this file with the alternatives, the evidence, and a recommendation.
-Then ask the user, and on approval write the implementation plan here, replacing the review.
+Then ask the user, and on approval write the implementation plan here, replacing the review. That
+plan lists its intent and reasoning, and its implementation moves them into doc comments on the
+types it changes.
