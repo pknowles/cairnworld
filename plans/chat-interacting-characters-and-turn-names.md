@@ -1,8 +1,11 @@
 # Consistent chat, interacting-character and turn names
 
-Pending implementation and verification. Comes after [Character builder](character-builder.md)
+Pending implementation and verification. Comes before [Character builder](character-builder.md)
 (which removes `character_group`), before Unified game time and before any
-parallel inspector implementation. Also precedes
+parallel inspector implementation. The `character_group` table and its `group_id`
+column are not renamed here, because the builder removes them; the builder uses the
+new names for what replaces them. Done so far: the "branch" to "chat" renames
+(migration 0028). Also precedes
 [Typed object operations](typed-object-operations.md) (which builds on these names).
 
 ## Goal and authority

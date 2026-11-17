@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO history_entry (chat_id, position, kind) VALUES (?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "cfdf6d4bf8c696fb0f8da814ac0015804f4f30f5ba5fb63b3bd0744593bf0d79"
+}

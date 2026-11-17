@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) FROM history_entry WHERE chat_id = ? AND position BETWEEN ? AND ? AND kind = 'message'",
+  "describe": {
+    "columns": [
+      {
+        "name": "COUNT(*)",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5557b516e1dcbf6bd6a9c2135f15dbc8612cd8ec63faeec768f395acd90bdfec"
+}

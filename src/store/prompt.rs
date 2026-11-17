@@ -157,7 +157,7 @@ mod tests {
         };
         let segments = context::segments(
             &store,
-            store.agent_branch(agent).await.unwrap(),
+            store.agent_chat(agent).await.unwrap(),
             &request.messages,
             &[],
             &[],
@@ -166,7 +166,7 @@ mod tests {
         .await
         .unwrap();
         let invocation_id = store
-            .start_invocation(None, store.agent_branch(agent).await.unwrap(), None, None)
+            .start_invocation(None, store.agent_chat(agent).await.unwrap(), None, None)
             .await
             .unwrap();
         let mut ids = Vec::new();

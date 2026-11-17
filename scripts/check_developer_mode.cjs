@@ -228,9 +228,9 @@ checkBrowser(server, async (tab, port) => {
   // resulting group each have their own chat, listed under the group they are the GM of.
   await tab.locator("aside").getByText("Agents", { exact: true }).click();
   await tab.locator("aside button").getByText("Game Master — player side", { exact: true }).first().waitFor();
-  const branchesResponse = tab.waitForResponse(r => /\/inspect\/agents\/\d+\/branches$/.test(r.url()));
+  const chatsResponse = tab.waitForResponse(r => /\/inspect\/agents\/\d+\/chats$/.test(r.url()));
   await tab.locator("aside button").getByText("Game Master — Toma side", { exact: true }).click();
-  assert.equal((await branchesResponse).status(), 200);
+  assert.equal((await chatsResponse).status(), 200);
   await tab.locator("aside").getByText("Game Master — Toma side chat history", { exact: true }).waitFor();
 
   // Rapid selection changes: switching Agents -> Objects -> Agents faster
@@ -267,11 +267,11 @@ checkBrowser(server, async (tab, port) => {
   await tab.locator("aside").getByText("Model: browser-test", { exact: true }).waitFor();
   assert.equal(await tab.locator("aside").getByText("Rendered model prompt", { exact: true }).count(), 0, "the final backend prompt is concealed in the technical popover rather than duplicated in input");
   assert.ok(await tab.locator("aside").getByText(/^Player agent/).count(), "the actor is named by game role rather than agent ID");
-  const inferenceHistory = tab.waitForResponse(r => r.url().includes(`/inspect/agents/${fixture.agent_id}/history?branch=`) && r.url().includes("&entry="));
+  const inferenceHistory = tab.waitForResponse(r => r.url().includes(`/inspect/agents/${fixture.agent_id}/history?chat=`) && r.url().includes("&entry="));
   await tab.locator("aside button").getByText(/^Player agent/).click();
   assert.equal((await inferenceHistory).status(), 200);
   await tab.locator("aside").getByText(/^Player agent.*chat history$/).waitFor();
-  assert.match(tab.url(), new RegExp(`\\?inspect=history&agent=${fixture.agent_id}&branch=\\d+&entry=\\d+$`), "an inference history link keeps its exact durable branch and entry");
+  assert.match(tab.url(), new RegExp(`\\?inspect=history&agent=${fixture.agent_id}&chat=\\d+&entry=\\d+$`), "an inference history link keeps its exact durable chat and entry");
   // Opening at an entry must not hide what came before it: scrolling up
   // loads the earlier entries, down to the very first message.
   await tab.locator("aside").getByText("The required rolls are complete. Begin play now.", { exact: true }).first().waitFor();

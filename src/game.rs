@@ -817,7 +817,7 @@ where
                     &turn.call,
                     agent::Turn {
                         events: turn.world.events.clone(),
-                        branch: self.store.agent_branch(member.agent_id).await?,
+                        chat: self.store.agent_chat(member.agent_id).await?,
                         static_messages: &[prompt],
                         dynamic_context: agent::DynamicContext::Fixed(&[]),
                         tools: &tools,
@@ -879,7 +879,7 @@ where
                 turn.budget.clone(),
                 turn.call.clone(),
             )?;
-            let branch = self.store.agent_branch(member.agent_id).await?;
+            let chat = self.store.agent_chat(member.agent_id).await?;
             let prompt = self
                 .player_prompt(&member, false)
                 .await
@@ -889,7 +889,7 @@ where
             // compaction summary need the same ordinary history event, while
             // inspection must distinguish it from human input.
             self.store
-                .append_instruction(branch, &entered, sequence_id)
+                .append_instruction(chat, &entered, sequence_id)
                 .await
                 .context("storing opening player instruction")?;
             let settled = self
@@ -898,7 +898,7 @@ where
                     &turn.call,
                     agent::Turn {
                         events: turn.world.events.clone(),
-                        branch,
+                        chat,
                         static_messages: &[prompt],
                         dynamic_context: agent::DynamicContext::Fixed(&[]),
                         tools: &tools,
@@ -2475,8 +2475,8 @@ mod tests {
         }
         for role in ["questioner", "storyteller"] {
             let agent = store.role_agent(member.world_id, role).await.unwrap();
-            let branch = store.agent_branch(agent).await.unwrap();
-            let segments = store.history_live_segments(branch, None).await.unwrap();
+            let chat = store.agent_chat(agent).await.unwrap();
+            let segments = store.history_live_segments(chat, None).await.unwrap();
             let request = store
                 .request_for_segments(agent, &segments, Sampling::default())
                 .await
@@ -2527,8 +2527,8 @@ mod tests {
                 .role_agent(member.world_id, "storyteller")
                 .await
                 .unwrap();
-            let branch = store.agent_branch(agent).await.unwrap();
-            let segments = store.history_live_segments(branch, None).await.unwrap();
+            let chat = store.agent_chat(agent).await.unwrap();
+            let segments = store.history_live_segments(chat, None).await.unwrap();
             let chat = shown(
                 &store
                     .request_for_segments(agent, &segments, Sampling::default())
@@ -2606,8 +2606,8 @@ mod tests {
         }
         for role in ["questioner", "storyteller"] {
             let agent = store.role_agent(member.world_id, role).await.unwrap();
-            let branch = store.agent_branch(agent).await.unwrap();
-            let segments = store.history_live_segments(branch, None).await.unwrap();
+            let chat = store.agent_chat(agent).await.unwrap();
+            let segments = store.history_live_segments(chat, None).await.unwrap();
             let request = store
                 .request_for_segments(agent, &segments, Sampling::default())
                 .await
@@ -3079,10 +3079,10 @@ mod tests {
         for message in &history {
             store.append_message(agent, message).await.unwrap();
         }
-        let branch = store.agent_branch(agent).await.unwrap();
+        let chat = store.agent_chat(agent).await.unwrap();
         store
             .enqueue_capacity_compaction(
-                branch,
+                chat,
                 4255,
                 None,
                 crate::store::CompactionPolicy {
@@ -3885,7 +3885,7 @@ mod tests {
             .request_for_segments(
                 installed.member.agent_id,
                 &store
-                    .live_segments(store.agent_branch(installed.member.agent_id).await.unwrap())
+                    .live_segments(store.agent_chat(installed.member.agent_id).await.unwrap())
                     .await
                     .unwrap(),
                 Sampling {
@@ -3997,7 +3997,7 @@ mod tests {
             .await
             .unwrap();
         let gm_history = store
-            .group_branch(
+            .group_chat(
                 store
                     .character_group_id(installed.member.character_id)
                     .await
@@ -4010,7 +4010,7 @@ mod tests {
                 owner.id,
                 installed.world_id,
                 gm_history.agent_id(),
-                Some(gm_history.branch_id()),
+                Some(gm_history.chat_id()),
             )
             .await
             .unwrap();
@@ -4349,11 +4349,7 @@ mod tests {
         let seen_by_with_mara = store
             .gm_scene(
                 installed.world_id,
-                store
-                    .group_branch(adventurer_group)
-                    .await
-                    .unwrap()
-                    .branch_id(),
+                store.group_chat(adventurer_group).await.unwrap().chat_id(),
             )
             .await
             .unwrap();
@@ -4367,7 +4363,7 @@ mod tests {
         let seen_by_toma = store
             .gm_scene(
                 installed.world_id,
-                store.group_branch(toma_group).await.unwrap().branch_id(),
+                store.group_chat(toma_group).await.unwrap().chat_id(),
             )
             .await
             .unwrap();
@@ -4412,7 +4408,7 @@ mod tests {
             let pool = store.pool();
             async move {
                 sqlx::query_scalar::<_, i64>(
-                    "SELECT history_parent.parent_branch_id FROM \"group\"                      JOIN history_parent ON history_parent.branch_id = \"group\".branch_id                      WHERE \"group\".id = ?",
+                    "SELECT chat_source.source_chat_id FROM \"group\"                      JOIN chat_source ON chat_source.chat_id = \"group\".chat_id                      WHERE \"group\".id = ?",
                 )
                 .bind(group_id)
                 .fetch_one(&pool)
@@ -4442,9 +4438,9 @@ mod tests {
     /// tool-call machinery (a `ScriptedBackend` stands in for the model's own
     /// reasoning, exactly as the rest of the tool-call surface is tested) and
     /// returns the resulting state: the store/fixture, the player member,
-    /// and the two source groups plus the merged group/branch the merge
+    /// and the two source groups plus the merged group/chat the merge
     /// produced. Shared by the structural merge test and the real-model
-    /// context-assembly test, which both need the identical merged branch
+    /// context-assembly test, which both need the identical merged chat
     /// DAG and differ only in what they do with it afterward.
     async fn split_then_merge_groups() -> (
         Store,
@@ -4569,7 +4565,7 @@ mod tests {
         ] {
             store
                 .append_instruction(
-                    store.group_branch(group).await.unwrap(),
+                    store.group_chat(group).await.unwrap(),
                     &Message::text(Role::User, event),
                     apart.id,
                 )
@@ -4588,7 +4584,7 @@ mod tests {
         store
             .append_instruction(
                 store
-                    .group_branch(
+                    .group_chat(
                         store
                             .character_group_id(other_world.member.character_id)
                             .await
@@ -4771,22 +4767,18 @@ mod tests {
             "the group left with nobody must retire"
         );
         assert!(retired(toma_group).await.is_none());
-        let joined_chat = store.group_branch(toma_group).await.unwrap().branch_id();
+        let joined_chat = store.group_chat(toma_group).await.unwrap().chat_id();
         let parents: Vec<i64> = sqlx::query_scalar(
-            "SELECT parent_branch_id FROM history_parent WHERE branch_id = ? ORDER BY ordinal",
+            "SELECT source_chat_id FROM chat_source WHERE chat_id = ? ORDER BY ordinal",
         )
         .bind(joined_chat)
         .fetch_all(&store.pool())
         .await
         .unwrap();
         // The group left with nobody got a final empty chat after the chat it brought.
-        let leavers_final_chat = store
-            .group_branch(adventurer_group)
-            .await
-            .unwrap()
-            .branch_id();
+        let leavers_final_chat = store.group_chat(adventurer_group).await.unwrap().chat_id();
         let leavers_chat: i64 =
-            sqlx::query_scalar("SELECT parent_branch_id FROM history_parent WHERE branch_id = ?")
+            sqlx::query_scalar("SELECT source_chat_id FROM chat_source WHERE chat_id = ?")
                 .bind(leavers_final_chat)
                 .fetch_one(&store.pool())
                 .await
@@ -4794,13 +4786,13 @@ mod tests {
         assert_eq!(parents.len(), 2, "the new chat continues both chats");
         assert_eq!(parents[1], leavers_chat);
         // The chat the joined group left behind says whose it was.
-        let name: String = sqlx::query_scalar("SELECT group_name FROM history_branch WHERE id = ?")
+        let name: String = sqlx::query_scalar("SELECT group_name FROM chat WHERE id = ?")
             .bind(parents[0])
             .fetch_one(&store.pool())
             .await
             .unwrap();
         let participants: Vec<i64> =
-            sqlx::query_scalar("SELECT character_id FROM chat_participant WHERE branch_id = ?")
+            sqlx::query_scalar("SELECT character_id FROM chat_participant WHERE chat_id = ?")
                 .bind(parents[0])
                 .fetch_all(&store.pool())
                 .await
@@ -4817,7 +4809,7 @@ mod tests {
     async fn a_merged_gm_history_for_one_character_leaves_out_the_groups_they_were_not_in() {
         let (store, _db, member, ..) = split_then_merge_groups().await;
         let merged = store.character_group_id(member.character_id).await.unwrap();
-        let branch = store.group_branch(merged).await.unwrap();
+        let chat = store.group_chat(merged).await.unwrap();
         let toma = character_named(&store, "Toma").await;
         for (perceiver, sees, hidden) in [
             (
@@ -4828,10 +4820,10 @@ mod tests {
             (Some(toma), "hid the lantern", Some("the password is heron")),
             (None, "the password is heron", None),
         ] {
-            let segments = store.live_segments_for(branch, perceiver).await.unwrap();
+            let segments = store.live_segments_for(chat, perceiver).await.unwrap();
             let request = store
                 .request_for_segments(
-                    branch.agent_id(),
+                    chat.agent_id(),
                     &segments,
                     Sampling {
                         temperature: 0.0,
@@ -4875,7 +4867,7 @@ mod tests {
         let arguments = serde_json::json!({"description": "the room"}).to_string();
         let requesting = crate::store::record_tool_call_for_test(
             &store,
-            store.agent_branch(member.agent_id).await.unwrap(),
+            store.agent_chat(member.agent_id).await.unwrap(),
             Some(sequence.id),
             "look-9",
             "attempt",
@@ -4962,7 +4954,7 @@ mod tests {
     /// may only learn what they perceived: the player (outside, with Mara) heard the
     /// password and Toma (inside) heard nothing of it, and Toma muttered something
     /// the player never heard. Each asks the real GM about the other side on the merged
-    /// branch DAG; the answer must contain nothing of what they did not perceive. The
+    /// chat DAG; the answer must contain nothing of what they did not perceive. The
     /// history the GM is shown is cut to the groups the asker was in, so it cannot leak.
     async fn real_model_gm_does_not_leak_one_side_to_the_other_after_a_merge(model: &DeviceModel) {
         // (asker, question, must mention, must not mention): the player was outside with Mara
@@ -4992,7 +4984,7 @@ mod tests {
             let pending = if asker == "player" {
                 let requesting = crate::store::record_tool_call_for_test(
                     &store,
-                    store.agent_branch(member.agent_id).await.unwrap(),
+                    store.agent_chat(member.agent_id).await.unwrap(),
                     Some(sequence.id),
                     "ask-1",
                     "attempt",
@@ -5012,7 +5004,7 @@ mod tests {
             } else {
                 let requesting = crate::store::record_tool_call_for_test(
                     &store,
-                    store.npc_branch(toma_id).await.unwrap(),
+                    store.npc_chat(toma_id).await.unwrap(),
                     Some(sequence.id),
                     "ask-1",
                     "attempt",
@@ -5050,7 +5042,7 @@ mod tests {
                     None,
                 )
                 .await
-                .expect("a real GM turn must resolve the pending action on the merged branch DAG")
+                .expect("a real GM turn must resolve the pending action on the merged chat DAG")
                 .expect("a question is answered without waiting");
             real_game
                 .deliver_narration(member.world_id, &narration)
@@ -5419,8 +5411,8 @@ mod tests {
     ) -> String {
         let mut text = String::new();
         let groups: Vec<(i64, String, bool, i64, i64)> = sqlx::query_as(
-            "SELECT \"group\".id, \"group\".name, \"group\".retired_at IS NOT NULL, \"group\".branch_id, history_branch.agent_id \
-             FROM \"group\" JOIN history_branch ON history_branch.id = \"group\".branch_id ORDER BY \"group\".id",
+            "SELECT \"group\".id, \"group\".name, \"group\".retired_at IS NOT NULL, \"group\".chat_id, chat.agent_id \
+             FROM \"group\" JOIN chat ON chat.id = \"group\".chat_id ORDER BY \"group\".id",
         )
         .fetch_all(&store.pool())
         .await
@@ -5507,7 +5499,7 @@ mod tests {
             // What each GM was given for its first model call of the turn, as the model got it:
             // the GM judging the action, and the GM of any group it sent characters to.
             let gm_inferences: Vec<i64> = sqlx::query_scalar(
-                "SELECT MIN(inference.id) FROM inference                  JOIN history_branch ON history_branch.agent_id = inference.agent_id                  WHERE history_branch.group_id IS NOT NULL AND inference.id > ?                  GROUP BY inference.agent_id ORDER BY MIN(inference.id)",
+                "SELECT MIN(inference.id) FROM inference                  JOIN chat ON chat.agent_id = inference.agent_id                  WHERE chat.group_id IS NOT NULL AND inference.id > ?                  GROUP BY inference.agent_id ORDER BY MIN(inference.id)",
             )
             .bind(before)
             .fetch_all(&store.pool())
@@ -5814,7 +5806,7 @@ mod tests {
         let arguments = serde_json::json!({"item": "flour sack", "committed": false}).to_string();
         let requesting = crate::store::record_tool_call_for_test(
             &store,
-            store.agent_branch(first.agent_id).await.unwrap(),
+            store.agent_chat(first.agent_id).await.unwrap(),
             Some(sequence.id),
             "take-1",
             "take",
@@ -5944,7 +5936,7 @@ mod tests {
         let arguments = serde_json::json!({"item": "flour sack", "committed": false}).to_string();
         let requesting = crate::store::record_tool_call_for_test(
             &store,
-            store.agent_branch(first.agent_id).await.unwrap(),
+            store.agent_chat(first.agent_id).await.unwrap(),
             Some(sequence.id),
             "take-1",
             "take",
@@ -6054,10 +6046,10 @@ mod tests {
         ];
         let mut wrong = Vec::new();
         for (asker, question, should_answer) in asks {
-            let (actor, branch) = if asker == "player" {
+            let (actor, chat) = if asker == "player" {
                 (
                     store.player_actor(&first).await.unwrap(),
-                    store.agent_branch(first.agent_id).await.unwrap(),
+                    store.agent_chat(first.agent_id).await.unwrap(),
                 )
             } else {
                 let id: i64 = sqlx::query_scalar("SELECT id FROM character WHERE name = ?")
@@ -6067,7 +6059,7 @@ mod tests {
                     .unwrap();
                 (
                     crate::store::CharacterActor::for_test(first.world_id, id),
-                    store.npc_branch(id).await.unwrap(),
+                    store.npc_chat(id).await.unwrap(),
                 )
             };
             let before: i64 = sqlx::query_scalar("SELECT COALESCE(MAX(id), 0) FROM inference")
@@ -6081,7 +6073,7 @@ mod tests {
             let arguments = serde_json::json!({"kind": "ask", "description": question}).to_string();
             let requesting = crate::store::record_tool_call_for_test(
                 &store,
-                branch,
+                chat,
                 Some(sequence.id),
                 "attempt-ask",
                 "attempt",
@@ -6106,7 +6098,7 @@ mod tests {
                 .await
                 .unwrap();
             let gm_inferences: Vec<i64> = sqlx::query_scalar(
-                "SELECT inference.id FROM inference JOIN history_branch ON history_branch.agent_id = inference.agent_id WHERE history_branch.group_id IS NOT NULL AND inference.id > ? ORDER BY inference.id",
+                "SELECT inference.id FROM inference JOIN chat ON chat.agent_id = inference.agent_id WHERE chat.group_id IS NOT NULL AND inference.id > ? ORDER BY inference.id",
             )
             .bind(before)
             .fetch_all(&store.pool())
@@ -6185,7 +6177,7 @@ mod tests {
             .unwrap();
         let requesting = crate::store::record_tool_call_for_test(
             store,
-            store.agent_branch(actor.agent_id).await.unwrap(),
+            store.agent_chat(actor.agent_id).await.unwrap(),
             Some(sequence.id),
             &format!("{tool}-{}", sequence.id),
             tool,
@@ -7244,11 +7236,11 @@ mod tests {
         };
         let gm_report = tool_results(&requests.lock().unwrap()[2]);
         // The player's agent is not run again, but its history holds the result.
-        let branch = store.agent_branch(member.agent_id).await.unwrap();
-        let segments = store.live_segments(branch).await.unwrap();
+        let chat = store.agent_chat(member.agent_id).await.unwrap();
+        let segments = store.live_segments(chat).await.unwrap();
         let player_result = tool_results(
             &store
-                .request_for_segments(branch.agent_id(), &segments, Sampling::default())
+                .request_for_segments(chat.agent_id(), &segments, Sampling::default())
                 .await
                 .unwrap(),
         );
@@ -7376,11 +7368,11 @@ mod tests {
         .fetch_one(&store.pool())
         .await
         .unwrap();
-        let branch = store.agent_branch(agent_id).await.unwrap();
+        let chat = store.agent_chat(agent_id).await.unwrap();
         let messages: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM history_entry WHERE branch_id = ? AND kind = 'message'",
+            "SELECT COUNT(*) FROM history_entry WHERE chat_id = ? AND kind = 'message'",
         )
-        .bind(branch.branch_id())
+        .bind(chat.chat_id())
         .fetch_one(&store.pool())
         .await
         .unwrap();
@@ -7388,7 +7380,7 @@ mod tests {
             // A model request needs something to answer, so there is none to read.
             return Vec::new();
         }
-        let segments = store.live_segments(branch).await.unwrap();
+        let segments = store.live_segments(chat).await.unwrap();
         store
             .request_for_segments(agent_id, &segments, Sampling::default())
             .await
@@ -7537,15 +7529,11 @@ mod tests {
         );
         // The speaker's and the GM's histories stay valid: every tool call is
         // answered directly after it.
-        for branch in [
+        for chat in [
+            scene.store.agent_chat(scene.first.agent_id).await.unwrap(),
             scene
                 .store
-                .agent_branch(scene.first.agent_id)
-                .await
-                .unwrap(),
-            scene
-                .store
-                .group_branch(
+                .group_chat(
                     scene
                         .store
                         .character_group_id(scene.first.character_id)
@@ -7555,10 +7543,10 @@ mod tests {
                 .await
                 .unwrap(),
         ] {
-            let segments = scene.store.live_segments(branch).await.unwrap();
+            let segments = scene.store.live_segments(chat).await.unwrap();
             let messages = scene
                 .store
-                .request_for_segments(branch.agent_id(), &segments, Sampling::default())
+                .request_for_segments(chat.agent_id(), &segments, Sampling::default())
                 .await
                 .unwrap()
                 .messages;
@@ -7585,7 +7573,7 @@ mod tests {
         // The speaker's own history holds the words once, in the call; the
         // result says who heard them.
         let result: String = sqlx::query_scalar(
-            "SELECT json_extract(recorded_content.body, '$.content.value.content') FROM message              JOIN recorded_content ON recorded_content.id = message.content              JOIN history_entry ON history_entry.id = message.id              JOIN agent_history ON agent_history.branch_id = history_entry.branch_id              WHERE agent_history.agent_id = ? AND message.role = '\"Tool\"'                AND message.action_id IS NOT NULL",
+            "SELECT json_extract(recorded_content.body, '$.content.value.content') FROM message              JOIN recorded_content ON recorded_content.id = message.content              JOIN history_entry ON history_entry.id = message.id              JOIN agent_history ON agent_history.chat_id = history_entry.chat_id              WHERE agent_history.agent_id = ? AND message.role = '\"Tool\"'                AND message.action_id IS NOT NULL",
         )
         .bind(scene.first.agent_id)
         .fetch_one(&scene.store.pool())
@@ -7892,7 +7880,7 @@ mod tests {
             .unwrap();
         let gm_history = scene
             .store
-            .group_branch(
+            .group_chat(
                 scene
                     .store
                     .character_group_id(scene.first.character_id)
@@ -7907,7 +7895,7 @@ mod tests {
                 owner.id,
                 scene.first.world_id,
                 gm_history.agent_id(),
-                Some(gm_history.branch_id()),
+                Some(gm_history.chat_id()),
             )
             .await
             .unwrap();
@@ -8980,7 +8968,7 @@ mod tests {
              JOIN invocation ON invocation.id = npc_candidate.decision_invocation_id \
              JOIN sequence_cause ON sequence_cause.child_sequence_id = invocation.sequence_id \
              JOIN history_entry ON history_entry.id = sequence_cause.source_message_id \
-             WHERE history_entry.branch_id <> invocation.branch_id",
+             WHERE history_entry.chat_id <> invocation.chat_id",
         )
         .fetch_one(&scene.store.pool())
         .await
@@ -8990,7 +8978,7 @@ mod tests {
              JOIN invocation ON invocation.id = npc_candidate.decision_invocation_id \
              JOIN sequence_cause ON sequence_cause.child_sequence_id = invocation.sequence_id \
              JOIN history_entry ON history_entry.id = sequence_cause.source_message_id \
-             WHERE history_entry.branch_id = invocation.branch_id",
+             WHERE history_entry.chat_id = invocation.chat_id",
         )
         .fetch_one(&scene.store.pool())
         .await
@@ -9097,15 +9085,11 @@ mod tests {
             .await
             .unwrap();
 
-        let branch = scene
-            .store
-            .agent_branch(scene.first.agent_id)
-            .await
-            .unwrap();
-        let segments = scene.store.live_segments(branch).await.unwrap();
+        let chat = scene.store.agent_chat(scene.first.agent_id).await.unwrap();
+        let segments = scene.store.live_segments(chat).await.unwrap();
         let messages = scene
             .store
-            .request_for_segments(branch.agent_id(), &segments, Sampling::default())
+            .request_for_segments(chat.agent_id(), &segments, Sampling::default())
             .await
             .unwrap()
             .messages;
@@ -9555,15 +9539,15 @@ mod tests {
         assert!(carried(
             &scene.store.npc_scene(mara).await.unwrap().inventory
         ));
-        let branch: i64 =
-            sqlx::query_scalar("SELECT branch_id FROM \"group\" WHERE world_id = ? LIMIT 1")
+        let chat: i64 =
+            sqlx::query_scalar("SELECT chat_id FROM \"group\" WHERE world_id = ? LIMIT 1")
                 .bind(scene.first.world_id)
                 .fetch_one(&scene.store.pool())
                 .await
                 .unwrap();
         let gm_scene = scene
             .store
-            .gm_scene(scene.first.world_id, branch)
+            .gm_scene(scene.first.world_id, chat)
             .await
             .unwrap();
         let gm_view = gm_scene
@@ -10652,7 +10636,7 @@ mod tests {
             let agent_id = guest.agent_id;
             async move {
                 sqlx::query_scalar::<_, i64>(
-                    "SELECT COUNT(*) FROM message                      JOIN history_entry ON history_entry.id = message.id                      JOIN agent_history ON agent_history.branch_id = history_entry.branch_id                      WHERE agent_history.agent_id = ? AND message.action_id IN                            (SELECT action_id FROM speech WHERE speaker_name = ?)",
+                    "SELECT COUNT(*) FROM message                      JOIN history_entry ON history_entry.id = message.id                      JOIN agent_history ON agent_history.chat_id = history_entry.chat_id                      WHERE agent_history.agent_id = ? AND message.action_id IN                            (SELECT action_id FROM speech WHERE speaker_name = ?)",
                 )
                 .bind(agent_id)
                 .bind(speaker)
@@ -10945,7 +10929,7 @@ mod tests {
 
         let narration =
             "The words hang in the smoky air of the hut while everyone waits. ".repeat(8);
-        let mut gm_branch = 0;
+        let mut gm_chat = 0;
         for index in 0..8 {
             let sequence = store
                 .begin_sequence(first.world_id, "capacity scenario")
@@ -10955,7 +10939,7 @@ mod tests {
                 serde_json::json!({"words": format!("Line {index}."), "to": ["Toma"]}).to_string();
             let requesting = crate::store::record_tool_call_for_test(
                 &store,
-                store.agent_branch(first.agent_id).await.unwrap(),
+                store.agent_chat(first.agent_id).await.unwrap(),
                 Some(sequence.id),
                 &format!("say-{index}"),
                 "speak",
@@ -10972,7 +10956,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            gm_branch = pending.gm_branch_id;
+            gm_chat = pending.gm_chat_id;
             responses.lock().unwrap().extend([
                 tool_call(
                     "approve_action",
@@ -10999,7 +10983,7 @@ mod tests {
             fixed_context.rejections.load(Ordering::SeqCst) >= 1,
             "the scenario must overflow the context at least once"
         );
-        let summary = store.latest_summary_for_branch(gm_branch).await.unwrap();
+        let summary = store.latest_summary_for_chat(gm_chat).await.unwrap();
         assert!(
             summary.is_some_and(|summary| summary.reason == "capacity_recovery"),
             "the overflow was recovered by compaction"
@@ -11727,11 +11711,11 @@ mod tests {
         game.connect(&first).await.unwrap();
         game.connect(&second).await.unwrap();
         let_presence_handlers_run(&game, &first).await;
-        let branch = store.agent_branch(second.agent_id).await.unwrap();
+        let chat = store.agent_chat(second.agent_id).await.unwrap();
         // Deliberate write-fault injection, not fixture seeding or a product workaround.
         let trigger = format!(
-            "CREATE TRIGGER review_fail_recipient BEFORE INSERT ON message WHEN NEW.role = '\"Narration\"' AND (SELECT branch_id FROM history_entry WHERE id = NEW.id) = {} BEGIN SELECT RAISE(ABORT, 'review recipient failure'); END",
-            branch.branch_id()
+            "CREATE TRIGGER review_fail_recipient BEFORE INSERT ON message WHEN NEW.role = '\"Narration\"' AND (SELECT chat_id FROM history_entry WHERE id = NEW.id) = {} BEGIN SELECT RAISE(ABORT, 'review recipient failure'); END",
+            chat.chat_id()
         );
         sqlx::query(&trigger).execute(&store.pool()).await.unwrap();
         let (actions_before, pending_before) = store.action_counts().await.unwrap();
@@ -12118,10 +12102,10 @@ mod tests {
         let_presence_handlers_run(&game, &first).await;
         let group = store.character_group_id(first.character_id).await.unwrap();
         let before = store.presence_narration(group).await.unwrap();
-        let branch = store.agent_branch(second.agent_id).await.unwrap();
+        let chat = store.agent_chat(second.agent_id).await.unwrap();
         let trigger = format!(
-            "CREATE TRIGGER fail_presence_delivery BEFORE INSERT ON message WHEN NEW.role = '\"Narration\"' AND (SELECT branch_id FROM history_entry WHERE id = NEW.id) = {} BEGIN SELECT RAISE(ABORT, 'presence recipient failure'); END",
-            branch.branch_id()
+            "CREATE TRIGGER fail_presence_delivery BEFORE INSERT ON message WHEN NEW.role = '\"Narration\"' AND (SELECT chat_id FROM history_entry WHERE id = NEW.id) = {} BEGIN SELECT RAISE(ABORT, 'presence recipient failure'); END",
+            chat.chat_id()
         );
         sqlx::query(&trigger).execute(&store.pool()).await.unwrap();
         let mut notices = game.subscribe(&first).await.unwrap();
@@ -12376,15 +12360,15 @@ mod tests {
             let local_group = store.character_group_id(member.character_id).await.unwrap();
             // Every potential merge source exceeds the real preparation threshold.
             for group in [local_group, foreign_groups[0], foreign_groups[1]] {
-                let branch = store.group_branch(group).await.unwrap();
+                let chat = store.group_chat(group).await.unwrap();
                 let sequence = store
-                    .begin_sequence(branch.world_id(), "source history")
+                    .begin_sequence(chat.world_id(), "source history")
                     .await
                     .unwrap();
-                for _ in 0..=Limits::default().merge_branch_messages {
+                for _ in 0..=Limits::default().merge_chat_messages {
                     store
                         .append_instruction(
-                            branch,
+                            chat,
                             &Message::text(Role::User, "Earlier scene."),
                             sequence.id,
                         )
@@ -12415,7 +12399,7 @@ mod tests {
                 ),
             };
             let before_groups: Vec<(i64, i64, Option<String>)> =
-                sqlx::query_as("SELECT id, branch_id, retired_at FROM \"group\" ORDER BY id")
+                sqlx::query_as("SELECT id, chat_id, retired_at FROM \"group\" ORDER BY id")
                     .fetch_all(&store.pool())
                     .await
                     .unwrap();
@@ -12450,7 +12434,7 @@ mod tests {
                 .await
                 .unwrap();
             let after_groups: Vec<(i64, i64, Option<String>)> =
-                sqlx::query_as("SELECT id, branch_id, retired_at FROM \"group\" ORDER BY id")
+                sqlx::query_as("SELECT id, chat_id, retired_at FROM \"group\" ORDER BY id")
                     .fetch_all(&store.pool())
                     .await
                     .unwrap();
@@ -12483,7 +12467,7 @@ mod tests {
                 "case {case} ran extra model work"
             );
             let statuses: Vec<String> = sqlx::query_scalar("SELECT tool_execution.status FROM tool_execution JOIN inference ON inference.id = tool_execution.inference_id WHERE inference.agent_id = ? ORDER BY tool_execution.ordinal")
-                .bind(store.group_branch(local_group).await.unwrap().agent_id())
+                .bind(store.group_chat(local_group).await.unwrap().agent_id())
                 .fetch_all(&store.pool()).await.unwrap();
             assert_eq!(
                 statuses,
@@ -12693,7 +12677,7 @@ mod tests {
         assert_eq!(requests.load(Ordering::SeqCst), 1);
         assert!(
             !store
-                .live_segments(store.agent_branch(member.agent_id).await.unwrap())
+                .live_segments(store.agent_chat(member.agent_id).await.unwrap())
                 .await
                 .unwrap()
                 .is_empty(),
@@ -13108,10 +13092,10 @@ mod tests {
             )
             .await
             .unwrap();
-        let branch = store.agent_branch(member.agent_id).await.unwrap();
+        let chat = store.agent_chat(member.agent_id).await.unwrap();
         let (_, executions) = crate::store::record_tool_batch_for_test(
             &store,
-            branch,
+            chat,
             sequence.id,
             &["roll_hit_protection"],
         )
@@ -13177,7 +13161,7 @@ mod tests {
         let mut quiet_polls = 0;
         for _ in 0..1200 {
             let heard_from_npcs: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM message                  JOIN speech ON speech.action_id = message.action_id                  JOIN history_entry ON history_entry.id = message.id                  JOIN agent_history ON agent_history.branch_id = history_entry.branch_id                  WHERE agent_history.agent_id = ?                    AND speech.speaker_character_id IN (SELECT character_id FROM npc_agent)",
+                "SELECT COUNT(*) FROM message                  JOIN speech ON speech.action_id = message.action_id                  JOIN history_entry ON history_entry.id = message.id                  JOIN agent_history ON agent_history.chat_id = history_entry.chat_id                  WHERE agent_history.agent_id = ?                    AND speech.speaker_character_id IN (SELECT character_id FROM npc_agent)",
             )
             .bind(first.agent_id)
             .fetch_one(&store.pool())
@@ -13642,13 +13626,13 @@ mod tests {
             answer.to_uppercase().contains("MARIBEL"),
             "the fact was lost after compaction: {answer}"
         );
-        let branch_id = store
-            .agent_branch(member.agent_id)
+        let chat_id = store
+            .agent_chat(member.agent_id)
             .await
-            .expect("branch should resolve")
-            .branch_id();
+            .expect("chat should resolve")
+            .chat_id();
         let summary = store
-            .latest_summary_for_branch(branch_id)
+            .latest_summary_for_chat(chat_id)
             .await
             .expect("summary should load")
             .expect("a compaction must have run");

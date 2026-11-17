@@ -7,7 +7,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use sqlx::{Sqlite, Transaction};
 
-use super::{AgentBranch, PlayerAgent, Store, User};
+use super::{AgentChat, PlayerAgent, Store, User};
 use crate::inspection::GenerationProgress;
 
 /// The name a world has until the Storyteller names it.
@@ -92,8 +92,8 @@ pub struct Generation {
     pub summary: String,
     /// Inferences spent so far, restored into the shared budget.
     pub spent: u32,
-    pub questioner: AgentBranch,
-    pub storyteller: AgentBranch,
+    pub questioner: AgentChat,
+    pub storyteller: AgentChat,
 }
 
 impl Store {
@@ -246,9 +246,9 @@ impl Store {
             "SELECT world.generation_stage, world.initial_prompt, world.storyteller_summary, \
                     world_generation.spent, \
                     questioner.agent_id AS questioner_agent_id, \
-                    questioner_chat.branch_id AS questioner_branch_id, \
+                    questioner_chat.chat_id AS questioner_chat_id, \
                     storyteller.agent_id AS storyteller_agent_id, \
-                    storyteller_chat.branch_id AS storyteller_branch_id \
+                    storyteller_chat.chat_id AS storyteller_chat_id \
              FROM world \
              JOIN world_generation ON world_generation.world_id = world.id \
              JOIN world_role_agent AS questioner \
@@ -282,15 +282,15 @@ impl Store {
             seed: row.initial_prompt,
             summary: row.storyteller_summary,
             spent: u32::try_from(row.spent).context("the spent inferences are out of range")?,
-            questioner: AgentBranch {
+            questioner: AgentChat {
                 world_id,
                 agent_id: row.questioner_agent_id,
-                branch_id: row.questioner_branch_id,
+                chat_id: row.questioner_chat_id,
             },
-            storyteller: AgentBranch {
+            storyteller: AgentChat {
                 world_id,
                 agent_id: row.storyteller_agent_id,
-                branch_id: row.storyteller_branch_id,
+                chat_id: row.storyteller_chat_id,
             },
         }))
     }
@@ -509,11 +509,8 @@ mod tests {
         assert_eq!(asking.stage, GenerationStage::Ask);
         assert_eq!(asking.summary, "A drowned port.", "the newest summary wins");
         assert_eq!(asking.spent, 1);
-        assert_eq!(
-            asking.storyteller.branch_id(),
-            first.storyteller.branch_id()
-        );
-        assert_eq!(asking.questioner.branch_id(), first.questioner.branch_id());
+        assert_eq!(asking.storyteller.chat_id(), first.storyteller.chat_id());
+        assert_eq!(asking.questioner.chat_id(), first.questioner.chat_id());
         assert!(store.save_world_summary(world_id, "  \n").await.is_err());
     }
 

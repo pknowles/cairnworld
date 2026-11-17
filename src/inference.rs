@@ -28,7 +28,7 @@ struct State {
     running: usize,
     foreground_waiting: usize,
     // Each chat has its own independent compaction obligation.
-    deferred_branches: HashSet<i64>,
+    deferred_chats: HashSet<i64>,
     failures: HashMap<i64, String>,
     /// Set by shutdown: obligations created from now on stay pending in
     /// SQLite for the next startup rather than starting a new job.
@@ -106,8 +106,8 @@ where
     pub async fn resume(&self, store: &Store, worlds: &Worlds) -> Result<()> {
         store.close_interrupted_turns().await?;
         for job in store.pending_compactions().await? {
-            let events = World::get(worlds, job.branch.world_id())?.events.clone();
-            self.admit_deferred(store.clone(), job.branch.branch_id(), events)
+            let events = World::get(worlds, job.chat.world_id())?.events.clone();
+            self.admit_deferred(store.clone(), job.chat.chat_id(), events)
                 .await;
         }
         Ok(())
@@ -142,11 +142,11 @@ where
     async fn admit_deferred(
         &self,
         store: Store,
-        branch_id: i64,
+        chat_id: i64,
         events: broadcast::Sender<DevEvent>,
     ) {
         let mut state = self.state.lock().expect("scheduler state poisoned");
-        if !state.deferred_branches.insert(branch_id) {
+        if !state.deferred_chats.insert(chat_id) {
             return;
         }
         drop(state);
@@ -154,59 +154,49 @@ where
         tokio::spawn(async move {
             let result = async {
                 let job = store
-                    .pending_compaction_for_branch(branch_id)
+                    .pending_compaction_for_chat(chat_id)
                     .await?
-                    .with_context(|| {
-                        format!("missing pending compaction for branch {branch_id}")
-                    })?;
+                    .with_context(|| format!("missing pending compaction for chat {chat_id}"))?;
                 let backend = scheduler.deferred();
                 compaction::run(&store, &backend, &job, scheduler.limits, events).await
             }
             .await;
             let mut state = scheduler.state.lock().expect("scheduler state poisoned");
-            state.deferred_branches.remove(&branch_id);
+            state.deferred_chats.remove(&chat_id);
             if let Err(error) = result {
-                state.failures.insert(branch_id, format!("{error:#}"));
+                state.failures.insert(chat_id, format!("{error:#}"));
             }
             drop(state);
             scheduler.changed.notify_waiters();
         });
     }
 
-    /// Wait for `branch_id`'s own pending compaction, if any, to finish.
-    async fn wait_for_branch(
+    /// Wait for `chat_id`'s own pending compaction, if any, to finish.
+    async fn wait_for_chat(
         &self,
         store: &Store,
-        branch_id: i64,
+        chat_id: i64,
         events: &broadcast::Sender<DevEvent>,
     ) -> Result<()> {
-        if store
-            .pending_compaction_for_branch(branch_id)
-            .await?
-            .is_none()
-        {
+        if store.pending_compaction_for_chat(chat_id).await?.is_none() {
             return Ok(());
         }
-        self.admit_deferred(store.clone(), branch_id, events.clone())
+        self.admit_deferred(store.clone(), chat_id, events.clone())
             .await;
         loop {
             let changed = self.changed.notified();
             let inactive = {
                 let mut state = self.state.lock().expect("scheduler state poisoned");
-                if let Some(error) = state.failures.remove(&branch_id) {
-                    anyhow::bail!("deferred compaction for branch {branch_id} failed: {error}");
+                if let Some(error) = state.failures.remove(&chat_id) {
+                    anyhow::bail!("deferred compaction for chat {chat_id} failed: {error}");
                 }
-                !state.deferred_branches.contains(&branch_id)
+                !state.deferred_chats.contains(&chat_id)
             };
             if inactive {
-                if store
-                    .pending_compaction_for_branch(branch_id)
-                    .await?
-                    .is_none()
-                {
+                if store.pending_compaction_for_chat(chat_id).await?.is_none() {
                     return Ok(());
                 }
-                self.admit_deferred(store.clone(), branch_id, events.clone())
+                self.admit_deferred(store.clone(), chat_id, events.clone())
                     .await;
             }
             changed.await;
@@ -291,7 +281,7 @@ impl<B> ScheduledBackend<B> {
                     .state
                     .lock()
                     .expect("scheduler state poisoned");
-                if state.deferred_branches.is_empty() {
+                if state.deferred_chats.is_empty() {
                     let mut failures: Vec<_> = state.failures.drain().collect();
                     failures.sort();
                     ensure!(
@@ -300,7 +290,7 @@ impl<B> ScheduledBackend<B> {
                     );
                     return Ok(());
                 }
-                tracing::info!(branches = ?state.deferred_branches, "shutting down: waiting for deferred jobs");
+                tracing::info!(chats = ?state.deferred_chats, "shutting down: waiting for deferred jobs");
             }
             changed.await;
         }
@@ -314,38 +304,35 @@ where
     async fn before_agent(
         &self,
         store: &Store,
-        branch: crate::store::AgentBranch,
+        chat: crate::store::AgentChat,
         events: &broadcast::Sender<DevEvent>,
     ) -> Result<()> {
         // A pending job was created with the previous final reply. It must
-        // finish before this branch can assemble another context, otherwise
+        // finish before this chat can assemble another context, otherwise
         // the same over-threshold history would be inferred again. Other
-        // agents/branches remain schedulable while this one waits.
+        // agents/chats remain schedulable while this one waits.
         self.scheduler
-            .wait_for_branch(store, branch.branch_id(), events)
+            .wait_for_chat(store, chat.chat_id(), events)
             .await
     }
 
     async fn after_agent(
         &self,
         store: &Store,
-        branch: crate::store::AgentBranch,
+        chat: crate::store::AgentChat,
         events: &broadcast::Sender<DevEvent>,
     ) -> Result<()> {
-        let branch_id = branch.branch_id();
+        let chat_id = chat.chat_id();
         if !self
             .scheduler
             .state
             .lock()
             .expect("scheduler state poisoned")
             .stopping
-            && store
-                .pending_compaction_for_branch(branch_id)
-                .await?
-                .is_some()
+            && store.pending_compaction_for_chat(chat_id).await?.is_some()
         {
             self.scheduler
-                .admit_deferred(store.clone(), branch_id, events.clone())
+                .admit_deferred(store.clone(), chat_id, events.clone())
                 .await;
         }
         Ok(())
@@ -492,7 +479,7 @@ mod tests {
             },
         };
         let invocation_id = store
-            .start_invocation(None, store.agent_branch(agent).await.unwrap(), None, None)
+            .start_invocation(None, store.agent_chat(agent).await.unwrap(), None, None)
             .await
             .unwrap();
         let inference_id = store
@@ -557,9 +544,9 @@ mod tests {
         let events = World::get(&worlds, world).unwrap().events.clone();
         let mut notifications = events.subscribe();
         scheduler.resume(&store, &worlds).await.unwrap();
-        let branch_id = store.agent_branch(agent).await.unwrap().branch_id();
+        let chat_id = store.agent_chat(agent).await.unwrap().chat_id();
         scheduler
-            .wait_for_branch(&store, branch_id, &events)
+            .wait_for_chat(&store, chat_id, &events)
             .await
             .unwrap();
         assert!(store.pending_compaction(agent).await.unwrap().is_none());
@@ -595,13 +582,13 @@ mod tests {
         let scheduler = scheduler(1);
         let worlds = World::load(&store).await.unwrap();
         let events = World::get(&worlds, world).unwrap().events.clone();
-        let branch = store.agent_branch(agent).await.unwrap();
+        let chat = store.agent_chat(agent).await.unwrap();
         let backend = scheduler.foreground();
 
         backend.stop_independent_work();
-        backend.after_agent(&store, branch, &events).await.unwrap();
+        backend.after_agent(&store, chat, &events).await.unwrap();
         assert!(
-            scheduler.state.lock().unwrap().deferred_branches.is_empty(),
+            scheduler.state.lock().unwrap().deferred_chats.is_empty(),
             "a job created after shutdown began must wait for the next startup"
         );
         assert!(store.pending_compaction(agent).await.unwrap().is_some());
@@ -609,10 +596,10 @@ mod tests {
         // A foreground turn that already needs the job still admits it, and
         // shutdown does not complete until that job has.
         scheduler
-            .admit_deferred(store.clone(), branch.branch_id(), events)
+            .admit_deferred(store.clone(), chat.chat_id(), events)
             .await;
         backend.finish_deferred_jobs().await.unwrap();
-        assert!(scheduler.state.lock().unwrap().deferred_branches.is_empty());
+        assert!(scheduler.state.lock().unwrap().deferred_chats.is_empty());
         assert!(store.pending_compaction(agent).await.unwrap().is_none());
     }
 }

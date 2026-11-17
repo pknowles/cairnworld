@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MIN(position) AS \"first_position?: i64\", MAX(position) AS \"last_position?: i64\" FROM history_entry WHERE chat_id = ? AND kind = 'message' AND position <= ? AND position > ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "first_position?: i64",
+        "ordinal": 0,
+        "type_info": "Null"
+      },
+      {
+        "name": "last_position?: i64",
+        "ordinal": 1,
+        "type_info": "Null"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "4ffb1a0d96175e3211397d4d8fad89696d83e2f1a9ae81e04fe720315e7a3d66"
+}

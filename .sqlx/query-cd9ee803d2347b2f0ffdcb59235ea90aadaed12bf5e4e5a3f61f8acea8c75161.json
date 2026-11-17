@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT agent.world_id, chat.agent_id, pending_compaction.chat_id, position, sequence_id, cause_inference_id, pending_compaction.reason, next_input_tokens, sampling, model FROM pending_compaction JOIN chat ON chat.id = pending_compaction.chat_id JOIN agent ON agent.id = chat.agent_id ORDER BY pending_compaction.chat_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "world_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "agent_id",
+        "ordinal": 1,
+        "type_info": "Integer"
+      },
+      {
+        "name": "chat_id",
+        "ordinal": 2,
+        "type_info": "Integer"
+      },
+      {
+        "name": "position",
+        "ordinal": 3,
+        "type_info": "Integer"
+      },
+      {
+        "name": "sequence_id",
+        "ordinal": 4,
+        "type_info": "Integer"
+      },
+      {
+        "name": "cause_inference_id",
+        "ordinal": 5,
+        "type_info": "Integer"
+      },
+      {
+        "name": "reason",
+        "ordinal": 6,
+        "type_info": "Text"
+      },
+      {
+        "name": "next_input_tokens",
+        "ordinal": 7,
+        "type_info": "Integer"
+      },
+      {
+        "name": "sampling",
+        "ordinal": 8,
+        "type_info": "Text"
+      },
+      {
+        "name": "model",
+        "ordinal": 9,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "cd9ee803d2347b2f0ffdcb59235ea90aadaed12bf5e4e5a3f61f8acea8c75161"
+}

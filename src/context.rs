@@ -9,14 +9,14 @@ use crate::{
         Backend, ContextCapacityExceeded, Message, MessageContent, Response, Sampling,
         ToolDefinition,
     },
-    store::{AgentBranch, CompactionPolicy, InferenceInput, InferenceOutcome, Segment, Store},
+    store::{AgentChat, CompactionPolicy, InferenceInput, InferenceOutcome, Segment, Store},
 };
 
 /// Everything required to record one agent inference from its visible context.
 pub struct RecordedCompletion<'a> {
     pub events: broadcast::Sender<DevEvent>,
-    /// The already-validated branch this completion reads and appends to.
-    pub branch: AgentBranch,
+    /// The already-validated chat this completion reads and appends to.
+    pub chat: AgentChat,
     pub sequence_id: Option<i64>,
     pub invocation_id: i64,
     pub static_messages: &'a [Message],
@@ -47,7 +47,7 @@ pub async fn complete_recorded<B: Backend>(
     loop {
         let segments = segments(
             store,
-            completion.branch,
+            completion.chat,
             completion.static_messages,
             completion.dynamic_context,
             completion.tools,
@@ -59,7 +59,7 @@ pub async fn complete_recorded<B: Backend>(
             backend,
             RecipeCompletion {
                 events: completion.events.clone(),
-                agent_id: completion.branch.agent_id(),
+                agent_id: completion.chat.agent_id(),
                 sequence_id: completion.sequence_id,
                 invocation_id: completion.invocation_id,
                 segments: &segments,
@@ -95,7 +95,7 @@ pub async fn complete_recorded<B: Backend>(
                 // to none); once nothing is left to summarize it fails.
                 store
                     .enqueue_capacity_compaction(
-                        completion.branch,
+                        completion.chat,
                         *requested_tokens,
                         error
                             .downcast_ref::<RejectedInference>()
@@ -112,20 +112,20 @@ pub async fn complete_recorded<B: Backend>(
                     .await
                     .context("persisting capacity recovery compaction")?;
                 backend
-                    .after_agent(store, completion.branch, &completion.events)
+                    .after_agent(store, completion.chat, &completion.events)
                     .await
                     .context("admitting capacity recovery compaction")?;
                 backend
-                    .before_agent(store, completion.branch, &completion.events)
+                    .before_agent(store, completion.chat, &completion.events)
                     .await
                     .context("waiting for capacity recovery compaction")?;
                 let still_pending = store
-                    .pending_compaction_for_branch(completion.branch.branch_id())
+                    .pending_compaction_for_chat(completion.chat.chat_id())
                     .await?;
                 ensure!(
                     still_pending.is_none(),
                     "backend did not resolve capacity recovery compaction for agent {}; use the scheduled model backend",
-                    completion.branch.agent_id()
+                    completion.chat.agent_id()
                 );
             }
             Err(error) => return Err(error),
@@ -135,7 +135,7 @@ pub async fn complete_recorded<B: Backend>(
 
 pub async fn segments(
     store: &Store,
-    branch: AgentBranch,
+    chat: AgentChat,
     static_messages: &[Message],
     dynamic_context: &[&str],
     tools: &[ToolDefinition],
@@ -174,7 +174,7 @@ pub async fn segments(
     }
     segments.extend(
         store
-            .live_segments_for(branch, perceiver)
+            .live_segments_for(chat, perceiver)
             .await
             .context("assembling agent message context")?,
     );
@@ -545,7 +545,7 @@ mod tests {
         store
             .start_invocation(
                 Some(sequence.id),
-                store.agent_branch(agent).await.unwrap(),
+                store.agent_chat(agent).await.unwrap(),
                 None,
                 None,
             )
@@ -575,7 +575,7 @@ mod tests {
             &StreamingBackend,
             RecordedCompletion {
                 events: world.events.clone(),
-                branch: store.agent_branch(agent).await.unwrap(),
+                chat: store.agent_chat(agent).await.unwrap(),
                 sequence_id: None,
                 invocation_id,
                 static_messages: &[Message::text(Role::System, "Be concise.")],
@@ -635,7 +635,7 @@ mod tests {
             &FailingBackend,
             RecordedCompletion {
                 events,
-                branch: store.agent_branch(agent).await.unwrap(),
+                chat: store.agent_chat(agent).await.unwrap(),
                 sequence_id: None,
                 invocation_id,
                 static_messages: &[],
@@ -735,7 +735,7 @@ mod tests {
                 max_output_tokens: 10,
                 compact_before_next_input_tokens: 90,
                 keep_raw_messages: 1,
-                merge_branch_messages: 64,
+                merge_chat_messages: 64,
                 presence_departure_seconds: 60,
             },
         )
@@ -746,7 +746,7 @@ mod tests {
             &backend,
             RecordedCompletion {
                 events: broadcast::channel(256).0,
-                branch: store.agent_branch(agent).await.unwrap(),
+                chat: store.agent_chat(agent).await.unwrap(),
                 sequence_id: None,
                 invocation_id,
                 static_messages: &[],

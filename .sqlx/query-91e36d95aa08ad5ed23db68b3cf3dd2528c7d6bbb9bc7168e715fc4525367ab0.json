@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) FROM message JOIN history_entry ON history_entry.id = message.id WHERE history_entry.chat_id = ? AND history_entry.position > ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "COUNT(*)",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "91e36d95aa08ad5ed23db68b3cf3dd2528c7d6bbb9bc7168e715fc4525367ab0"
+}

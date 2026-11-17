@@ -21,7 +21,7 @@ use crate::{
     llm::{Backend, Message, Role, ToolDefinition},
     prompts::{self, Prompts},
     store::{
-        ActionOutcome, AgentBranch, Decision, Hearing, InvalidHearing, MAX_PREFIX_CHARS, Narration,
+        ActionOutcome, AgentChat, Decision, Hearing, InvalidHearing, MAX_PREFIX_CHARS, Narration,
         PendingAction, ResolvedAction,
     },
     tools::{self, Tool, ToolOutcome, TopologyChange, reject, rejection},
@@ -184,7 +184,7 @@ struct Arbitration<B> {
     /// reactions it asked for.
     presented: PresentedActions,
     budget: Budget,
-    branch: AgentBranch,
+    chat: AgentChat,
     /// The question, when the action is an `ask` of the GM: it is answered to
     /// the asker or rejected, nothing else.
     question: Option<String>,
@@ -235,15 +235,15 @@ where
             .character_group_id(pending.character_id)
             .await
             .context("resolving acting character's group for arbitration")?;
-        let branch = store.group_branch(group_id).await?;
+        let chat = store.group_chat(group_id).await?;
         ensure!(
-            branch.branch_id() == pending.gm_branch_id && branch.agent_id() == pending.gm_agent_id,
-            "pending action {} names GM branch {} for agent {}, but its group now uses branch {} for agent {}",
+            chat.chat_id() == pending.gm_chat_id && chat.agent_id() == pending.gm_agent_id,
+            "pending action {} names GM chat {} for agent {}, but its group now uses chat {} for agent {}",
             pending.id,
-            pending.gm_branch_id,
+            pending.gm_chat_id,
             pending.gm_agent_id,
-            branch.branch_id(),
-            branch.agent_id(),
+            chat.chat_id(),
+            chat.agent_id(),
         );
         let mut first = vec![pending.clone()];
         if matches!(request, ArbitrationRequest::Answers { .. }) {
@@ -274,7 +274,7 @@ where
             pending,
             presented,
             budget,
-            branch,
+            chat,
             question,
             narrate,
             rejection_notice,
@@ -299,7 +299,7 @@ where
         let (pending, store) = (&self.pending, &self.game.store);
         let (tools, reminder) = self.tools()?;
         let scene = store
-            .gm_scene(pending.world_id, pending.gm_branch_id)
+            .gm_scene(pending.world_id, pending.gm_chat_id)
             .await
             .context("loading group GM scene for prompt")?;
         let scene_packet = Game::<B>::gm_packet(&scene)?;
@@ -314,7 +314,7 @@ where
         );
         store
             .append_instruction(
-                self.branch,
+                self.chat,
                 &self.request_message(&prompts, request)?,
                 pending.sequence_id,
             )
@@ -327,7 +327,7 @@ where
                 &call.child(pending.requesting_tool_execution_id),
                 agent::Turn {
                     events: self.game.world(pending.world_id)?.events.clone(),
-                    branch: self.branch,
+                    chat: self.chat,
                     static_messages: &[role],
                     dynamic_context: agent::DynamicContext::Fixed(&[scene_packet.as_str()]),
                     tools: &tools,
@@ -924,11 +924,11 @@ where
             self.budget
                 .spend(0)
                 .context("asking a character about an intervention")?;
-            let branch = game.store.npc_branch(character_id).await?;
+            let chat = game.store.npc_chat(character_id).await?;
             let name = game.store.character_name(character_id).await?;
             game.store
                 .append_instruction(
-                    branch,
+                    chat,
                     &Message::text(Role::User, question),
                     pending.sequence_id,
                 )
@@ -937,7 +937,7 @@ where
                 .store
                 .start_invocation(
                     Some(pending.sequence_id),
-                    branch,
+                    chat,
                     Some(tool_execution_id),
                     None,
                 )
@@ -946,7 +946,7 @@ where
             let (inference, call, decision) = match game
                 .ask_npc(
                     &world,
-                    branch,
+                    chat,
                     pending.sequence_id,
                     invocation_id,
                     character_id,
@@ -965,7 +965,7 @@ where
             let execution_id = game
                 .store
                 .record_reaction(
-                    branch,
+                    chat,
                     invocation_id,
                     inference,
                     &call,

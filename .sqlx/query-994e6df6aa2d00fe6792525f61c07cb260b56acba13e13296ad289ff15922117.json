@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT \"group\".id AS group_id, location.id AS location_id, location.name AS location_name, location.description AS location_description, location.gm_notes, \"group\".gm_notes AS group_gm_notes FROM \"group\" JOIN location ON location.id = \"group\".location_id WHERE \"group\".chat_id = ? AND \"group\".world_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "group_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "location_id",
+        "ordinal": 1,
+        "type_info": "Integer"
+      },
+      {
+        "name": "location_name",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "location_description",
+        "ordinal": 3,
+        "type_info": "Text"
+      },
+      {
+        "name": "gm_notes",
+        "ordinal": 4,
+        "type_info": "Text"
+      },
+      {
+        "name": "group_gm_notes",
+        "ordinal": 5,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "994e6df6aa2d00fe6792525f61c07cb260b56acba13e13296ad289ff15922117"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO agent_history (agent_id, chat_id) VALUES (?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "a9f7318b2670ebce8d325cfba1ef4657d0719fbbfd9ad9727440934d903187fe"
+}

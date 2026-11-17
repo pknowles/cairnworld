@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_source (chat_id, ordinal, source_chat_id, through_position) VALUES (?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "81889ad434c3e1ff80025d7b4c6745824bcba7cd1f57214c5453e6f28a4d2f67"
+}

@@ -226,7 +226,7 @@ pub struct Usage {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum Segment {
-    /// Frozen group provenance for a historical branch, presented as a user turn.
+    /// Frozen group provenance for a historical chat, presented as a user turn.
     Provenance {
         provenance: i64,
     },
@@ -284,7 +284,7 @@ pub enum DevEvent {
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct PositionRange {
-    pub branch_id: i64,
+    pub chat_id: i64,
     pub first_position: i64,
     pub last_position: i64,
 }
@@ -314,7 +314,7 @@ pub struct PromptEvidenceView {
 pub struct RecordedInference {
     pub id: i64,
     pub agent_id: i64,
-    pub branch_id: i64,
+    pub chat_id: i64,
     pub history_entry_id: i64,
     pub sequence_id: Option<i64>,
     /// The inference whose tool call caused this one, resolved by joining
@@ -454,12 +454,12 @@ pub struct RawHistoryPageResponse {
 
 /// An opaque paging cursor over one agent's raw history: the head it is
 /// paging (so a page never silently starts describing a different agent) and
-/// the branch/position to resume after.
+/// the chat/position to resume after.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct RawHistoryCursor {
-    pub branch_id: i64,
+    pub chat_id: i64,
     pub cut: i64,
-    pub next_branch_id: i64,
+    pub next_chat_id: i64,
     pub next_position: i64,
     /// Pages the entries just before the key rather than from it onwards.
     #[serde(default)]
@@ -470,23 +470,23 @@ pub struct RawHistoryCursor {
 /// group currently uses it as its chat, that group's id/name. A chat its group has replaced
 /// has no group.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct BranchNode {
-    pub branch_id: i64,
-    /// Ordered bounded parents (`history_parent`'s own ordinal order): this
-    /// branch's history is each parent's own entries up to `through_position`,
-    /// in this order, followed by this branch's own entries.
-    pub parents: Vec<BranchParent>,
-    pub head: Option<BranchGroup>,
+pub struct ChatNode {
+    pub chat_id: i64,
+    /// Ordered bounded parents (`chat_source`'s own ordinal order): this
+    /// chat's history is each parent's own entries up to `through_position`,
+    /// in this order, followed by this chat's own entries.
+    pub parents: Vec<ChatSource>,
+    pub head: Option<InteractingCharactersLabel>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct BranchParent {
-    pub branch_id: i64,
+pub struct ChatSource {
+    pub chat_id: i64,
     pub through_position: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct BranchGroup {
+pub struct InteractingCharactersLabel {
     pub group_id: i64,
     pub group_name: String,
 }

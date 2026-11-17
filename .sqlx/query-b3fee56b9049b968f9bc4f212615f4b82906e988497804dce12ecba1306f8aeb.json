@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH RECURSIVE reach(chat_id, cut) AS ( SELECT ?, ? UNION SELECT p.source_chat_id, p.through_position FROM chat_source p JOIN reach r ON p.chat_id = r.chat_id ) SELECT chat_id AS \"chat_id!: i64\", MAX(cut) AS \"cut!: i64\" FROM reach GROUP BY chat_id ORDER BY chat_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "cut!: i64",
+        "ordinal": 1,
+        "type_info": "Null"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "b3fee56b9049b968f9bc4f212615f4b82906e988497804dce12ecba1306f8aeb"
+}

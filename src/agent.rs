@@ -7,7 +7,7 @@ use crate::{
     inspection::ToolDefinition,
     llm::{Backend, Content, Message, Response, Role, Sampling, ToolCall},
     settings::Limits,
-    store::{AgentBranch, CompactionPolicy, Segment, Store},
+    store::{AgentChat, CompactionPolicy, Segment, Store},
     tools::{self, AfterToolResult, Tool, TopologyChange},
 };
 
@@ -161,8 +161,8 @@ impl DynamicContext<'_> {
 /// live output remain invocation-local rather than becoming persisted state.
 pub struct Turn<'a> {
     pub events: tokio::sync::broadcast::Sender<crate::inspection::DevEvent>,
-    /// The branch selected and validated before this invocation begins.
-    pub branch: AgentBranch,
+    /// The chat selected and validated before this invocation begins.
+    pub chat: AgentChat,
     pub static_messages: &'a [Message],
     pub dynamic_context: DynamicContext<'a>,
     pub tools: &'a [Tool],
@@ -206,11 +206,11 @@ impl<'a> InvocationGuard<'a> {
     async fn start(
         store: &'a Store,
         sequence_id: Option<i64>,
-        branch: AgentBranch,
+        chat: AgentChat,
         parent_tool_execution_id: Option<i64>,
     ) -> Result<Self> {
         let invocation_id = store
-            .start_invocation(sequence_id, branch, parent_tool_execution_id, None)
+            .start_invocation(sequence_id, chat, parent_tool_execution_id, None)
             .await
             .context("starting agent invocation")?;
         Ok(Self {
@@ -288,11 +288,11 @@ pub async fn complete_aside<B: Backend>(
         turn.tools.is_empty() && turn.terminal_reminder.is_none(),
         "a side inference has no tools"
     );
-    let _active = call.enter(turn.branch.agent_id())?;
+    let _active = call.enter(turn.chat.agent_id())?;
     let invocation = InvocationGuard::start(
         store,
         call.sequence_id,
-        turn.branch,
+        turn.chat,
         call.parent_tool_execution_id,
     )
     .await?;
@@ -300,13 +300,13 @@ pub async fn complete_aside<B: Backend>(
     let result: Result<Settled> = async {
         budget.spend(0).context("resolving this side inference")?;
         backend
-            .before_agent(store, turn.branch, &turn.events)
+            .before_agent(store, turn.chat, &turn.events)
             .await
             .context("waiting for earlier deferred work for this agent")?;
         let dynamic_context = turn.dynamic_context.read().await?;
         let mut segments = context::segments(
             store,
-            turn.branch,
+            turn.chat,
             turn.static_messages,
             &dynamic_context
                 .iter()
@@ -328,7 +328,7 @@ pub async fn complete_aside<B: Backend>(
             backend,
             context::RecipeCompletion {
                 events: turn.events.clone(),
-                agent_id: turn.branch.agent_id(),
+                agent_id: turn.chat.agent_id(),
                 sequence_id: call.sequence_id,
                 invocation_id,
                 segments: &segments,
@@ -380,11 +380,11 @@ pub async fn complete_with_call_context<B: Backend>(
     on_token: impl FnMut(&str) + Send,
     on_activity: impl FnMut(String),
 ) -> Result<Settled> {
-    let _active = call.enter(turn.branch.agent_id())?;
+    let _active = call.enter(turn.chat.agent_id())?;
     let invocation = InvocationGuard::start(
         store,
         call.sequence_id,
-        turn.branch,
+        turn.chat,
         call.parent_tool_execution_id,
     )
     .await?;
@@ -430,7 +430,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
         invocation_id: i64,
     ) -> Result<Self> {
         backend
-            .before_agent(store, turn.branch, &turn.events)
+            .before_agent(store, turn.chat, &turn.events)
             .await
             .context("waiting for earlier deferred work for this agent")?;
         let definitions =
@@ -499,7 +499,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
             self.backend,
             context::RecordedCompletion {
                 events: self.turn.events.clone(),
-                branch: self.turn.branch,
+                chat: self.turn.chat,
                 sequence_id: self.call.sequence_id,
                 invocation_id: self.invocation_id,
                 static_messages: self.turn.static_messages,
@@ -528,7 +528,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
             return Ok(false);
         };
         tracing::error!(
-            agent_id = self.turn.branch.agent_id(),
+            agent_id = self.turn.chat.agent_id(),
             inference_id = completion.inference_id,
             reply = ?completion.response.content,
             "plain-text reply refused: the model must end its turn with a terminal tool call"
@@ -539,7 +539,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
             .context("flagging the refused plain-text reply")?;
         self.store
             .append_instruction(
-                self.turn.branch,
+                self.turn.chat,
                 &Message::text(Role::User, reminder),
                 self.call
                     .sequence_id
@@ -553,7 +553,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
     async fn settle(&self, completion: Completion, used_tools: bool) -> Result<Settled> {
         self.apply_accepted_group_changes().await?;
         self.backend
-            .after_agent(self.store, self.turn.branch, &self.turn.events)
+            .after_agent(self.store, self.turn.chat, &self.turn.events)
             .await
             .context("admitting any due deferred compaction")?;
         Ok(Settled {
@@ -635,7 +635,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
             .with_context(|| format!("executing tool call {}", call.id))?
         };
         let Some((status, result, after_result)) =
-            batch.record_outcome(self.turn.branch.agent_id(), index, outcome)
+            batch.record_outcome(self.turn.chat.agent_id(), index, outcome)
         else {
             return Ok(());
         };
@@ -760,16 +760,16 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
         compact_merge_sources(
             self.store,
             self.backend,
-            accepted.joined_branches(),
+            accepted.joined_chats(),
             self.budget.limits(),
             self.turn,
         )
         .await
-        .context("compacting merge source branches before applying topology changes")?;
+        .context("compacting merge source chats before applying topology changes")?;
         self.store
             .apply_accepted_topology(
                 accepted,
-                self.turn.branch.world_id(),
+                self.turn.chat.world_id(),
                 self.budget.limits().presence_departure_seconds,
             )
             .await
@@ -899,38 +899,38 @@ async fn close_failed_calls(
     }
 }
 
-/// Before a merge commits, each source group's own branch may need
+/// Before a merge commits, each source group's own chat may need
 /// compacting first (design.md's "Groups and shared GM history": "Before
-/// committing a merge, each incoming branch's unique suffix is eligible for
-/// compaction if its raw-message count exceeds `merge_branch_messages`...
+/// committing a merge, each incoming chat's unique suffix is eligible for
+/// compaction if its raw-message count exceeds `merge_chat_messages`...
 /// Run these jobs before capturing the final parent cuts, so their
 /// activation entries belong to the inherited history" and "group changes
 /// wait for affected pending compactions"). This runs before
 /// `apply_topology_changes`'s own transaction - no database transaction may
 /// span inference execution - so `apply_merge` naturally reads each source
-/// branch's already-updated settled position as its parent cut, with no
+/// chat's already-updated settled position as its parent cut, with no
 /// change needed there. Only proposals resolved in the invoking Game Master's
 /// world expose sources here; rejected proposals cannot trigger preparation.
 ///
-/// A branch may already have a pending job unrelated to this merge (e.g. an
+/// A chat may already have a pending job unrelated to this merge (e.g. an
 /// ordinary token-threshold trigger, independent of raw message count) even
-/// when its own count is under `merge_branch_messages` - `backend
+/// when its own count is under `merge_chat_messages` - `backend
 /// .before_agent` is used rather than calling `compaction::run` directly so
 /// an already-pending job is waited on through the same admission path a
 /// concurrently running deferred compaction uses, never resolved twice.
 async fn compact_merge_sources<B: Backend>(
     store: &Store,
     backend: &B,
-    joined: impl Iterator<Item = AgentBranch>,
+    joined: impl Iterator<Item = AgentChat>,
     limits: Limits,
     turn: &Turn<'_>,
 ) -> Result<()> {
-    for branch in joined {
-        let branch_id = branch.branch_id();
-        if store.uncovered_message_count(branch_id).await? > limits.merge_branch_messages as i64 {
+    for chat in joined {
+        let chat_id = chat.chat_id();
+        if store.uncovered_message_count(chat_id).await? > limits.merge_chat_messages as i64 {
             store
                 .enqueue_capacity_compaction(
-                    branch,
+                    chat,
                     0,
                     None,
                     CompactionPolicy {
@@ -942,16 +942,12 @@ async fn compact_merge_sources<B: Backend>(
                     },
                 )
                 .await
-                .with_context(|| {
-                    format!("enqueueing merge-time compaction for branch {branch_id}")
-                })?;
+                .with_context(|| format!("enqueueing merge-time compaction for chat {chat_id}"))?;
         }
         backend
-            .before_agent(store, branch, &turn.events)
+            .before_agent(store, chat, &turn.events)
             .await
-            .with_context(|| {
-                format!("waiting for compaction on merge source branch {branch_id}")
-            })?;
+            .with_context(|| format!("waiting for compaction on merge source chat {chat_id}"))?;
     }
     Ok(())
 }
@@ -1022,10 +1018,10 @@ mod tests {
         (store, db, agent)
     }
 
-    fn scripted_turn<'a>(branch: AgentBranch, tools: &'a [Tool]) -> Turn<'a> {
+    fn scripted_turn<'a>(chat: AgentChat, tools: &'a [Tool]) -> Turn<'a> {
         Turn {
             events: tokio::sync::broadcast::channel(256).0,
-            branch,
+            chat,
             static_messages: &[],
             dynamic_context: DynamicContext::Fixed(&[]),
             tools,
@@ -1048,7 +1044,7 @@ mod tests {
 
     async fn history(store: &Store, agent: i64) -> Vec<Message> {
         let segments = store
-            .live_segments(store.agent_branch(agent).await.unwrap())
+            .live_segments(store.agent_chat(agent).await.unwrap())
             .await
             .unwrap();
         store
@@ -1085,7 +1081,7 @@ mod tests {
             &backend,
             &Budget::new(Limits::default()),
             scripted_turn(
-                store.agent_branch(agent_id).await.unwrap(),
+                store.agent_chat(agent_id).await.unwrap(),
                 &[tools::test_echo()],
             ),
             |_| {},
@@ -1185,7 +1181,7 @@ mod tests {
             &backend,
             &Budget::new(Limits::default()),
             scripted_turn(
-                store.agent_branch(agent_id).await.unwrap(),
+                store.agent_chat(agent_id).await.unwrap(),
                 &[tools::test_echo()],
             ),
             |_| {},
@@ -1235,7 +1231,7 @@ mod tests {
             &backend,
             &Budget::new(Limits::default()),
             scripted_turn(
-                store.agent_branch(agent_id).await.unwrap(),
+                store.agent_chat(agent_id).await.unwrap(),
                 &[tools::test_echo()],
             ),
             |_| {},
@@ -1291,7 +1287,7 @@ mod tests {
             &backend,
             &Budget::new(Limits::default()),
             scripted_turn(
-                store.agent_branch(agent_id).await.unwrap(),
+                store.agent_chat(agent_id).await.unwrap(),
                 &[tools::test_echo()],
             ),
             |_| {},
@@ -1350,7 +1346,7 @@ mod tests {
             &store,
             &backend,
             &Budget::new(limits),
-            scripted_turn(store.agent_branch(agent_id).await.unwrap(), &tools),
+            scripted_turn(store.agent_chat(agent_id).await.unwrap(), &tools),
             |_| {},
             |_| {},
         )
@@ -1388,7 +1384,7 @@ mod tests {
             &store,
             &backend,
             &Budget::new(Limits::default()),
-            scripted_turn(store.agent_branch(agent_id).await.unwrap(), &tools),
+            scripted_turn(store.agent_chat(agent_id).await.unwrap(), &tools),
             |_| {},
             |_| {},
         )
@@ -1423,7 +1419,7 @@ mod tests {
             &store,
             &backend,
             &Budget::new(limits),
-            scripted_turn(store.agent_branch(agent_id).await.unwrap(), &tools),
+            scripted_turn(store.agent_chat(agent_id).await.unwrap(), &tools),
             |_| {},
             |_| {},
         )
@@ -1448,7 +1444,7 @@ mod tests {
             &store,
             &backend,
             &Budget::new(Limits::default()),
-            scripted_turn(store.agent_branch(agent_id).await.unwrap(), &tools),
+            scripted_turn(store.agent_chat(agent_id).await.unwrap(), &tools),
             |_| {},
             |_| {},
         )
@@ -1492,7 +1488,7 @@ mod tests {
             &store,
             &backend,
             &Budget::new(Limits::default()),
-            scripted_turn(store.agent_branch(agent_id).await.unwrap(), &tools),
+            scripted_turn(store.agent_chat(agent_id).await.unwrap(), &tools),
             |_| {},
             |_| {},
         )
@@ -1533,7 +1529,7 @@ mod tests {
             &store,
             &backend,
             &Budget::new(Limits::default()),
-            scripted_turn(store.agent_branch(agent_id).await.unwrap(), &tools),
+            scripted_turn(store.agent_chat(agent_id).await.unwrap(), &tools),
             |_| {},
             |_| {},
         )
@@ -1573,7 +1569,7 @@ mod tests {
             &store,
             &backend,
             &Budget::new(Limits::default()),
-            scripted_turn(store.agent_branch(agent_id).await.unwrap(), &tools),
+            scripted_turn(store.agent_chat(agent_id).await.unwrap(), &tools),
             |_| {},
             |_| {},
         )
@@ -1609,7 +1605,7 @@ mod tests {
             &backend,
             &Budget::new(Limits::default()),
             scripted_turn(
-                store.agent_branch(agent_id).await.unwrap(),
+                store.agent_chat(agent_id).await.unwrap(),
                 &[tools::test_echo()],
             ),
             |_| {},
@@ -1687,7 +1683,7 @@ mod tests {
             &backend,
             &Budget::new(Limits::default()),
             scripted_turn(
-                store.agent_branch(agent_id).await.unwrap(),
+                store.agent_chat(agent_id).await.unwrap(),
                 &[delivers_then_fails, tools::test_echo()],
             ),
             |_| {},
@@ -1751,7 +1747,7 @@ mod tests {
             &backend,
             &Budget::new(Limits::default()),
             scripted_turn(
-                store.agent_branch(agent_id).await.unwrap(),
+                store.agent_chat(agent_id).await.unwrap(),
                 &[explodes, tools::test_echo()],
             ),
             |_| {},
@@ -1792,7 +1788,7 @@ mod tests {
             max_output_tokens: 1_024,
             compact_before_next_input_tokens: 32_768,
             keep_raw_messages: 32,
-            merge_branch_messages: 64,
+            merge_chat_messages: 64,
             presence_departure_seconds: 60,
         };
         let repeat = || {
@@ -1812,7 +1808,7 @@ mod tests {
             &backend,
             &budget,
             scripted_turn(
-                store.agent_branch(agent_id).await.unwrap(),
+                store.agent_chat(agent_id).await.unwrap(),
                 &[tools::test_echo()],
             ),
             |_| {},
@@ -1843,7 +1839,7 @@ mod tests {
             max_output_tokens: 1_024,
             compact_before_next_input_tokens: 32_768,
             keep_raw_messages: 32,
-            merge_branch_messages: 64,
+            merge_chat_messages: 64,
             presence_departure_seconds: 60,
         });
         let repeat = || {
@@ -1862,7 +1858,7 @@ mod tests {
             &backend,
             &budget,
             scripted_turn(
-                store.agent_branch(agent_id).await.unwrap(),
+                store.agent_chat(agent_id).await.unwrap(),
                 &[tools::test_echo()],
             ),
             |_| {},
@@ -1911,7 +1907,7 @@ mod tests {
         let guard = InvocationGuard::start(
             &store,
             None,
-            store.agent_branch(agent_id).await.unwrap(),
+            store.agent_chat(agent_id).await.unwrap(),
             None,
         )
         .await
@@ -1919,13 +1915,13 @@ mod tests {
         drop(guard);
     }
 
-    /// A merge source branch whose own uncovered messages exceed
-    /// `merge_branch_messages` must be compacted before the merge commits;
+    /// A merge source chat whose own uncovered messages exceed
+    /// `merge_chat_messages` must be compacted before the merge commits;
     /// one that stays under the threshold must be left alone (design.md:
-    /// "each incoming branch's unique suffix is eligible for compaction if
-    /// its raw-message count exceeds merge_branch_messages").
+    /// "each incoming chat's unique suffix is eligible for compaction if
+    /// its raw-message count exceeds merge_chat_messages").
     #[tokio::test]
-    async fn compact_merge_sources_compacts_only_branches_over_the_threshold() {
+    async fn compact_merge_sources_compacts_only_chats_over_the_threshold() {
         let TestWorld {
             db: _db,
             store,
@@ -1941,18 +1937,18 @@ mod tests {
             .await
             .unwrap();
 
-        // Split the player off from Toma so each side gets its own branch:
+        // Split the player off from Toma so each side gets its own chat:
         // the player's side is seeded with raw messages (over threshold),
         // Toma's stays empty (under threshold).
         let split_trigger = store
             .begin_sequence(installed.world_id, "split")
             .await
             .unwrap();
-        let gm_history = store.group_branch(original_group_id).await.unwrap();
+        let gm_history = store.group_chat(original_group_id).await.unwrap();
         let split_invocation = store
             .start_invocation(
                 Some(split_trigger.id),
-                store.history_branch(gm_history.branch_id()).await.unwrap(),
+                store.chat(gm_history.chat_id()).await.unwrap(),
                 None,
                 None,
             )
@@ -2017,11 +2013,11 @@ mod tests {
             .await
             .unwrap();
         let under_group_id = store.character_group_id(toma_id).await.unwrap();
-        let over_history = store.group_branch(over_group_id).await.unwrap();
-        let under_history = store.group_branch(under_group_id).await.unwrap();
+        let over_history = store.group_chat(over_group_id).await.unwrap();
+        let under_history = store.group_chat(under_group_id).await.unwrap();
 
         // Seed the player's side with two raw messages - over a
-        // merge_branch_messages threshold of 1; Toma's side stays empty.
+        // merge_chat_messages threshold of 1; Toma's side stays empty.
         for text in ["The room creaks.", "A shadow moves."] {
             let trigger = store
                 .begin_sequence(installed.world_id, "seed")
@@ -2030,10 +2026,7 @@ mod tests {
             let invocation = store
                 .start_invocation(
                     Some(trigger.id),
-                    store
-                        .history_branch(over_history.branch_id())
-                        .await
-                        .unwrap(),
+                    store.chat(over_history.chat_id()).await.unwrap(),
                     None,
                     None,
                 )
@@ -2076,7 +2069,7 @@ mod tests {
         }
 
         let limits = Limits {
-            merge_branch_messages: 1,
+            merge_chat_messages: 1,
             ..Limits::default()
         };
         // A plain ScriptedBackend's before_agent is a no-op (only
@@ -2091,7 +2084,7 @@ mod tests {
         let backend = scheduler.foreground();
         let turn = Turn {
             events: tokio::sync::broadcast::channel(256).0,
-            branch: store.group_branch(over_group_id).await.unwrap(),
+            chat: store.group_chat(over_group_id).await.unwrap(),
             static_messages: &[],
             dynamic_context: DynamicContext::Fixed(&[]),
             tools: &[],
@@ -2103,10 +2096,7 @@ mod tests {
         let merge_invocation = store
             .start_invocation(
                 Some(split_trigger.id),
-                store
-                    .history_branch(over_history.branch_id())
-                    .await
-                    .unwrap(),
+                store.chat(over_history.chat_id()).await.unwrap(),
                 None,
                 None,
             )
@@ -2154,25 +2144,25 @@ mod tests {
             .record_topology_proposals(&mut accepted, changes)
             .await
             .unwrap();
-        compact_merge_sources(&store, &backend, accepted.joined_branches(), limits, &turn)
+        compact_merge_sources(&store, &backend, accepted.joined_chats(), limits, &turn)
             .await
             .unwrap();
 
         assert!(
             store
-                .latest_summary_for_branch(over_history.branch_id())
+                .latest_summary_for_chat(over_history.chat_id())
                 .await
                 .unwrap()
                 .is_some(),
-            "the over-threshold source branch must be compacted before the merge commits"
+            "the over-threshold source chat must be compacted before the merge commits"
         );
         assert!(
             store
-                .latest_summary_for_branch(under_history.branch_id())
+                .latest_summary_for_chat(under_history.chat_id())
                 .await
                 .unwrap()
                 .is_none(),
-            "an empty branch has nothing eligible and must be left untouched"
+            "an empty chat has nothing eligible and must be left untouched"
         );
     }
 }

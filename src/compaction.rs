@@ -32,7 +32,7 @@ pub async fn run<B: Backend>(
     // wall time". `job.sequence_id` is carried for display/linkage only;
     // this invocation's own start/finish never touches that sequence's row.
     let invocation_id = store
-        .start_invocation(job.sequence_id, job.branch, None, job.cause_inference_id)
+        .start_invocation(job.sequence_id, job.chat, None, job.cause_inference_id)
         .await
         .context("starting deferred compaction invocation")?;
     let result = Compaction {
@@ -108,7 +108,7 @@ impl<B: Backend> Compaction<'_, B> {
         loop {
             let input = summary_input(
                 self.store,
-                self.job.branch.branch_id(),
+                self.job.chat.chat_id(),
                 raw.keep,
                 self.job.cause_inference_id,
             )
@@ -144,27 +144,21 @@ impl<B: Backend> Compaction<'_, B> {
             return Ok(raw);
         }
         // The raw messages are what overflowed, so no more than they can be kept.
-        let uncovered = usize::try_from(
-            store
-                .uncovered_message_count(job.branch.branch_id())
-                .await?,
-        )
-        .context("raw message count exceeds usize")?;
+        let uncovered = usize::try_from(store.uncovered_message_count(job.chat.chat_id()).await?)
+            .context("raw message count exceeds usize")?;
         raw.keep = raw.keep.min(uncovered);
         // A request that still did not fit after an earlier recovery means the
         // messages that one kept were too big: keep half as many (the
         // declared halving on failure).
-        if let Some(previous) = store
-            .latest_summary_for_branch(job.branch.branch_id())
-            .await?
+        if let Some(previous) = store.latest_summary_for_chat(job.chat.chat_id()).await?
             && previous.reason == "capacity_recovery"
         {
             let halved = usize::try_from(previous.retained_messages / 2)
                 .context("retained message count exceeds usize")?;
             if halved < raw.keep {
                 tracing::warn!(
-                    agent_id = job.branch.agent_id(),
-                    branch_id = job.branch.branch_id(),
+                    agent_id = job.chat.agent_id(),
+                    chat_id = job.chat.chat_id(),
                     requested_tokens = job.next_input_tokens,
                     was = raw.keep,
                     now = halved,
@@ -178,7 +172,7 @@ impl<B: Backend> Compaction<'_, B> {
 
     async fn summarize(&self, input: &SummaryInput, raw: &RawToKeep) -> Result<Summarized> {
         let covered_ranges = [PositionRange {
-            branch_id: self.job.branch.branch_id(),
+            chat_id: self.job.chat.chat_id(),
             first_position: input.covered + 1,
             last_position: input.split,
         }];
@@ -187,7 +181,7 @@ impl<B: Backend> Compaction<'_, B> {
             self.backend,
             context::RecipeCompletion {
                 events: self.events.clone(),
-                agent_id: self.job.branch.agent_id(),
+                agent_id: self.job.chat.agent_id(),
                 // Ties the summary's inference to the event that queued this job.
                 sequence_id: self.job.sequence_id,
                 invocation_id: self.invocation_id,
@@ -239,8 +233,8 @@ impl RawToKeep {
         }
         let halved = self.keep / 2;
         tracing::warn!(
-            agent_id = job.branch.agent_id(),
-            branch_id = job.branch.branch_id(),
+            agent_id = job.chat.agent_id(),
+            chat_id = job.chat.chat_id(),
             requested_tokens = job.next_input_tokens,
             configured,
             was = self.keep,
@@ -268,20 +262,18 @@ impl SummaryInput {
 
 async fn summary_input(
     store: &Store,
-    branch_id: i64,
+    chat_id: i64,
     keep_raw_messages: usize,
     cause_inference_id: Option<i64>,
 ) -> Result<SummaryInput> {
-    let previous = store.latest_summary_for_branch(branch_id).await?;
+    let previous = store.latest_summary_for_chat(chat_id).await?;
     let covered = previous.as_ref().map_or(-1, |summary| {
         summary
             .covered_ranges
             .last()
             .map_or(-1, |range| range.last_position)
     });
-    let split = store
-        .raw_split_for_branch(branch_id, keep_raw_messages)
-        .await?;
+    let split = store.raw_split_for_chat(chat_id, keep_raw_messages).await?;
     let prompt = store
         .store_prompt_text(&crate::prompts::current()?.compaction.summary_request)
         .await
@@ -304,7 +296,7 @@ async fn summary_input(
     if split > covered {
         segments.push(Segment::Messages {
             messages: PositionRange {
-                branch_id,
+                chat_id,
                 first_position: covered + 1,
                 last_position: split,
             },
@@ -411,13 +403,13 @@ mod tests {
         dynamic_context: &[&str],
         tools: &[crate::llm::ToolDefinition],
     ) {
-        let branch = store.agent_branch(agent_id).await.unwrap();
+        let chat = store.agent_chat(agent_id).await.unwrap();
         let segments =
-            context::segments(store, branch, static_messages, dynamic_context, tools, None)
+            context::segments(store, chat, static_messages, dynamic_context, tools, None)
                 .await
                 .unwrap();
         let invocation_id = store
-            .start_invocation(None, branch, None, None)
+            .start_invocation(None, chat, None, None)
             .await
             .unwrap();
         context::complete_recipe(
@@ -459,7 +451,7 @@ mod tests {
     ) -> Result<()> {
         complete_turn(store, backend, agent_id, limits, &[]).await;
         let job = store
-            .pending_compaction_for_branch(store.agent_branch(agent_id).await?.branch_id())
+            .pending_compaction_for_chat(store.agent_chat(agent_id).await?.chat_id())
             .await?
             .context("completed turn did not queue compaction")?;
         run(
@@ -505,7 +497,7 @@ mod tests {
             max_output_tokens: 10,
             compact_before_next_input_tokens: 100,
             keep_raw_messages,
-            merge_branch_messages: 64,
+            merge_chat_messages: 64,
             presence_departure_seconds: 60,
         }
     }
@@ -541,7 +533,7 @@ mod tests {
         )
         .await;
         let job = store
-            .pending_compaction_for_branch(store.agent_branch(agent).await.unwrap().branch_id())
+            .pending_compaction_for_chat(store.agent_chat(agent).await.unwrap().chat_id())
             .await
             .unwrap()
             .unwrap();
@@ -665,7 +657,7 @@ mod tests {
         };
         store
             .enqueue_capacity_compaction(
-                store.agent_branch(agent).await.unwrap(),
+                store.agent_chat(agent).await.unwrap(),
                 101,
                 None,
                 CompactionPolicy {
@@ -785,7 +777,7 @@ mod tests {
         let summary = store.latest_summary(agent).await.unwrap().unwrap();
         assert_eq!(summary.covered_ranges.last().unwrap().last_position, 1);
         let live = store
-            .live_segments(store.agent_branch(agent).await.unwrap())
+            .live_segments(store.agent_chat(agent).await.unwrap())
             .await
             .unwrap();
         let request = store
@@ -898,7 +890,7 @@ mod tests {
             max_output_tokens: 10,
             compact_before_next_input_tokens: 100,
             keep_raw_messages: 1,
-            merge_branch_messages: 64,
+            merge_chat_messages: 64,
             presence_departure_seconds: 60,
         };
 

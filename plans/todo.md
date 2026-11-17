@@ -6,15 +6,17 @@ checklist for each complete slice. In particular, checks like "Check the order
 of implementation works and that the plan doesn't require features that aren't
 there yet". Remove and archive only verified completions.
 
-- [Character builder](character-builder.md): character creation works on a
-  builder, and the character is created complete with its interacting set and
-  position; the `character_group` table goes.
 - [Chat, interacting-character and turn names](chat-interacting-characters-and-turn-names.md): names from the declarations or the data they hold,
   including "group" to "interacting characters" and consistent chat/source
   names across the schema, Rust, inspection API, cursors, URLs and UI. Owns
   the shared renames. Must be completed, verified and committed before parallel
   inspector work starts. Before game time, which writes much new
   character, group and turn code that would otherwise need renaming straight away.
+  The `character_group` table and its `group_id` column keep their names until the
+  Character builder below removes them; the builder is written with the new names.
+- [Character builder](character-builder.md): character creation works on a
+  builder, and the character is created complete with its interacting set and
+  position; the `character_group` table goes.
 - [Unified game time](unified-game-time.md): resolve the explicit timing design
   questions, then implement character activities, short-resource ready-times,
   EndTurn, individual initiative, player deadlines and timed effects. Supplies

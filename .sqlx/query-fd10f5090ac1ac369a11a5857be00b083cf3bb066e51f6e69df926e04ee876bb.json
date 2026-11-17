@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat SET next_position = next_position + 1 WHERE id = ? RETURNING next_position - 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "next_position - 1",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fd10f5090ac1ac369a11a5857be00b083cf3bb066e51f6e69df926e04ee876bb"
+}

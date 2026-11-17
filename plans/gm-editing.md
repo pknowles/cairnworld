@@ -148,7 +148,7 @@ first version; the second checkpoint extends this measurement to retrieval.
   persisted values. Editing tools return the committed change and resulting
   size/budget information as ordinary tool results, ready for the next inference;
   no separate review agent, undo stage or mandatory verification inference.
-- Resolve authority from the calling GM's world and group branch. It may edit
+- Resolve authority from the calling GM's world and group chat. It may edit
   current group members' placement and authorized local descriptions/GM notes,
   and read applicable local Storyteller notes. Storyteller notes are read-only
   to the GM. World-level GM notes are accessible through the world reference;

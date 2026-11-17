@@ -277,8 +277,8 @@ fn router(app: App, sessions: SqliteStore, secure_cookies: bool) -> Router {
             get(inspect_agent_history),
         )
         .route(
-            "/world/{world_id}/inspect/agents/{agent_id}/branches",
-            get(inspect_agent_branches),
+            "/world/{world_id}/inspect/agents/{agent_id}/chats",
+            get(inspect_agent_chats),
         )
         .route("/world/{world_id}/inspect/objects", get(inspect_objects))
         .route("/world/{world_id}/inspect/events", get(inspect_events))
@@ -782,13 +782,13 @@ impl InspectPage {
 }
 
 /// Raw history paging uses an opaque cursor (`store::RawHistoryCursor`), not
-/// a bare id, since a page boundary must name the exact branch/position to
+/// a bare id, since a page boundary must name the exact chat/position to
 /// resume from rather than a single history-entry id.
 #[derive(Deserialize)]
 struct RawHistoryPage {
     /// The agent's chat, which the first page pages; ignored once `after` names a page to
     /// resume, which already carries its own chat.
-    branch: Option<i64>,
+    chat: Option<i64>,
     entry: Option<i64>,
     /// JSON-encoded `RawHistoryCursor`, as returned by a previous page.
     after: Option<String>,
@@ -918,20 +918,18 @@ async fn inspect_agent_history(
                 .resume_raw_history_cursor(viewer.id, world_id, agent_id, cursor)
                 .await?
         }
-        None => match (page.branch, page.entry) {
-            (Some(branch_id), Some(entry_id)) => {
+        None => match (page.chat, page.entry) {
+            (Some(chat_id), Some(entry_id)) => {
                 app.store
-                    .raw_history_cursor_at(viewer.id, world_id, agent_id, branch_id, entry_id)
+                    .raw_history_cursor_at(viewer.id, world_id, agent_id, chat_id, entry_id)
                     .await?
             }
             (_, Some(_)) => {
-                return Err(WebError::bad_request(
-                    "a raw history entry needs its branch",
-                ));
+                return Err(WebError::bad_request("a raw history entry needs its chat"));
             }
-            (branch_id, None) => {
+            (chat_id, None) => {
                 app.store
-                    .first_raw_history_cursor(viewer.id, world_id, agent_id, branch_id)
+                    .first_raw_history_cursor(viewer.id, world_id, agent_id, chat_id)
                     .await?
             }
         },
@@ -945,7 +943,7 @@ async fn inspect_agent_history(
 
 /// An agent's chat with the chats it continues and its group, fetched once, separate from
 /// the chat's own paged entries.
-async fn inspect_agent_branches(
+async fn inspect_agent_chats(
     State(app): State<App>,
     session: Session,
     Path((world_id, agent_id)): Path<(i64, i64)>,
@@ -953,7 +951,7 @@ async fn inspect_agent_branches(
     let viewer = session_user(&app.store, &session).await?;
     Ok(Json(
         app.store
-            .gm_branch_graph(viewer.id, world_id, agent_id)
+            .gm_chat_graph(viewer.id, world_id, agent_id)
             .await?,
     ))
 }
@@ -2274,7 +2272,7 @@ mod tests {
             .unwrap();
 
         // A real split, so check_developer_mode.cjs can exercise the GM's
-        // branch-graph DAG view (D6), not just the trivial one-branch case
+        // chat-graph DAG view (D6), not just the trivial one-chat case
         // every other agent still uses.
         let original_group_id = store
             .character_group_id(installed.member.character_id)
@@ -2288,7 +2286,7 @@ mod tests {
             .fetch_one(&store.pool())
             .await
             .unwrap();
-        let gm_history = store.group_branch(original_group_id).await.unwrap();
+        let gm_history = store.group_chat(original_group_id).await.unwrap();
         let split_trigger = store
             .begin_sequence(world_id, "browser inspection split fixture")
             .await
@@ -2296,7 +2294,7 @@ mod tests {
         let split_invocation = store
             .start_invocation(
                 Some(split_trigger.id),
-                store.history_branch(gm_history.branch_id()).await.unwrap(),
+                store.chat(gm_history.chat_id()).await.unwrap(),
                 None,
                 None,
             )
@@ -2632,7 +2630,7 @@ mod tests {
         // Live update checks drive Store's test-only event hooks one step at
         // a time. Give them their own valid, un-compacted history instead of
         // fabricating a new inference from the action above after its real
-        // deferred compaction has changed the branch.
+        // deferred compaction has changed the chat.
         let live_agent_id = store.create_agent(world_id).await.unwrap();
         let live_sequence = store
             .begin_sequence(world_id, "browser live inspection fixture")
@@ -2678,7 +2676,7 @@ mod tests {
             let live_inferences = Arc::clone(&started_inferences);
             async move {
                 let segments = store
-                    .live_segments(store.agent_branch(step.agent_id).await.unwrap())
+                    .live_segments(store.agent_chat(step.agent_id).await.unwrap())
                     .await
                     .unwrap();
                 let request = store
@@ -2688,7 +2686,7 @@ mod tests {
                 let invocation_id = store
                     .start_invocation(
                         Some(step.sequence_id),
-                        store.agent_branch(step.agent_id).await.unwrap(),
+                        store.agent_chat(step.agent_id).await.unwrap(),
                         step.parent_tool_execution_id,
                         None,
                     )
@@ -3618,12 +3616,12 @@ mod tests {
             request(
                 &app,
                 "GET",
-                &format!("/world/{world_id}/inspect/agents/{other_agent}/branches"),
+                &format!("/world/{world_id}/inspect/agents/{other_agent}/chats"),
                 Some(&owner_session),
             )
             .await,
             StatusCode::INTERNAL_SERVER_ERROR,
-            "an agent from another world must be rejected for its branch graph too"
+            "an agent from another world must be rejected for its chat graph too"
         );
     }
 

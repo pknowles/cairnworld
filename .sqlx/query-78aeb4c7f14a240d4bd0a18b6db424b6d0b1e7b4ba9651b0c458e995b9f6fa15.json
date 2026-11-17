@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT history_entry.chat_id FROM inference JOIN history_entry ON history_entry.id = inference.history_entry_id WHERE inference.id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "78aeb4c7f14a240d4bd0a18b6db424b6d0b1e7b4ba9651b0c458e995b9f6fa15"
+}

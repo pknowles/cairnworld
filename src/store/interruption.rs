@@ -44,7 +44,7 @@ impl Store {
         closure: &CallClosure<'_>,
     ) -> Result<()> {
         let inference = sqlx::query!(
-            "SELECT history_entry.branch_id, inference.output FROM inference \
+            "SELECT history_entry.chat_id, inference.output FROM inference \
              JOIN history_entry ON history_entry.id = inference.history_entry_id \
              WHERE inference.id = ?",
             inference_id,
@@ -70,7 +70,7 @@ impl Store {
                 Self::closing_result(transaction, closure, execution_id, began).await?;
             Self::record_closing_result(
                 transaction,
-                (inference.branch_id, inference_id),
+                (inference.chat_id, inference_id),
                 (&call.id, execution_id),
                 status,
                 &text,
@@ -158,7 +158,7 @@ impl Store {
     /// Give a call its result message and finish its execution row to match.
     async fn record_closing_result(
         transaction: &mut Transaction<'_, Sqlite>,
-        (branch_id, inference_id): (i64, i64),
+        (chat_id, inference_id): (i64, i64),
         (call_id, execution_id): (&str, i64),
         status: &str,
         text: &str,
@@ -166,7 +166,7 @@ impl Store {
         let error = (status == "failed").then_some(text);
         let (_, result_content_id) = Self::insert_message(
             transaction,
-            branch_id,
+            chat_id,
             &Message::tool_result(call_id.to_string(), text.to_string()),
             Some(inference_id),
             Some(execution_id),
@@ -425,15 +425,15 @@ mod tests {
     use crate::{
         llm::{Role, Sampling},
         scenario::Scenario,
-        store::{AgentBranch, TestDatabase, record_tool_batch_for_test as tool_batch},
+        store::{AgentChat, TestDatabase, record_tool_batch_for_test as tool_batch},
     };
 
     /// Every tool call the agent's next inference would be shown, with the
     /// text of its result if it has one.
-    async fn history_results(store: &Store, branch: AgentBranch) -> Vec<(String, Option<String>)> {
-        let segments = store.live_segments(branch).await.unwrap();
+    async fn history_results(store: &Store, chat: AgentChat) -> Vec<(String, Option<String>)> {
+        let segments = store.live_segments(chat).await.unwrap();
         let request = store
-            .request_for_segments(branch.agent_id(), &segments, Sampling::default())
+            .request_for_segments(chat.agent_id(), &segments, Sampling::default())
             .await
             .unwrap();
         let mut results: Vec<(String, Option<String>)> = Vec::new();
@@ -458,7 +458,7 @@ mod tests {
         results
     }
 
-    async fn agent_with_sequence(store: &Store) -> (AgentBranch, i64) {
+    async fn agent_with_sequence(store: &Store) -> (AgentChat, i64) {
         let world = store.create_world("test").await.unwrap();
         let agent = store.create_agent(world).await.unwrap();
         store
@@ -466,7 +466,7 @@ mod tests {
             .await
             .unwrap();
         let sequence = store.begin_sequence(world, "test turn").await.unwrap();
-        (store.agent_branch(agent).await.unwrap(), sequence.id)
+        (store.agent_chat(agent).await.unwrap(), sequence.id)
     }
 
     async fn installed_player(store: &Store) -> crate::store::InstalledWorld {
@@ -497,9 +497,9 @@ mod tests {
     async fn a_crash_between_calls_leaves_honest_results_and_valid_history() {
         let db = TestDatabase::new("interruption-test");
         let store = Store::open(db.path()).await.unwrap();
-        let (branch, sequence) = agent_with_sequence(&store).await;
+        let (chat, sequence) = agent_with_sequence(&store).await;
         let (inference, executions) =
-            tool_batch(&store, branch, sequence, &["done", "active", "waiting"]).await;
+            tool_batch(&store, chat, sequence, &["done", "active", "waiting"]).await;
         // The first call finished; the second had begun when the process died.
         store.begin_tool_execution(executions[0]).await.unwrap();
         store
@@ -515,7 +515,7 @@ mod tests {
 
         store.close_interrupted_turns().await.unwrap();
 
-        let results = history_results(&store, branch).await;
+        let results = history_results(&store, chat).await;
         assert_eq!(results.len(), 3);
         assert_eq!(results[0].1.as_deref(), Some("original result"));
         let active = results[1].1.as_deref().unwrap();
@@ -558,8 +558,8 @@ mod tests {
     async fn a_crash_before_execution_rows_exist_marks_every_call_not_executed() {
         let db = TestDatabase::new("interruption-test");
         let store = Store::open(db.path()).await.unwrap();
-        let (branch, sequence) = agent_with_sequence(&store).await;
-        let (inference, _) = tool_batch(&store, branch, sequence, &["one", "two"]).await;
+        let (chat, sequence) = agent_with_sequence(&store).await;
+        let (inference, _) = tool_batch(&store, chat, sequence, &["one", "two"]).await;
         sqlx::query("DELETE FROM tool_execution WHERE inference_id = ?")
             .bind(inference)
             .execute(&store.pool)
@@ -568,7 +568,7 @@ mod tests {
 
         store.close_interrupted_turns().await.unwrap();
 
-        let results = history_results(&store, branch).await;
+        let results = history_results(&store, chat).await;
         assert_eq!(results.len(), 2);
         assert!(
             results.iter().all(|(_, result)| result
@@ -583,13 +583,12 @@ mod tests {
         let db = TestDatabase::new("interruption-test");
         let store = Store::open(db.path()).await.unwrap();
         let installed = installed_player(&store).await;
-        let branch = store.agent_branch(installed.member.agent_id).await.unwrap();
+        let chat = store.agent_chat(installed.member.agent_id).await.unwrap();
         let sequence = store
             .begin_sequence(installed.world_id, "test turn")
             .await
             .unwrap();
-        let (_, executions) =
-            tool_batch(&store, branch, sequence.id, &["roll_hit_protection"]).await;
+        let (_, executions) = tool_batch(&store, chat, sequence.id, &["roll_hit_protection"]).await;
         store.begin_tool_execution(executions[0]).await.unwrap();
         // The roll committed with its recorded result; the process died before
         // the tool result message.
@@ -600,7 +599,7 @@ mod tests {
 
         store.close_interrupted_turns().await.unwrap();
 
-        let results = history_results(&store, branch).await;
+        let results = history_results(&store, chat).await;
         let result = results[0].1.as_deref().unwrap();
         assert!(
             result.contains(&format!("\"hp\":{hp}")),
@@ -614,12 +613,12 @@ mod tests {
             let db = TestDatabase::new("interruption-test");
             let store = Store::open(db.path()).await.unwrap();
             let installed = installed_player(&store).await;
-            let branch = store.agent_branch(installed.member.agent_id).await.unwrap();
+            let chat = store.agent_chat(installed.member.agent_id).await.unwrap();
             let sequence = store
                 .begin_sequence(installed.world_id, "test turn")
                 .await
                 .unwrap();
-            let (_, executions) = tool_batch(&store, branch, sequence.id, &["take"]).await;
+            let (_, executions) = tool_batch(&store, chat, sequence.id, &["take"]).await;
             store.begin_tool_execution(executions[0]).await.unwrap();
             let pending = store
                 .create_pending_action(
@@ -670,8 +669,8 @@ mod tests {
     async fn a_failed_call_records_its_error_and_the_rest_of_the_batch_is_not_executed() {
         let db = TestDatabase::new("interruption-test");
         let store = Store::open(db.path()).await.unwrap();
-        let (branch, sequence) = agent_with_sequence(&store).await;
-        let (inference, executions) = tool_batch(&store, branch, sequence, &["a", "b", "c"]).await;
+        let (chat, sequence) = agent_with_sequence(&store).await;
+        let (inference, executions) = tool_batch(&store, chat, sequence, &["a", "b", "c"]).await;
         store.begin_tool_execution(executions[0]).await.unwrap();
         store
             .complete_tool_result(
@@ -689,7 +688,7 @@ mod tests {
             .await
             .unwrap();
 
-        let results = history_results(&store, branch).await;
+        let results = history_results(&store, chat).await;
         let texts: Vec<_> = results
             .iter()
             .map(|(_, result)| result.clone().unwrap())
