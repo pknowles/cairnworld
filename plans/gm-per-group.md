@@ -14,12 +14,11 @@ relationships between groups in a git-style graph and opens the selected group's
 GM chat. Authority also includes the graph and history navigation requirements
 in [Developer Mode](../user_declarations.md#developer-mode).
 
-The current implementation uses one world GM agent (`world_gm`) with several
-group-specific history branches. Its inspector stacks those branches as chat
-sections; it does not draw the declared graph. Correct the ownership and replace
-that stacked interface. Keep history inheritance and compaction where they serve
-the declared split/merge behaviour; the graph is a view of those relationships,
-not another model-context or message-storage system.
+The remaining inspector work uses the existing one-agent-per-chat ownership and
+source-chat references. Replace the stacked-section interface with the declared
+graph and continuous history navigation. Keep history inheritance and compaction;
+the graph visualizes those relationships, not another model-context or transcript
+store. Do not reimplement the completed ownership slices described below.
 
 Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklist),
 [coding standards](../coding_standards.md) and [prompt standards](../prompt_standards.md).
@@ -29,27 +28,28 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
 - A group's GM is the agent of its current chat (`group.branch_id`); `history_branch.group_id`
   names the group each of its chats belongs to. `world_gm` is gone. A GM is an ordinary agent with
   an `agent_history` chat; nothing but a group's GM is called a GM.
-- A group that characters leave keeps its GM agent and chat with those who remain.
-  Leavers form a new group, whose GM agent/chat continues the old chat through its
-  settled position, or join another group, whose chat gains the old chat (the history
-  they bring) through its settled position. A group is deleted when its last
+- A group keeps its identity while it has characters. Changing its participants
+  closes its chat and starts its new GM agent's chat, continuing the source chats
+  through their settled positions. Leavers form a new group or join another
+  existing group. A group is deleted when its last
   character leaves; its GM agent/chat retains the participant IDs, labels and source
   relationships needed for inspection. Only GMs attached to existing groups take
   gameplay turns; recorded inferences and compaction belong to durable chats.
 - Preserve each chat's own messages separately from its inherited context.
   Inference assembly follows bounded source references, includes shared ancestry
   once and uses the existing compaction policy. Selecting a group in the
-  inspector initially loads only its own GM chat entries. Navigating to another
-  group changes which chat is being viewed, rather than flattening the whole DAG
-  into one agent's history. Prompts and extra inference context stay in the
+  inspector initially loads only its selected chat's own entries. Continuous
+  scrolling extends that history along a chosen path through adjacent chats;
+  it neither replaces the loaded history at each boundary nor flattens all DAG
+  ancestry into the selected agent's history. Prompts and extra context stay in the
   inference view; chat summaries remain expandable inline where made.
 - Compaction, budgets, invocation roles and tool surfaces work per chat as for
   every other agent; the merge-compaction preference in the declarations is
   unchanged.
-- Developer Mode provides a group/GM graph with split and merge edges. Every
-  graph node identifies a group and its GM agent/chat, one-to-one. Clicking it
-  opens that group's history. A name such as "Game Master - <group>" can label
-  its agent in the ordinary agent list as well.
+- Developer Mode provides an infinitely scrolling split/merge DAG, with one
+  node per stored chat/GM agent. Represent the containing group separately when
+  several chats belong to it. Show each name on the object storing it, following
+  the user's 2026-11-16 clarification. Clicking a chat opens its own history.
 - At a chat's beginning/end, scrolling can continue to a predecessor/successor
   group's chat. Choose the adjacent group with the most player characters, then
   the most characters in total; a remaining tie may take either path. Use the
@@ -66,10 +66,8 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
 | Materialize inherited message references into each new chat | Linear reads | Requires copying/reference expansion and shared-ancestor/summary deduplication at each transition; no demonstrated simplification. |
 | Summarize every source into a fresh chat | Small initial context | Forces lossy compaction even when histories are small, contrary to the declaration; rejected. |
 
-The existing `history_parent` schema enforces one agent for both endpoints.
-Replace that assumption with validated source-chat relationships between the
-groups' GM agents in the same world, preserving immutable cuts and acyclic
-ancestry. Do not simply remove foreign-history checks: arbitrary agents and
+Use the existing same-world `history_parent` source references and their
+immutable cuts and acyclic ancestry. Do not remove foreign-history checks: arbitrary agents and
 foreign-world chats must remain inaccessible. Reuse the existing traversal,
 shared-ancestor deduplication and captured input ranges with corrected ownership.
 Derive graph edges and history boundaries from these same transition records;
@@ -147,6 +145,125 @@ replacement is the only place that must change if the user wants A. The calls of
 applied one after another against the groups as they then stand, and a group left with nobody is
 deleted only after the last call, so a later call can refill it.
 
+## Inspector implementation decision (API review, 2026-11-17)
+
+This is source/API review, not a claim of compilation, browser testing or
+implemented pagination. No library was installed and no application code was run.
+
+| Approach | API evidence and fit | Decision |
+| --- | --- | --- |
+| `vix-git-graph` 2.0.2 | `assign_lanes(&[Commit])` initializes its lanes for each call; `Panel::append_page` retains and recomputes the full prefix. No public layout checkpoint/resume API. Prefix-stability tests are useful, but do not establish bounded incremental work. | Reject as a dependency. |
+| `sapling-renderdag` 0.1.0 | `GraphRowRenderer<N>::next_row` streams arbitrary node IDs and returns structured `GraphRow` geometry. However, `columns` and `Column` are private, and neither renderer checkpoint export nor restoration is exposed. The `serialize` feature serializes output rows, not renderer state. | Reject as a dependency; do not prescribe a fork or synthetic-node workaround. |
+| Application-owned streaming lane state | Store the small lane frontier explicitly with the page continuation. Follow the inspected row-at-a-time algorithms, with domain chat IDs and serializable state instead of Git CLI/TUI dependencies. | Selected because the required continuation API is absent from both candidates. |
+
+References, including exact infinite-scrolling DAG implementations:
+
+- [Vix published layout and paging API](https://docs.rs/crate/vix-git-graph/2.0.2/source/src/lib.rs),
+  [prefix-stability property test](https://docs.rs/crate/vix-git-graph/2.0.2/source/tests/lanes.rs).
+- Sapling published [renderer](https://docs.rs/crate/sapling-renderdag/0.1.0/source/src/render.rs)
+  and [private column state](https://docs.rs/crate/sapling-renderdag/0.1.0/source/src/column.rs).
+- Dolt Workbench's actual [infinite DAG component](https://github.com/dolthub/dolt-workbench/blob/81397f7b505eea32424ca40d5f5fc3decebbcab5/web/renderer/components/CommitGraph/Inner.tsx),
+  [page fetching](https://github.com/dolthub/dolt-workbench/blob/81397f7b505eea32424ca40d5f5fc3decebbcab5/web/renderer/hooks/useCommitListForCommitGraph/index.ts)
+  and [SQL](https://github.com/dolthub/dolt-workbench/blob/81397f7b505eea32424ca40d5f5fc3decebbcab5/graphql-server/src/queryFactory/dolt/queries.ts#L83).
+  This proves database-backed DAG infinite scroll, but its OFFSET/full-prefix
+  accumulation is not our continuation strategy.
+- VS Code Git Graph's [automatic loading](https://github.com/mhutchie/vscode-git-graph/blob/d7f43f429a9e024e896bac9fc65fdc530935c812/web/main.ts#L2008)
+  and [unloaded-parent edges](https://github.com/mhutchie/vscode-git-graph/blob/d7f43f429a9e024e896bac9fc65fdc530935c812/web/graph.ts#L384).
+  It reloads a growing prefix; reuse the behavior as a reference, not that query strategy.
+
+### Graph pages and layout
+
+- The network is the world's GM chats, not just one selected chat's ancestry.
+  Return chat IDs, owning group IDs/available labels, recorded participant counts
+  and ordered `(parent_chat_id, through_position)` edges. A shared ancestor is
+  one node with several edges. Message text is fetched only in the history pane.
+- Capture a world-scoped snapshot upper chat ID and page by descending chat ID,
+  using keyset predicates and LIMIT (existing inspection default 50, maximum 200).
+  `history_parent` requires parent IDs smaller than child IDs, so this is already
+  child-before-parent topological order. Filter to the authorized world's GM
+  chats in SQL. Fetch the page's parent edges/counts in bounded set queries, not
+  a recursive all-ancestor expansion or one query per node. The current chat
+  obtains its world through `agent`, so a plain global chat-ID scan could walk
+  arbitrarily many other worlds. Add immutable `history_branch.world_id`, enforced
+  against its agent by a composite foreign key to `agent(id, world_id)` and the
+  corresponding unique key. Index `(world_id, id)` for GM chats (`group_id IS NOT
+  NULL`), and `(parent_branch_id, branch_id)` for reverse-edge lookup. Populate
+  chat ownership from the validated agent at construction, not a caller-supplied
+  world claim. Preserve `group_id` as durable chat provenance when an empty live
+  group is deleted: its foreign key must not require that live row to survive or
+  clear the chat's GM classification. Follow the current fresh-schema policy.
+- `GraphFrontier` owns the ordered lane slots waiting for parent chat IDs.
+  For each node, record all incoming lanes waiting for it, join those at the
+  node, reuse a vacant lane for a new head, then continue to its ordered parents,
+  reusing a lane already waiting for the same parent. Preserve other lanes as
+  through-lines. Emit explicit node/link/padding geometry so a crossing is not
+  mistaken for a junction. Keep vacant slots until their routing is emitted;
+  trim trailing vacancies afterwards. This is layout state, not another graph
+  ownership model. Do not implement force-directed/general DAG optimization.
+- Persist the frontier at page boundaries as an inspection-derived checkpoint,
+  keyed by snapshot, layout-version and next chat key. Return the checkpoint ID
+  as the opaque continuation. Older-page requests resume that frontier and
+  process only the next page. Save the entering and exiting checkpoint for each
+  page so revisiting newer pages reconstructs identical geometry without
+  reversing the algorithm or keeping SQLite cursors/transactions open. The
+  checkpoint cache contains layout state only, never transcripts or another
+  canonical edge table; it is disposable and isolated from gameplay.
+- Bound active snapshots, checkpoint storage, page payload/edge count and lane
+  frontier memory explicitly before enabling this endpoint. Use bounded cache
+  eviction; expired continuations return a visible refresh requirement. Never
+  drop an edge/lane silently to meet a limit. Measure wide graphs as well as
+  long ones. A page's work may scale with the open frontier and its own edges,
+  not all earlier pages or message count.
+- Leptos renders the returned geometry as SVG alongside clickable chat rows.
+  An unloaded parent continues to the viewport edge and connects when loaded;
+  it is not a root or a terminated edge. Group containers continue across page
+  edges and are keyed by the stored group ID, even if their chats are interleaved.
+  A name belongs only to the object storing it; do not duplicate group labels
+  onto every chat or invent container names for deleted group rows.
+- Keep a bounded window of rendered pages, using measured spacer heights and
+  the saved checkpoint IDs to reload evicted pages. Preserve the visible row's
+  ID/pixel offset when prepending, evicting or expanding content. Graph and
+  message lists have separate continuation state. Discard late responses for a
+  replaced selection/snapshot and prevent duplicate requests per direction.
+- New chat nodes are announced as newer data; refresh starts a new snapshot
+  instead of inserting nodes above a partially consumed layout. Running
+  inference completion updates its existing message/history row by stable ID.
+  It does not allocate a second visible row or silently move a snapshot's cuts.
+
+### Continuous message history and deep links
+
+- Open a chat or message deep link directly with its own indexed entries, even
+  if the graph has not reached that node. Graph layout cannot start halfway
+  through with an empty frontier and claim the same lanes: locate a cached
+  checkpoint or advance through bounded metadata pages to the target, showing
+  cancellable progress. A cold graph seek can be proportional to preceding
+  graph nodes; do not hide that as constant-time access or load their messages.
+- The history window has an independent continuation at each end. Each records
+  the selected chat/position, direction, immutable cuts and chosen transition
+  edges. Capture an upper history-entry ID when opening that window; subsequent
+  pages exclude later inserts and retain each chosen source cut. Within a chat,
+  page its own `history_entry` positions; across a source edge, honor
+  `through_position`. The inference-context union is not this path.
+- At a fork choose the adjacent chat with the most recorded PC participants,
+  then most participants, with a stable choice for any remaining tie. Record the
+  chosen edge so reverse paging retraces it. Use `chat_participant` IDs; capture
+  current participants for any live candidate when making the choice. Other
+  edges remain named links that select an alternative path explicitly.
+- Crossing a split/merge appends/prepends a marker and the adjacent chat's rows
+  in the same scroll list; there is no button required to continue, pane reset
+  or replacement of all loaded entries. Markers link alternative groups/chats.
+  Markers and empty-chat transitions count against the response work budget so
+  a chain of empty chats still makes bounded progress with a continuation.
+  Use chat/entry identity, never equal text, to reconcile overlapping pages.
+- Every initial, continuation, checkpoint and target-entry request rechecks
+  membership, Developer Mode and world ownership. A cursor/cache hit does not
+  grant access; changing a world/chat key cannot expose foreign content.
+
+Implement the paging query/frontier codec and deterministic geometry first,
+then consume that exact response in Leptos, and finally connect message-path
+scrolling and deep links. This is one complete inspector slice; its prerequisite
+checks are not permission to ship a disconnected library demo as the feature.
+
 ## Build order
 
 The NPC gameplay and Storyteller branches are merged. Coordinate changes to
@@ -156,25 +273,21 @@ Storyteller plan's later steps depend on this ownership correction.
 1. Trace the group/GM selectors, split/merge, history validation, compaction and
    inspector against the aligned design. The declarations and this task authorize
    the ownership/graph correction; do not implement the old world-GM model again.
-2. Schema and store: `group.gm_agent_id`; one chat
-   per agent everywhere (add the constraint the schema now lacks), and same-world
-   source-chat references. Store source participant IDs and labels with their
-   chats before deleting replaced groups. Historical NPC response records must
-   refer to durable chat identity; live presence state must end with its group.
-   Remove `world_gm` and the special selectors for choosing among several
-   chats of one GM. Keep recorded inference provenance and exact reconstruction;
-   do not rewrite old inputs to pretend another agent produced them.
+2. Preserve the implemented schema: `group.branch_id` selects its current chat;
+   that chat's agent is its GM. Reuse same-world source references and
+   `chat_participant` IDs. Add the indexed world ownership, inspection checkpoints
+   and lifetime constraints specified above. Keep recorded provenance and exact reconstruction; do not rewrite
+   old inputs or introduce another group-to-GM selector.
 3. Game: the grouping calls of a reply are worked out together; a split creates a
    new group with its own GM agent/chat, a join adds the arriving history to the
    destination's chat, and a group is deleted when its last character leaves; GM turns select
    the group's GM agent. Successor work uses its actual agent's invocation under
    the same trigger/budget, not a source invocation reassigned to another agent.
    Shutdown, replay and admission retain their existing behaviour.
-4. Inspector: replace stacked multi-chat GM sections with the declared group/GM
-   graph, one-group history selection, scroll navigation and named clickable
-   boundaries. Share ordinary chat rendering/paging with other agents. The graph
-   is graphical, not merely a list of headings saying "continues from".
-   Decisions on step 4 (user, 2026-11-16; quotes in user_exerpts.md): show the stored data as it is. A name is shown on the object that stores it and not repeated elsewhere, so a group with several chats is drawn as one container carrying the group's name with its chats as nodes inside it; a name recorded on each chat (`history_branch.group_name`) is shown on that chat. There is no boundary to click or hop across: the graph shows the network and the history scrolls on through the chats along a path, like a git graph. The preferred-path rule (most player characters, then most characters) only chooses the direction where the path forks. The inline item that marks a split or merge names the other group(s) and jumps to them. Participant IDs are recorded on each closed chat (`chat_participant`, migration 0027) and the preferred-path rule counts them; a text list of names could not identify characters and was removed.
+4. Implement the graph pages, layout state and continuous history path specified
+   above as one inspector slice. Reuse ordinary message rendering and scroll
+   anchoring, not the old all-ancestor raw-history selector. Remove stacked
+   sections and their obsolete branch-selection parameter when this lands.
 5. Tests: split and merge produce the right agents and chat references; replaced
    group rows are absent and their GMs take no new gameplay turns; existing GM scenario tests pass unchanged in
    behaviour. Include shared ancestry, cross-world rejection and the navigation
@@ -187,12 +300,18 @@ Storyteller plan's later steps depend on this ownership correction.
 
 | Case | Required outcome |
 | --- | --- |
-| Group deletion and durable history | Each resulting group has one GM agent/chat; replaced group rows and live presence are gone, while their chats, participant IDs, recorded responses and inference evidence remain inspectable. |
+| Group deletion and durable history | Each populated group retains its identity and points at its current GM chat; only emptied groups disappear. Closed chats, participant IDs, recorded responses and inference evidence remain inspectable. |
 | Calls in one reply | Two characters moved into one group by two calls both join it, and the group keeps its id. A group whose last character is moved out and into which another character is moved in the same reply continues with that character. A call that cannot be satisfied is refused with a reason while the others apply. |
 | Joining brings history | After characters join, the destination GM's captured input contains the arriving group's history, labelled with that group, and the shared ancestor once. |
 | Split then merge | New own messages appear only in their group's chat; captured GM input contains the required source context, with the shared ancestor once. Expandable compaction and old inference reconstruction remain valid. |
 | Graph and selection | Browser displays groups connected by split/merge edges. Selecting either group opens that group's own entries, not all ancestors' messages. |
 | Navigation | Scrolling across both kinds of boundary chooses by PC count, then total count, allowing either final tie. Named boundary links reach every other source/result. No messages are lost or duplicated across paged navigation. |
+| Layout and page continuation | With page sizes 1, 2 and 50, a diamond, independent heads, repeated split/merge and a multi-parent merge produce the same graph edges and page geometry as uninterrupted traversal. Serialize/restore every frontier, reopen a saved page and verify identical incoming/outgoing lines. Unloaded parents remain continuations. Crossings never invent joins. |
+| Bounded work | Compare early/late pages of a long narrow graph and a wide graph. Record SQL plans/rows, response bytes, lane-state size, resident UI pages and elapsed work. Later pages do not replay the prefix or fetch transcripts. Cache eviction and cold seeking are explicit, bounded-progress operations. |
+| History page seams | Use tiny pages through empty chats and both sides of a merge, summary/failed-inference markers and repeated equal text with different IDs. Assert the chosen path/cuts and exactly the expected entry IDs, then reverse direction. No automatic ancestor-union traversal or pane reset. |
+| Browser scroll and live data | Scroll far enough to evict/reload pages in both directions, expand summaries and choose another fork. Preserve the visible entry and draft, ignore late requests for old selections, and update a running inference in place. New graph nodes require a refreshed snapshot; no changed lanes in the old snapshot. |
+| Deep links and containers | Open a message in an unloaded chat directly, then scroll both ways. Graph seeking shows progress when needed. Group containers/labels continue accurately across page edges without repeating a group name on each chat. |
+| Checkpoint authorization | Wrong-world, expired, malformed and over-budget continuations fail visibly. Cached layout never bypasses current membership or Developer Mode checks. No foreign chat/participant metadata is returned. |
 | Scope | Foreign-world or unrelated-agent ancestry and inspection requests fail without exposing private content. |
 
 Reuse existing split/merge/presence tests and the Developer Mode browser check.
