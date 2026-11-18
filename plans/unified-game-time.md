@@ -61,7 +61,7 @@ do not reopen them as undecided requirements:
   the character cannot do both. Combat moves, combat actions and initiating
   conversation interrupt the actor's long activity as declared; a recipient's
   reply does not itself interrupt theirs. The GM can also impose an interruption.
-- Travel approval starts an activity. The GM calls Interaction groupTravel after its end
+- Travel approval starts an activity. The GM calls GroupTravel after its end
   time to move the interaction group to the destination. Travel remains a dependent feature,
   but there is no remaining approval-versus-arrival contradiction to resolve.
 
@@ -184,7 +184,7 @@ time-ordering algorithm. Preserve departure perception before the split resolves
   this timing and canonical placement state; it does not add another clock.
 - [Rules and travel](playable-rules.md) adds actual attacks/damage and timed
   Travel/Follow through the same resources/activity resolution and interaction group history.
-  Approval starts the travel activity; Interaction groupTravel moves the interaction group only after
+  Approval starts the travel activity; GroupTravel moves the interaction group only after
   its end time, as the current declaration specifies.
   Cross-group synchronization and mid-travel placement need explicit policy;
   they are not solved by automatically completing activities when interaction groups merge.
