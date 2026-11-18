@@ -1556,13 +1556,18 @@ its allowance; EndTurn also advances unused resources as specified above. Neithe
 a response opportunity, Interrupt/Never mind, nor starting/replacing a long
 activity resets those timestamps. The scheduler derives due work from character
 activity ends and resource availability, reusing existing world execution rather
-than adding a separate combat scheduler. Actions advance the character times;
+than adding a separate combat scheduler. There is no "now": a
+character's time when it starts an action is its own implicit time, and everything
+time-dependent (EndTurn's ten seconds, effect expiry, activity ends, daylight) is
+compared with that character's time. Actions advance the character times;
 the GM assigns durations and resolves effects, not clock advances. Generally
 offer the oldest eligible ready time within each interaction group the next action
 opportunity, keeping characters together. Next idle time is the earliest ready
 time after current actions complete. An active long activity does not become idle
 merely because a short resource is unused. The calculation must still admit responses and
-voluntary stopping before completion.
+voluntary stopping before completion: a response or stop request to a perceived event
+is offered when the event is delivered, outside the ready-time ordering, because a reply
+is not an action and uses no resource.
 
 Long activities begin observably on approval, with GM-assigned duration greater
 than the short interval. They are intentions, not pre-applied completed outcomes.
@@ -1610,8 +1615,20 @@ delivery as other observable events, including NPC recipients.
   does not itself reset resources or cancel work already executing. No independent
   maximum-character-time world clock is authorized. Confirm time granularity/rounding and deterministic
   ordering when completion, effect expiry and an action share a timestamp.
-- Specify ranking/ties, when initiative order is retained/rerolled, and changes
-  in interaction group membership for the declared individual DEX initiative roll.
+- Time is whole seconds. Time zero is midnight; characters need not start at zero
+  (the Storyteller sets a character's starting time only when the character is alone
+  in its group; a character joining a group is synced to the earliest character time in
+  that existing group, even if that moves it backwards. If the character is busy, it
+  carries its remaining activity time over: its activity ends at the group's earliest
+  time plus the time it had remaining before joining. A starting policy to revise after playtesting). Daylight is derived from
+  the character's own time of day.
+- Within a group the lowest ready time acts first. Equal ready times are ordered by
+  initiative, highest roll first, then by character ID. Activity ends and effect
+  expiries at that same time resolve before any action at it, so the GM sees the
+  resolved state first. Initiative is nullable. It is reset to null when the character
+  starts a long non-combat action. Whenever the order of characters is ambiguous
+  (equal ready times) and a character's initiative is null, the code rolls it
+  implicitly (DEX roll in Rust, never an LLM tool call) and keeps it until the next reset.
 - Implement GM-assigned duration/action costs for generic attempts through the
   shared activity/resource path; a fixed classification of every request is not
   a prerequisite. Preserve response opportunities and the initiation/reply distinction.
