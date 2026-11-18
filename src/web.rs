@@ -280,6 +280,7 @@ fn router(app: App, sessions: SqliteStore, secure_cookies: bool) -> Router {
             "/world/{world_id}/inspect/agents/{agent_id}/chats",
             get(inspect_agent_chats),
         )
+        .route("/world/{world_id}/inspect/chats", get(inspect_chat_graph))
         .route("/world/{world_id}/inspect/objects", get(inspect_objects))
         .route("/world/{world_id}/inspect/events", get(inspect_events))
         .route("/world/{world_id}/invitations", post(create_invitation))
@@ -775,9 +776,23 @@ struct InspectPage {
     limit: Option<i64>,
 }
 
+/// How many rows an inspection page returns: the caller's `limit`, within 1 to 200, else 50.
+fn page_limit(limit: Option<i64>) -> i64 {
+    limit.unwrap_or(50).clamp(1, 200)
+}
+
+/// A page of the world's GM chat graph: `snapshot` and `before` are the previous page's `snapshot` and
+/// `next_before`, absent for the first page.
+#[derive(Deserialize)]
+struct ChatGraphQuery {
+    snapshot: Option<i64>,
+    before: Option<i64>,
+    limit: Option<i64>,
+}
+
 impl InspectPage {
     fn limit(&self) -> i64 {
-        self.limit.unwrap_or(50).clamp(1, 200)
+        page_limit(self.limit)
     }
 }
 
@@ -833,13 +848,13 @@ impl WorldObjectsPage {
     }
 
     fn limit(&self) -> i64 {
-        self.limit.unwrap_or(50).clamp(1, 200)
+        page_limit(self.limit)
     }
 }
 
 impl RawHistoryPage {
     fn limit(&self) -> i64 {
-        self.limit.unwrap_or(50).clamp(1, 200)
+        page_limit(self.limit)
     }
 
     fn after(&self) -> Result<Option<crate::store::RawHistoryCursor>, WebError> {
@@ -952,6 +967,28 @@ async fn inspect_agent_chats(
     Ok(Json(
         app.store
             .gm_chat_graph(viewer.id, world_id, agent_id)
+            .await?,
+    ))
+}
+
+/// A page of the world's GM chats and how they continue one another, newest first. The browser draws
+/// the graph from the pages it has loaded.
+async fn inspect_chat_graph(
+    State(app): State<App>,
+    session: Session,
+    Path(world_id): Path<i64>,
+    Query(page): Query<ChatGraphQuery>,
+) -> Result<impl IntoResponse, WebError> {
+    let viewer = session_user(&app.store, &session).await?;
+    Ok(Json(
+        app.store
+            .chat_graph_page(
+                viewer.id,
+                world_id,
+                page.snapshot,
+                page.before,
+                page_limit(page.limit),
+            )
             .await?,
     ))
 }
@@ -3552,6 +3589,7 @@ mod tests {
         let inspect_paths = [
             format!("/world/{world_id}/inspect/chat_turns"),
             format!("/world/{world_id}/inspect/agents"),
+            format!("/world/{world_id}/inspect/chats"),
             format!("/world/{world_id}/inspect/objects"),
         ];
 

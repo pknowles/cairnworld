@@ -482,6 +482,39 @@ pub struct ChatNode {
     pub head: Option<InteractionGroupLabel>,
 }
 
+/// One page of the world's GM chats, newest first: the nodes of Developer Mode's graph. The browser keeps
+/// the pages it has loaded and draws the graph from them; the server keeps no layout state.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ChatGraphPage {
+    /// The newest GM chat when the view opened. Each later page request sends it back, so chats made
+    /// since then do not shift the pages.
+    pub snapshot: i64,
+    pub nodes: Vec<ChatGraphNode>,
+    /// The interaction groups the nodes belong to, each once. A name is shown on the group that stores it.
+    pub groups: Vec<InteractionGroupLabel>,
+    /// Ask for the next, older page with `before` set to this; absent on the oldest page.
+    pub next_before: Option<i64>,
+}
+
+/// A GM chat in the graph. Its `sources` are the older chats it continues, in order: a split gives one,
+/// a merge gives several.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ChatGraphNode {
+    pub chat_id: i64,
+    /// The chat's agent, which opens its history.
+    pub agent_id: i64,
+    pub interaction_group_id: i64,
+    pub sources: Vec<ChatSource>,
+    /// Who was in the chat: recorded when it closed, or the group's characters while it is current.
+    pub participants: Participants,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Participants {
+    pub players: i64,
+    pub total: i64,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ChatSource {
     pub chat_id: i64,
@@ -490,7 +523,7 @@ pub struct ChatSource {
 
 /// An interaction group's id and name, shown by Developer Mode on a chat it uses or used. The name is
 /// for developers; models read which characters were in the group instead.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct InteractionGroupLabel {
     pub interaction_group_id: i64,
     pub interaction_group_name: String,
