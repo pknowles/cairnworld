@@ -2947,6 +2947,7 @@ mod tests {
             "check_hydration.cjs",
             "check_player_chat.cjs",
             "check_developer_mode.cjs",
+            "check_chat_graph.cjs",
             "check_world_detail.cjs",
             "check_generation_progress.cjs",
             "check_presence_chat.cjs",

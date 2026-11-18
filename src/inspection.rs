@@ -504,6 +504,9 @@ pub struct ChatGraphNode {
     /// The chat's agent, which opens its history.
     pub agent_id: i64,
     pub interaction_group_id: i64,
+    /// True while the group still uses this chat; false once its characters changed and a newer chat
+    /// replaced it.
+    pub current: bool,
     pub sources: Vec<ChatSource>,
     /// Who was in the chat: recorded when it closed, or the group's characters while it is current.
     pub participants: Participants,

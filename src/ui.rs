@@ -4,9 +4,12 @@ use serde::{Deserialize, Serialize};
 use crate::inspection::{DevEvent, ObjectType};
 
 #[cfg(feature = "hydrate")]
+mod chat_graph;
+
+#[cfg(feature = "hydrate")]
 use {
     crate::inspection::{
-        AgentInfo, ChatNode, ChatSource, ChatTurnInspection, ChatTurnNode, Content,
+        AgentInfo, ChatGraphPage, ChatNode, ChatSource, ChatTurnInspection, ChatTurnNode, Content,
         InteractionGroupLabel, MessageContent, MessageOrigin, RawHistoryCursor, RawHistoryEntry,
         RawHistoryPageResponse, RecordedAction, RecordedInference, RecordedOutcome, Request,
         Response, Role, ToolCall, WorldObjects,
@@ -142,10 +145,73 @@ pub enum InspectSelection {
         entry_id: Option<i64>,
     },
     Agents,
+    /// The world-wide graph of GM chats; selecting a chat in it opens `AgentHistory`.
+    Chats,
     Objects {
         object_type: Option<ObjectType>,
         id: Option<i64>,
     },
+}
+
+/// The parameters of an inspect URL, read for the view it names. Each view's parameters are read by one
+/// method, so a new view adds one small method and no branches to a larger one.
+#[cfg(feature = "hydrate")]
+struct InspectParams<'a> {
+    kind: &'a str,
+    query: &'a web_sys::UrlSearchParams,
+}
+
+#[cfg(feature = "hydrate")]
+impl InspectParams<'_> {
+    fn required(&self, name: &str) -> Result<i64, String> {
+        self.query
+            .get(name)
+            .ok_or_else(|| format!("inspect={} needs {name}", self.kind))?
+            .parse::<i64>()
+            .map_err(|_| format!("inspect={} has an invalid {name}", self.kind))
+    }
+
+    fn optional(&self, name: &str) -> Result<Option<i64>, String> {
+        self.query
+            .get(name)
+            .map(|value| value.parse())
+            .transpose()
+            .map_err(|_| format!("inspect={} has an invalid {name}", self.kind))
+    }
+
+    fn chat_turn(&self) -> Result<InspectSelection, String> {
+        Ok(InspectSelection::ChatTurn {
+            id: self.required("id")?,
+            entry_id: self.optional("entry")?,
+        })
+    }
+
+    fn inference(&self) -> Result<InspectSelection, String> {
+        Ok(InspectSelection::Inference(self.required("id")?))
+    }
+
+    fn history(&self) -> Result<InspectSelection, String> {
+        Ok(InspectSelection::AgentHistory {
+            agent_id: self.required("agent")?,
+            chat_id: self.optional("chat")?,
+            entry_id: self.optional("entry")?,
+        })
+    }
+
+    fn objects(&self) -> Result<InspectSelection, String> {
+        let object_type = self
+            .query
+            .get("type")
+            .map(|value| {
+                ObjectType::parse(&value)
+                    .ok_or_else(|| format!("inspect=objects has an invalid type {value:?}"))
+            })
+            .transpose()?;
+        Ok(InspectSelection::Objects {
+            object_type,
+            id: self.optional("id")?,
+        })
+    }
 }
 
 /// The inspect part of the existing game-page URL. It is deliberately a
@@ -173,44 +239,17 @@ impl InspectSelection {
         let Some(kind) = query.get("inspect") else {
             return Ok(None);
         };
-        let required = |name: &str| {
-            query
-                .get(name)
-                .ok_or_else(|| format!("inspect={kind} needs {name}"))?
-                .parse::<i64>()
-                .map_err(|_| format!("inspect={kind} has an invalid {name}"))
-        };
-        let optional = |name: &str| {
-            query
-                .get(name)
-                .map(|value| value.parse())
-                .transpose()
-                .map_err(|_| format!("inspect={kind} has an invalid {name}"))
-        };
-        Ok(Some(match kind.as_str() {
-            "chat_turn" => Self::ChatTurn {
-                id: required("id")?,
-                entry_id: optional("entry")?,
-            },
-            "inference" => Self::Inference(required("id")?),
-            "history" => Self::AgentHistory {
-                agent_id: required("agent")?,
-                chat_id: optional("chat")?,
-                entry_id: optional("entry")?,
-            },
-            "agents" => Self::Agents,
-            "objects" => Self::Objects {
-                object_type: query
-                    .get("type")
-                    .map(|value| {
-                        ObjectType::parse(&value)
-                            .ok_or_else(|| format!("inspect=objects has an invalid type {value:?}"))
-                    })
-                    .transpose()?,
-                id: optional("id")?,
-            },
-            _ => return Err(format!("unknown inspect view {kind:?}")),
-        }))
+        let params = InspectParams { kind: &kind, query };
+        match kind.as_str() {
+            "chat_turn" => params.chat_turn(),
+            "inference" => params.inference(),
+            "history" => params.history(),
+            "agents" => Ok(Self::Agents),
+            "chats" => Ok(Self::Chats),
+            "objects" => params.objects(),
+            _ => Err(format!("unknown inspect view {kind:?}")),
+        }
+        .map(Some)
     }
 
     fn write_to_location(selection: Option<Self>) -> Result<(), String> {
@@ -260,6 +299,7 @@ impl InspectSelection {
                 }
             }
             Self::Agents => query.set("inspect", "agents"),
+            Self::Chats => query.set("inspect", "chats"),
             Self::Objects { object_type, id } => {
                 query.set("inspect", "objects");
                 if let Some(object_type) = object_type {
@@ -368,6 +408,7 @@ enum InspectData {
         chats: Vec<ChatSection>,
     },
     Agents(Vec<AgentInfo>),
+    Chats(ChatGraphPage),
     Objects(WorldObjects),
 }
 
@@ -636,6 +677,12 @@ fn fetch_selection(
             move |agents| apply(InspectData::Agents(agents)),
             state.error,
         ),
+        InspectSelection::Chats => fetch_json(
+            format!("/world/{world_id}/inspect/chats"),
+            "chat graph",
+            move |page| apply(InspectData::Chats(page)),
+            state.error,
+        ),
         InspectSelection::Objects { object_type, id } => fetch_json(
             format!(
                 "/world/{world_id}/inspect/objects{}{}",
@@ -742,6 +789,8 @@ fn changed_matches(
         InspectData::AgentHistory { .. } => true,
         InspectData::Objects(_) => true,
         InspectData::Agents(_) => false,
+        // New chats do not move a graph that is partly drawn; its Refresh button starts a new snapshot.
+        InspectData::Chats(_) => false,
     }
 }
 
@@ -1142,6 +1191,7 @@ fn inspect_pane(
                 <h2 class="text-lg font-semibold">"Inspect"</h2>
                 <div class="flex gap-1">
                     <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Agents))>"Agents"</button>
+                    <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Chats))>"Chats"</button>
                     <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Objects { object_type: None, id: None }))>"Objects"</button>
                     <button class="btn btn-ghost btn-sm" on:click=move |_| inspect_open.set(false)>
                         "Close"
@@ -1236,6 +1286,9 @@ fn inspect_pane(
                         }.into_any(),
                         Some(InspectData::Agents(agents)) => view! {
                             <AgentsList agents selection/>
+                        }.into_any(),
+                        Some(InspectData::Chats(page)) => view! {
+                            <chat_graph::ChatGraphView world_id initial=page selection/>
                         }.into_any(),
                         Some(InspectData::Objects(objects)) => view! {
                             <ObjectsView world_id initial=objects selection/>
