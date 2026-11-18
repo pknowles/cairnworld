@@ -142,7 +142,7 @@ impl Store {
             .map(|row| (row.chat_id, row.agent_id))
             .fetch_optional(&mut *connection)
             .await
-            .with_context(|| format!("resolving interaction interaction group {id} in world {world_id}"))?;
+            .with_context(|| format!("resolving interaction group {id} in world {world_id}"))?;
             let Some((chat_id, agent_id)) = chat else {
                 return reject(format!(
                     "interaction group {id} is unavailable in this world"
@@ -178,7 +178,7 @@ impl Store {
             .pool
             .begin()
             .await
-            .context("starting interaction interaction group proposal transaction")?;
+            .context("starting interaction group proposal transaction")?;
         for (tool_call_id, tool_execution_id, change) in changes {
             let checked = match change {
                 Ok(change) => {
@@ -212,7 +212,7 @@ impl Store {
         transaction
             .commit()
             .await
-            .context("committing interaction interaction group proposal results")
+            .context("committing interaction group proposal results")
     }
 
     /// Apply the proposals a finished turn accepted, together, in call order. The chats of the
@@ -379,7 +379,7 @@ impl Store {
         )
         .fetch_one(&mut **transaction)
         .await
-        .context("creating new interaction interaction group")?;
+        .context("creating new interaction group")?;
         Self::attach_chat(transaction, chat_id, interaction_group_id).await?;
         Ok((interaction_group_id, chat_id))
     }
@@ -394,9 +394,7 @@ impl Store {
         )
         .fetch_one(&mut **transaction)
         .await
-        .with_context(|| {
-            format!("loading interaction interaction group {interaction_group_id}'s chat")
-        })
+        .with_context(|| format!("loading interaction group {interaction_group_id}'s chat"))
     }
 
     /// The interaction group's characters are about to change, so its GM agent and chat are closed and a new
@@ -428,9 +426,7 @@ impl Store {
         .map(|row| (row.world_id, row.chat_id))
         .fetch_one(&mut **transaction)
         .await
-        .with_context(|| {
-            format!("loading interaction interaction group {interaction_group_id}'s chat")
-        })?;
+        .with_context(|| format!("loading interaction group {interaction_group_id}'s chat"))?;
         Self::record_chat_label(transaction, interaction_group_id).await?;
         let through = Self::settled_position(transaction, closed).await?;
         let sources: Vec<(i64, i64)> = std::iter::once((closed, through))
@@ -444,9 +440,7 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| {
-            format!("giving interaction interaction group {interaction_group_id} its new chat")
-        })?;
+        .with_context(|| format!("giving interaction group {interaction_group_id} its new chat"))?;
         Self::attach_chat(transaction, new_chat, interaction_group_id).await
     }
 
@@ -461,14 +455,14 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("recording interaction interaction group {interaction_group_id}'s chat name"))?;
+        .with_context(|| format!("recording interaction group {interaction_group_id}'s chat name"))?;
         sqlx::query!(
             "INSERT INTO chat_participant (chat_id, character_id)              SELECT interaction_group.chat_id, character_interaction_group.character_id FROM interaction_group              JOIN character_interaction_group ON character_interaction_group.interaction_group_id = interaction_group.id              WHERE interaction_group.id = ?",
             interaction_group_id,
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("recording interaction interaction group {interaction_group_id}'s chat participants"))?;
+        .with_context(|| format!("recording interaction group {interaction_group_id}'s chat participants"))?;
         Ok(())
     }
 

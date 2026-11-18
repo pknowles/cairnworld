@@ -347,7 +347,7 @@ impl Store {
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading the characters of the interaction interaction group using chat {chat_id}"))
+        .with_context(|| format!("loading the characters of the interaction group using chat {chat_id}"))
     }
 
     /// The live history is, per chat touched by the bounded-source
@@ -495,9 +495,8 @@ impl Store {
         .with_context(|| {
             format!("loading GM history for interaction group {interaction_group_id}")
         })?;
-        let (world_id, agent_id, chat_id) = row.with_context(|| {
-            format!("interaction interaction group {interaction_group_id} does not exist")
-        })?;
+        let (world_id, agent_id, chat_id) = row
+            .with_context(|| format!("interaction group {interaction_group_id} does not exist"))?;
         Ok(AgentChat {
             world_id,
             agent_id,
