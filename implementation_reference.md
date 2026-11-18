@@ -368,10 +368,15 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   Vec<InteractionGroupLabel>, next_before}`. It keeps no layout state; the browser keeps the loaded
   pages. Closed chats count their recorded `chat_participant` characters, current chats their group's.
   `ui/chat_graph.rs`'s `ChatGraphView` (the pane's `Chats` selection, `?inspect=chats`) keeps the loaded pages and one
-  `chat_graph_layout::ChatGraphLayout`, a streaming `sapling-renderdag` `GraphRowRenderer` that draws each
-  chat as a row of box-drawing characters (lanes stay open for sources not yet loaded); an
-  `IntersectionObserver` sentinel loads the next older page, Refresh starts a new snapshot, and selecting
-  a row opens that chat's history. `scripts/check_chat_graph.cjs` checks it in the browser and saves
+  `chat_graph_layout::ChatGraphLayout`, which streams each chat to `sapling-renderdag`'s `GraphRowRenderer` and
+  reads that library's lane data (not its text output, whose glyphs can lose a line) into a grid of `Cell`s. A
+  cell holds separate joins (`vertical`, `horizontal`, `fork_left/right`, `merge_left/right`); the view draws
+  each as an SVG path next to the chat's label, and writes the joins onto the cell's `<g data-joins>`.
+  Lanes stay open for sources not yet loaded. An `IntersectionObserver` sentinel loads the next older page,
+  Refresh starts a new snapshot, and selecting a label opens that chat's history. The layout's tests trace
+  the drawn lanes back into edges for hand-written and random graphs at several page sizes and require the
+  chats' exact sources with no line left over; `scripts/check_chat_graph.cjs` repeats that trace from the
+  page's own SVG against the server's real sources, checks each label is level with its dot, and saves
   `target/tmp/chat-graph.png`.
   `Store::gm_chat_graph(viewer_id, world_id, agent_id)` (D6)
   returns the agent's chat (`ChatNode{chat_id, sources:
