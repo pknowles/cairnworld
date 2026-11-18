@@ -58,6 +58,7 @@ impl Store {
                     chat_id: chat.id,
                     agent_id: chat.agent_id,
                     interaction_group_id: chat.interaction_group_id,
+                    current: !chat.closed,
                     sources: sources.remove(&chat.id).unwrap_or_default(),
                     participants: counts.get(&chat.id).copied().unwrap_or_default(),
                 }
@@ -482,6 +483,7 @@ mod tests {
             "a current chat counts its group's characters: the player, Mara and Toma"
         );
         assert_eq!(by_chat(old).interaction_group_id, group_id);
+        assert!(by_chat(current).current && !by_chat(old).current);
         assert_eq!(
             page.groups,
             vec![InteractionGroupLabel {

@@ -367,6 +367,12 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   Vec<ChatGraphNode{chat_id, agent_id, interaction_group_id, sources, participants}>, groups:
   Vec<InteractionGroupLabel>, next_before}`. It keeps no layout state; the browser keeps the loaded
   pages. Closed chats count their recorded `chat_participant` characters, current chats their group's.
+  `ui/chat_graph.rs`'s `ChatGraphView` (the pane's `Chats` selection, `?inspect=chats`) keeps the loaded pages and one
+  `chat_graph_layout::ChatGraphLayout`, a streaming `sapling-renderdag` `GraphRowRenderer` that draws each
+  chat as a row of box-drawing characters (lanes stay open for sources not yet loaded); an
+  `IntersectionObserver` sentinel loads the next older page, Refresh starts a new snapshot, and selecting
+  a row opens that chat's history. `scripts/check_chat_graph.cjs` checks it in the browser and saves
+  `target/tmp/chat-graph.png`.
   `Store::gm_chat_graph(viewer_id, world_id, agent_id)` (D6)
   returns the agent's chat (`ChatNode{chat_id, sources:
   Vec<ChatSource{chat_id, through_position}>, head:
