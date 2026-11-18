@@ -1,0 +1,32 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH RECURSIVE ancestry(failed_id, ancestor_id) AS ( SELECT id, id FROM chat_turn WHERE error IS NOT NULL UNION SELECT ancestry.failed_id, inference.chat_turn_id FROM ancestry JOIN chat_turn_cause ON chat_turn_cause.child_chat_turn_id = ancestry.ancestor_id LEFT JOIN tool_execution ON tool_execution.id = chat_turn_cause.source_tool_execution_id LEFT JOIN message AS cause_message ON cause_message.id = chat_turn_cause.source_message_id JOIN inference ON inference.id = COALESCE(tool_execution.inference_id, cause_message.source_inference_id) WHERE inference.chat_turn_id IS NOT NULL UNION SELECT ancestry.failed_id, cause_message.trigger_chat_turn_id FROM ancestry JOIN chat_turn_cause ON chat_turn_cause.child_chat_turn_id = ancestry.ancestor_id JOIN message AS cause_message ON cause_message.id = chat_turn_cause.source_message_id WHERE cause_message.trigger_chat_turn_id IS NOT NULL) SELECT chat_turn.id AS \"chat_turn_id!: i64\", chat_turn.error AS \"error!\", chat_turn.error_position AS \"position!: i64\" FROM ancestry JOIN chat_turn ON chat_turn.id = ancestry.failed_id JOIN message ON message.trigger_chat_turn_id = ancestry.ancestor_id JOIN history_entry ON history_entry.id = message.id JOIN world_member ON world_member.world_id = chat_turn.world_id JOIN player_character ON player_character.member_id = world_member.id LEFT JOIN character_interaction_group ON character_interaction_group.character_id = player_character.character_id LEFT JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id AND interaction_group.retired_at IS NULL WHERE world_member.id = ? AND world_member.world_id = ? AND world_member.user_id = ? AND world_member.access = 'active' AND player_character.character_id = ? AND player_character.agent_id = ? AND chat_turn.error IS NOT NULL AND (? IS NULL OR chat_turn.id = ?) AND chat_turn.error_position > ? AND (history_entry.chat_id = (SELECT chat_id FROM agent_history WHERE agent_id = player_character.agent_id) OR (history_entry.chat_id = interaction_group.chat_id AND NOT EXISTS (SELECT 1 FROM message AS player_turn JOIN history_entry AS player_entry ON player_entry.id = player_turn.id JOIN agent_history ON agent_history.chat_id = player_entry.chat_id JOIN player_character AS turn_owner ON turn_owner.agent_id = agent_history.agent_id WHERE player_turn.trigger_chat_turn_id = ancestry.ancestor_id))) GROUP BY chat_turn.id ORDER BY chat_turn.error_position",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_turn_id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "error!",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "position!: i64",
+        "ordinal": 2,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "0d94d68eb05e0b9ace3c35af8e86827220e1be44fe6b0c68752bd455107131e4"
+}

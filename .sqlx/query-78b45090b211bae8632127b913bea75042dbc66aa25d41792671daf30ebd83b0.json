@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT spent_total FROM npc_discussion WHERE root_chat_turn_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "spent_total",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "78b45090b211bae8632127b913bea75042dbc66aa25d41792671daf30ebd83b0"
+}

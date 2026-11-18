@@ -6,10 +6,10 @@ use crate::inspection::{DevEvent, ObjectType};
 #[cfg(feature = "hydrate")]
 use {
     crate::inspection::{
-        AgentInfo, ChatNode, ChatSource, Content, InteractionGroupLabel, MessageContent,
-        MessageOrigin, RawHistoryCursor, RawHistoryEntry, RawHistoryPageResponse, RecordedAction,
-        RecordedInference, RecordedOutcome, Request, Response, Role, SequenceInspection,
-        SequenceNode, ToolCall, WorldObjects,
+        AgentInfo, ChatNode, ChatSource, ChatTurnInspection, ChatTurnNode, Content,
+        InteractionGroupLabel, MessageContent, MessageOrigin, RawHistoryCursor, RawHistoryEntry,
+        RawHistoryPageResponse, RecordedAction, RecordedInference, RecordedOutcome, Request,
+        Response, Role, ToolCall, WorldObjects,
     },
     std::{cell::RefCell, rc::Rc},
     wasm_bindgen::{JsCast, JsValue, closure::Closure},
@@ -49,14 +49,14 @@ pub enum ServerEvent {
         /// Speech only some of the interaction group heard.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         whispered: bool,
-        /// The stored message and its Developer Mode sequence, when this
+        /// The stored message and its Developer Mode chat turn, when this
         /// entry comes from a durable row. `None` for text streamed before
         /// its row is known to exist; a later resync fills it in, so a live
         /// entry does not have to block on an extra store round trip.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        sequence_id: Option<i64>,
+        chat_turn_id: Option<i64>,
     },
     Activity {
         activity: ChatActivity,
@@ -117,21 +117,21 @@ pub struct ChatEntry {
     #[serde(default)]
     pub whispered: bool,
     /// See `ServerEvent::Entry`: `None` until this entry's durable row (and,
-    /// for Developer Mode, its sequence) is known.
+    /// for Developer Mode, its chat turn) is known.
     #[serde(default)]
     pub id: Option<i64>,
     #[serde(default)]
-    pub sequence_id: Option<i64>,
+    pub chat_turn_id: Option<i64>,
 }
 
 /// What the Developer Mode inspect pane is currently showing. Selecting a
 /// different view never navigates or reopens the chat socket - the pane just
 /// re-fetches and re-renders in place. Matches user_declarations.md's four
-/// views: the turn (sequence) view, the inference view, the agent chat
+/// views: the turn (chat turn) view, the inference view, the agent chat
 /// history view, and the world object/agent navigator.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InspectSelection {
-    Sequence {
+    ChatTurnRecord {
         id: i64,
         entry_id: Option<i64>,
     },
@@ -188,7 +188,7 @@ impl InspectSelection {
                 .map_err(|_| format!("inspect={kind} has an invalid {name}"))
         };
         Ok(Some(match kind.as_str() {
-            "turn" => Self::Sequence {
+            "turn" => Self::ChatTurnRecord {
                 id: required("id")?,
                 entry_id: optional("entry")?,
             },
@@ -234,7 +234,7 @@ impl InspectSelection {
     /// Put the selection into the parameters.
     fn set_query(self, query: &web_sys::UrlSearchParams) {
         match self {
-            Self::Sequence { id, entry_id } => {
+            Self::ChatTurnRecord { id, entry_id } => {
                 query.set("inspect", "turn");
                 query.set("id", &id.to_string());
                 if let Some(entry_id) = entry_id {
@@ -353,11 +353,11 @@ struct ChatSection {
 #[cfg(feature = "hydrate")]
 #[derive(Clone, Debug)]
 enum InspectData {
-    Sequence {
+    ChatTurnRecord {
         id: i64,
         trigger: String,
         caused_by: Vec<i64>,
-        nodes: Vec<SequenceNode>,
+        nodes: Vec<ChatTurnNode>,
     },
     Inference(RecordedInference),
     /// `chats` is never empty: a plain player/NPC/Storyteller agent has
@@ -589,14 +589,14 @@ fn fetch_selection(
         }
     };
     match selected {
-        InspectSelection::Sequence {
-            id: sequence_id, ..
+        InspectSelection::ChatTurnRecord {
+            id: chat_turn_id, ..
         } => fetch_json(
-            format!("/world/{world_id}/inspect/sequences/{sequence_id}"),
+            format!("/world/{world_id}/inspect/sequences/{chat_turn_id}"),
             "turn view",
-            move |inspection: SequenceInspection| {
-                apply(InspectData::Sequence {
-                    id: sequence_id,
+            move |inspection: ChatTurnInspection| {
+                apply(InspectData::ChatTurnRecord {
+                    id: chat_turn_id,
                     trigger: inspection.trigger,
                     caused_by: inspection.caused_by,
                     nodes: inspection.nodes,
@@ -723,15 +723,15 @@ fn fetch_chat_sections(
 #[cfg(feature = "hydrate")]
 fn changed_matches(
     data: &InspectData,
-    sequence_id: Option<i64>,
+    chat_turn_id: Option<i64>,
     inference_id: Option<i64>,
 ) -> bool {
     match data {
-        InspectData::Sequence { nodes, .. } => {
-            sequence_id.is_some_and(|id| {
+        InspectData::ChatTurnRecord { nodes, .. } => {
+            chat_turn_id.is_some_and(|id| {
                 nodes
                     .iter()
-                    .any(|node| node.inference.sequence_id == Some(id))
+                    .any(|node| node.inference.chat_turn_id == Some(id))
             }) || inference_id.is_some_and(|id| nodes.iter().any(|node| node.inference.id == id))
         }
         InspectData::Inference(inference) => inference_id == Some(inference.id),
@@ -768,18 +768,18 @@ impl LiveInspector {
             DevEvent::InferenceStarted {
                 inference_id,
                 agent_id,
-                sequence_id,
+                chat_turn_id,
                 parent_inference_id,
             } => {
-                self.on_inference_started(inference_id, agent_id, sequence_id, parent_inference_id)
+                self.on_inference_started(inference_id, agent_id, chat_turn_id, parent_inference_id)
             }
             DevEvent::InferenceCompleted { inference_id, .. } => {
                 self.on_inference_completed(inference_id)
             }
             DevEvent::Changed {
-                sequence_id,
+                chat_turn_id,
                 inference_id,
-            } => self.on_changed(sequence_id, inference_id),
+            } => self.on_changed(chat_turn_id, inference_id),
             DevEvent::ResyncRequired { skipped } => self.on_resync(skipped),
             DevEvent::DeveloperModeChanged { enabled } => self.on_developer_mode(enabled),
             DevEvent::AccessChanged => {}
@@ -810,7 +810,7 @@ impl LiveInspector {
         self,
         inference_id: i64,
         agent_id: i64,
-        sequence_id: Option<i64>,
+        chat_turn_id: Option<i64>,
         parent_inference_id: Option<i64>,
     ) {
         if let Some(InspectSelection::AgentHistory {
@@ -823,24 +823,24 @@ impl LiveInspector {
             self.refetch(selected);
             return;
         }
-        let Some(InspectSelection::Sequence {
-            id: open_sequence_id,
+        let Some(InspectSelection::ChatTurnRecord {
+            id: open_chat_turn_id,
             ..
         }) = self.selection.get_untracked()
         else {
             return;
         };
-        if sequence_id != Some(open_sequence_id) {
+        if chat_turn_id != Some(open_chat_turn_id) {
             return;
         }
         self.fetch.data.update(|data| {
-            if let Some(InspectData::Sequence { nodes, .. }) = data
+            if let Some(InspectData::ChatTurnRecord { nodes, .. }) = data
                 && !nodes.iter().any(|node| node.inference.id == inference_id)
             {
-                nodes.push(running_sequence_node(
+                nodes.push(running_chat_turn_node(
                     inference_id,
                     agent_id,
-                    sequence_id,
+                    chat_turn_id,
                     parent_inference_id,
                 ));
             }
@@ -859,10 +859,10 @@ impl LiveInspector {
         // completion refreshes either a selected turn or that
         // standalone inference").
         match self.selection.get_untracked() {
-            Some(InspectSelection::Sequence {
-                id: sequence_id, ..
-            }) => self.refetch(InspectSelection::Sequence {
-                id: sequence_id,
+            Some(InspectSelection::ChatTurnRecord {
+                id: chat_turn_id, ..
+            }) => self.refetch(InspectSelection::ChatTurnRecord {
+                id: chat_turn_id,
                 entry_id: None,
             }),
             Some(InspectSelection::Inference(selected_id)) if selected_id == inference_id => {
@@ -872,13 +872,13 @@ impl LiveInspector {
         }
     }
 
-    fn on_changed(self, sequence_id: Option<i64>, inference_id: Option<i64>) {
+    fn on_changed(self, chat_turn_id: Option<i64>, inference_id: Option<i64>) {
         let Some(selected) = self.selection.get_untracked() else {
             return;
         };
         let matches = self.fetch.data.with_untracked(|data| {
             data.as_ref()
-                .is_some_and(|data| changed_matches(data, sequence_id, inference_id))
+                .is_some_and(|data| changed_matches(data, chat_turn_id, inference_id))
         });
         if !matches {
             return;
@@ -922,19 +922,19 @@ impl LiveInspector {
 
 /// A turn's node for an inference that has started and has no record yet.
 #[cfg(feature = "hydrate")]
-fn running_sequence_node(
+fn running_chat_turn_node(
     inference_id: i64,
     agent_id: i64,
-    sequence_id: Option<i64>,
+    chat_turn_id: Option<i64>,
     parent_inference_id: Option<i64>,
-) -> SequenceNode {
-    SequenceNode {
+) -> ChatTurnNode {
+    ChatTurnNode {
         inference: RecordedInference {
             id: inference_id,
             agent_id,
             chat_id: 0,
             history_entry_id: 0,
-            sequence_id,
+            chat_turn_id,
             parent_inference_id,
             cause_inference_id: None,
             segments: Vec::new(),
@@ -1171,9 +1171,9 @@ fn inspect_pane(
                 {
                     (move || match data.get() {
                         None => ().into_any(),
-                        Some(InspectData::Sequence { id, trigger, caused_by, nodes }) => {
+                        Some(InspectData::ChatTurnRecord { id, trigger, caused_by, nodes }) => {
                             // Each inference appears once in this list (one
-                            // SequenceNode per inference id), so summing
+                            // Chat turnNode per inference id), so summing
                             // it directly counts every inference exactly
                             // once - no separate dedup needed.
                             let (input_tokens, output_tokens, duration_ms) = nodes.iter().fold(
@@ -1195,7 +1195,7 @@ fn inspect_pane(
                             view! {
                                 <div class=move || format!(
                                     "flex flex-col gap-2 {}",
-                                    if matches!(selection.get(), Some(InspectSelection::Sequence { entry_id: Some(_), .. })) {
+                                    if matches!(selection.get(), Some(InspectSelection::ChatTurnRecord { entry_id: Some(_), .. })) {
                                         "rounded ring-2 ring-primary"
                                     } else {
                                         ""
@@ -1215,7 +1215,7 @@ fn inspect_pane(
                                             <div class="mt-1 flex flex-wrap items-center gap-1">
                                                 <span>"Caused by"</span>
                                                 {caused_by.into_iter().map(|cause| view! {
-                                                    <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Sequence { id: cause, entry_id: None }))>
+                                                    <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::ChatTurnRecord { id: cause, entry_id: None }))>
                                                         {format!("turn {cause}")}
                                                     </button>
                                                 }).collect_view()}
@@ -1223,7 +1223,7 @@ fn inspect_pane(
                                         })}
                                     </details>
                                     {nodes.into_iter().map(|node| view! {
-                                        <SequenceNodeCard node selection agents live_tokens/>
+                                        <ChatTurnNodeCard node selection agents live_tokens/>
                                     }).collect_view()}
                                 </div>
                             }
@@ -1534,8 +1534,8 @@ fn reset_after_delay(copied: RwSignal<bool>) {
 /// any nested tool execution.
 #[cfg(feature = "hydrate")]
 #[component]
-fn SequenceNodeCard(
-    node: SequenceNode,
+fn ChatTurnNodeCard(
+    node: ChatTurnNode,
     selection: RwSignal<Option<InspectSelection>>,
     agents: RwSignal<Vec<AgentInfo>>,
     live_tokens: RwSignal<std::collections::HashMap<i64, String>>,
@@ -1557,7 +1557,7 @@ fn SequenceNodeCard(
     view! {
         <div class=move || format!(
             "card {}",
-            if matches!(selection.get(), Some(InspectSelection::Sequence { entry_id: Some(entry_id), .. }) if produced_ids.contains(&entry_id)) {
+            if matches!(selection.get(), Some(InspectSelection::ChatTurnRecord { entry_id: Some(entry_id), .. }) if produced_ids.contains(&entry_id)) {
                 "bg-primary/20 ring-2 ring-primary"
             } else {
                 "bg-base-200"
@@ -1712,7 +1712,7 @@ fn InferenceCard(
                 agent_id=inference.agent_id
                 chat_id=inference.chat_id
                 history_entry_id=inference.history_entry_id
-                sequence_id=inference.sequence_id
+                chat_turn_id=inference.chat_turn_id
                 parent_inference_id=inference.parent_inference_id
                 selection
                 agents
@@ -1782,7 +1782,7 @@ fn InferenceHeader(
     agent_id: i64,
     chat_id: i64,
     history_entry_id: i64,
-    sequence_id: Option<i64>,
+    chat_turn_id: Option<i64>,
     parent_inference_id: Option<i64>,
     selection: RwSignal<Option<InspectSelection>>,
     agents: RwSignal<Vec<AgentInfo>>,
@@ -1803,8 +1803,8 @@ fn InferenceHeader(
                     "Parent inference"
                 </button>
             })}
-            {sequence_id.map(|sequence_id| view! {
-                <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Sequence { id: sequence_id, entry_id: None }))>
+            {chat_turn_id.map(|chat_turn_id| view! {
+                <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::ChatTurnRecord { id: chat_turn_id, entry_id: None }))>
                     "View turn"
                 </button>
             })}
@@ -2734,7 +2734,7 @@ fn submit_chat_message(
                     mine: false,
                     whispered: false,
                     id: None,
-                    sequence_id: None,
+                    chat_turn_id: None,
                 })
             });
             input_element.set_value("");
@@ -2800,7 +2800,7 @@ fn watch_inspect_clicks(
             let Some(entry) = target.closest("[data-inspect-sequence]").ok().flatten() else {
                 return;
             };
-            let Some(sequence_id) = entry
+            let Some(chat_turn_id) = entry
                 .get_attribute("data-inspect-sequence")
                 .and_then(|id| id.parse().ok())
             else {
@@ -2809,8 +2809,8 @@ fn watch_inspect_clicks(
             let entry_id = entry
                 .get_attribute("data-inspect-entry")
                 .and_then(|id| id.parse().ok());
-            inspecting.set(Some(InspectSelection::Sequence {
-                id: sequence_id,
+            inspecting.set(Some(InspectSelection::ChatTurnRecord {
+                id: chat_turn_id,
                 entry_id,
             }));
         });
@@ -3087,9 +3087,9 @@ fn ChatEntryView(entry: ChatEntry, #[prop(default = false)] developer_mode: bool
     };
     let gm = entry.role == ChatRole::Narration;
     // Only present when Developer Mode is on: an ordinary player's page never
-    // carries a sequence id, matching design.md - enabling changes visibility,
+    // carries a chat turn id, matching design.md - enabling changes visibility,
     // not what is recorded. A delegated click listener on #chat reads this.
-    let inspect = developer_mode.then_some(entry.sequence_id).flatten();
+    let inspect = developer_mode.then_some(entry.chat_turn_id).flatten();
     let class = if inspect.is_some() {
         format!("{class} cursor-pointer hover:opacity-80")
     } else {
@@ -3137,7 +3137,7 @@ impl ChatSignals {
                 mine,
                 whispered,
                 id,
-                sequence_id,
+                chat_turn_id,
             } => upsert_chat_entry(
                 self.entries,
                 ChatEntry {
@@ -3147,7 +3147,7 @@ impl ChatSignals {
                     mine,
                     whispered,
                     id,
-                    sequence_id,
+                    chat_turn_id,
                 },
             ),
             ServerEvent::Activity { activity } => self.activity.set(Some(activity)),
@@ -3310,7 +3310,7 @@ fn upsert_chat_entry(entries: RwSignal<Vec<ChatEntry>>, entry: ChatEntry) {
             })
         {
             existing.id = Some(id);
-            existing.sequence_id = entry.sequence_id;
+            existing.chat_turn_id = entry.chat_turn_id;
         } else {
             entries.push(entry);
         }
@@ -3442,7 +3442,7 @@ fn add_notice(entries: RwSignal<Vec<ChatEntry>>, text: String) {
             mine: false,
             whispered: false,
             id: None,
-            sequence_id: None,
+            chat_turn_id: None,
         })
     });
 }

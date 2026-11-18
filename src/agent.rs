@@ -85,26 +85,26 @@ impl Budget {
 /// Per-trigger provenance shared by every nested agent call.
 #[derive(Clone)]
 pub struct CallContext {
-    sequence_id: Option<i64>,
+    chat_turn_id: Option<i64>,
     parent_tool_execution_id: Option<i64>,
     agents: Arc<Mutex<Vec<i64>>>,
 }
 
 impl CallContext {
-    pub fn root(sequence_id: Option<i64>) -> Self {
+    pub fn root(chat_turn_id: Option<i64>) -> Self {
         Self {
-            sequence_id,
+            chat_turn_id,
             parent_tool_execution_id: None,
             agents: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     /// A nested agent call spawned by `parent_tool_execution_id` (design.md's
-    /// `invocation.parent_tool_execution_id`: "Each nested invocation records
+    /// `agent turn.parent_tool_execution_id`: "Each nested agent turn records
     /// this exact parent execution").
     pub fn child(&self, parent_tool_execution_id: i64) -> Self {
         Self {
-            sequence_id: self.sequence_id,
+            chat_turn_id: self.chat_turn_id,
             parent_tool_execution_id: Some(parent_tool_execution_id),
             agents: Arc::clone(&self.agents),
         }
@@ -158,10 +158,10 @@ impl DynamicContext<'_> {
 }
 
 /// All stored inputs for one agent completion. The callbacks that surface its
-/// live output remain invocation-local rather than becoming persisted state.
-pub struct Turn<'a> {
+/// live output remain agent turn-local rather than becoming persisted state.
+pub struct AgentTurn<'a> {
     pub events: tokio::sync::broadcast::Sender<crate::inspection::DevEvent>,
-    /// The chat selected and validated before this invocation begins.
+    /// The chat selected and validated before this agent turn begins.
     pub chat: AgentChat,
     pub static_messages: &'a [Message],
     pub dynamic_context: DynamicContext<'a>,
@@ -182,46 +182,46 @@ pub struct Turn<'a> {
 /// actually settled, not for an intermediate tool-calling turn.
 pub struct Settled {
     pub response: Response,
-    /// The final inference that ended this invocation.
+    /// The final inference that ended this agent turn.
     pub inference_id: i64,
-    /// Whether this invocation executed a model-requested tool before its
+    /// Whether this agent turn executed a model-requested tool before its
     /// final response.
     pub used_tools: bool,
 }
 
-/// RAII guard over one `invocation` row (design.md: "An invocation wrapper
+/// RAII guard over one `agent turn` row (design.md: "An agent turn wrapper
 /// finishes its own outcome on every exit, including schema rejection,
 /// execution error and safety-budget exhaustion"). `finish` records the real
 /// outcome on the ordinary return path; anything still armed on drop (an
 /// early `?` propagation this function did not explicitly finish) is an
 /// unexpected interruption, not a normal outcome, and is recorded as such
 /// rather than left permanently "running".
-struct InvocationGuard<'a> {
+struct AgentTurnGuard<'a> {
     store: &'a Store,
-    invocation_id: i64,
+    agent_turn_id: i64,
     finished: bool,
 }
 
-impl<'a> InvocationGuard<'a> {
+impl<'a> AgentTurnGuard<'a> {
     async fn start(
         store: &'a Store,
-        sequence_id: Option<i64>,
+        chat_turn_id: Option<i64>,
         chat: AgentChat,
         parent_tool_execution_id: Option<i64>,
     ) -> Result<Self> {
-        let invocation_id = store
-            .start_invocation(sequence_id, chat, parent_tool_execution_id, None)
+        let agent_turn_id = store
+            .start_agent_turn(chat_turn_id, chat, parent_tool_execution_id, None)
             .await
             .context("starting agent invocation")?;
         Ok(Self {
             store,
-            invocation_id,
+            agent_turn_id,
             finished: false,
         })
     }
 
-    /// Record how the invocation ended and pass its result on. The turn's own
-    /// error is the one the caller needs; if finishing the invocation row also
+    /// Record how the agent turn ended and pass its result on. The turn's own
+    /// error is the one the caller needs; if finishing the agent turn row also
     /// fails (e.g. an unexpected double-finish race), that is a secondary
     /// bookkeeping problem and must not replace or hide the real cause.
     async fn settle(self, result: Result<Settled>) -> Result<Settled> {
@@ -245,13 +245,13 @@ impl<'a> InvocationGuard<'a> {
     async fn finish(mut self, outcome: &str) -> Result<()> {
         self.finished = true;
         self.store
-            .finish_invocation(self.invocation_id, outcome)
+            .finish_agent_turn(self.agent_turn_id, outcome)
             .await
             .context("finishing agent invocation")
     }
 }
 
-impl Drop for InvocationGuard<'_> {
+impl Drop for AgentTurnGuard<'_> {
     fn drop(&mut self) {
         // settle() calls finish() on both the Ok
         // and Err arms before returning, so reaching drop still armed cannot
@@ -266,7 +266,7 @@ impl Drop for InvocationGuard<'_> {
         debug_assert!(
             self.finished,
             "invocation {} dropped without an explicit outcome - a return path skipped finish()",
-            self.invocation_id
+            self.agent_turn_id
         );
     }
 }
@@ -280,7 +280,7 @@ pub async fn complete_aside<B: Backend>(
     store: &Store,
     backend: &B,
     budget: &Budget,
-    turn: Turn<'_>,
+    turn: AgentTurn<'_>,
     request: &str,
     call: &CallContext,
 ) -> Result<Settled> {
@@ -289,14 +289,14 @@ pub async fn complete_aside<B: Backend>(
         "a side inference has no tools"
     );
     let _active = call.enter(turn.chat.agent_id())?;
-    let invocation = InvocationGuard::start(
+    let agent_turn = AgentTurnGuard::start(
         store,
-        call.sequence_id,
+        call.chat_turn_id,
         turn.chat,
         call.parent_tool_execution_id,
     )
     .await?;
-    let invocation_id = invocation.invocation_id;
+    let agent_turn_id = agent_turn.agent_turn_id;
     let result: Result<Settled> = async {
         budget.spend(0).context("resolving this side inference")?;
         backend
@@ -329,8 +329,8 @@ pub async fn complete_aside<B: Backend>(
             context::RecipeCompletion {
                 events: turn.events.clone(),
                 agent_id: turn.chat.agent_id(),
-                sequence_id: call.sequence_id,
-                invocation_id,
+                chat_turn_id: call.chat_turn_id,
+                agent_turn_id,
                 segments: &segments,
                 sampling: turn.sampling.clone(),
                 model: turn.model,
@@ -351,7 +351,7 @@ pub async fn complete_aside<B: Backend>(
         })
     }
     .await;
-    invocation.settle(result).await
+    agent_turn.settle(result).await
 }
 
 /// Resolve one chat turn, recording every model response and tool result in order.
@@ -359,7 +359,7 @@ pub async fn complete<B: Backend>(
     store: &Store,
     backend: &B,
     budget: &Budget,
-    turn: Turn<'_>,
+    turn: AgentTurn<'_>,
     on_token: impl FnMut(&str) + Send,
     on_activity: impl FnMut(String),
 ) -> Result<Response> {
@@ -369,21 +369,21 @@ pub async fn complete<B: Backend>(
         .map(|settled| settled.response)
 }
 
-/// Resolve a turn while retaining its external sequence and, for a nested
+/// Resolve a turn while retaining its external chat turn and, for a nested
 /// agent call, the tool_execution that caused it.
 pub async fn complete_with_call_context<B: Backend>(
     store: &Store,
     backend: &B,
     budget: &Budget,
-    turn: Turn<'_>,
+    turn: AgentTurn<'_>,
     call: &CallContext,
     on_token: impl FnMut(&str) + Send,
     on_activity: impl FnMut(String),
 ) -> Result<Settled> {
     let _active = call.enter(turn.chat.agent_id())?;
-    let invocation = InvocationGuard::start(
+    let agent_turn = AgentTurnGuard::start(
         store,
-        call.sequence_id,
+        call.chat_turn_id,
         turn.chat,
         call.parent_tool_execution_id,
     )
@@ -395,14 +395,14 @@ pub async fn complete_with_call_context<B: Backend>(
             budget,
             &turn,
             call,
-            invocation.invocation_id,
+            agent_turn.agent_turn_id,
         )
         .await?
         .run(on_token, on_activity)
         .await
     }
     .await;
-    invocation.settle(result).await
+    agent_turn.settle(result).await
 }
 
 /// A turn that passed its up-front checks and is ready to run its inference
@@ -411,9 +411,9 @@ struct TurnRun<'a, 't, B: Backend> {
     store: &'a Store,
     backend: &'a B,
     budget: &'a Budget,
-    turn: &'a Turn<'t>,
+    turn: &'a AgentTurn<'t>,
     call: &'a CallContext,
-    invocation_id: i64,
+    agent_turn_id: i64,
     definitions: Vec<ToolDefinition>,
     ending_tools: Vec<String>,
     /// The grouping proposals accepted so far, applied when the turn ends.
@@ -425,9 +425,9 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
         store: &'a Store,
         backend: &'a B,
         budget: &'a Budget,
-        turn: &'a Turn<'t>,
+        turn: &'a AgentTurn<'t>,
         call: &'a CallContext,
-        invocation_id: i64,
+        agent_turn_id: i64,
     ) -> Result<Self> {
         backend
             .before_agent(store, turn.chat, &turn.events)
@@ -451,7 +451,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
             budget,
             turn,
             call,
-            invocation_id,
+            agent_turn_id,
             definitions,
             ending_tools,
             accepted: std::sync::Mutex::new(
@@ -502,8 +502,8 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
             context::RecordedCompletion {
                 events: self.turn.events.clone(),
                 chat: self.turn.chat,
-                sequence_id: self.call.sequence_id,
-                invocation_id: self.invocation_id,
+                chat_turn_id: self.call.chat_turn_id,
+                agent_turn_id: self.agent_turn_id,
                 static_messages: self.turn.static_messages,
                 dynamic_context: &dynamic_context,
                 tools: &self.definitions,
@@ -544,7 +544,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
                 self.turn.chat,
                 &Message::text(Role::User, reminder),
                 self.call
-                    .sequence_id
+                    .chat_turn_id
                     .context("a turn ending with a terminal tool runs in a sequence")?,
             )
             .await
@@ -925,7 +925,7 @@ async fn compact_merge_sources<B: Backend>(
     backend: &B,
     joined: impl Iterator<Item = AgentChat>,
     limits: Limits,
-    turn: &Turn<'_>,
+    turn: &AgentTurn<'_>,
 ) -> Result<()> {
     for chat in joined {
         let chat_id = chat.chat_id();
@@ -936,7 +936,7 @@ async fn compact_merge_sources<B: Backend>(
                     0,
                     None,
                     CompactionPolicy {
-                        sequence_id: None,
+                        chat_turn_id: None,
                         compact_before_next_input_tokens: 0,
                         sampling: &turn.sampling,
                         model: turn.model,
@@ -1020,8 +1020,8 @@ mod tests {
         (store, db, agent)
     }
 
-    fn scripted_turn<'a>(chat: AgentChat, tools: &'a [Tool]) -> Turn<'a> {
-        Turn {
+    fn scripted_turn<'a>(chat: AgentChat, tools: &'a [Tool]) -> AgentTurn<'a> {
+        AgentTurn {
             events: tokio::sync::broadcast::channel(256).0,
             chat,
             static_messages: &[],
@@ -1897,16 +1897,16 @@ mod tests {
             .expect("the agent is callable again after its prior turn ends");
     }
 
-    /// Every real exit path (InvocationGuard::settle) explicitly
+    /// Every real exit path (Agent turnGuard::settle) explicitly
     /// finishes the guard before it drops. If a future edit adds a return
     /// path that skips that, this must fail the build/test that exercises
-    /// it rather than silently self-heal at runtime - see InvocationGuard's
+    /// it rather than silently self-heal at runtime - see Agent turnGuard's
     /// Drop impl.
     #[tokio::test]
     #[should_panic(expected = "dropped without an explicit outcome")]
-    async fn invocation_guard_panics_in_debug_if_dropped_unfinished() {
+    async fn agent_turn_guard_panics_in_debug_if_dropped_unfinished() {
         let (store, _db, agent_id) = test_store().await;
-        let guard = InvocationGuard::start(
+        let guard = AgentTurnGuard::start(
             &store,
             None,
             store.agent_chat(agent_id).await.unwrap(),
@@ -1943,15 +1943,15 @@ mod tests {
         // the player's side is seeded with raw messages (over threshold),
         // Toma's stays empty (under threshold).
         let split_trigger = store
-            .begin_sequence(installed.world_id, "split")
+            .begin_chat_turn(installed.world_id, "split")
             .await
             .unwrap();
         let gm_history = store
             .interaction_group_chat(original_interaction_group_id)
             .await
             .unwrap();
-        let split_invocation = store
-            .start_invocation(
+        let split_agent_turn = store
+            .start_agent_turn(
                 Some(split_trigger.id),
                 store.chat(gm_history.chat_id()).await.unwrap(),
                 None,
@@ -1962,8 +1962,8 @@ mod tests {
         let split_inference = store
             .start_inference(crate::store::InferenceInput {
                 agent_id: gm_history.agent_id(),
-                sequence_id: Some(split_trigger.id),
-                invocation_id: split_invocation,
+                chat_turn_id: Some(split_trigger.id),
+                agent_turn_id: split_agent_turn,
                 segments: &[],
                 request: &crate::llm::Request {
                     messages: vec![Message::text(crate::llm::Role::User, "split")],
@@ -2032,11 +2032,11 @@ mod tests {
         // merge_chat_messages threshold of 1; Toma's side stays empty.
         for text in ["The room creaks.", "A shadow moves."] {
             let trigger = store
-                .begin_sequence(installed.world_id, "seed")
+                .begin_chat_turn(installed.world_id, "seed")
                 .await
                 .unwrap();
-            let invocation = store
-                .start_invocation(
+            let agent_turn = store
+                .start_agent_turn(
                     Some(trigger.id),
                     store.chat(over_history.chat_id()).await.unwrap(),
                     None,
@@ -2047,8 +2047,8 @@ mod tests {
             let inference = store
                 .start_inference(crate::store::InferenceInput {
                     agent_id: over_history.agent_id(),
-                    sequence_id: Some(trigger.id),
-                    invocation_id: invocation,
+                    chat_turn_id: Some(trigger.id),
+                    agent_turn_id: agent_turn,
                     segments: &[],
                     request: &crate::llm::Request {
                         messages: vec![Message::text(crate::llm::Role::User, "narrate")],
@@ -2069,7 +2069,7 @@ mod tests {
                     )),
                     1,
                     crate::store::CompactionPolicy {
-                        sequence_id: Some(trigger.id),
+                        chat_turn_id: Some(trigger.id),
                         compact_before_next_input_tokens: usize::MAX,
                         sampling: &Sampling::default(),
                         model: "test-model",
@@ -2094,7 +2094,7 @@ mod tests {
         )]);
         let scheduler = crate::inference::InferenceScheduler::new(inner, limits).unwrap();
         let backend = scheduler.foreground();
-        let turn = Turn {
+        let turn = AgentTurn {
             events: tokio::sync::broadcast::channel(256).0,
             chat: store
                 .interaction_group_chat(over_interaction_group_id)
@@ -2108,8 +2108,8 @@ mod tests {
             model: "test-model",
             perceiver: None,
         };
-        let merge_invocation = store
-            .start_invocation(
+        let merge_agent_turn = store
+            .start_agent_turn(
                 Some(split_trigger.id),
                 store.chat(over_history.chat_id()).await.unwrap(),
                 None,
@@ -2120,8 +2120,8 @@ mod tests {
         let merge_inference = store
             .start_inference(crate::store::InferenceInput {
                 agent_id: over_history.agent_id(),
-                sequence_id: Some(split_trigger.id),
-                invocation_id: merge_invocation,
+                chat_turn_id: Some(split_trigger.id),
+                agent_turn_id: merge_agent_turn,
                 segments: &[],
                 request: &crate::llm::Request {
                     messages: vec![Message::text(crate::llm::Role::User, "merge")],

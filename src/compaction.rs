@@ -25,14 +25,14 @@ pub async fn run<B: Backend>(
         "limits.keep_raw_messages must be greater than zero"
     );
 
-    // Deferred compaction is its own invocation, separate from the sequence
+    // Deferred compaction is its own agent turn, separate from the chat turn
     // whose reply queued it - design.md: "deferred compaction has its
     // triggering inference as cause" and "Pending compaction is shown as
     // caused deferred work rather than extending the foreground reply's
-    // wall time". `job.sequence_id` is carried for display/linkage only;
-    // this invocation's own start/finish never touches that sequence's row.
-    let invocation_id = store
-        .start_invocation(job.sequence_id, job.chat, None, job.cause_inference_id)
+    // wall time". `job.chat_turn_id` is carried for display/linkage only;
+    // this agent turn's own start/finish never touches that chat turn's row.
+    let agent_turn_id = store
+        .start_agent_turn(job.chat_turn_id, job.chat, None, job.cause_inference_id)
         .await
         .context("starting deferred compaction invocation")?;
     let result = Compaction {
@@ -40,23 +40,23 @@ pub async fn run<B: Backend>(
         backend,
         job,
         limits,
-        invocation_id,
+        agent_turn_id,
         events,
     }
     .run()
     .await;
-    // A failure to finish the invocation itself is a secondary bookkeeping
+    // A failure to finish the agent turn itself is a secondary bookkeeping
     // problem, logged rather than allowed to replace `result`'s own error as
     // the reason this compaction job failed.
     if let Err(finish_error) = store
-        .finish_invocation(
-            invocation_id,
+        .finish_agent_turn(
+            agent_turn_id,
             if result.is_ok() { "settled" } else { "error" },
         )
         .await
     {
         tracing::error!(
-            invocation_id,
+            agent_turn_id,
             error = %format!("{finish_error:#}"),
             "failed to finish deferred compaction invocation"
         );
@@ -70,7 +70,7 @@ struct Compaction<'a, B> {
     backend: &'a B,
     job: &'a PendingCompaction,
     limits: Limits,
-    invocation_id: i64,
+    agent_turn_id: i64,
     events: tokio::sync::broadcast::Sender<DevEvent>,
 }
 
@@ -183,8 +183,8 @@ impl<B: Backend> Compaction<'_, B> {
                 events: self.events.clone(),
                 agent_id: self.job.chat.agent_id(),
                 // Ties the summary's inference to the event that queued this job.
-                sequence_id: self.job.sequence_id,
-                invocation_id: self.invocation_id,
+                chat_turn_id: self.job.chat_turn_id,
+                agent_turn_id: self.agent_turn_id,
                 segments: &input.segments,
                 sampling: self.job.sampling.clone(),
                 model: &self.job.model,
@@ -408,8 +408,8 @@ mod tests {
             context::segments(store, chat, static_messages, dynamic_context, tools, None)
                 .await
                 .unwrap();
-        let invocation_id = store
-            .start_invocation(None, chat, None, None)
+        let agent_turn_id = store
+            .start_agent_turn(None, chat, None, None)
             .await
             .unwrap();
         context::complete_recipe(
@@ -418,8 +418,8 @@ mod tests {
             context::RecipeCompletion {
                 agent_id,
                 events: tokio::sync::broadcast::channel(256).0,
-                sequence_id: None,
-                invocation_id,
+                chat_turn_id: None,
+                agent_turn_id,
                 segments: &segments,
                 sampling: Sampling {
                     temperature: 0.0,
@@ -428,7 +428,7 @@ mod tests {
                 model: "scripted",
             },
             CompactionPolicy {
-                sequence_id: None,
+                chat_turn_id: None,
                 compact_before_next_input_tokens: limits.compact_before_next_input_tokens,
                 sampling: &Sampling {
                     temperature: 0.0,
@@ -661,7 +661,7 @@ mod tests {
                 101,
                 None,
                 CompactionPolicy {
-                    sequence_id: None,
+                    chat_turn_id: None,
                     compact_before_next_input_tokens: limits.compact_before_next_input_tokens,
                     sampling: &sampling,
                     model: "scripted",

@@ -323,7 +323,7 @@ where
             .append_instruction(
                 self.chat,
                 &self.request_message(&prompts, request)?,
-                pending.sequence_id,
+                pending.chat_turn_id,
             )
             .await
             .with_context(|| format!("storing arbitration event for action {}", pending.id))?;
@@ -332,7 +332,7 @@ where
             .complete_turn(
                 &self.budget,
                 &call.child(pending.requesting_tool_execution_id),
-                agent::Turn {
+                agent::AgentTurn {
                     events: self.game.world(pending.world_id)?.events.clone(),
                     chat: self.chat,
                     static_messages: &[role],
@@ -408,7 +408,7 @@ where
                         presented: PresentedActions::default(),
                     },
                     request,
-                    mover.sequence_id,
+                    mover.chat_turn_id,
                     &self.budget,
                     call,
                 )
@@ -462,7 +462,7 @@ where
         // The GM narrated to the interaction group as it was when the move happened; any regrouping applied
         // when the turn ended.
         let mut narration = self.narrate.finish(
-            (self.interaction_group_id, pending.sequence_id),
+            (self.interaction_group_id, pending.chat_turn_id),
             inference_id,
             Some(pending.character_id),
         )?;
@@ -678,7 +678,7 @@ where
             let _no_live_viewers = world.broadcasts.send(ChatChange::Entries);
         }
         world.publish(DevEvent::Changed {
-            sequence_id: Some(pending.sequence_id),
+            chat_turn_id: Some(pending.chat_turn_id),
             inference_id: None,
         });
         let moving = matches!(approving, Approving::Move(_));
@@ -721,7 +721,7 @@ where
         self.game
             .world(pending.world_id)?
             .publish(DevEvent::Changed {
-                sequence_id: Some(pending.sequence_id),
+                chat_turn_id: Some(pending.chat_turn_id),
                 inference_id: None,
             });
         match resolved.outcome {
@@ -951,13 +951,13 @@ where
                 .append_instruction(
                     chat,
                     &Message::text(Role::User, question),
-                    pending.sequence_id,
+                    pending.chat_turn_id,
                 )
                 .await?;
-            let invocation_id = game
+            let agent_turn_id = game
                 .store
-                .start_invocation(
-                    Some(pending.sequence_id),
+                .start_agent_turn(
+                    Some(pending.chat_turn_id),
                     chat,
                     Some(tool_execution_id),
                     None,
@@ -968,8 +968,8 @@ where
                 .ask_npc(
                     &world,
                     chat,
-                    pending.sequence_id,
-                    invocation_id,
+                    pending.chat_turn_id,
+                    agent_turn_id,
                     character_id,
                     &mut inference_id,
                 )
@@ -978,7 +978,7 @@ where
                 Ok(answer) => answer,
                 Err(error) => {
                     game.store
-                        .fail_reaction(invocation_id, inference_id, &format!("{error:#}"))
+                        .fail_reaction(agent_turn_id, inference_id, &format!("{error:#}"))
                         .await?;
                     return Err(error.context(format!("asking {name} whether to intervene")));
                 }
@@ -987,7 +987,7 @@ where
                 .store
                 .record_reaction(
                     chat,
-                    invocation_id,
+                    agent_turn_id,
                     inference,
                     &call,
                     npc::decision_result(&decision),
@@ -1023,7 +1023,7 @@ where
                 .create_reaction_action(
                     pending.world_id,
                     reaction.character_id,
-                    pending.sequence_id,
+                    pending.chat_turn_id,
                     reaction.execution_id,
                     (&reaction.tool, &reaction.arguments),
                     Some(pending.id),

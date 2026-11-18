@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO chat_turn_cause (child_chat_turn_id, source_message_id) VALUES (?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "97c616785856948d927e7a274346c2dfa30c346a5ad8cd305fb74c718b7f41ed"
+}

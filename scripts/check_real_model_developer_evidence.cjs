@@ -29,10 +29,10 @@ checkBrowser(server, async (tab, port) => {
   await tab.waitForFunction(() => !document.querySelector('#message button[type="submit"]').disabled);
   assert.equal(await tab.locator("#chat").getByText(opening, { exact: true }).count(), 0,
     "reloading and reconnecting must keep instructions out of player chat");
-  const sequenceEntry = tab.locator(`[data-inspect-sequence="${fixture.sequence_id}"]`);
+  const sequenceEntry = tab.locator(`[data-inspect-sequence="${fixture.chat_turn_id}"]`);
   assert.ok(await sequenceEntry.count(), "the real tool turn must be present in player chat");
   const sequenceResponse = tab.waitForResponse(response =>
-    response.url().endsWith(`/inspect/sequences/${fixture.sequence_id}`));
+    response.url().endsWith(`/inspect/sequences/${fixture.chat_turn_id}`));
   await sequenceEntry.first().click();
   assert.equal((await sequenceResponse).status(), 200);
   const inferenceResponse = tab.waitForResponse(response =>

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE npc_candidate SET execution_chat_turn_id = ? WHERE collection_id = ? AND character_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "546cc2dbc83e147057c4d797f09320386b0dc5133593dd876bcd78011dd1f1b6"
+}

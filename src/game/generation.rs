@@ -293,11 +293,11 @@ fn seed_and_summary(prompts: &prompts::Prompts, generation: &Generation) -> (Str
     )
 }
 
-/// Where one generation step runs: its world, its sequence and its budget.
+/// Where one generation step runs: its world, its chat turn and its budget.
 #[derive(Clone)]
 struct StepScope {
     world: Arc<World>,
-    sequence_id: i64,
+    chat_turn_id: i64,
     budget: Budget,
     call: CallContext,
 }
@@ -364,16 +364,16 @@ where
     B: Backend + Send + Sync + 'static,
 {
     /// Run one step of a world's initialization. A failing step is recorded on
-    /// its sequence and fails the world; only a failure to record that is
+    /// its chat turn and fails the world; only a failure to record that is
     /// returned, since the same step would then run again.
     pub(super) async fn run_generation_step(
         self: &Arc<Self>,
         world: &Arc<World>,
         generation: Generation,
     ) -> Result<()> {
-        let sequence = self
+        let chat_turn = self
             .store
-            .begin_sequence(world.id, "world generation")
+            .begin_chat_turn(world.id, "world generation")
             .await
             .context("starting a world generation sequence")?;
         // Making a world takes as long as it takes: it is bounded by the model's
@@ -387,9 +387,9 @@ where
         let result: Result<()> = async {
             let scope = StepScope {
                 world: Arc::clone(world),
-                sequence_id: sequence.id,
+                chat_turn_id: chat_turn.id,
                 budget: budget.clone(),
-                call: CallContext::root(Some(sequence.id)),
+                call: CallContext::root(Some(chat_turn.id)),
             };
             let advance = self.generate(&scope, &generation).await?;
             self.store
@@ -399,18 +399,18 @@ where
         .await;
         let error = result.as_ref().err().map(|error| format!("{error:#}"));
         self.store
-            .finish_sequence(sequence.id, error.as_deref())
+            .finish_chat_turn(chat_turn.id, error.as_deref())
             .await
             .context("finishing a world generation sequence")?;
         if let Some(error) = error {
-            tracing::error!(world_id = world.id, sequence_id = sequence.id, %error, "world generation failed");
+            tracing::error!(world_id = world.id, chat_turn_id = chat_turn.id, %error, "world generation failed");
             self.store
                 .fail_generation(world.id)
                 .await
                 .with_context(|| format!("also failed to mark generation failed: {error}"))?;
         }
         world.publish(DevEvent::Changed {
-            sequence_id: Some(sequence.id),
+            chat_turn_id: Some(chat_turn.id),
             inference_id: None,
         });
         Ok(())
@@ -711,7 +711,7 @@ where
             .save_world_summary(scope.world.id, &summary)
             .await?;
         scope.world.publish(DevEvent::Changed {
-            sequence_id: None,
+            chat_turn_id: None,
             inference_id: None,
         });
         Ok(())
@@ -883,7 +883,7 @@ where
             .append_instruction(
                 request.chat,
                 &Message::text(Role::User, request.text.clone()),
-                scope.sequence_id,
+                scope.chat_turn_id,
             )
             .await
             .context("storing the generation request")?;
@@ -915,15 +915,15 @@ where
         self: &Arc<Self>,
         world: &Arc<World>,
     ) -> Result<String> {
-        let sequence = self
+        let chat_turn = self
             .store
-            .begin_sequence(world.id, "storyteller continues")
+            .begin_chat_turn(world.id, "storyteller continues")
             .await?;
         let scope = StepScope {
             world: Arc::clone(world),
-            sequence_id: sequence.id,
+            chat_turn_id: chat_turn.id,
             budget: Budget::new(self.limits),
-            call: CallContext::root(Some(sequence.id)),
+            call: CallContext::root(Some(chat_turn.id)),
         };
         let generation = self.current_generation(&scope).await?;
         let request = Request {
@@ -944,15 +944,15 @@ where
         world: &Arc<World>,
         questions: &[String],
     ) -> Result<String> {
-        let sequence = self
+        let chat_turn = self
             .store
-            .begin_sequence(world.id, "storyteller answers")
+            .begin_chat_turn(world.id, "storyteller answers")
             .await?;
         let scope = StepScope {
             world: Arc::clone(world),
-            sequence_id: sequence.id,
+            chat_turn_id: chat_turn.id,
             budget: Budget::new(self.limits),
-            call: CallContext::root(Some(sequence.id)),
+            call: CallContext::root(Some(chat_turn.id)),
         };
         let settled = self.storyteller_fixes_objects(&scope, questions).await?;
         Ok(reply_text(&settled)?.to_string())
@@ -982,8 +982,8 @@ where
         request: &'a Request,
         role: &'a [Message],
         dynamic_context: DynamicContext<'a>,
-    ) -> agent::Turn<'a> {
-        agent::Turn {
+    ) -> agent::AgentTurn<'a> {
+        agent::AgentTurn {
             events: scope.world.events.clone(),
             chat: request.chat,
             static_messages: role,

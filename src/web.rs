@@ -261,11 +261,11 @@ fn router(app: App, sessions: SqliteStore, secure_cookies: bool) -> Router {
         .route("/world/{world_id}/developer-mode", post(set_developer_mode))
         .route(
             "/world/{world_id}/inspect/sequences",
-            get(inspect_sequences),
+            get(inspect_chat_turns),
         )
         .route(
-            "/world/{world_id}/inspect/sequences/{sequence_id}",
-            get(inspect_sequence),
+            "/world/{world_id}/inspect/sequences/{chat_turn_id}",
+            get(inspect_chat_turn),
         )
         .route(
             "/world/{world_id}/inspect/inferences/{inference_id}",
@@ -856,7 +856,7 @@ impl RawHistoryPage {
 
 /// Every inspection route resolves the signed-in viewer, then defers the
 /// active-membership-and-enabled-mode check to the store query itself.
-async fn inspect_sequences(
+async fn inspect_chat_turns(
     State(app): State<App>,
     session: Session,
     Path(world_id): Path<i64>,
@@ -865,20 +865,20 @@ async fn inspect_sequences(
     let viewer = session_user(&app.store, &session).await?;
     Ok(Json(
         app.store
-            .world_sequences(viewer.id, world_id, page.before, page.limit())
+            .world_chat_turns(viewer.id, world_id, page.before, page.limit())
             .await?,
     ))
 }
 
-async fn inspect_sequence(
+async fn inspect_chat_turn(
     State(app): State<App>,
     session: Session,
-    Path((world_id, sequence_id)): Path<(i64, i64)>,
+    Path((world_id, chat_turn_id)): Path<(i64, i64)>,
 ) -> Result<impl IntoResponse, WebError> {
     let viewer = session_user(&app.store, &session).await?;
     Ok(Json(
         app.store
-            .sequence_inspection(viewer.id, world_id, sequence_id)
+            .chat_turn_inspection(viewer.id, world_id, chat_turn_id)
             .await?,
     ))
 }
@@ -1328,7 +1328,7 @@ async fn play_connection<B: Backend + Send + Sync + 'static>(
     // every exit including error/ban/logout or transport error (design.md's
     // Membership and presence). The whole remaining body runs inside this
     // block so every one of its early `return`/`?` exits still reaches the
-    // single disconnect call below - matching agent.rs's InvocationGuard
+    // single disconnect call below - matching agent.rs's Agent turnGuard
     // pattern for a guaranteed exit action without async work in Drop.
     let connection_id = game.connect(&member).await?;
     let result = play_connected(&mut socket, &game, stream, &member, after_message_id).await;
@@ -1608,7 +1608,7 @@ impl<'a, B: Backend + Send + Sync + 'static> PlaySession<'a, B> {
             let delivered = match error.downcast_ref::<crate::game::FailedTurn>() {
                 Some(failed) => self
                     .game
-                    .player_chat_error(self.member, failed.sequence_id)
+                    .player_chat_error(self.member, failed.chat_turn_id)
                     .await?
                     .is_some(),
                 None => false,
@@ -1672,7 +1672,7 @@ impl<'a, B: Backend + Send + Sync + 'static> PlaySession<'a, B> {
 }
 
 /// Forwards every stored chat entry after `cursor` as a real `ServerEvent::Entry`
-/// (its durable id and inspection sequence id included, unlike a raw broadcast
+/// (its durable id and inspection chat turn id included, unlike a raw broadcast
 /// string), and returns the new cursor. Reuses the same query SSR and page
 /// reconnect use, so a live turn is inspectable immediately, not only after a
 /// reload re-resolves it.
@@ -1694,7 +1694,7 @@ async fn send_new_entries<B: Backend + Send + Sync + 'static>(
                 mine: entry.mine,
                 whispered: entry.whispered,
                 id: entry.id,
-                sequence_id: entry.sequence_id,
+                chat_turn_id: entry.chat_turn_id,
             },
         )
         .await?;
@@ -1754,7 +1754,7 @@ async fn send_ready_broadcasts<B: Backend + Send + Sync + 'static>(
     Ok(cursor)
 }
 
-/// Show a failed sequence's stored error entry. One whose trigger is newer than
+/// Show a failed chat turn's stored error entry. One whose trigger is newer than
 /// `cursor` is left for the caller's `send_new_entries`; sending it here too
 /// would show it twice.
 async fn send_chat_failure<B: Backend + Send + Sync + 'static>(
@@ -1764,8 +1764,8 @@ async fn send_chat_failure<B: Backend + Send + Sync + 'static>(
     change: crate::world::ChatChange,
     cursor: Option<i64>,
 ) -> Result<()> {
-    if let crate::world::ChatChange::Failed { sequence_id } = change
-        && let Some(entry) = game.player_chat_error(member, sequence_id).await?
+    if let crate::world::ChatChange::Failed { chat_turn_id } = change
+        && let Some(entry) = game.player_chat_error(member, chat_turn_id).await?
         && entry.id <= cursor.unwrap_or_default()
     {
         send_event(
@@ -2046,7 +2046,7 @@ fn player_chat_entries(history: Vec<PlayerChatEntry>) -> Vec<ChatEntry> {
             mine: entry.mine,
             whispered: entry.whispered,
             id: Some(entry.id),
-            sequence_id: entry.sequence_id,
+            chat_turn_id: entry.chat_turn_id,
         })
         .collect()
 }
@@ -2221,7 +2221,7 @@ mod tests {
                     speaker: entry.speaker,
                     mine: entry.mine,
                     whispered: entry.whispered,
-                    sequence_id: entry.sequence_id,
+                    chat_turn_id: entry.chat_turn_id,
                 })
                 .collect();
             Html(render_page("Cairnworld", true, move || {
@@ -2291,11 +2291,11 @@ mod tests {
             .await
             .unwrap();
         let split_trigger = store
-            .begin_sequence(world_id, "browser inspection split fixture")
+            .begin_chat_turn(world_id, "browser inspection split fixture")
             .await
             .unwrap();
-        let split_invocation = store
-            .start_invocation(
+        let split_agent_turn = store
+            .start_agent_turn(
                 Some(split_trigger.id),
                 store.chat(gm_history.chat_id()).await.unwrap(),
                 None,
@@ -2306,8 +2306,8 @@ mod tests {
         let split_inference = store
             .start_inference(InferenceInput {
                 agent_id: gm_history.agent_id(),
-                sequence_id: Some(split_trigger.id),
-                invocation_id: split_invocation,
+                chat_turn_id: Some(split_trigger.id),
+                agent_turn_id: split_agent_turn,
                 segments: &[],
                 request: &crate::llm::Request {
                     messages: vec![Message::text(Role::User, "split")],
@@ -2384,7 +2384,7 @@ mod tests {
             Sampling::default(),
         );
         let creation = store
-            .begin_sequence(world_id, "browser completed creation")
+            .begin_chat_turn(world_id, "browser completed creation")
             .await
             .unwrap();
         store
@@ -2402,15 +2402,15 @@ mod tests {
         .await
         .unwrap();
         // An NPC may already be responding, so the player's turn is found by what started it.
-        let sequence = store
-            .world_sequences(owner.id, world_id, None, 10)
+        let chat_turn = store
+            .world_chat_turns(owner.id, world_id, None, 10)
             .await
             .unwrap()
             .into_iter()
-            .find(|sequence| sequence.trigger == "player message")
+            .find(|chat_turn| chat_turn.trigger == "player message")
             .unwrap();
         let nodes = store
-            .sequence_tree(owner.id, world_id, sequence.id)
+            .chat_turn_tree(owner.id, world_id, chat_turn.id)
             .await
             .unwrap();
         let inference_id = nodes[0].inference.id;
@@ -2650,15 +2650,15 @@ mod tests {
         // fabricating a new inference from the action above after its real
         // deferred compaction has changed the chat.
         let live_agent_id = store.create_agent(world_id).await.unwrap();
-        let live_sequence = store
-            .begin_sequence(world_id, "browser live inspection fixture")
+        let live_chat_turn = store
+            .begin_chat_turn(world_id, "browser live inspection fixture")
             .await
             .unwrap();
         let live_message_id = store
-            .append_message_with_sequence(
+            .append_message_with_chat_turn(
                 live_agent_id,
                 &Message::text(Role::User, "I am ready for a live inspection test."),
-                live_sequence.id,
+                live_chat_turn.id,
             )
             .await
             .unwrap();
@@ -2672,7 +2672,7 @@ mod tests {
         #[derive(Deserialize)]
         struct LiveInferenceStep {
             agent_id: i64,
-            sequence_id: i64,
+            chat_turn_id: i64,
             #[serde(default)]
             parent_tool_execution_id: Option<i64>,
             #[serde(default)]
@@ -2701,9 +2701,9 @@ mod tests {
                     .request_for_segments(step.agent_id, &segments, Sampling::default())
                     .await
                     .unwrap();
-                let invocation_id = store
-                    .start_invocation(
-                        Some(step.sequence_id),
+                let agent_turn_id = store
+                    .start_agent_turn(
+                        Some(step.chat_turn_id),
                         store.agent_chat(step.agent_id).await.unwrap(),
                         step.parent_tool_execution_id,
                         None,
@@ -2714,8 +2714,8 @@ mod tests {
                     &store,
                     InferenceInput {
                         agent_id: step.agent_id,
-                        sequence_id: Some(step.sequence_id),
-                        invocation_id,
+                        chat_turn_id: Some(step.chat_turn_id),
+                        agent_turn_id,
                         segments: &segments,
                         request: &request,
                         model: "browser-test",
@@ -2823,7 +2823,7 @@ mod tests {
                 let log = std::fs::read_to_string("target/browser-tests/presence-sql.log").unwrap();
                 Json(serde_json::json!({
                     "queries": log.matches("sqlx::query:").count(),
-                    "transcript_fetches": log.matches("SELECT message.id, message.role, message.content, message.trigger_sequence_id").count()
+                    "transcript_fetches": log.matches("SELECT message.id, message.role, message.content, message.trigger_chat_turn_id").count()
                 }))
             }))
             .route(
@@ -2869,7 +2869,7 @@ mod tests {
                             .await
                             .unwrap();
                         making_world.publish(crate::inspection::DevEvent::Changed {
-                            sequence_id: None,
+                            chat_turn_id: None,
                             inference_id: None,
                         });
                         StatusCode::NO_CONTENT
@@ -2885,13 +2885,13 @@ mod tests {
         let fixture = serde_json::json!({
             "base": base, "cookie": session_cookie(&store, owner.id).await,
             "viewer_id": viewer.id, "viewer_cookie": session_cookie(&store, viewer.id).await,
-            "world_id": world_id, "sequence_id": sequence.id,
+            "world_id": world_id, "chat_turn_id": chat_turn.id,
             "inference_id": inference_id,
             "request": recorded_request,
             "tool_call_id": "call-d95cbfac-d6c0-4d92-a5ab-58498440d128",
             "agent_id": agent_id, "modal_world_id": modal_world_id,
             "making_world_id": making_world_id,
-            "live_agent_id": live_agent_id, "live_sequence_id": live_sequence.id,
+            "live_agent_id": live_agent_id, "live_chat_turn_id": live_chat_turn.id,
             "live_message_id": live_message_id,
             "chat_characters": chat_viewers.iter().map(|member| member.character_id).collect::<Vec<_>>(),
         })
@@ -2968,7 +2968,7 @@ mod tests {
     }
 
     /// The GPU test covers E2's direct model-to-browser path: it opens in a real browser
-    /// the exact record written by a normal Mistral-backed Game invocation.
+    /// the exact record written by a normal Mistral-backed Game agent turn.
     /// Ordinary browser checks remain model-free so they can run on every
     /// development machine.
     #[tokio::test]
@@ -3054,7 +3054,7 @@ mod tests {
             .unwrap();
 
         let creation = store
-            .begin_sequence(installed.world_id, "real-browser completed creation")
+            .begin_chat_turn(installed.world_id, "real-browser completed creation")
             .await
             .unwrap();
         store
@@ -3080,15 +3080,15 @@ mod tests {
             store.is_ready_to_begin(&installed.member).await.unwrap(),
             "the real model did not call ready_to_begin after the completed rolls"
         );
-        let sequence = store
-            .world_sequences(owner.id, installed.world_id, None, 8)
+        let chat_turn = store
+            .world_chat_turns(owner.id, installed.world_id, None, 8)
             .await
             .unwrap()
             .into_iter()
-            .find(|sequence| sequence.trigger == "player message")
+            .find(|chat_turn| chat_turn.trigger == "player message")
             .unwrap();
         let nodes = store
-            .sequence_tree(owner.id, installed.world_id, sequence.id)
+            .chat_turn_tree(owner.id, installed.world_id, chat_turn.id)
             .await
             .unwrap();
         let gm_opening = nodes
@@ -3171,7 +3171,7 @@ mod tests {
                 "GET",
                 &format!(
                     "/world/{}/inspect/sequences/{}",
-                    installed.world_id, sequence.id
+                    installed.world_id, chat_turn.id
                 ),
                 Some(&cookie),
             )
@@ -3202,7 +3202,7 @@ mod tests {
             "world_id": installed.world_id,
             "character_id": installed.member.character_id,
             "after_message_id": after_message_id,
-            "sequence_id": sequence.id,
+            "chat_turn_id": chat_turn.id,
             "inference_id": inference_id,
             "gm_opening_inference_id": gm_opening.inference.id,
             "tool": "ready_to_begin",
@@ -3615,7 +3615,7 @@ mod tests {
             );
         }
 
-        // A foreign world's sequence/inference/agent id is rejected even for
+        // A foreign world's chat turn/inference/agent id is rejected even for
         // this world's own owner and even with developer mode on.
         let owner_session = session_cookie(&store, owner.id).await;
         let other_agent = store.create_agent(other_world).await.unwrap();
@@ -3647,8 +3647,8 @@ mod tests {
     fn game_page_renders_stored_chat_entries_with_their_visible_roles() {
         let html = render_page("Cairnworld", true, || {
             view! { <GamePage world_id=7 character_id=8 history=vec![
-                PlayerChatEntry { id: 1, role: crate::llm::Role::User, text: "I look around.".into(), speaker: None, mine: false, whispered: false, sequence_id: Some(1) },
-                PlayerChatEntry { id: 2, role: crate::llm::Role::Narration, text: "Toma watches.".into(), speaker: None, mine: false, whispered: false, sequence_id: None },
+                PlayerChatEntry { id: 1, role: crate::llm::Role::User, text: "I look around.".into(), speaker: None, mine: false, whispered: false, chat_turn_id: Some(1) },
+                PlayerChatEntry { id: 2, role: crate::llm::Role::Narration, text: "Toma watches.".into(), speaker: None, mine: false, whispered: false, chat_turn_id: None },
             ]/> }
         });
         assert!(html.contains("I look around."));
@@ -3666,7 +3666,7 @@ mod tests {
     fn speech_is_shown_as_authored_with_its_speaker_as_metadata() {
         let html = render_page("Cairnworld", true, || {
             view! { <GamePage world_id=7 character_id=8 history=vec![
-                PlayerChatEntry { id: 1, role: crate::llm::Role::Speech, text: "(Over the din) Run!".into(), speaker: Some("Mara".into()), mine: false, whispered: false, sequence_id: None },
+                PlayerChatEntry { id: 1, role: crate::llm::Role::Speech, text: "(Over the din) Run!".into(), speaker: Some("Mara".into()), mine: false, whispered: false, chat_turn_id: None },
             ]/> }
         });
         assert!(html.contains("(Over the din) Run!"));
@@ -3685,9 +3685,9 @@ mod tests {
     fn a_players_own_character_is_marked_apart_from_other_speakers_and_their_agent() {
         let html = render_page("Cairnworld", true, || {
             view! { <GamePage world_id=7 character_id=8 history=vec![
-                PlayerChatEntry { id: 1, role: crate::llm::Role::User, text: "Whisper to Mara.".into(), speaker: None, mine: false, whispered: false, sequence_id: None },
-                PlayerChatEntry { id: 2, role: crate::llm::Role::Speech, text: "Psst.".into(), speaker: Some("Ada".into()), mine: true, whispered: true, sequence_id: None },
-                PlayerChatEntry { id: 3, role: crate::llm::Role::Speech, text: "Yes?".into(), speaker: Some("Mara".into()), mine: false, whispered: false, sequence_id: None },
+                PlayerChatEntry { id: 1, role: crate::llm::Role::User, text: "Whisper to Mara.".into(), speaker: None, mine: false, whispered: false, chat_turn_id: None },
+                PlayerChatEntry { id: 2, role: crate::llm::Role::Speech, text: "Psst.".into(), speaker: Some("Ada".into()), mine: true, whispered: true, chat_turn_id: None },
+                PlayerChatEntry { id: 3, role: crate::llm::Role::Speech, text: "Yes?".into(), speaker: Some("Mara".into()), mine: false, whispered: false, chat_turn_id: None },
             ]/> }
         });
         assert!(html.contains(">You</div>"));
@@ -3700,11 +3700,11 @@ mod tests {
     }
 
     #[test]
-    fn developer_mode_game_page_exposes_inspect_links_for_entries_with_a_sequence() {
+    fn developer_mode_game_page_exposes_inspect_links_for_entries_with_a_chat_turn() {
         let html = render_page("Cairnworld", true, || {
             view! { <GamePage world_id=7 character_id=8 developer_mode=true history=vec![
-                PlayerChatEntry { id: 1, role: crate::llm::Role::User, text: "I look around.".into(), speaker: None, mine: false, whispered: false, sequence_id: Some(42) },
-                PlayerChatEntry { id: 2, role: crate::llm::Role::Narration, text: "Toma watches.".into(), speaker: None, mine: false, whispered: false, sequence_id: None },
+                PlayerChatEntry { id: 1, role: crate::llm::Role::User, text: "I look around.".into(), speaker: None, mine: false, whispered: false, chat_turn_id: Some(42) },
+                PlayerChatEntry { id: 2, role: crate::llm::Role::Narration, text: "Toma watches.".into(), speaker: None, mine: false, whispered: false, chat_turn_id: None },
             ]/> }
         });
         assert!(
@@ -3715,7 +3715,7 @@ mod tests {
             html.contains("data-inspect-sequence=\"42\""),
             "the entry with a resolved sequence carries an inspect link"
         );
-        // The narration entry has no sequence, so it gets no inspect link -
+        // The narration entry has no chat turn, so it gets no inspect link -
         // its role's presence confirms it still rendered otherwise.
         assert!(html.contains("data-role=\"narration\""));
         assert_eq!(
@@ -3921,7 +3921,7 @@ mod tests {
             mine: false,
             whispered: false,
             id: None,
-            sequence_id: None,
+            chat_turn_id: None,
         };
         assert_eq!(
             serde_json::to_value(event).unwrap(),

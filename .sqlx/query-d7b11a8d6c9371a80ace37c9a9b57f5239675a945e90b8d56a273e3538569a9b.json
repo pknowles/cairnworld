@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE npc_candidate SET decision_agent_turn_id = ? WHERE collection_id = ? AND character_id = ? AND decision_agent_turn_id IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "d7b11a8d6c9371a80ace37c9a9b57f5239675a945e90b8d56a273e3538569a9b"
+}

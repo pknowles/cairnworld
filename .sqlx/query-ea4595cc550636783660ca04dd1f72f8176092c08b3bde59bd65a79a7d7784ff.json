@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT message.id, message.role, message.content, message.action_id, message.trigger_chat_turn_id, inference.chat_turn_id AS inference_chat_turn_id FROM world_member AS member JOIN player_character ON player_character.member_id = member.id JOIN agent_history ON agent_history.agent_id = player_character.agent_id JOIN history_entry ON history_entry.chat_id = agent_history.chat_id JOIN message ON message.id = history_entry.id LEFT JOIN inference ON inference.id = message.source_inference_id WHERE member.id = ? AND member.world_id = ? AND member.user_id = ? AND player_character.character_id = ? AND player_character.agent_id = ? AND member.access = 'active' AND message.id > ? AND message.origin = 'conversation' ORDER BY history_entry.position",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "role",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "content",
+        "ordinal": 2,
+        "type_info": "Integer"
+      },
+      {
+        "name": "action_id",
+        "ordinal": 3,
+        "type_info": "Integer"
+      },
+      {
+        "name": "trigger_chat_turn_id",
+        "ordinal": 4,
+        "type_info": "Integer"
+      },
+      {
+        "name": "inference_chat_turn_id",
+        "ordinal": 5,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "ea4595cc550636783660ca04dd1f72f8176092c08b3bde59bd65a79a7d7784ff"
+}

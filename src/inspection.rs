@@ -261,7 +261,7 @@ pub enum DevEvent {
     InferenceStarted {
         inference_id: i64,
         agent_id: i64,
-        sequence_id: Option<i64>,
+        chat_turn_id: Option<i64>,
         parent_inference_id: Option<i64>,
     },
     Token {
@@ -274,7 +274,7 @@ pub enum DevEvent {
         error: Option<String>,
     },
     Changed {
-        sequence_id: Option<i64>,
+        chat_turn_id: Option<i64>,
         inference_id: Option<i64>,
     },
     ResyncRequired {
@@ -309,19 +309,19 @@ pub struct PromptEvidenceView {
     pub max_output_tokens: usize,
 }
 
-/// The complete stored record of one model invocation.
+/// The complete stored record of one model agent turn.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct RecordedInference {
     pub id: i64,
     pub agent_id: i64,
     pub chat_id: i64,
     pub history_entry_id: i64,
-    pub sequence_id: Option<i64>,
+    pub chat_turn_id: Option<i64>,
     /// The inference whose tool call caused this one, resolved by joining
-    /// this inference's invocation back to its parent_tool_execution_id
+    /// this inference's agent turn back to its parent_tool_execution_id
     /// (design.md's actual nesting link, replacing the old direct
     /// inference-to-inference pointer). `None` for a root or deferred
-    /// invocation's inference, which has no requesting tool call.
+    /// agent turn's inference, which has no requesting tool call.
     pub parent_inference_id: Option<i64>,
     /// Set only for a deferred compaction caused by a completed inference.
     pub cause_inference_id: Option<i64>,
@@ -359,7 +359,7 @@ pub struct RecordedAction {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct SequenceSummary {
+pub struct ChatTurnSummary {
     pub id: i64,
     pub trigger: String,
     pub started_at: String,
@@ -370,21 +370,21 @@ pub struct SequenceSummary {
 /// turns whose events caused it (an NPC reply is caused by the speech it
 /// answers).
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct SequenceInspection {
+pub struct ChatTurnInspection {
     /// What began the turn, e.g. `player message`, or `npc response` for an
     /// NPC's decision (a proposal, not an action) and `npc speech` for the
     /// approval of one.
     pub trigger: String,
     pub caused_by: Vec<i64>,
-    pub nodes: Vec<SequenceNode>,
+    pub nodes: Vec<ChatTurnNode>,
 }
 
-/// One inference in a sequence tree, with the entries it produced. The tree
+/// One inference in a chat turn tree, with the entries it produced. The tree
 /// shape comes from each node's `RecordedInference::parent_inference_id`, a
-/// derived field resolved from `invocation.parent_tool_execution_id` (see its
+/// derived field resolved from `agent turn.parent_tool_execution_id` (see its
 /// own doc comment) - not a raw `inference` table column.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct SequenceNode {
+pub struct ChatTurnNode {
     pub inference: RecordedInference,
     pub messages: Vec<InferenceMessage>,
     pub actions: Vec<RecordedAction>,

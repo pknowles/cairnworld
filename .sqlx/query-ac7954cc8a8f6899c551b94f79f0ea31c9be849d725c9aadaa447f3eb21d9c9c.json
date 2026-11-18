@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM pending_action WHERE chat_turn_id = ? AND id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "ac7954cc8a8f6899c551b94f79f0ea31c9be849d725c9aadaa447f3eb21d9c9c"
+}

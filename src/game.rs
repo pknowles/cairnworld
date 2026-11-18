@@ -5,15 +5,15 @@ use std::sync::{
 
 mod arbitration;
 mod authoring;
+mod chat_turn;
 mod generation;
 mod narration;
 mod npc;
-mod root_turn;
 mod worker;
 
 use arbitration::ArbitrationRequest;
+use chat_turn::ChatTurn;
 use narration::{NarrationScope, NarrationTools, PresentedActions};
-use root_turn::RootTurn;
 
 use anyhow::{Context, Result, ensure};
 use schemars::{JsonSchema, schema_for};
@@ -73,22 +73,22 @@ enum PlayerInterface {
     },
 }
 
-/// A turn failed and its sequence recorded the error, which player chat
+/// A turn failed and its chat turn recorded the error, which player chat
 /// delivers from storage. Attached as context so a caller that would otherwise
 /// report the error itself can tell it is already delivered.
 #[derive(Debug)]
 pub struct FailedTurn {
-    pub sequence_id: i64,
+    pub chat_turn_id: i64,
 }
 
 impl std::fmt::Display for FailedTurn {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "turn {} failed", self.sequence_id)
+        write!(formatter, "turn {} failed", self.chat_turn_id)
     }
 }
 
 /// Everything a player-facing action tool needs to submit one action to its
-/// location GM. The tool owns this invocation scope until a model calls it.
+/// location GM. The tool owns this agent turn scope until a model calls it.
 /// A character action as a model sees it: the tool and the check of its
 /// arguments. Players and NPCs are offered the same actions, so a character
 /// has one set of verbs whoever controls it.
@@ -141,7 +141,7 @@ fn action_kinds() -> Result<Vec<ActionKind>> {
 
 struct PlayerActionTool {
     member: PlayerAgent,
-    sequence_id: i64,
+    chat_turn_id: i64,
     definition: ToolDefinition,
     validate: fn(&str) -> Result<()>,
     budget: Budget,
@@ -460,9 +460,9 @@ where
     pub async fn player_chat_error(
         &self,
         member: &PlayerAgent,
-        sequence_id: i64,
+        chat_turn_id: i64,
     ) -> Result<Option<crate::store::PlayerChatEntry>> {
-        self.store.player_chat_error(member, sequence_id).await
+        self.store.player_chat_error(member, chat_turn_id).await
     }
 
     /// Register one live connection for a character, returning its id for the
@@ -551,12 +551,12 @@ where
         if self.store.has_open_replies(world_id, action_id).await? {
             return Ok(());
         }
-        let turn = self.begin_root_turn(world_id, "reply deadline").await?;
+        let turn = self.begin_chat_turn(world_id, "reply deadline").await?;
         let result = self
             .decide_after_replies(
                 world_id,
                 action_id,
-                turn.sequence.id,
+                turn.chat_turn.id,
                 &turn.budget,
                 &turn.call,
             )
@@ -585,13 +585,13 @@ where
 
     /// Once every character asked about an action has answered or timed out, the
     /// GM decides it with all the answers in front of it, as one turn of
-    /// `sequence_id`. Does nothing while a reply is still open or the action was
+    /// `chat_turn_id`. Does nothing while a reply is still open or the action was
     /// already decided.
     async fn decide_after_replies(
         self: &Arc<Self>,
         world_id: i64,
         action_id: i64,
-        sequence_id: i64,
+        chat_turn_id: i64,
         budget: &Budget,
         call: &CallContext,
     ) -> Result<()> {
@@ -607,13 +607,13 @@ where
             return Ok(());
         }
         self.store
-            .move_question_to_sequence(world_id, action_id, sequence_id)
+            .move_question_to_chat_turn(world_id, action_id, chat_turn_id)
             .await?;
         let Some(pending) = self.store.pending_action(world_id, action_id).await? else {
             return Ok(());
         };
         let answers = self.reply_answers(world_id, action_id).await?;
-        // A failure fails this sequence, which closes the actions it now owns.
+        // A failure fails this chat turn, which closes the actions it now owns.
         let narration = self
             .arbitrate_request(
                 pending.clone(),
@@ -760,7 +760,7 @@ where
             &[("change", &change)],
         )?;
         let turn = self
-            .begin_root_turn(world_id, "presence transition")
+            .begin_chat_turn(world_id, "presence transition")
             .await?;
         let result: Result<()> = async {
             let spoken = self
@@ -773,7 +773,7 @@ where
                         presented: PresentedActions::default(),
                     },
                     request,
-                    turn.sequence.id,
+                    turn.chat_turn.id,
                     &turn.budget,
                     &turn.call,
                 )
@@ -795,19 +795,19 @@ where
         text: &str,
     ) -> Result<Response> {
         let turn = self
-            .begin_root_turn(member.world_id, "player message")
+            .begin_chat_turn(member.world_id, "player message")
             .await?;
-        let sequence_id = turn.sequence.id;
-        // Everything from here on must finish the sequence on every exit,
+        let chat_turn_id = turn.chat_turn.id;
+        // Everything from here on must finish the chat turn on every exit,
         // including a failure in setup before the agent ever runs - not only
         // agent::complete_with_call_context's own result - so the whole body
         // is captured as one Result rather than using `?` directly.
         let result: Result<Response> = async {
             self.store
-                .append_message_with_sequence(
+                .append_message_with_chat_turn(
                     member.agent_id,
                     &Message::text(Role::User, text),
-                    sequence_id,
+                    chat_turn_id,
                 )
                 .await
                 .context("storing player message")?;
@@ -824,7 +824,7 @@ where
                 .complete_turn(
                     &turn.budget,
                     &turn.call,
-                    agent::Turn {
+                    agent::AgentTurn {
                         events: turn.world.events.clone(),
                         chat: self.store.agent_chat(member.agent_id).await?,
                         static_messages: &[prompt],
@@ -838,12 +838,12 @@ where
                 )
                 .await
                 .context("resolving player agent")?;
-            self.warn_unexpected_silent_player_completion(&member, sequence_id, &settled);
+            self.warn_unexpected_silent_player_completion(&member, chat_turn_id, &settled);
             if let PlayerInterface::Replying { action_id } = interface {
                 self.decide_after_replies(
                     member.world_id,
                     action_id,
-                    sequence_id,
+                    chat_turn_id,
                     &turn.budget,
                     &turn.call,
                 )
@@ -854,7 +854,7 @@ where
         .await;
         turn.finish(result)
             .await
-            .map_err(|error| error.context(FailedTurn { sequence_id }))
+            .map_err(|error| error.context(FailedTurn { chat_turn_id }))
     }
 
     /// The player agent starts the character-creation conversation when the
@@ -875,16 +875,16 @@ where
             return Ok(None);
         }
         let turn = self
-            .begin_root_turn(member.world_id, "player entered world")
+            .begin_chat_turn(member.world_id, "player entered world")
             .await?;
-        let sequence_id = turn.sequence.id;
-        // Everything from here on must finish the sequence on every exit,
+        let chat_turn_id = turn.chat_turn.id;
+        // Everything from here on must finish the chat turn on every exit,
         // including a failure building the tools or prompt before the agent
         // ever runs - not only agent::complete_with_call_context's own result.
         let result: Result<Response> = async {
             let tools = self.creation_tools(
                 member.clone(),
-                sequence_id,
+                chat_turn_id,
                 turn.budget.clone(),
                 turn.call.clone(),
             )?;
@@ -898,14 +898,14 @@ where
             // compaction summary need the same ordinary history event, while
             // inspection must distinguish it from human input.
             self.store
-                .append_instruction(chat, &entered, sequence_id)
+                .append_instruction(chat, &entered, chat_turn_id)
                 .await
                 .context("storing opening player instruction")?;
             let settled = self
                 .complete_turn(
                     &turn.budget,
                     &turn.call,
-                    agent::Turn {
+                    agent::AgentTurn {
                         events: turn.world.events.clone(),
                         chat,
                         static_messages: &[prompt],
@@ -919,7 +919,7 @@ where
                 )
                 .await
                 .context("opening player-agent conversation")?;
-            self.warn_unexpected_silent_player_completion(&member, sequence_id, &settled);
+            self.warn_unexpected_silent_player_completion(&member, chat_turn_id, &settled);
             Ok(settled.response)
         }
         .await;
@@ -972,15 +972,15 @@ where
         self: &Arc<Self>,
         member: &PlayerAgent,
         interface: PlayerInterface,
-        turn: &RootTurn,
+        turn: &ChatTurn,
     ) -> Result<Vec<Tool>> {
-        let (member, sequence_id) = (member.clone(), turn.sequence.id);
+        let (member, chat_turn_id) = (member.clone(), turn.chat_turn.id);
         let (budget, call) = (turn.budget.clone(), turn.call.clone());
         match interface {
-            PlayerInterface::Creating => self.creation_tools(member, sequence_id, budget, call),
-            PlayerInterface::Acting => self.action_tools(member, sequence_id, budget, call),
+            PlayerInterface::Creating => self.creation_tools(member, chat_turn_id, budget, call),
+            PlayerInterface::Acting => self.action_tools(member, chat_turn_id, budget, call),
             PlayerInterface::Replying { action_id } => {
-                self.reply_tools(member, action_id, sequence_id)
+                self.reply_tools(member, action_id, chat_turn_id)
             }
         }
     }
@@ -990,7 +990,7 @@ where
         &self,
         budget: &Budget,
         call: &CallContext,
-        turn: agent::Turn<'_>,
+        turn: agent::AgentTurn<'_>,
     ) -> Result<agent::Settled> {
         agent::complete_with_call_context(
             &self.store,
@@ -1033,7 +1033,7 @@ where
     fn warn_unexpected_silent_player_completion(
         &self,
         member: &PlayerAgent,
-        sequence_id: i64,
+        chat_turn_id: i64,
         settled: &agent::Settled,
     ) {
         if !settled.used_tools
@@ -1042,7 +1042,7 @@ where
             tracing::warn!(
                 world_id = member.world_id,
                 character_id = member.character_id,
-                sequence_id,
+                chat_turn_id,
                 inference_id = settled.inference_id,
                 "player agent ended without text before making a tool call"
             );
@@ -1052,7 +1052,7 @@ where
     fn creation_tools(
         self: &Arc<Self>,
         member: PlayerAgent,
-        sequence_id: i64,
+        chat_turn_id: i64,
         budget: Budget,
         call: CallContext,
     ) -> Result<Vec<Tool>> {
@@ -1076,7 +1076,7 @@ where
                     Ok(ToolOutcome::Completed(format!(
                         "Hit Protection: {}",
                         game.store
-                            .roll_hit_protection(&member, sequence_id, Some(tool_execution_id))
+                            .roll_hit_protection(&member, chat_turn_id, Some(tool_execution_id))
                             .await?
                     )))
                 }) as ToolFuture
@@ -1100,7 +1100,7 @@ where
                     }
                     let (str, dex, wil) = game
                         .store
-                        .roll_attributes(&member, sequence_id, Some(tool_execution_id))
+                        .roll_attributes(&member, chat_turn_id, Some(tool_execution_id))
                         .await?;
                     Ok(ToolOutcome::Completed(format!(
                         "Attributes: STR {str}, DEX {dex}, WIL {wil}"
@@ -1129,12 +1129,12 @@ where
                         return Ok(ToolOutcome::rejected(error));
                     }
                     game.store
-                        .ready_to_begin(&member, sequence_id, Some(tool_execution_id))
+                        .ready_to_begin(&member, chat_turn_id, Some(tool_execution_id))
                         .await?;
                     let narrations = game
                         .opening_narrations(
                             &member,
-                            sequence_id,
+                            chat_turn_id,
                             budget,
                             call.child(tool_execution_id),
                         )
@@ -1163,7 +1163,7 @@ where
         self: &Arc<Self>,
         member: PlayerAgent,
         action_id: i64,
-        sequence_id: i64,
+        chat_turn_id: i64,
     ) -> Result<Vec<Tool>> {
         let prompts = prompts::current()?;
         let game = Arc::clone(self);
@@ -1219,7 +1219,7 @@ where
                         .create_reaction_action(
                             member.world_id,
                             member.character_id,
-                            sequence_id,
+                            chat_turn_id,
                             tool_execution_id,
                             (&tool_name, &arguments),
                             Some(action_id),
@@ -1248,7 +1248,7 @@ where
     fn action_tools(
         self: &Arc<Self>,
         member: PlayerAgent,
-        sequence_id: i64,
+        chat_turn_id: i64,
         budget: Budget,
         call: CallContext,
     ) -> Result<Vec<Tool>> {
@@ -1283,7 +1283,7 @@ where
         {
             tools.push(self.action_tool(PlayerActionTool {
                 member: member.clone(),
-                sequence_id,
+                chat_turn_id,
                 definition,
                 validate,
                 budget: budget.clone(),
@@ -1327,7 +1327,7 @@ where
             .store
             .create_pending_action(
                 &actor,
-                action.sequence_id,
+                action.chat_turn_id,
                 tool_execution_id,
                 tool_name,
                 arguments,
@@ -1424,7 +1424,7 @@ where
     async fn opening_narrations(
         self: &Arc<Self>,
         member: &PlayerAgent,
-        sequence_id: i64,
+        chat_turn_id: i64,
         budget: Budget,
         call: CallContext,
     ) -> Result<Vec<Narration>> {
@@ -1443,7 +1443,7 @@ where
             let mut scene = self
                 .opening_turn(
                     member,
-                    sequence_id,
+                    chat_turn_id,
                     &budget,
                     &call,
                     prompts::fill(&prompts.gm.scene_request, &[("character", &character)])?,
@@ -1461,7 +1461,7 @@ where
         narrations.push(
             self.opening_turn(
                 member,
-                sequence_id,
+                chat_turn_id,
                 &budget,
                 &call,
                 prompts::fill(&prompts.gm.entrance_request, &[("character", &character)])?,
@@ -1477,7 +1477,7 @@ where
     async fn opening_turn(
         self: &Arc<Self>,
         member: &PlayerAgent,
-        sequence_id: i64,
+        chat_turn_id: i64,
         budget: &Budget,
         call: &CallContext,
         request: String,
@@ -1497,7 +1497,7 @@ where
             interaction_group_id,
             scope,
             request,
-            sequence_id,
+            chat_turn_id,
             budget,
             call,
         )
@@ -3119,7 +3119,7 @@ mod tests {
                 4255,
                 None,
                 crate::store::CompactionPolicy {
-                    sequence_id: None,
+                    chat_turn_id: None,
                     compact_before_next_input_tokens: limits.compact_before_next_input_tokens,
                     sampling: &sampling,
                     model: "dev-qwen35",
@@ -3314,7 +3314,7 @@ mod tests {
         ]);
         let (game, store, _db, member) = blank_opening_game(backend).await;
         let creation = store
-            .begin_sequence(member.world_id, "complete creation")
+            .begin_chat_turn(member.world_id, "complete creation")
             .await
             .unwrap();
         store
@@ -3504,7 +3504,7 @@ mod tests {
             .await
             .unwrap();
         let creation = store
-            .begin_sequence(member.world_id, "complete creation")
+            .begin_chat_turn(member.world_id, "complete creation")
             .await
             .unwrap();
         store
@@ -3836,7 +3836,7 @@ mod tests {
             store.player_scene(&companion).await.unwrap().character_name,
         ];
         let creation = store
-            .begin_sequence(installed.world_id, "creation test")
+            .begin_chat_turn(installed.world_id, "creation test")
             .await
             .unwrap();
         store
@@ -3904,7 +3904,7 @@ mod tests {
             .expect("the GM narration must be stored for a browser reload");
         // The player's turn follows creation; the NPCs' decisions come later.
         assert_eq!(
-            chat[narration].sequence_id,
+            chat[narration].chat_turn_id,
             Some(creation.id + 1),
             "a delivered GM narration must retain its producing turn so its chat entry opens Developer Mode directly"
         );
@@ -3955,9 +3955,9 @@ mod tests {
         );
         let player_inference = store.reconstruct_inference(1).await.unwrap();
         let gm_inference = store.reconstruct_inference(2).await.unwrap();
-        assert_eq!(player_inference.sequence_id, Some(creation.id + 1));
+        assert_eq!(player_inference.chat_turn_id, Some(creation.id + 1));
         assert_eq!(player_inference.parent_inference_id, None);
-        assert_eq!(gm_inference.sequence_id, player_inference.sequence_id);
+        assert_eq!(gm_inference.chat_turn_id, player_inference.chat_turn_id);
         assert_eq!(gm_inference.parent_inference_id, Some(player_inference.id));
         assert!(
             gm_inference
@@ -3972,7 +3972,7 @@ mod tests {
             .iter()
             .find(|entry| entry.text == "I take the flour sack.")
             .expect("the player's own message is stored");
-        assert_eq!(player_line.sequence_id, player_inference.sequence_id);
+        assert_eq!(player_line.chat_turn_id, player_inference.chat_turn_id);
         assert!(
             !chat
                 .iter()
@@ -3980,7 +3980,7 @@ mod tests {
             "player chat must omit a silent completion"
         );
         // The live socket handler re-fetches from a cursor after each turn
-        // instead of reloading the page; that must resolve the same sequence
+        // instead of reloading the page; that must resolve the same chat turn
         // ids as the SSR path above, not the placeholder None a raw broadcast
         // string would carry.
         let live_entries = game
@@ -3992,8 +3992,8 @@ mod tests {
                 .iter()
                 .find(|entry| entry.text == "I take the flour sack.")
                 .expect("the live cursor sees the player's own message")
-                .sequence_id,
-            player_inference.sequence_id
+                .chat_turn_id,
+            player_inference.chat_turn_id
         );
         assert!(
             !live_entries
@@ -4080,7 +4080,7 @@ mod tests {
         );
 
         // Provenance: the take action links to the player call that submitted
-        // it and the GM call that approved it. The sequence tree walks from the
+        // it and the GM call that approved it. The chat turn tree walks from the
         // player message trigger through both inferences.
         let take_actions = store.inference_actions(player_inference.id).await.unwrap();
         assert_eq!(
@@ -4103,21 +4103,23 @@ mod tests {
                 .is_empty(),
             "the GM inference approved an action but performed none of its own"
         );
-        let sequence_inferences = store
-            .sequence_inference_ids(player_inference.sequence_id.unwrap())
+        let chat_turn_inferences = store
+            .chat_turn_inference_ids(player_inference.chat_turn_id.unwrap())
             .await
             .unwrap();
         assert_eq!(
-            sequence_inferences.first().copied(),
+            chat_turn_inferences.first().copied(),
             Some(player_inference.id),
             "the player message inference opens its sequence"
         );
         assert!(
-            sequence_inferences.contains(&gm_inference.id),
+            chat_turn_inferences.contains(&gm_inference.id),
             "the GM inference belongs to the same sequence"
         );
         assert!(
-            sequence_inferences.windows(2).all(|pair| pair[0] < pair[1]),
+            chat_turn_inferences
+                .windows(2)
+                .all(|pair| pair[0] < pair[1]),
             "sequence inferences are returned in recorded order"
         );
         let gm_messages = store.inference_message_ids(gm_inference.id).await.unwrap();
@@ -4155,7 +4157,7 @@ mod tests {
             .await
             .unwrap();
         let creation = store
-            .begin_sequence(installed.world_id, "creation test")
+            .begin_chat_turn(installed.world_id, "creation test")
             .await
             .unwrap();
         store
@@ -4275,7 +4277,7 @@ mod tests {
             .await
             .unwrap();
         let creation = store
-            .begin_sequence(installed.world_id, "creation test")
+            .begin_chat_turn(installed.world_id, "creation test")
             .await
             .unwrap();
         store
@@ -4525,7 +4527,7 @@ mod tests {
             .await
             .unwrap();
         let creation = store
-            .begin_sequence(installed.world_id, "creation test")
+            .begin_chat_turn(installed.world_id, "creation test")
             .await
             .unwrap();
         store
@@ -4600,7 +4602,7 @@ mod tests {
         // What happened apart: each side's GM history gains a fact only it
         // knows, and an unrelated world's GM history gains another.
         let apart = store
-            .begin_sequence(installed.world_id, "events while apart")
+            .begin_chat_turn(installed.world_id, "events while apart")
             .await
             .unwrap();
         for (interaction_group, event) in [
@@ -4630,8 +4632,8 @@ mod tests {
             .await
             .unwrap();
         let other_world = store.install_scenario(&stranger, &scenario).await.unwrap();
-        let other_sequence = store
-            .begin_sequence(other_world.world_id, "another world")
+        let other_chat_turn = store
+            .begin_chat_turn(other_world.world_id, "another world")
             .await
             .unwrap();
         store
@@ -4646,7 +4648,7 @@ mod tests {
                     .await
                     .unwrap(),
                 &Message::text(Role::User, "The other world's GM only knows the cellar."),
-                other_sequence.id,
+                other_chat_turn.id,
             )
             .await
             .unwrap();
@@ -4934,15 +4936,15 @@ mod tests {
     #[tokio::test]
     async fn the_merged_gm_history_holds_both_sides_and_nothing_from_another_world() {
         let (store, _db, member, ..) = split_then_merge_interaction_groups().await;
-        let sequence = store
-            .begin_sequence(member.world_id, "merged GM context test")
+        let chat_turn = store
+            .begin_chat_turn(member.world_id, "merged GM context test")
             .await
             .unwrap();
         let arguments = serde_json::json!({"description": "the room"}).to_string();
         let requesting = crate::store::record_tool_call_for_test(
             &store,
             store.agent_chat(member.agent_id).await.unwrap(),
-            Some(sequence.id),
+            Some(chat_turn.id),
             "look-9",
             "attempt",
             &arguments,
@@ -4951,7 +4953,7 @@ mod tests {
         let pending = store
             .create_pending_action(
                 &store.player_actor(&member).await.unwrap(),
-                sequence.id,
+                chat_turn.id,
                 requesting,
                 "attempt",
                 &arguments,
@@ -4982,7 +4984,7 @@ mod tests {
         game.arbitrate(
             pending,
             Budget::new(limits),
-            CallContext::root(Some(sequence.id)),
+            CallContext::root(Some(chat_turn.id)),
             None,
         )
         .await
@@ -5050,8 +5052,8 @@ mod tests {
                 .fetch_one(&store.pool())
                 .await
                 .unwrap();
-            let sequence = store
-                .begin_sequence(member.world_id, "real GM privacy test")
+            let chat_turn = store
+                .begin_chat_turn(member.world_id, "real GM privacy test")
                 .await
                 .unwrap();
             let arguments = serde_json::json!({"kind": "ask", "description": question}).to_string();
@@ -5059,7 +5061,7 @@ mod tests {
                 let requesting = crate::store::record_tool_call_for_test(
                     &store,
                     store.agent_chat(member.agent_id).await.unwrap(),
-                    Some(sequence.id),
+                    Some(chat_turn.id),
                     "ask-1",
                     "attempt",
                     &arguments,
@@ -5068,7 +5070,7 @@ mod tests {
                 store
                     .create_pending_action(
                         &store.player_actor(&member).await.unwrap(),
-                        sequence.id,
+                        chat_turn.id,
                         requesting,
                         "attempt",
                         &arguments,
@@ -5079,7 +5081,7 @@ mod tests {
                 let requesting = crate::store::record_tool_call_for_test(
                     &store,
                     store.npc_chat(toma_id).await.unwrap(),
-                    Some(sequence.id),
+                    Some(chat_turn.id),
                     "ask-1",
                     "attempt",
                     &arguments,
@@ -5089,7 +5091,7 @@ mod tests {
                     .create_reaction_action(
                         member.world_id,
                         toma_id,
-                        sequence.id,
+                        chat_turn.id,
                         requesting,
                         ("attempt", &arguments),
                         None,
@@ -5112,7 +5114,7 @@ mod tests {
                 .arbitrate(
                     pending.clone(),
                     Budget::new(limits),
-                    CallContext::root(Some(sequence.id)),
+                    CallContext::root(Some(chat_turn.id)),
                     None,
                 )
                 .await
@@ -5881,15 +5883,15 @@ mod tests {
             model.sampling.clone(),
         )
         .await;
-        let sequence = store
-            .begin_sequence(first.world_id, "real GM intervention")
+        let chat_turn = store
+            .begin_chat_turn(first.world_id, "real GM intervention")
             .await
             .unwrap();
         let arguments = serde_json::json!({"item": "flour sack", "committed": false}).to_string();
         let requesting = crate::store::record_tool_call_for_test(
             &store,
             store.agent_chat(first.agent_id).await.unwrap(),
-            Some(sequence.id),
+            Some(chat_turn.id),
             "take-1",
             "take",
             &arguments,
@@ -5898,7 +5900,7 @@ mod tests {
         let pending = store
             .create_pending_action(
                 &store.player_actor(&first).await.unwrap(),
-                sequence.id,
+                chat_turn.id,
                 requesting,
                 "take",
                 &arguments,
@@ -5909,7 +5911,7 @@ mod tests {
             .arbitrate(
                 pending.clone(),
                 Budget::new(limits),
-                CallContext::root(Some(sequence.id)),
+                CallContext::root(Some(chat_turn.id)),
                 Some("Toma is beside the sack and may object; ask him with intervention_check before you decide."),
             )
             .await
@@ -5919,8 +5921,8 @@ mod tests {
             .await
             .unwrap();
         let asked: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM invocation JOIN npc_agent ON npc_agent.agent_id = invocation.agent_id \
-             WHERE invocation.parent_tool_execution_id IS NOT NULL",
+            "SELECT COUNT(*) FROM agent_turn JOIN npc_agent ON npc_agent.agent_id = agent_turn.agent_id \
+             WHERE agent_turn.parent_tool_execution_id IS NOT NULL",
         )
         .fetch_one(&store.pool())
         .await
@@ -5932,13 +5934,13 @@ mod tests {
         // What each asked character answered, from the call recorded in its
         // settled decision: exactly one of do_nothing, say or whisper.
         let answers: Vec<String> = sqlx::query_scalar(
-            "SELECT json_extract(value, '$.name') FROM invocation \
-             JOIN npc_agent ON npc_agent.agent_id = invocation.agent_id \
-             JOIN inference ON inference.invocation_id = invocation.id \
+            "SELECT json_extract(value, '$.name') FROM agent_turn \
+             JOIN npc_agent ON npc_agent.agent_id = agent_turn.agent_id \
+             JOIN inference ON inference.agent_turn_id = agent_turn.id \
              JOIN recorded_content ON recorded_content.id = inference.output, \
              json_each(json_extract(recorded_content.body, '$.content.value')) \
-             WHERE invocation.parent_tool_execution_id IS NOT NULL \
-               AND invocation.outcome = 'settled'",
+             WHERE agent_turn.parent_tool_execution_id IS NOT NULL \
+               AND agent_turn.outcome = 'settled'",
         )
         .fetch_all(&store.pool())
         .await
@@ -6011,15 +6013,15 @@ mod tests {
         .await;
         let bystander = store.player_scene(&second).await.unwrap().character_name;
         let taker = store.player_scene(&first).await.unwrap().character_name;
-        let sequence = store
-            .begin_sequence(first.world_id, "real GM intervention")
+        let chat_turn = store
+            .begin_chat_turn(first.world_id, "real GM intervention")
             .await
             .unwrap();
         let arguments = serde_json::json!({"item": "flour sack", "committed": false}).to_string();
         let requesting = crate::store::record_tool_call_for_test(
             &store,
             store.agent_chat(first.agent_id).await.unwrap(),
-            Some(sequence.id),
+            Some(chat_turn.id),
             "take-1",
             "take",
             &arguments,
@@ -6028,7 +6030,7 @@ mod tests {
         let pending = store
             .create_pending_action(
                 &store.player_actor(&first).await.unwrap(),
-                sequence.id,
+                chat_turn.id,
                 requesting,
                 "take",
                 &arguments,
@@ -6039,7 +6041,7 @@ mod tests {
             .arbitrate(
                 pending.clone(),
                 Budget::new(limits),
-                CallContext::root(Some(sequence.id)),
+                CallContext::root(Some(chat_turn.id)),
                 Some(&format!(
                     "{bystander} stands next to {taker} and may object; ask {bystander} with intervention_check before you decide."
                 )),
@@ -6047,7 +6049,10 @@ mod tests {
             .await
             .expect("the GM's turn with an intervention check")
             .is_none();
-        store.finish_root_turn(sequence.id, None, 0).await.unwrap();
+        store
+            .finish_chat_turn_with_npc_responses(chat_turn.id, None, 0)
+            .await
+            .unwrap();
         if !waiting {
             game.shutdown().await.unwrap();
             return None;
@@ -6148,29 +6153,29 @@ mod tests {
                 .fetch_one(&store.pool())
                 .await
                 .unwrap();
-            let sequence = store
-                .begin_sequence(first.world_id, "real GM ask")
+            let chat_turn = store
+                .begin_chat_turn(first.world_id, "real GM ask")
                 .await
                 .unwrap();
             let arguments = serde_json::json!({"kind": "ask", "description": question}).to_string();
             let requesting = crate::store::record_tool_call_for_test(
                 &store,
                 chat,
-                Some(sequence.id),
+                Some(chat_turn.id),
                 "attempt-ask",
                 "attempt",
                 &arguments,
             )
             .await;
             let pending = store
-                .create_pending_action(&actor, sequence.id, requesting, "attempt", &arguments)
+                .create_pending_action(&actor, chat_turn.id, requesting, "attempt", &arguments)
                 .await
                 .unwrap();
             let narration = game
                 .arbitrate(
                     pending,
                     Budget::new(limits),
-                    CallContext::root(Some(sequence.id)),
+                    CallContext::root(Some(chat_turn.id)),
                     None,
                 )
                 .await
@@ -6253,15 +6258,15 @@ mod tests {
         (tool, arguments): (&str, serde_json::Value),
     ) -> Result<(), String> {
         let arguments = arguments.to_string();
-        let sequence = store
-            .begin_sequence(actor.world_id, "real GM run")
+        let chat_turn = store
+            .begin_chat_turn(actor.world_id, "real GM run")
             .await
             .unwrap();
         let requesting = crate::store::record_tool_call_for_test(
             store,
             store.agent_chat(actor.agent_id).await.unwrap(),
-            Some(sequence.id),
-            &format!("{tool}-{}", sequence.id),
+            Some(chat_turn.id),
+            &format!("{tool}-{}", chat_turn.id),
             tool,
             &arguments,
         )
@@ -6269,7 +6274,7 @@ mod tests {
         let pending = store
             .create_pending_action(
                 &store.player_actor(actor).await.unwrap(),
-                sequence.id,
+                chat_turn.id,
                 requesting,
                 tool,
                 &arguments,
@@ -6280,7 +6285,7 @@ mod tests {
             .arbitrate(
                 pending,
                 Budget::new(limits),
-                CallContext::root(Some(sequence.id)),
+                CallContext::root(Some(chat_turn.id)),
                 None,
             )
             .await
@@ -6599,7 +6604,7 @@ mod tests {
             .await
             .unwrap();
         let creation = store
-            .begin_sequence(installed.world_id, "creation test")
+            .begin_chat_turn(installed.world_id, "creation test")
             .await
             .unwrap();
         store
@@ -6716,7 +6721,7 @@ mod tests {
             .await
             .unwrap();
         let creation = store
-            .begin_sequence(installed.world_id, "creation test")
+            .begin_chat_turn(installed.world_id, "creation test")
             .await
             .unwrap();
         store
@@ -6852,16 +6857,17 @@ mod tests {
             .expect_err("the creation tools cannot be built from this prompt file");
 
         let unfinished: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM sequence WHERE finished_at IS NULL")
+            sqlx::query_scalar("SELECT COUNT(*) FROM chat_turn WHERE finished_at IS NULL")
                 .fetch_one(&store.pool())
                 .await
                 .unwrap();
         assert_eq!(unfinished, 0, "the opening sequence must be finished");
-        let error: Option<String> =
-            sqlx::query_scalar("SELECT error FROM sequence WHERE trigger = 'player entered world'")
-                .fetch_one(&store.pool())
-                .await
-                .unwrap();
+        let error: Option<String> = sqlx::query_scalar(
+            "SELECT error FROM chat_turn WHERE trigger = 'player entered world'",
+        )
+        .fetch_one(&store.pool())
+        .await
+        .unwrap();
         assert!(error.is_some_and(|error| error.contains("roll_hit_protection")));
     }
 
@@ -7293,7 +7299,7 @@ mod tests {
         let (game, store, _db, member) = blank_opening_game(backend).await;
         let _connection = game.connect(&member).await.unwrap();
         let creation = store
-            .begin_sequence(member.world_id, "creation test")
+            .begin_chat_turn(member.world_id, "creation test")
             .await
             .unwrap();
         store
@@ -7345,12 +7351,12 @@ mod tests {
                     && result.contains("moon cheese")),
             "the caller receives the failure in place of its usual result: {player_result:?}"
         );
-        let sequence_error: Option<String> =
-            sqlx::query_scalar("SELECT error FROM sequence ORDER BY id DESC LIMIT 1")
+        let chat_turn_error: Option<String> =
+            sqlx::query_scalar("SELECT error FROM chat_turn ORDER BY id DESC LIMIT 1")
                 .fetch_one(&store.pool())
                 .await
                 .unwrap();
-        assert_eq!(sequence_error, None);
+        assert_eq!(chat_turn_error, None);
         let (held,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM item_character")
             .fetch_one(&store.pool())
             .await
@@ -8366,7 +8372,7 @@ mod tests {
         assert!(narrations(&scene.store, &scene.first).await.is_empty());
         assert!(narrations(&scene.store, &scene.second).await.is_empty());
         assert_eq!(scene.requests.lock().unwrap().len(), 3);
-        assert!(failed_sequences(&scene).await.is_empty());
+        assert!(failed_chat_turns(&scene).await.is_empty());
     }
 
     #[tokio::test]
@@ -8465,7 +8471,7 @@ mod tests {
             "{:?}",
             refused.content
         );
-        assert!(failed_sequences(&scene).await.is_empty());
+        assert!(failed_chat_turns(&scene).await.is_empty());
     }
 
     #[test]
@@ -8534,7 +8540,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(approved - approved_before, 3);
-        assert!(failed_sequences(&scene).await.is_empty());
+        assert!(failed_chat_turns(&scene).await.is_empty());
     }
 
     async fn character_id(scene: &SpeechScene, name: &str) -> i64 {
@@ -8646,15 +8652,15 @@ mod tests {
         );
         // Toma was asked inside the GM's call, as its child.
         let asked_in_call: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM invocation JOIN npc_agent ON npc_agent.agent_id = invocation.agent_id \
-             WHERE npc_agent.character_id = ? AND invocation.parent_tool_execution_id IS NOT NULL",
+            "SELECT COUNT(*) FROM agent_turn JOIN npc_agent ON npc_agent.agent_id = agent_turn.agent_id \
+             WHERE npc_agent.character_id = ? AND agent_turn.parent_tool_execution_id IS NOT NULL",
         )
         .bind(toma)
         .fetch_one(&scene.store.pool())
         .await
         .unwrap();
         assert_eq!(asked_in_call, 1);
-        assert!(failed_sequences(&scene).await.is_empty());
+        assert!(failed_chat_turns(&scene).await.is_empty());
     }
 
     #[tokio::test]
@@ -8724,7 +8730,7 @@ mod tests {
             "{results:?}"
         );
         assert_eq!(decisions_asked(&scene, "Toma").await, 0);
-        assert!(failed_sequences(&scene).await.is_empty());
+        assert!(failed_chat_turns(&scene).await.is_empty());
     }
 
     fn calls(calls: &[(&str, serde_json::Value)]) -> Response {
@@ -8841,7 +8847,7 @@ mod tests {
                         && text.contains("does nothing."))
         });
         assert!(told_gm, "the GM's next turn carries the answer");
-        assert!(failed_sequences(&scene).await.is_empty());
+        assert!(failed_chat_turns(&scene).await.is_empty());
     }
 
     #[tokio::test]
@@ -8898,7 +8904,7 @@ mod tests {
                 .iter()
                 .any(|member| member.user_id == scene.second.user_id && member.away)
         );
-        assert!(failed_sequences(&scene).await.is_empty());
+        assert!(failed_chat_turns(&scene).await.is_empty());
     }
 
     #[tokio::test]
@@ -8929,7 +8935,7 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(not_run, 1);
-        assert!(failed_sequences(&scene).await.is_empty());
+        assert!(failed_chat_turns(&scene).await.is_empty());
     }
 
     #[tokio::test]
@@ -8972,7 +8978,7 @@ mod tests {
                 .await
                 .contains(&"Wait!".to_string())
         );
-        assert!(failed_sequences(&scene).await.is_empty());
+        assert!(failed_chat_turns(&scene).await.is_empty());
     }
 
     #[tokio::test]
@@ -9002,14 +9008,14 @@ mod tests {
             "{told:?}"
         );
         assert_eq!(items_held(&scene).await, held_before + 1);
-        assert!(failed_sequences(&scene).await.is_empty());
+        assert!(failed_chat_turns(&scene).await.is_empty());
     }
 
     /// How many decisions each NPC has been asked for, by name.
     async fn decisions_asked(scene: &SpeechScene, name: &str) -> i64 {
         sqlx::query_scalar(
             "SELECT COUNT(*) FROM npc_candidate JOIN character ON character.id = npc_candidate.character_id \
-             WHERE character.name = ? AND npc_candidate.decision_invocation_id IS NOT NULL",
+             WHERE character.name = ? AND npc_candidate.decision_agent_turn_id IS NOT NULL",
         )
         .bind(name)
         .fetch_one(&scene.store.pool())
@@ -9054,27 +9060,27 @@ mod tests {
         // own history, never by another NPC's copy.
         let foreign: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM npc_candidate \
-             JOIN invocation ON invocation.id = npc_candidate.decision_invocation_id \
-             JOIN sequence_cause ON sequence_cause.child_sequence_id = invocation.sequence_id \
-             JOIN history_entry ON history_entry.id = sequence_cause.source_message_id \
-             WHERE history_entry.chat_id <> invocation.chat_id",
+             JOIN agent_turn ON agent_turn.id = npc_candidate.decision_agent_turn_id \
+             JOIN chat_turn_cause ON chat_turn_cause.child_chat_turn_id = agent_turn.chat_turn_id \
+             JOIN history_entry ON history_entry.id = chat_turn_cause.source_message_id \
+             WHERE history_entry.chat_id <> agent_turn.chat_id",
         )
         .fetch_one(&scene.store.pool())
         .await
         .unwrap();
         let own: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM npc_candidate \
-             JOIN invocation ON invocation.id = npc_candidate.decision_invocation_id \
-             JOIN sequence_cause ON sequence_cause.child_sequence_id = invocation.sequence_id \
-             JOIN history_entry ON history_entry.id = sequence_cause.source_message_id \
-             WHERE history_entry.chat_id = invocation.chat_id",
+             JOIN agent_turn ON agent_turn.id = npc_candidate.decision_agent_turn_id \
+             JOIN chat_turn_cause ON chat_turn_cause.child_chat_turn_id = agent_turn.chat_turn_id \
+             JOIN history_entry ON history_entry.id = chat_turn_cause.source_message_id \
+             WHERE history_entry.chat_id = agent_turn.chat_id",
         )
         .fetch_one(&scene.store.pool())
         .await
         .unwrap();
         assert_eq!(foreign, 0);
         assert!(own >= 2, "each decision names the message it answers");
-        assert!(failed_sequences(&scene).await.is_empty());
+        assert!(failed_chat_turns(&scene).await.is_empty());
     }
 
     #[tokio::test]
@@ -9112,7 +9118,7 @@ mod tests {
                 .contains(&"Mara speaks.".to_string()),
             "Mara still perceives the narration of her own words"
         );
-        assert!(failed_sequences(&scene).await.is_empty());
+        assert!(failed_chat_turns(&scene).await.is_empty());
     }
 
     #[tokio::test]
@@ -9143,7 +9149,7 @@ mod tests {
         assert!(narrated_to_npc(&scene.store, "Toma").await.is_empty());
         assert_eq!(decisions_asked(&scene, "Mara").await, 1);
         assert_eq!(decisions_asked(&scene, "Toma").await, 0);
-        assert!(failed_sequences(&scene).await.is_empty());
+        assert!(failed_chat_turns(&scene).await.is_empty());
     }
 
     #[tokio::test]
@@ -9268,7 +9274,7 @@ mod tests {
         );
         let calls = scene.requests.lock().unwrap().len();
         assert_eq!(calls, 8, "the talk stops once nobody wants to add anything");
-        let causes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sequence_cause")
+        let causes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chat_turn_cause")
             .fetch_one(&scene.store.pool())
             .await
             .unwrap();
@@ -9277,7 +9283,7 @@ mod tests {
             "the follow-up turns are linked to what caused them"
         );
         let failed: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM sequence WHERE error IS NOT NULL")
+            sqlx::query_scalar("SELECT COUNT(*) FROM chat_turn WHERE error IS NOT NULL")
                 .fetch_one(&scene.store.pool())
                 .await
                 .unwrap();
@@ -9325,8 +9331,8 @@ mod tests {
         scene.requests.lock().unwrap().len()
     }
 
-    async fn failed_sequences(scene: &SpeechScene) -> Vec<String> {
-        sqlx::query_scalar("SELECT error FROM sequence WHERE error IS NOT NULL ORDER BY id")
+    async fn failed_chat_turns(scene: &SpeechScene) -> Vec<String> {
+        sqlx::query_scalar("SELECT error FROM chat_turn WHERE error IS NOT NULL ORDER BY id")
             .fetch_all(&scene.store.pool())
             .await
             .unwrap()
@@ -9356,7 +9362,7 @@ mod tests {
             !chat.iter().any(|line| line.contains("Ask the miller.")),
             "the loser's superseded proposal is never said: {chat:?}"
         );
-        assert_eq!(failed_sequences(&scene).await, Vec::<String>::new());
+        assert_eq!(failed_chat_turns(&scene).await, Vec::<String>::new());
     }
 
     #[tokio::test]
@@ -9445,7 +9451,7 @@ mod tests {
         });
         let (game, store, _db, member) = blank_opening_game(backend).await;
         let creation = store
-            .begin_sequence(member.world_id, "complete creation")
+            .begin_chat_turn(member.world_id, "complete creation")
             .await
             .unwrap();
         store
@@ -9469,7 +9475,7 @@ mod tests {
             let pool = store.pool();
             async move {
                 sqlx::query_scalar::<_, i64>(
-                    "SELECT COUNT(*) FROM npc_candidate JOIN character ON character.id = npc_candidate.character_id WHERE character.name = ? AND npc_candidate.decision_invocation_id IS NOT NULL",
+                    "SELECT COUNT(*) FROM npc_candidate JOIN character ON character.id = npc_candidate.character_id WHERE character.name = ? AND npc_candidate.decision_agent_turn_id IS NOT NULL",
                 )
                 .bind(npc)
                 .fetch_one(&pool)
@@ -9510,7 +9516,7 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
         // The check failed visibly, attributed to asking Toma.
-        let errors = failed_sequences(&scene).await;
+        let errors = failed_chat_turns(&scene).await;
         assert!(
             errors.iter().any(
                 |error| error.contains("whether to intervene") && error.contains("eagerness 4")
@@ -9569,7 +9575,7 @@ mod tests {
             .player_message(scene.first.clone(), "Take everything.")
             .await;
 
-        let errors = failed_sequences(&scene).await;
+        let errors = failed_chat_turns(&scene).await;
         assert!(
             errors
                 .iter()
@@ -9650,7 +9656,7 @@ mod tests {
             !chat.iter().any(|line| line.contains("Leave it.")),
             "the loser's reply is never said: {chat:?}"
         );
-        assert_eq!(failed_sequences(&scene).await, Vec::<String>::new());
+        assert_eq!(failed_chat_turns(&scene).await, Vec::<String>::new());
     }
 
     #[tokio::test]
@@ -9680,7 +9686,7 @@ mod tests {
             most_selected_together, 1,
             "an action tied with speech is not done together with it"
         );
-        assert_eq!(failed_sequences(&scene).await, Vec::<String>::new());
+        assert_eq!(failed_chat_turns(&scene).await, Vec::<String>::new());
     }
 
     #[tokio::test]
@@ -9710,7 +9716,7 @@ mod tests {
         assert!(chat.contains(&"Ask the miller.".to_string()));
         assert!(chat.contains(&"(Together) It is in the hut.".to_string()));
         let utterances: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM speech JOIN action ON action.id = speech.action_id WHERE action.sequence_id > 3",
+            "SELECT COUNT(*) FROM speech JOIN action ON action.id = speech.action_id WHERE action.chat_turn_id > 3",
         )
         .fetch_one(&scene.store.pool())
         .await
@@ -9983,7 +9989,7 @@ mod tests {
         let mut finished = 0;
         for _ in 0..200 {
             finished = sqlx::query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM sequence                  WHERE trigger = 'player message' AND finished_at IS NOT NULL",
+                "SELECT COUNT(*) FROM chat_turn                  WHERE trigger = 'player message' AND finished_at IS NOT NULL",
             )
             .fetch_one(&scene.store.pool())
             .await
@@ -10003,7 +10009,7 @@ mod tests {
             .filter(|entry| entry.text == "Sent and forgotten.")
             .count();
         assert_eq!(sent, 1, "the message was stored once");
-        assert_eq!(failed_sequences(&scene).await, Vec::<String>::new());
+        assert_eq!(failed_chat_turns(&scene).await, Vec::<String>::new());
     }
 
     #[tokio::test]
@@ -10194,7 +10200,7 @@ mod tests {
             "the held group stopped the other group's NPCs; requests {} collections {collections:?} first heard {:?} failed {:?}",
             requests_made(&scene),
             heard(&scene.store, &scene.first).await,
-            failed_sequences(&scene).await
+            failed_chat_turns(&scene).await
         );
         assert!(scene.game.hand_raised(&scene.second).await.unwrap());
         scene.game.never_mind(&scene.second).unwrap();
@@ -10240,7 +10246,7 @@ mod tests {
         shutdown.await.unwrap().unwrap();
 
         let (executed, state): (i64, String) = sqlx::query_as(
-            "SELECT COUNT(execution_sequence_id), (SELECT state FROM npc_response_collection WHERE state <> 'superseded' ORDER BY id LIMIT 1)              FROM npc_candidate WHERE selected = 1",
+            "SELECT COUNT(execution_chat_turn_id), (SELECT state FROM npc_response_collection WHERE state <> 'superseded' ORDER BY id LIMIT 1)              FROM npc_candidate WHERE selected = 1",
         )
         .fetch_one(&scene.store.pool())
         .await
@@ -10357,7 +10363,7 @@ mod tests {
             !chat.iter().any(|line| line.contains("It is in the hut.")),
             "the reply composed before the interruption was not said: {chat:?}"
         );
-        assert_eq!(failed_sequences(&scene).await, Vec::<String>::new());
+        assert_eq!(failed_chat_turns(&scene).await, Vec::<String>::new());
     }
 
     #[tokio::test]
@@ -10410,7 +10416,7 @@ mod tests {
                 .any(|entry| entry.text.contains("Mara leans")),
             "{second_chat:?}"
         );
-        assert_eq!(failed_sequences(&scene).await, Vec::<String>::new());
+        assert_eq!(failed_chat_turns(&scene).await, Vec::<String>::new());
     }
 
     #[tokio::test]
@@ -10509,14 +10515,14 @@ mod tests {
             .unwrap();
 
         let root: i64 =
-            sqlx::query_scalar("SELECT id FROM sequence WHERE trigger = 'player message'")
+            sqlx::query_scalar("SELECT id FROM chat_turn WHERE trigger = 'player message'")
                 .fetch_one(&scene.store.pool())
                 .await
                 .unwrap();
         let trigger_of = |id: i64| {
             let pool = scene.store.pool();
             async move {
-                sqlx::query_scalar::<_, String>("SELECT trigger FROM sequence WHERE id = ?")
+                sqlx::query_scalar::<_, String>("SELECT trigger FROM chat_turn WHERE id = ?")
                     .bind(id)
                     .fetch_one(&pool)
                     .await
@@ -10529,15 +10535,16 @@ mod tests {
             ("npc response", "player message"),
             ("npc speech", "npc response"),
         ] {
-            let reply: i64 =
-                sqlx::query_scalar("SELECT id FROM sequence WHERE trigger = ? ORDER BY id LIMIT 1")
-                    .bind(trigger)
-                    .fetch_one(&scene.store.pool())
-                    .await
-                    .unwrap();
+            let reply: i64 = sqlx::query_scalar(
+                "SELECT id FROM chat_turn WHERE trigger = ? ORDER BY id LIMIT 1",
+            )
+            .bind(trigger)
+            .fetch_one(&scene.store.pool())
+            .await
+            .unwrap();
             let inspection = scene
                 .store
-                .sequence_inspection(owner, world, reply)
+                .chat_turn_inspection(owner, world, reply)
                 .await
                 .unwrap();
             assert!(
@@ -10554,7 +10561,7 @@ mod tests {
                         inspection
                             .nodes
                             .iter()
-                            .any(|node| node.inference.sequence_id == Some(*cause)),
+                            .any(|node| node.inference.chat_turn_id == Some(*cause)),
                         "the speech turn includes the NPC's decision from turn {cause}"
                     );
                 }
@@ -10562,7 +10569,7 @@ mod tests {
         }
         let human = scene
             .store
-            .sequence_inspection(owner, world, root)
+            .chat_turn_inspection(owner, world, root)
             .await
             .unwrap();
         assert!(human.caused_by.is_empty());
@@ -10655,7 +10662,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(open, 0);
-        assert_eq!(failed_sequences(&scene).await, Vec::<String>::new());
+        assert_eq!(failed_chat_turns(&scene).await, Vec::<String>::new());
     }
 
     #[tokio::test]
@@ -10747,7 +10754,7 @@ mod tests {
             0,
             "the removed guest was given the second reply"
         );
-        assert_eq!(failed_sequences(&scene).await, Vec::<String>::new());
+        assert_eq!(failed_chat_turns(&scene).await, Vec::<String>::new());
     }
 
     #[tokio::test]
@@ -10862,7 +10869,7 @@ mod tests {
             !chat.iter().any(|line| line.contains("It is in the hut.")),
             "a reply chosen for the group that no longer exists was said: {chat:?}"
         );
-        assert_eq!(failed_sequences(&scene).await, Vec::<String>::new());
+        assert_eq!(failed_chat_turns(&scene).await, Vec::<String>::new());
     }
 
     #[tokio::test]
@@ -10995,7 +11002,7 @@ mod tests {
         );
         let toma_heard = heard_by_npc(&scene.store, "Toma").await;
         assert!(toma_heard.is_empty(), "{toma_heard:?}");
-        assert_eq!(failed_sequences(&scene).await, Vec::<String>::new());
+        assert_eq!(failed_chat_turns(&scene).await, Vec::<String>::new());
     }
 
     #[tokio::test]
@@ -11025,8 +11032,8 @@ mod tests {
             "The words hang in the smoky air of the hut while everyone waits. ".repeat(8);
         let mut gm_chat = 0;
         for index in 0..8 {
-            let sequence = store
-                .begin_sequence(first.world_id, "capacity scenario")
+            let chat_turn = store
+                .begin_chat_turn(first.world_id, "capacity scenario")
                 .await
                 .unwrap();
             let arguments =
@@ -11034,7 +11041,7 @@ mod tests {
             let requesting = crate::store::record_tool_call_for_test(
                 &store,
                 store.agent_chat(first.agent_id).await.unwrap(),
-                Some(sequence.id),
+                Some(chat_turn.id),
                 &format!("say-{index}"),
                 "speak",
                 &arguments,
@@ -11043,7 +11050,7 @@ mod tests {
             let pending = store
                 .create_pending_action(
                     &store.player_actor(&first).await.unwrap(),
-                    sequence.id,
+                    chat_turn.id,
                     requesting,
                     "speak",
                     &arguments,
@@ -11064,7 +11071,7 @@ mod tests {
                 game.arbitrate(
                     pending,
                     Budget::new(limits),
-                    CallContext::root(Some(sequence.id)),
+                    CallContext::root(Some(chat_turn.id)),
                     None,
                 ),
             )
@@ -11084,7 +11091,7 @@ mod tests {
         );
         // The compaction names the request that did not fit as its cause.
         let cause_error: Option<String> = sqlx::query_scalar(
-            "SELECT cause.error FROM summary              JOIN inference ON inference.id = summary.inference_id              JOIN invocation ON invocation.id = inference.invocation_id              JOIN inference AS cause ON cause.id = invocation.cause_inference_id              WHERE summary.reason = 'capacity_recovery' ORDER BY summary.id DESC LIMIT 1",
+            "SELECT cause.error FROM summary              JOIN inference ON inference.id = summary.inference_id              JOIN agent_turn ON agent_turn.id = inference.agent_turn_id              JOIN inference AS cause ON cause.id = agent_turn.cause_inference_id              WHERE summary.reason = 'capacity_recovery' ORDER BY summary.id DESC LIMIT 1",
         )
         .fetch_optional(&store.pool())
         .await
@@ -11126,7 +11133,7 @@ mod tests {
             5,
             "four turn inferences plus one decision for each NPC, nothing more"
         );
-        assert_eq!(failed_sequences(&scene).await, Vec::<String>::new());
+        assert_eq!(failed_chat_turns(&scene).await, Vec::<String>::new());
     }
 
     #[tokio::test]
@@ -11149,7 +11156,7 @@ mod tests {
         )
         .await;
 
-        let errors = failed_sequences(&scene).await;
+        let errors = failed_chat_turns(&scene).await;
         assert!(
             errors.iter().any(|error| error.contains("eagerness 4")),
             "{errors:?}"
@@ -11384,7 +11391,7 @@ mod tests {
 
         let _ = second_name;
         let decisions: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM npc_candidate WHERE decision_invocation_id IS NOT NULL",
+            "SELECT COUNT(*) FROM npc_candidate WHERE decision_agent_turn_id IS NOT NULL",
         )
         .fetch_one(&scene.store.pool())
         .await
@@ -11398,7 +11405,7 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("Fine, I will answer."))
         );
-        assert_eq!(failed_sequences(&scene).await, Vec::<String>::new());
+        assert_eq!(failed_chat_turns(&scene).await, Vec::<String>::new());
     }
 
     #[tokio::test]
@@ -11419,7 +11426,7 @@ mod tests {
         )
         .await;
 
-        let errors = failed_sequences(&scene).await;
+        let errors = failed_chat_turns(&scene).await;
         assert!(
             errors
                 .iter()
@@ -11987,7 +11994,7 @@ mod tests {
         // guard.
         for player in [&installed.member, &companion] {
             let creation = store
-                .begin_sequence(installed.world_id, "presence test character creation")
+                .begin_chat_turn(installed.world_id, "presence test character creation")
                 .await
                 .unwrap();
             store
@@ -12244,11 +12251,11 @@ mod tests {
                     .any(|entry| entry.text == "Undelivered arrival.")
             );
         }
-        let ChatChange::Failed { sequence_id } = notices.try_recv().unwrap() else {
+        let ChatChange::Failed { chat_turn_id } = notices.try_recv().unwrap() else {
             panic!("failed delivery must not announce successful entries")
         };
         assert!(
-            game.player_chat_error(&first, sequence_id)
+            game.player_chat_error(&first, chat_turn_id)
                 .await
                 .unwrap()
                 .unwrap()
@@ -12258,13 +12265,13 @@ mod tests {
         let mut foreign = first.clone();
         foreign.world_id += 1;
         assert!(
-            game.player_chat_error(&foreign, sequence_id)
+            game.player_chat_error(&foreign, chat_turn_id)
                 .await
                 .unwrap()
                 .is_none()
         );
         assert!(
-            game.player_chat_error(&viewer, sequence_id)
+            game.player_chat_error(&viewer, chat_turn_id)
                 .await
                 .unwrap()
                 .is_some()
@@ -12274,7 +12281,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            game.player_chat_error(&viewer, sequence_id)
+            game.player_chat_error(&viewer, chat_turn_id)
                 .await
                 .unwrap()
                 .is_none(),
@@ -12406,7 +12413,7 @@ mod tests {
         deliver_presence_deadline(&game, &store, &first).await;
         wait_for_npc_work_of(&game, &store, &first).await;
         let told: i64 = sqlx::query_scalar(
-            "SELECT COUNT(DISTINCT character_id) FROM npc_candidate WHERE decision_invocation_id IS NOT NULL",
+            "SELECT COUNT(DISTINCT character_id) FROM npc_candidate WHERE decision_agent_turn_id IS NOT NULL",
         )
         .fetch_one(&store.pool())
         .await
@@ -12499,8 +12506,8 @@ mod tests {
                     .interaction_group_chat(interaction_group)
                     .await
                     .unwrap();
-                let sequence = store
-                    .begin_sequence(chat.world_id(), "source history")
+                let chat_turn = store
+                    .begin_chat_turn(chat.world_id(), "source history")
                     .await
                     .unwrap();
                 for _ in 0..=Limits::default().merge_chat_messages {
@@ -12508,12 +12515,12 @@ mod tests {
                         .append_instruction(
                             chat,
                             &Message::text(Role::User, "Earlier scene."),
-                            sequence.id,
+                            chat_turn.id,
                         )
                         .await
                         .unwrap();
                 }
-                store.finish_sequence(sequence.id, None).await.unwrap();
+                store.finish_chat_turn(chat_turn.id, None).await.unwrap();
             }
             let characters: Vec<i64> = sqlx::query_scalar(
                 "SELECT character_id FROM character_interaction_group WHERE interaction_group_id = ? ORDER BY character_id",
@@ -13185,16 +13192,16 @@ mod tests {
         // A real player is connected before ever chatting; narration recipients
         // are connected PCs (design.md's Membership and presence).
         let _connection = game.connect(&member).await.unwrap();
-        let sequence = store
-            .begin_sequence(member.world_id, "test completed creation")
+        let chat_turn = store
+            .begin_chat_turn(member.world_id, "test completed creation")
             .await
             .unwrap();
         store
-            .roll_hit_protection(&member, sequence.id, None)
+            .roll_hit_protection(&member, chat_turn.id, None)
             .await
             .unwrap();
         store
-            .roll_attributes(&member, sequence.id, None)
+            .roll_attributes(&member, chat_turn.id, None)
             .await
             .unwrap();
 
@@ -13233,15 +13240,15 @@ mod tests {
         };
         let (game, store, _db, member) =
             opening_game_with_limits(backend, model_path, sampling, limits).await;
-        let sequence = store
-            .begin_sequence(member.world_id, "interrupted turn")
+        let chat_turn = store
+            .begin_chat_turn(member.world_id, "interrupted turn")
             .await
             .unwrap();
         store
-            .append_message_with_sequence(
+            .append_message_with_chat_turn(
                 member.agent_id,
                 &Message::text(Role::User, "Roll my Hit Protection."),
-                sequence.id,
+                chat_turn.id,
             )
             .await
             .unwrap();
@@ -13249,13 +13256,13 @@ mod tests {
         let (_, executions) = crate::store::record_tool_batch_for_test(
             &store,
             chat,
-            sequence.id,
+            chat_turn.id,
             &["roll_hit_protection"],
         )
         .await;
         store.begin_tool_execution(executions[0]).await.unwrap();
         let hp = store
-            .roll_hit_protection(&member, sequence.id, Some(executions[0]))
+            .roll_hit_protection(&member, chat_turn.id, Some(executions[0]))
             .await
             .unwrap();
         store.close_interrupted_turns().await.unwrap();
@@ -13364,20 +13371,20 @@ mod tests {
             "an NPC answered through a question for the GM: {actions:?}"
         );
         let asked: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM npc_candidate              JOIN character ON character.id = npc_candidate.character_id              WHERE character.name = 'Toma' AND npc_candidate.decision_invocation_id IS NOT NULL",
+            "SELECT COUNT(*) FROM npc_candidate              JOIN character ON character.id = npc_candidate.character_id              WHERE character.name = 'Toma' AND npc_candidate.decision_agent_turn_id IS NOT NULL",
         )
         .fetch_one(&store.pool())
         .await
         .unwrap();
         assert!(asked >= 1, "Toma was never asked whether to respond");
         let failed: i64 = sqlx::query_scalar(
-            "SELECT (SELECT COUNT(*) FROM sequence WHERE error IS NOT NULL)                   + (SELECT COUNT(*) FROM npc_discussion WHERE state = 'failed')",
+            "SELECT (SELECT COUNT(*) FROM chat_turn WHERE error IS NOT NULL)                   + (SELECT COUNT(*) FROM npc_discussion WHERE state = 'failed')",
         )
         .fetch_one(&store.pool())
         .await
         .unwrap();
         let errors: Vec<String> =
-            sqlx::query_scalar("SELECT error FROM sequence WHERE error IS NOT NULL")
+            sqlx::query_scalar("SELECT error FROM chat_turn WHERE error IS NOT NULL")
                 .fetch_all(&store.pool())
                 .await
                 .unwrap();

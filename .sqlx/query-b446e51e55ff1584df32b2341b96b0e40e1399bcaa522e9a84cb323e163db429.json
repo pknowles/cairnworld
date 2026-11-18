@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE npc_discussion SET spent_total = ? WHERE root_chat_turn_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "b446e51e55ff1584df32b2341b96b0e40e1399bcaa522e9a84cb323e163db429"
+}

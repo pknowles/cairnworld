@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE agent_turn SET finished_at = CURRENT_TIMESTAMP, outcome = 'error' WHERE id = ? AND finished_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "782fd2d1946ce5d10901ba3162b4c8004527806136575defd0dd50ca69dd7011"
+}

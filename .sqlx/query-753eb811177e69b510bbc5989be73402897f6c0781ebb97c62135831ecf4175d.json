@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT character_id FROM npc_candidate              WHERE collection_id = ? AND selected = 1 AND execution_chat_turn_id IS NULL              ORDER BY character_id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "character_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "753eb811177e69b510bbc5989be73402897f6c0781ebb97c62135831ecf4175d"
+}

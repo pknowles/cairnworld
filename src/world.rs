@@ -28,7 +28,7 @@ pub async fn stopped(stopping: &mut watch::Receiver<bool>) {
 pub enum ChatChange {
     Entries,
     Failed {
-        sequence_id: i64,
+        chat_turn_id: i64,
     },
     /// This character's player let too many response deadlines pass: end their connections.
     Away {

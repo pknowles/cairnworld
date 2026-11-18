@@ -38,7 +38,7 @@ constraints are enforced by the implementation:
   records and completes the one real tool-bearing parent call
   (`roll_hit_protection`'s `hp-roll`) once and exposes its
   `parent_tool_execution_id` directly in the fixture JSON; `start_live_inference`
-  nests every synthetic child invocation under that same already-recorded
+  nests every synthetic child agent turn under that same already-recorded
   call instead of fabricating a fresh `tool_execution` row per JS request,
   which collided on `(inference_id, ordinal)` the moment the same parent was
   reused across steps (`check_developer_mode.cjs` calls it 5 times).
@@ -58,7 +58,7 @@ constraints are enforced by the implementation:
   as a clickable link to that inference's view, matching the existing pattern
   for a summary's source-inference link.
 - `store::history::AgentChat` carries validated ownership through turns,
-  invocations, deferred compaction and replay. Browser selection uses
+  agent turns, deferred compaction and replay. Browser selection uses
   `chat_for_viewer`; stored jobs decode ownership from their history chat.
   The connection-based `chat_for_agent` query also works inside transactions.
   `RawCursor` validates paging; `reach()` supplies the shared bounded traversal.
@@ -153,7 +153,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
 - `src/context.rs` - the only model-call boundary. It assembles a request from
   stored static prompt text and persisted agent messages, records the bounded
   input recipe before execution, then completes that same inference ID with
-  either output or the full failure. The completion carries its `sequence_id`
+  either output or the full failure. The completion carries its `chat_turn_id`
   so every message, deferred compaction and capacity recovery it produces links
   back to the same triggering event. Its recipe identifies the inference record so a
   compaction result can refer to the exact request that produced it. A
@@ -162,10 +162,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   required tokens. CUDA out-of-memory remains an ordinary model error because
   it does not establish that compaction can reduce the failed allocation.
 - `src/agent.rs` - resolves one recorded chat turn: persists each assistant
-  response, runs calls from the invocation-local tool list, persists their
+  response, runs calls from the agent turn-local tool list, persists their
   results, and repeats until its final non-tool completion. A final reply and any due compaction
   job are committed together. `complete_with_call_context` explicitly finishes
-  its invocation on success/error. Its InvocationGuard Drop only debug-asserts
+  its agent turn on success/error. Its Agent turnGuard Drop only debug-asserts
   that finish was called; it does not persist cleanup on cancellation.
   `CallContext.parent_tool_execution_id` records the exact call causing nesting.
   `create_tool_executions` inserts the batch as `unexecuted`; `begin_tool_execution`
@@ -176,10 +176,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   cleanup (`close_interrupted_turns`, from `InferenceScheduler::resume`), one
   idempotent transaction: a begun call reports the outcome its `action` row
   proves (e.g. a roll), else "effects may already have been applied"; unbegun
-  calls are "Not executed"; pending actions are rejected, as `finish_sequence`
-  with an error also does. Players see a failed sequence's `sequence.error` as a
+  calls are "Not executed"; pending actions are rejected, as `finish_chat_turn`
+  with an error also does. Players see a failed chat turn's `chat_turn.error` as a
   `Role::System` entry in `Store::player_chat_after` (a notice in the browser),
-  ordered at `sequence.error_position`, the last history entry id when it failed
+  ordered at `chat_turn.error_position`, the last history entry id when it failed
   (migration 0015), for failures descending from a trigger in their own or current interaction group's GM
   history. A failed turn broadcasts `ChatChange::Failed` to every tab; the live
   path (`send_chat_failure`) sends the error only to a tab whose cursor already
@@ -192,7 +192,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   player's call receives a Failed reason in place of its usual result and the
   turn continues. System errors still propagate and fail the turn.
 - `src/inference.rs` - admits foreground work ahead of deferred compaction,
-  capped by `max_concurrent_inferences`; mistral.rs batches admitted sequences.
+  capped by `max_concurrent_inferences`; mistral.rs batches admitted chat turns.
   At execution-host startup it marks unfinished inferences interrupted, without
   inventing usage or duration, then resumes pending jobs and keeps same-agent
   history ordered. Opening a database for replay does not interrupt live work.
@@ -207,7 +207,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   result without its call: results at the start of the raw rows are summarised
   with the call (`Store::raw_split_for_chat`). `pending_compaction.reason`
   marks a capacity recovery, whose `cause_inference_id` is the rejected inference
-  (`context::RejectedInference`), shown as a link on the compaction entry. The compaction inference and summary carry the job's `sequence_id`, so
+  (`context::RejectedInference`), shown as a link on the compaction entry. The compaction inference and summary carry the job's `chat_turn_id`, so
   a summary links back to the reply that queued it. The input
   is the system text and per-request context of the inference that made the job due
   (`Store::standing_segments`; not its tools, since the summary must be text; none for a
@@ -216,14 +216,14 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   it retains one more raw row and tries the real summary request again. If no
   older row remains on a threshold pass, it retires the no-op job; if recovering
   capacity, it fails. It never predicts token use or retries unchanged history.
-  `run()` passes the job's own `chat_id` into `start_invocation`.
+  `run()` passes the job's own `chat_id` into `start_agent_turn`.
   `summary_segments`, `Store::latest_summary_for_chat` and
   `Store::raw_split_for_chat` take that same explicit chat_id; the
   agent_id-keyed `pending_compaction`/`latest_summary` remain only as thin
   test wrappers over `chat_for_agent`. The enqueue in
   `Store::finish_chat_inference` carries `ON CONFLICT(chat_id) DO NOTHING`,
   matching `enqueue_capacity_compaction`.
-- `src/tools.rs` - the ordinary invocation-local lookup used to derive
+- `src/tools.rs` - the ordinary agent turn-local lookup used to derive
   `ToolDefinition`s and run the matching Rust callback. Each callback receives
   a `ToolCallContext` with the arguments and the already-created
   `tool_execution_id` for this exact call (not a raw inference id/call-id
@@ -400,7 +400,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
 - Message, action and notice provenance. `message.source_inference_id` and
   `source_tool_execution_id` name the inference and, for a tool result, the
   `tool_execution` row that produced an entry; delivered narration carries the
-  narrating inference but no tool execution. Player input carries `trigger_sequence_id` instead - the sequence
+  narrating inference but no tool execution. Player input carries `trigger_chat_turn_id` instead - the chat turn
   it began, named directly since no inference exists yet at that point to
   resolve it through. `action` references `requesting_tool_execution_id` (the
   player call, nullable only for the server-driven test path with no
@@ -419,33 +419,33 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   rejection describing the existing resolution.
   `action.pending_action_id` (not a foreign key - the source `pending_action`
   row is deleted on resolve) lets that idempotent-retry lookup find the
-  already-resolved row. `pending_compaction.sequence_id` and
+  already-resolved row. `pending_compaction.chat_turn_id` and
   `summary.inference_id` complete the compaction trail. The
-  `sequence_inference_ids`, `inference_message_ids` and `inference_actions`
+  `chat_turn_inference_ids`, `inference_message_ids` and `inference_actions`
   read helpers walk these links for Developer Mode inspection.
 - Execution ancestry (design.md's Durable execution relationships).
-  `sequence(started_at, finished_at, error)` finishes on the root,
-  player-triggered invocation's return - `game/root_turn.rs`'s `RootTurn` (used by
+  `chat_turn(started_at, finished_at, error)` finishes on the root,
+  player-triggered agent turn's return - `game/chat_turn.rs`'s `ChatTurn` (used by
   `resolve_player_message`, `resolve_enter`, the reply and presence deadlines) captures the entire body (not only
   `agent::complete_with_call_context`'s own result) as one `Result` so a
-  setup failure before the agent ever runs still finishes the sequence,
-  rather than leaving `finished_at` permanently NULL. `invocation(sequence_id,
+  setup failure before the agent ever runs still finishes the chat turn,
+  rather than leaving `finished_at` permanently NULL. `agent_turn(chat_turn_id,
   agent_id, chat_id, parent_tool_execution_id, cause_inference_id,
   next_inference_ordinal, finished_at, outcome)` is one agent loop; root
-  invocations have `parent_tool_execution_id` NULL, deferred compaction's own
-  invocation has `cause_inference_id` set instead and does not extend the
-  triggering sequence's wall time. `inference.invocation_id`/`ordinal` order
-  successive inferences within an invocation - `ordinal` is allocated via
-  `UPDATE invocation SET next_inference_ordinal = next_inference_ordinal + 1
+  agent turns have `parent_tool_execution_id` NULL, deferred compaction's own
+  agent turn has `cause_inference_id` set instead and does not extend the
+  triggering chat turn's wall time. `inference.agent_turn_id`/`ordinal` order
+  successive inferences within an agent turn - `ordinal` is allocated via
+  `UPDATE agent turn SET next_inference_ordinal = next_inference_ordinal + 1
   ... RETURNING next_inference_ordinal - 1` (one point update, matching
   `allocate_position`'s existing idiom) rather than a `COUNT(*)` rescan of
   every prior inference. `tool_execution(inference_id, ordinal,
   result_content_id, status, error)` uniquely identifies each returned call;
   status is unexecuted (not begun)/running/completed/rejected/failed. Every write that
   finishes one of these lifecycle rows treats a failure to finish as
-  secondary to whatever error it was recording - `InvocationGuard::finish`,
-  `RootTurn::finish`, `compaction.rs`'s
-  `finish_invocation` call, and `main.rs`'s replay path all log and continue
+  secondary to whatever error it was recording - `AgentTurnGuard::finish`,
+  `ChatTurn::finish`, `compaction.rs`'s
+  `finish_agent_turn` call, and `main.rs`'s replay path all log and continue
   rather than let a finish-time error (e.g. an unexpected double-finish race)
   replace the real cause of the turn's own failure.
 - Developer Mode inspection. `world.developer_mode` is an owner-controlled
@@ -453,7 +453,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `inspecting(viewer_id, world_id)` is the one guard every inspection query
   calls first - it requires an active membership and the toggle on, so a
   disabled world or a removed member is rejected before any data query. The
-  world-scoped queries `world_sequences` (cursor-paged), `sequence_tree`,
+  world-scoped queries `world_chat_turns` (cursor-paged), `chat_turn_tree`,
   `inference_evidence`, `world_agents`, `agent_raw_history` (cursor-paged over
   the ordered history index - see above) and `world_objects` (world,
   character, location, item and path families with their notes - current
@@ -478,7 +478,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   regular browser fixture replays a reviewed response collection captured from the
   configured local model (the GM's opening converted to its scene and entrance
   narrate calls, the scene carrying the captured prose) through the same
-  Game-recorded tool/reply/deferred-compaction sequence and compares its raw request with the backend
+  Game-recorded tool/reply/deferred-compaction chat turn and compares its raw request with the backend
   capture; its separately seeded history is only for live websocket events.
   `inference.model` already
   records the configured model name that served each call; no separate
@@ -489,7 +489,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
 - `src/inspection.rs` - the plain data types Developer Mode's server and
   browser both use: model request/response (`Request`, `Response`, `Message`,
   etc., moved from `src/llm.rs`, which re-exports them) and the inspection
-  view types (`RecordedInference`, `SequenceNode`, `RawHistoryEntry`,
+  view types (`RecordedInference`, `ChatTurnNode`, `RawHistoryEntry`,
   `ChatNode`/`ChatSource`/`InteractingCharactersLabel`, `WorldObjects`/`GameObject`/
   `ConnectionObject`, etc., moved from `src/store.rs`, which re-exports them).
   Exposed unconditionally through `lib.rs` (`pub mod inspection`) with no
@@ -619,13 +619,13 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
 ## Web play (design.md: Web server and UI; Auth)
 
 - `src/game.rs` - the membership-scoped game service used by browser events; its
-  parts are `game/worker.rs` (a world's worker loop), `game/root_turn.rs` (a
+  parts are `game/worker.rs` (a world's worker loop), `game/chat_turn.rs` (a
   foreground turn's lifecycle), `game/arbitration.rs` (the location GM's tools and
   turn), `game/narration.rs` (narrate tools and `Game::narration_turn`),
   `game/npc.rs`, `game/authoring.rs` and `game/generation.rs`.
   It serializes each world's events, opens a blank Adventurer's player agent
   proactively. Each GM opening, presence, or arbitration trigger is appended
-  to its validated interaction group chat before inference, carrying the sequence that
+  to its validated interaction group chat before inference, carrying the chat turn that
   began it; the stored event is therefore the newest GM history message and is
   visible in Developer Mode. The GM role prompt is one fixed text, while its
   rebuilt scene packet is a separate `Segment::Context` folded into the leading
@@ -641,7 +641,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   entry; Developer Mode names them "No player-facing response." in turns,
   inference detail and raw history. `agent::Settled` retains whether tools
   ran and the final inference ID, so an empty first reply logs durable
-  sequence/inference context as anomalous without blocking a player re-prompt.
+  chat turn/inference context as anomalous without blocking a player re-prompt.
   The first viewer starts one server-owned
   opening operation per character; concurrent reconnects wait on that same
   operation, then view its durable result rather than queueing game work.
@@ -719,7 +719,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `storyteller_summary` (`Store::save_world_summary`), and after
   `world_summary_complete` the Storyteller's reply becomes the name. `Store::advance_generation` is the
   one transition table; a failing step fails the world with the error on its
-  sequence. `Game::admit`/`queue_player_message` refuse input until `world_is_ready`;
+  chat turn. `Game::admit`/`queue_player_message` refuse input until `world_is_ready`;
   players can open the play page, whose chat says the world is being created until
   it is ready (`PlaySession::open` in `src/web.rs`). The world page shows the status,
   failure and expandable seed, and with Developer Mode on hosts the Inspect panel
@@ -788,16 +788,16 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   selected until all are done; the selected set's own speech does not
   supersede it, human input or other speech does, and the follow-up round
   waits for the set to finish). Discussions share the root turn's `Budget`
-  (`Budget::restore`/`spent`) and fail visibly through a failure sequence
-  (`ensure_discussion_failed`; `sequence_cause` links it to the human turn so
+  (`Budget::restore`/`spent`) and fail visibly through a failure chat turn
+  (`ensure_discussion_failed`; `chat_turn_cause` links it to the human turn so
   `player_chat_errors` shows it there). A round answers the messages that reached
   NPC histories (`npc_response_source.message_id`, migration 0011), added by
   `offer_npc_responses` when something is delivered; the speaker's own copy is
-  never a source. A sequence's cause (`sequence_cause`) is either a tool call
+  never a source. A chat turn's cause (`chat_turn_cause`) is either a tool call
   (an NPC's proposal) or a message, and an NPC's decision names only messages
-  that NPC received. A collection runs once the sequence that produced each source
+  that NPC received. A collection runs once the chat turn that produced each source
   message has finished. Developer Mode shows the links:
-  `Store::sequence_inspection` returns `SequenceInspection { caused_by, nodes }`
+  `Store::chat_turn_inspection` returns `ChatTurnInspection { caused_by, nodes }`
   and the turn view lists "Caused by" turns; an NPC speech turn also starts with the NPC decision turn's inferences. `interaction_group.scene_revision` advances in
   the writers that change what an NPC sees: an applied `take`, committed speech
   (the selected set's own speech counts as its progress) and a player character
@@ -805,8 +805,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   in the interaction group like the connected PCs (`append_interaction_group_narration`), limited by each
   text's recipients and, after speech, to those who heard it; the NPC whose own
   action it narrates receives it but is not offered a response to it. Presence
-  narration offers the NPCs a response the same way, and its sequence finishes
-  through `finish_root_turn` so that discussion has a budget. Narration of a
+  narration offers the NPCs a response the same way, and its chat turn finishes
+  through `finish_chat_turn_with_npc_responses` so that discussion has a budget. Narration of a
   say/whisper that was not delivered reaches only its speaker. Startup recovery
   (`fail_interrupted_discussions`) fails a discussion with an interrupted step
   instead of replaying it.
@@ -893,7 +893,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   names the presented action and characters in the actor's interaction group. Every character but the
   actor is asked at once; the result says that the actor was not asked. Each player gets a
   `pending_reply` and the question in their chat (`Store::ask_player`, `gm.intervention_request`)
-  before any NPC inference; each NPC is asked in the GM's call as a child invocation
+  before any NPC inference; each NPC is asked in the GM's call as a child agent turn
   (`Game::ask_npc`, the same decision a response collection asks for), answers do_nothing or an
   action, and the strongest proposals become pending actions of their own
   (`Store::create_reaction_action`, linked by `reacts_to`). With players asked the call returns
@@ -905,7 +905,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   per membership (`world_member.missed_replies`, `[game] player_response_timeout`);
   `AFK_AFTER_MISSES` in a row broadcast `ChatChange::Away`, which ends the connection
   (`ServerEvent::Away`) and the WorldDetail page says why. The settle that closes the last
-  open reply runs `Game::decide_after_replies`: the question moves to the deciding sequence
+  open reply runs `Game::decide_after_replies`: the question moves to the deciding chat turn
   and the GM's next turn starts from `gm.answers_request` with every reaction presented.
   The GM approves or rejects each with the ordinary tools, and narration is refused
   until every presented action is decided. Nobody is blocked by proposing, and a
@@ -924,9 +924,9 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   transitions than a full action queue can hold during inference, failed presence
   writes, and release of idle world ownership. `gm_scene` includes interaction group-local
   notes and one list of the interaction group's characters. The stable world chat channel carries only entry wake-ups
-  and failed sequence IDs. Existing sockets follow split/merge through their own
+  and failed chat turn IDs. Existing sockets follow split/merge through their own
   authorized stored-history cursor. Failure details require current membership
-  and player-agent or current interaction group invocation authorization.
+  and player-agent or current interaction group agent turn authorization.
 - Interaction group changes: `Store::resolve_topology_changes` constructs `TopologyChanges`
   from the recorded invoking Game Master's world. Private `WorldInteractionGroup` values
   scope both `agent::compact_merge_sources` and transaction writes; unavailable
@@ -949,7 +949,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   world, invitation, and membership routes all resolve access through `Store`
   rather than trusting a client user or agent id. `POST
   /world/:id/developer-mode` is the owner-only toggle; the `GET
-  /world/:id/inspect/*` routes (sequences, one sequence, one inference, agents,
+  /world/:id/inspect/*` routes (chat turns, one chat turn, one inference, agents,
   one agent's history, objects) each resolve the signed-in viewer and return
   JSON, deferring the active-membership-and-enabled-mode check to the `Store`
   query. World detail's native warning dialog gates the owner's enable POST;
@@ -1061,7 +1061,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   HTML commands open/cancel it before hydration. Confirmation uses the normal
   POST to `/world/{id}/developer-mode`. The browser check holds JavaScript assets
   while opening/cancelling, then releases them before confirming.
-  `ChatEntry`/`ServerEvent::Entry` carry an optional `id` and `sequence_id`
+  `ChatEntry`/`ServerEvent::Entry` carry an optional `id` and `chat_turn_id`
   for Developer Mode's chat-entry inspect button (design.md: Developer Mode).
   `web.rs::play_connection` tracks a message-id cursor across the whole
   connection and, after a player turn or a narration broadcast fires,
@@ -1070,14 +1070,14 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   forwarding the bare broadcast text - a live entry is inspectable as soon as
   it is sent, not only after a page reload re-resolves it. Wake-ups are coalesced
   before fetching history; lag recovers stored entries through the same cursor
-  and reports any missed error notifications. `message.trigger_sequence_id` records the
-  sequence a player message began, since no inference exists yet at that point
-  to resolve it through; every other entry resolves its sequence via
+  and reports any missed error notifications. `message.trigger_chat_turn_id` records the
+  chat turn a player message began, since no inference exists yet at that point
+  to resolve it through; every other entry resolves its chat turn via
   `source_inference_id`.
   When Developer Mode is on, `PlayerChat` renders a two-column layout: the
   chat stays on the left, and clicking an inspectable entry (a `cursor-pointer`
   affordance marks these; a delegated click listener on `#chat` reads
-  `data-inspect-sequence` from both live and SSR'd entries so the static
+  `data-inspect-chat_turn` from both live and SSR'd entries so the static
   history needs no reactivity of its own) opens `inspect_pane` on the right,
   a client-side `RwSignal<Option<InspectSelection>>` covering all four views
   user_declarations.md's Developer Mode section calls for; switching between
@@ -1089,12 +1089,12 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   Chat-entry turn URLs retain the durable entry id (`entry=`), and the turn
   visibly retains that selected-entry context rather than relying on repeated
   text to identify it.
-  - The turn view (`InspectSelection::Sequence`) fetches
-    `/world/{id}/inspect/sequences/{id}` and renders every inference in that
+  - The turn view (`InspectSelection::ChatTurnRecord`) fetches
+    `/world/{id}/inspect/chat_turns/{id}` and renders every inference in that
     turn's tree as its actor and generated output. A generated tool call
     contains its Rust execution result and any linked GM decision; it is not
     repeated as a separate action/message summary. Child inference links retain
-    the invocation nesting.
+    the agent turn nesting.
   - The inference view (`InspectSelection::Inference`) fetches
     `/world/{id}/inspect/inferences/{id}` and renders the same `InferenceCard`
     standalone, plus a link back to its turn - clicking an "inference N" badge
@@ -1163,7 +1163,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   evidence; it has no world lookup or live-notification responsibility.
   `DevEvent` adds `AccessChanged` (a wake-up published
   after `set_developer_mode`/`remove_member` commit, never itself an
-  authorization decision), `Changed { sequence_id, inference_id }` (published
+  authorization decision), `Changed { chat_turn_id, inference_id }` (published
   by the operation after its inference/action completion commits), and
   `ResyncRequired { skipped }`; `Token` now carries `offset` (the emitted
   UTF-8 byte count before this chunk, tracked by

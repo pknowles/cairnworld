@@ -411,7 +411,7 @@ impl Store {
     pub(super) async fn commit_speech(
         transaction: &mut Transaction<'_, Sqlite>,
         plan: &SpeechPlan,
-        sequence_id: i64,
+        chat_turn_id: i64,
         action_id: i64,
         words_content_id: i64,
     ) -> Result<()> {
@@ -436,7 +436,7 @@ impl Store {
                 hearer.chat_id,
                 action_id,
                 words_content_id,
-                sequence_id,
+                chat_turn_id,
             )
             .await?;
             if hearer.is_npc {
@@ -449,14 +449,14 @@ impl Store {
                 chat_id,
                 action_id,
                 words_content_id,
-                sequence_id,
+                chat_turn_id,
             )
             .await?;
         }
         Self::offer_npc_responses(
             transaction,
             plan.interaction_group_id,
-            sequence_id,
+            chat_turn_id,
             &heard_by_npcs,
         )
         .await
@@ -467,7 +467,7 @@ impl Store {
         chat_id: i64,
         action_id: i64,
         words_content_id: i64,
-        sequence_id: i64,
+        chat_turn_id: i64,
     ) -> Result<i64> {
         let message_id = Self::insert_message_with_content(
             transaction,
@@ -476,7 +476,7 @@ impl Store {
             words_content_id,
             None,
             None,
-            Some(sequence_id),
+            Some(chat_turn_id),
         )
         .await?;
         sqlx::query!(

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO message (id, role, origin, content, source_inference_id, source_tool_execution_id, trigger_chat_turn_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "ad14dd052b89b18fdfd69daeacf4835e85d16278375e1f074a402c99461d8fc3"
+}

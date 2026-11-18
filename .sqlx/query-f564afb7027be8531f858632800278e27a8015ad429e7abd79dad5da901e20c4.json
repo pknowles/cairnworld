@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE pending_action SET chat_turn_id = ? WHERE world_id = ? AND (id = ? OR reacts_to = ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "f564afb7027be8531f858632800278e27a8015ad429e7abd79dad5da901e20c4"
+}

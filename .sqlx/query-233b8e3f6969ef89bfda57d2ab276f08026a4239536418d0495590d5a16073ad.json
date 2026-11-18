@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO action (chat_turn_id, requesting_tool_execution_id, result_content_id, approved, pending_action_id)                  VALUES (?, ?, ?, FALSE, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "233b8e3f6969ef89bfda57d2ab276f08026a4239536418d0495590d5a16073ad"
+}

@@ -39,7 +39,7 @@ where
         let Err(error) = result else { return };
         let message = format!("{error:#}");
         tracing::error!(world_id = world.id, collection_id = collection.id, interaction_group_id = collection.interaction_group_id, error = %message, "NPC step failed");
-        // A step that failed before it had a sequence of its own (or whose
+        // A step that failed before it had a chat turn of its own (or whose
         // own failure could not be recorded) must still stop the discussion,
         // or the same step would run again.
         match self
@@ -47,8 +47,8 @@ where
             .ensure_discussion_failed(&collection, &message)
             .await
         {
-            Ok(Some(sequence_id)) => {
-                let _no_live_viewers = world.broadcasts.send(ChatChange::Failed { sequence_id });
+            Ok(Some(chat_turn_id)) => {
+                let _no_live_viewers = world.broadcasts.send(ChatChange::Failed { chat_turn_id });
             }
             Ok(None) => {}
             Err(failure) => {
@@ -70,7 +70,7 @@ where
         let budget = Budget::restore(
             self.limits,
             self.store
-                .discussion_spent(collection.root_sequence_id)
+                .discussion_spent(collection.root_chat_turn_id)
                 .await?,
         );
         let mut inference_id = None;
@@ -82,15 +82,15 @@ where
                 .append_instruction(
                     claim.chat,
                     &Message::text(Role::User, &prompts::current()?.npc.before_deciding),
-                    claim.sequence_id,
+                    claim.chat_turn_id,
                 )
                 .await?;
             let (decision_inference, call, decision) = self
                 .ask_npc(
                     world,
                     claim.chat,
-                    claim.sequence_id,
-                    claim.invocation_id,
+                    claim.chat_turn_id,
+                    claim.agent_turn_id,
                     character_id,
                     &mut inference_id,
                 )
@@ -108,8 +108,8 @@ where
         .await;
         self.finish_npc_step(
             world,
-            (claim.root_sequence_id, claim.sequence_id),
-            Some((claim.invocation_id, inference_id)),
+            (claim.root_chat_turn_id, claim.chat_turn_id),
+            Some((claim.agent_turn_id, inference_id)),
             result,
         )
         .await
@@ -122,8 +122,8 @@ where
         self: &Arc<Self>,
         world: &Arc<World>,
         chat: AgentChat,
-        sequence_id: i64,
-        invocation_id: i64,
+        chat_turn_id: i64,
+        agent_turn_id: i64,
         character_id: i64,
         inference_id: &mut Option<i64>,
     ) -> Result<(i64, ToolCall, Decision)> {
@@ -153,8 +153,8 @@ where
             RecordedCompletion {
                 events: world.events.clone(),
                 chat,
-                sequence_id: Some(sequence_id),
-                invocation_id,
+                chat_turn_id: Some(chat_turn_id),
+                agent_turn_id,
                 static_messages: &[Message::text(Role::System, &prompts.npc.role)],
                 dynamic_context: &[facts.as_str()],
                 tools: &tools,
@@ -187,18 +187,18 @@ where
 
     /// Publish the step's outcome: a failure is recorded on the discussion
     /// (ending the step's own records, including an `unfinished` decision
-    /// invocation) and announced to the players it concerns.
+    /// agent turn) and announced to the players it concerns.
     async fn finish_npc_step(
         &self,
         world: &World,
-        (root, sequence_id): (i64, i64),
+        (root, chat_turn_id): (i64, i64),
         unfinished: Option<(i64, Option<i64>)>,
         result: Result<()>,
     ) -> Result<()> {
         match result {
             Ok(()) => {
                 world.publish(DevEvent::Changed {
-                    sequence_id: Some(sequence_id),
+                    chat_turn_id: Some(chat_turn_id),
                     inference_id: None,
                 });
                 let _no_live_viewers = world.broadcasts.send(ChatChange::Entries);
@@ -207,10 +207,10 @@ where
             Err(error) => {
                 let message = format!("{error:#}");
                 self.store
-                    .fail_npc_discussion(root, sequence_id, unfinished, &message)
+                    .fail_npc_discussion(root, chat_turn_id, unfinished, &message)
                     .await
                     .with_context(|| format!("also failed to record the failure: {message}"))?;
-                let _no_live_viewers = world.broadcasts.send(ChatChange::Failed { sequence_id });
+                let _no_live_viewers = world.broadcasts.send(ChatChange::Failed { chat_turn_id });
                 Err(error)
             }
         }
@@ -225,7 +225,7 @@ where
         let budget = Budget::restore(
             self.limits,
             self.store
-                .discussion_spent(collection.root_sequence_id)
+                .discussion_spent(collection.root_chat_turn_id)
                 .await?,
         );
         let result = async {
@@ -233,7 +233,7 @@ where
                 .arbitrate(
                     claim.pending.clone(),
                     budget.clone(),
-                    CallContext::root(Some(claim.sequence_id)),
+                    CallContext::root(Some(claim.chat_turn_id)),
                     claim
                         .tied
                         .then_some(prompts::current()?.gm.tied_note.as_str()),
@@ -251,7 +251,7 @@ where
         .await;
         self.finish_npc_step(
             world,
-            (claim.root_sequence_id, claim.sequence_id),
+            (claim.root_chat_turn_id, claim.chat_turn_id),
             None,
             result,
         )

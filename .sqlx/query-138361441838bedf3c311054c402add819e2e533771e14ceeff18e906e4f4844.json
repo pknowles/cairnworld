@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE npc_discussion SET state = 'settled' WHERE root_chat_turn_id = ?1 AND state = 'ready' AND NOT EXISTS (SELECT 1 FROM npc_response_collection WHERE root_chat_turn_id = ?1 AND state IN ('collecting', 'selected', 'executing'))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "138361441838bedf3c311054c402add819e2e533771e14ceeff18e906e4f4844"
+}
