@@ -31,6 +31,8 @@ leptos = { version = "0.8.14", default-features = false }
 leptos_axum = { version = "0.8.8", optional = true }
 openidconnect = { version = "4.0.1", optional = true }
 rand = { version = "0.9.2", optional = true }
+# Draws the chat graph (lane layout, like `git log --graph`); builds for wasm32 and has two small dependencies.
+sapling-renderdag = "0.3.0"
 rustyline = { version = "18.0.1", optional = true }
 schemars = { version = "1.2.1", optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
