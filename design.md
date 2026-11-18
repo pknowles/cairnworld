@@ -624,23 +624,19 @@ compaction markers and inference links. Additional prompt/context belongs in the
 inference view. Use the same recorded source edges and cuts as context assembly,
 not another canonical graph or copied transcript.
 
-Page the world's GM nodes by descending chat ID under a fixed snapshot; sources
-precede children in storage, so no full-graph sort is required. Layout consumes
-one node and its sources at a time, retaining a serializable frontier of open
-lanes. Inspection-derived checkpoints resume that state across HTTP requests
-without open database cursors, full-prefix replay or a cursor per drawn chat.
-They are disposable rendering data, not gameplay state. The
-[implementation plan](plans/gm-per-group.md#inspector-implementation-decision-api-review-2026-11-17)
-records why the reviewed libraries do not expose the required continuation API,
-the selected application-owned state and its source references. Keep a bounded
-rendered window; reloading a saved page reproduces its geometry and scroll anchor.
-Cache eviction must not strand scrolling: continuations retain the snapshot
-and position keys, and a missing checkpoint is regenerated in bounded chunks
-with progress under the same snapshot. It does not force a new graph or lose
-the selected row. Reuse `chat.id` for chat IDs and filter worlds through
-the existing `chat.agent_id` to `agent.world_id` relationship. The
-inspector does not require another world column or composite agent/world foreign
-key. Measure SQL work separately from layout work and returned page size.
+Page the world's GM nodes by descending chat ID under a fixed snapshot (the highest chat ID
+when the view opened); sources precede children in storage, so no full-graph sort is required. The
+browser keeps the loaded nodes and feeds them, newest first, to a streaming graph renderer
+(`sapling-renderdag`'s `GraphRowRenderer`, which turns each node and its sources into rows of lanes,
+nodes and links that Leptos draws as SVG). A source whose node has not loaded leaves its lane open
+until it arrives. Infinite-scrolling commit graphs such as Dolt Workbench and VS Code Git Graph work
+the same way: pages of metadata are accumulated in the browser and redrawn, and contents are fetched
+separately. The server stores no layout state. The
+[implementation plan](plans/gm-per-group.md#inspector-implementation-decision-library-evidence-2026-11-17)
+records the library evidence. Add eviction or limits only if a measurement shows a need.
+Reuse `chat.id` for chat IDs and filter worlds through the existing `chat.agent_id` to
+`agent.world_id` relationship. The inspector does not require another world column or composite
+agent/world foreign key. Measure SQL work separately from loaded rows and page size.
 
 Message history scrolls continuously across chats along a path, independently
 of graph paging. At a fork choose by recorded PC participants, then total
