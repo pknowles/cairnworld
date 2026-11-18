@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_turn SET error = ?, finished_at = CURRENT_TIMESTAMP, error_position = (SELECT COALESCE(MAX(id), 0) FROM history_entry) WHERE finished_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "2479671d794c053b297ecda70402ea12dcdd11107372789be07f312924d70076"
+}

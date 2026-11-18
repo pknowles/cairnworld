@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT npc_response_collection.id, npc_response_collection.root_chat_turn_id FROM npc_candidate JOIN npc_response_collection ON npc_response_collection.id = npc_candidate.collection_id WHERE npc_candidate.execution_chat_turn_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "root_chat_turn_id",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "61f0bd2fb7a1629efbc3842c80737502d769c81ecabf6ed715596b8d73fbd24b"
+}

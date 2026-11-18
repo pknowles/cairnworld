@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, root_chat_turn_id FROM npc_response_collection              WHERE interaction_group_id = ?1 AND state IN ('collecting', 'selected') AND id IS NOT ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "root_chat_turn_id",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "f620e830c8325f0ab1e72cf046ced85d7e66704db1221f349839549d4d98802f"
+}

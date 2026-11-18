@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE npc_discussion SET state = 'failed', failure_chat_turn_id = root_chat_turn_id                  WHERE root_chat_turn_id = ? AND state <> 'failed'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "ac45f2345f1ded8a922a2337c163436200848c81bf38ed3e15165d1827cadd89"
+}

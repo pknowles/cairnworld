@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT character_id FROM npc_candidate WHERE collection_id = ? AND decision_agent_turn_id IS NULL ORDER BY character_id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "character_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "447fffb95bfaa93512264c4de4ee6f2781a12798366984889bdda6f89fdbb55c"
+}

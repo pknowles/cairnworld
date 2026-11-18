@@ -628,15 +628,15 @@ pub(crate) mod tests {
         )
         .await
         .unwrap();
-        let invocation_id = store
-            .start_invocation(None, store.agent_chat(agent).await.unwrap(), None, None)
+        let agent_turn_id = store
+            .start_agent_turn(None, store.agent_chat(agent).await.unwrap(), None, None)
             .await
             .unwrap();
         let inference_id = store
             .start_inference(crate::store::InferenceInput {
                 agent_id: agent,
-                sequence_id: None,
-                invocation_id,
+                chat_turn_id: None,
+                agent_turn_id,
                 segments: &segments,
                 request: &request,
                 model: "dev-qwen35",

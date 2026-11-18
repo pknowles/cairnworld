@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT trigger FROM chat_turn WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "trigger",
+        "ordinal": 0,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "15a244ed15d01ef3c5f5b85245b1b6d6398d924ea9b987e1f6909f31ec25dfd9"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE chat_turn SET finished_at = CURRENT_TIMESTAMP WHERE finished_at IS NULL AND trigger = 'world generation'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "fa86f1b640c8d98744e81bb306f8096a6bb73060fc3d726d88ce4581ffe46c30"
+}

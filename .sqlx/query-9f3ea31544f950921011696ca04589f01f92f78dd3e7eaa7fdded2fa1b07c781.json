@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT inference.id FROM inference JOIN chat_turn ON chat_turn.id = inference.chat_turn_id WHERE chat_turn.finished_at IS NULL AND inference.output IS NOT NULL ORDER BY inference.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9f3ea31544f950921011696ca04589f01f92f78dd3e7eaa7fdded2fa1b07c781"
+}

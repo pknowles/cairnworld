@@ -169,7 +169,7 @@ fn give_item_tool((store, world): (&Store, &Arc<World>), definition: ToolDefinit
             match store.give_item(world.id, call.item_id, call.npc_id).await {
                 Ok(()) => {
                     world.publish(DevEvent::Changed {
-                        sequence_id: None,
+                        chat_turn_id: None,
                         inference_id: None,
                     });
                     Ok(ToolOutcome::Completed(format!(
@@ -220,7 +220,7 @@ fn interaction_group_npcs_tool(
             {
                 Ok(interaction_group) => {
                     world.publish(DevEvent::Changed {
-                        sequence_id: None,
+                        chat_turn_id: None,
                         inference_id: None,
                     });
                     Ok(ToolOutcome::Completed(format!(
@@ -268,7 +268,7 @@ where
             match store.change_object(world.id, change).await {
                 Ok(changed) => {
                     world.publish(DevEvent::Changed {
-                        sequence_id: None,
+                        chat_turn_id: None,
                         inference_id: None,
                     });
                     let interaction_group = changed

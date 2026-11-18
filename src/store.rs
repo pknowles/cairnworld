@@ -27,10 +27,10 @@ pub use topology::AcceptedInteractionGroupChanges;
 // crate::inspection's doc comment. Re-exported here since this module's
 // queries build and return them.
 pub use crate::inspection::{
-    AgentInfo, ChatNode, ChatSource, GameObject, InferenceMessage, InteractionGroupLabel,
-    MessageOrigin, ObjectField, ObjectLink, ObjectType, RawHistoryCursor, RawHistoryEntry,
-    RawHistoryPageResponse, RecordedAction, RecordedInference, RecordedOutcome, Segment,
-    SequenceInspection, SequenceNode, SequenceSummary, WorldObjectCursor, WorldObjects,
+    AgentInfo, ChatNode, ChatSource, ChatTurnInspection, ChatTurnNode, ChatTurnSummary, GameObject,
+    InferenceMessage, InteractionGroupLabel, MessageOrigin, ObjectField, ObjectLink, ObjectType,
+    RawHistoryCursor, RawHistoryEntry, RawHistoryPageResponse, RecordedAction, RecordedInference,
+    RecordedOutcome, Segment, WorldObjectCursor, WorldObjects,
 };
 
 use std::{collections::HashMap, path::Path};
@@ -307,9 +307,9 @@ pub struct Narration {
     pub interaction_group_id: i64,
     /// The inference whose narrate call produced the texts.
     pub inference_id: i64,
-    /// The sequence delivering them; NPC responses to them belong to its
+    /// The chat turn delivering them; NPC responses to them belong to its
     /// discussion.
-    pub sequence_id: i64,
+    pub chat_turn_id: i64,
     /// The character whose action is narrated, who is not offered a response
     /// to the narration of their own action.
     pub actor: Option<i64>,
@@ -420,8 +420,8 @@ struct PlayerChatRow {
     role: String,
     content: i64,
     action_id: Option<i64>,
-    trigger_sequence_id: Option<i64>,
-    inference_sequence_id: Option<i64>,
+    trigger_chat_turn_id: Option<i64>,
+    inference_chat_turn_id: Option<i64>,
 }
 
 /// A character who may be told a narration: a connected player or an NPC in
@@ -492,16 +492,16 @@ pub struct PlayerChatEntry {
     pub mine: bool,
     /// Speech only some of the interaction group heard.
     pub whispered: bool,
-    /// The sequence this entry belongs to, for Developer Mode's chat-entry
-    /// inspect button: `trigger_sequence_id` for player input that began a
-    /// turn, or the producing inference's sequence for anything an inference
+    /// The chat turn this entry belongs to, for Developer Mode's chat-entry
+    /// inspect button: `trigger_chat_turn_id` for player input that began a
+    /// turn, or the producing inference's chat turn for anything an inference
     /// emitted. `None` only for content with neither, such as a manually
     /// inserted fixture message.
-    pub sequence_id: Option<i64>,
+    pub chat_turn_id: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Sequence {
+pub struct ChatTurnRecord {
     pub id: i64,
     pub world_id: i64,
     pub trigger: String,
@@ -536,7 +536,7 @@ impl CharacterActor {
 pub struct PendingAction {
     pub world_id: i64,
     pub id: i64,
-    pub sequence_id: i64,
+    pub chat_turn_id: i64,
     /// The player's tool_execution row that submitted this action; its model
     /// call ID/name/arguments resolve from its inference's output when
     /// needed (design.md: "point to the original call").
@@ -692,7 +692,7 @@ struct GmSceneCharacterRow {
 struct PendingActionRow {
     world_id: i64,
     id: i64,
-    sequence_id: i64,
+    chat_turn_id: i64,
     requesting_tool_execution_id: i64,
     character_id: i64,
     gm_agent_id: i64,
@@ -716,7 +716,7 @@ impl From<PendingActionRow> for PendingAction {
         Self {
             world_id: row.world_id,
             id: row.id,
-            sequence_id: row.sequence_id,
+            chat_turn_id: row.chat_turn_id,
             requesting_tool_execution_id: row.requesting_tool_execution_id,
             character_id: row.character_id,
             gm_agent_id: row.gm_agent_id,
@@ -768,16 +768,16 @@ pub enum InferenceOutcome {
 /// Immutable input identity exists before execution, including failed attempts.
 pub struct InferenceInput<'a> {
     pub agent_id: i64,
-    pub sequence_id: Option<i64>,
-    /// The invocation this inference belongs to. Every inference, including a
+    pub chat_turn_id: Option<i64>,
+    /// The agent turn this inference belongs to. Every inference, including a
     /// standalone recipe run outside a live agent loop (e.g. detached replay,
-    /// `main.rs`'s `replay` command), runs inside one - `inference.invocation_id`
-    /// is `NOT NULL` (design.md's `invocation` is "one agent loop"; a detached
-    /// replay still "needs its own throwaway sequence/invocation to satisfy
-    /// `inference.invocation_id`"). Its ordinal within the invocation is
-    /// allocated automatically (design.md: "`inference.invocation_id` plus
-    /// ordinal orders successive inferences within that invocation").
-    pub invocation_id: i64,
+    /// `main.rs`'s `replay` command), runs inside one - `inference.agent_turn_id`
+    /// is `NOT NULL` (design.md's `agent turn` is "one agent loop"; a detached
+    /// replay still "needs its own throwaway chat turn/agent turn to satisfy
+    /// `inference.agent_turn_id`"). Its ordinal within the agent turn is
+    /// allocated automatically (design.md: "`inference.agent_turn_id` plus
+    /// ordinal orders successive inferences within that agent turn").
+    pub agent_turn_id: i64,
     pub segments: &'a [Segment],
     pub request: &'a Request,
     pub model: &'a str,
@@ -789,8 +789,8 @@ struct InferenceRow {
     agent_id: i64,
     chat_id: i64,
     history_entry_id: i64,
-    sequence_id: Option<i64>,
-    invocation_id: i64,
+    chat_turn_id: Option<i64>,
+    agent_turn_id: i64,
     cause_inference_id: Option<i64>,
     segments: String,
     sampling: String,
@@ -842,17 +842,17 @@ struct RecordedActionRow {
 // --- Developer Mode inspection view types (crate::inspection) -------------
 
 #[derive(Debug, FromRow)]
-struct SequenceSummaryRow {
+struct ChatTurnSummaryRow {
     id: i64,
     trigger: String,
     started_at: String,
     inference_count: i64,
 }
 
-impl TryFrom<SequenceSummaryRow> for SequenceSummary {
+impl TryFrom<ChatTurnSummaryRow> for ChatTurnSummary {
     type Error = anyhow::Error;
 
-    fn try_from(row: SequenceSummaryRow) -> Result<Self> {
+    fn try_from(row: ChatTurnSummaryRow) -> Result<Self> {
         Ok(Self {
             id: row.id,
             trigger: row.trigger,
@@ -983,11 +983,11 @@ pub struct PendingCompaction {
     /// The chat position this obligation covers: the reply (or
     /// capacity-rejected history) that made compaction due.
     pub position: i64,
-    /// The sequence whose final reply queued this job, carried onto the
-    /// compaction inference. NULL for a fixed-KV recovery outside any sequence.
-    pub sequence_id: Option<i64>,
+    /// The chat turn whose final reply queued this job, carried onto the
+    /// compaction inference. NULL for a fixed-KV recovery outside any chat turn.
+    pub chat_turn_id: Option<i64>,
     /// The inference that made this job due, carried onto the deferred
-    /// compaction invocation as its `cause_inference_id`: the settled reply
+    /// compaction agent turn as its `cause_inference_id`: the settled reply
     /// that crossed the threshold, or the rejected request of a capacity
     /// recovery. `None` for merge-time compaction, which no inference caused.
     pub cause_inference_id: Option<i64>,
@@ -1005,7 +1005,7 @@ pub struct PendingCompaction {
 /// or a lone call to one of `ending_tools`.
 #[derive(Clone, Copy)]
 pub struct CompactionPolicy<'a> {
-    pub sequence_id: Option<i64>,
+    pub chat_turn_id: Option<i64>,
     pub compact_before_next_input_tokens: usize,
     pub sampling: &'a Sampling,
     pub model: &'a str,
@@ -1019,7 +1019,7 @@ struct PendingCompactionRow {
     agent_id: i64,
     chat_id: i64,
     position: i64,
-    sequence_id: Option<i64>,
+    chat_turn_id: Option<i64>,
     cause_inference_id: Option<i64>,
     reason: String,
     next_input_tokens: i64,
@@ -1038,7 +1038,7 @@ impl TryFrom<PendingCompactionRow> for PendingCompaction {
                 chat_id: row.chat_id,
             },
             position: row.position,
-            sequence_id: row.sequence_id,
+            chat_turn_id: row.chat_turn_id,
             cause_inference_id: row.cause_inference_id,
             capacity_recovery: row.reason == "capacity_recovery",
             next_input_tokens: usize::try_from(row.next_input_tokens)
@@ -1388,65 +1388,65 @@ impl Store {
 
     /// Start one externally visible event. All work it triggers carries this
     /// id, including recursive agent calls and their tool executions.
-    pub async fn begin_sequence(&self, world_id: i64, trigger: &str) -> Result<Sequence> {
+    pub async fn begin_chat_turn(&self, world_id: i64, trigger: &str) -> Result<ChatTurnRecord> {
         let result = sqlx::query!(
-            "INSERT INTO sequence (world_id, trigger) VALUES (?, ?)",
+            "INSERT INTO chat_turn (world_id, trigger) VALUES (?, ?)",
             world_id,
             trigger,
         )
         .execute(&self.pool)
         .await
         .with_context(|| format!("starting {trigger} sequence in world {world_id}"))?;
-        Ok(Sequence {
+        Ok(ChatTurnRecord {
             id: result.last_insert_rowid(),
             world_id,
             trigger: trigger.to_string(),
         })
     }
 
-    /// Finish the sequence when its foreground (root, player-triggered)
-    /// invocation returns. Deferred work caused by this sequence's own reply
+    /// Finish the chat turn when its foreground (root, player-triggered)
+    /// agent turn returns. Deferred work caused by this chat turn's own reply
     /// (e.g. compaction) is not part of its wall time (design.md: "Pending
     /// compaction is shown as caused deferred work rather than extending the
     /// foreground reply's wall time").
-    pub async fn finish_sequence(&self, sequence_id: i64, error: Option<&str>) -> Result<()> {
+    pub async fn finish_chat_turn(&self, chat_turn_id: i64, error: Option<&str>) -> Result<()> {
         let mut transaction = self
             .pool
             .begin()
             .await
-            .with_context(|| format!("finishing sequence {sequence_id}"))?;
-        Self::finish_sequence_in(&mut transaction, sequence_id, error).await?;
+            .with_context(|| format!("finishing sequence {chat_turn_id}"))?;
+        Self::finish_chat_turn_in(&mut transaction, chat_turn_id, error).await?;
         transaction
             .commit()
             .await
-            .with_context(|| format!("finishing sequence {sequence_id}"))
+            .with_context(|| format!("finishing sequence {chat_turn_id}"))
     }
 
-    pub(super) async fn finish_sequence_in(
+    pub(super) async fn finish_chat_turn_in(
         transaction: &mut Transaction<'_, Sqlite>,
-        sequence_id: i64,
+        chat_turn_id: i64,
         error: Option<&str>,
     ) -> Result<()> {
         let result = sqlx::query!(
-            "UPDATE sequence SET finished_at = CURRENT_TIMESTAMP, error = ?1, \
+            "UPDATE chat_turn SET finished_at = CURRENT_TIMESTAMP, error = ?1, \
                     error_position = CASE WHEN ?1 IS NULL THEN NULL \
                         ELSE (SELECT COALESCE(MAX(id), 0) FROM history_entry) END \
              WHERE id = ?2 AND finished_at IS NULL",
             error,
-            sequence_id,
+            chat_turn_id,
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("finishing sequence {sequence_id}"))?;
+        .with_context(|| format!("finishing sequence {chat_turn_id}"))?;
         ensure!(
             result.rows_affected() == 1,
-            "sequence {sequence_id} is missing or already finished"
+            "sequence {chat_turn_id} is missing or already finished"
         );
         // A failed turn leaves no action for a later GM turn to approve.
         if let Some(error) = error {
             Self::close_pending_actions(
                 transaction,
-                sequence_id,
+                chat_turn_id,
                 &format!("the turn failed before the GM resolved this action: {error}"),
             )
             .await?;
@@ -1454,14 +1454,14 @@ impl Store {
         Ok(())
     }
 
-    /// Start one agent loop (design.md's `invocation`): the root of a
-    /// sequence (`parent_tool_execution_id` NULL, `cause_inference_id` NULL),
+    /// Start one agent loop (design.md's `agent turn`): the root of a
+    /// chat turn (`parent_tool_execution_id` NULL, `cause_inference_id` NULL),
     /// a nested call spawned by an exact tool_execution, or deferred
     /// compaction (its triggering inference as `cause_inference_id`).
-    /// The selected chat fixes this invocation's world and agent too.
-    pub async fn start_invocation(
+    /// The selected chat fixes this agent turn's world and agent too.
+    pub async fn start_agent_turn(
         &self,
-        sequence_id: Option<i64>,
+        chat_turn_id: Option<i64>,
         chat: AgentChat,
         parent_tool_execution_id: Option<i64>,
         cause_inference_id: Option<i64>,
@@ -1469,9 +1469,9 @@ impl Store {
         let agent_id = chat.agent_id();
         let chat_id = chat.chat_id();
         let result = sqlx::query!(
-            "INSERT INTO invocation (sequence_id, agent_id, chat_id, parent_tool_execution_id, cause_inference_id) \
+            "INSERT INTO agent_turn (chat_turn_id, agent_id, chat_id, parent_tool_execution_id, cause_inference_id) \
              VALUES (?, ?, ?, ?, ?)",
-            sequence_id,
+            chat_turn_id,
             agent_id,
             chat_id,
             parent_tool_execution_id,
@@ -1483,46 +1483,46 @@ impl Store {
         Ok(result.last_insert_rowid())
     }
 
-    /// Finish an invocation's own outcome on every exit path, including
+    /// Finish an agent turn's own outcome on every exit path, including
     /// schema rejection, execution error and safety-budget exhaustion
-    /// (design.md: "An invocation wrapper finishes its own outcome on every
+    /// (design.md: "An agent turn wrapper finishes its own outcome on every
     /// exit"). `outcome` is a short label ("settled", "error", "interrupted"),
     /// not a duplicate of the failing inference's own recorded error.
-    pub async fn finish_invocation(&self, invocation_id: i64, outcome: &str) -> Result<()> {
+    pub async fn finish_agent_turn(&self, agent_turn_id: i64, outcome: &str) -> Result<()> {
         let result = sqlx::query!(
-            "UPDATE invocation SET finished_at = CURRENT_TIMESTAMP, outcome = ? \
+            "UPDATE agent_turn SET finished_at = CURRENT_TIMESTAMP, outcome = ? \
              WHERE id = ? AND finished_at IS NULL",
             outcome,
-            invocation_id,
+            agent_turn_id,
         )
         .execute(&self.pool)
         .await
-        .with_context(|| format!("finishing invocation {invocation_id}"))?;
+        .with_context(|| format!("finishing invocation {agent_turn_id}"))?;
         ensure!(
             result.rows_affected() == 1,
-            "invocation {invocation_id} is missing or already finished"
+            "invocation {agent_turn_id} is missing or already finished"
         );
         Ok(())
     }
 
-    /// The inference whose tool call caused `invocation_id` to start, for
+    /// The inference whose tool call caused `agent_turn_id` to start, for
     /// display as an inference's `parent_inference_id` (the DevEvent/UI
     /// shape that consumed the old direct pointer). Resolved by joining this
-    /// invocation's `parent_tool_execution_id` back to the inference that
-    /// produced it. `None` for a root or deferred-compaction invocation.
-    pub(crate) async fn invocation_parent_inference_id(
+    /// agent turn's `parent_tool_execution_id` back to the inference that
+    /// produced it. `None` for a root or deferred-compaction agent turn.
+    pub(crate) async fn agent_turn_parent_inference_id(
         &self,
-        invocation_id: i64,
+        agent_turn_id: i64,
     ) -> Result<Option<i64>> {
         sqlx::query_scalar!(
-            "SELECT tool_execution.inference_id FROM invocation \
-             JOIN tool_execution ON tool_execution.id = invocation.parent_tool_execution_id \
-             WHERE invocation.id = ?",
-            invocation_id,
+            "SELECT tool_execution.inference_id FROM agent_turn \
+             JOIN tool_execution ON tool_execution.id = agent_turn.parent_tool_execution_id \
+             WHERE agent_turn.id = ?",
+            agent_turn_id,
         )
         .fetch_optional(&self.pool)
         .await
-        .with_context(|| format!("resolving parent inference for invocation {invocation_id}"))
+        .with_context(|| format!("resolving parent inference for invocation {agent_turn_id}"))
     }
 
     /// Create an account only when its verified OAuth email is first seen.
@@ -1597,9 +1597,9 @@ impl Store {
             "SELECT world.id, world.name, world_owner.user_id AS owner_id, world.developer_mode AS \"developer_mode: bool\", \
                     world.initial_prompt AS seed, world.generation_stage = 'complete' AS \"ready!: bool\", \
                     CASE WHEN world.generation_stage = 'failed' THEN \
-                      (SELECT sequence.error FROM sequence WHERE sequence.world_id = world.id \
-                         AND sequence.trigger = 'world generation' AND sequence.error IS NOT NULL \
-                         ORDER BY sequence.id DESC LIMIT 1) END AS failure \
+                      (SELECT chat_turn.error FROM chat_turn WHERE chat_turn.world_id = world.id \
+                         AND chat_turn.trigger = 'world generation' AND chat_turn.error IS NOT NULL \
+                         ORDER BY chat_turn.id DESC LIMIT 1) END AS failure \
              FROM world JOIN world_owner ON world_owner.world_id = world.id WHERE world.id = ?",
             world_id,
         )
@@ -2306,14 +2306,14 @@ impl Store {
             .transpose()
     }
 
-    /// The player-visible system errors of failed sequences, each placed where
+    /// The player-visible system errors of failed chat turns, each placed where
     /// it happened (design.md's Server shutdown and crashes) for a failure
     /// descending from a trigger message in the player's own history, or - for
     /// work no player started, such as presence narration - one on their current interaction group's GM
     /// history. `Role::System` marks an error entry. Nothing is returned for a
     /// member without active access.
     // INTENT: an error is shown where it happened, after the messages that
-    // existed when its sequence failed (`sequence.error_position`, set in the
+    // existed when its chat turn failed (`chat turn.error_position`, set in the
     // same transaction that records the failure) and before any that came
     // later, both on reload and when resyncing a live socket. The player is
     // told about a failure only when it descends from one of their triggers.
@@ -2334,53 +2334,53 @@ impl Store {
         &self,
         member: &PlayerAgent,
         after_message_id: i64,
-        only_sequence_id: Option<i64>,
+        only_chat_turn_id: Option<i64>,
     ) -> Result<Vec<PlayerChatEntry>> {
         let rows = sqlx::query!(
             "WITH RECURSIVE ancestry(failed_id, ancestor_id) AS ( \
-                 SELECT id, id FROM sequence WHERE error IS NOT NULL \
+                 SELECT id, id FROM chat_turn WHERE error IS NOT NULL \
                  UNION \
-                 SELECT ancestry.failed_id, inference.sequence_id FROM ancestry \
-                 JOIN sequence_cause ON sequence_cause.child_sequence_id = ancestry.ancestor_id \
-                 LEFT JOIN tool_execution ON tool_execution.id = sequence_cause.source_tool_execution_id \
-                 LEFT JOIN message AS cause_message ON cause_message.id = sequence_cause.source_message_id \
+                 SELECT ancestry.failed_id, inference.chat_turn_id FROM ancestry \
+                 JOIN chat_turn_cause ON chat_turn_cause.child_chat_turn_id = ancestry.ancestor_id \
+                 LEFT JOIN tool_execution ON tool_execution.id = chat_turn_cause.source_tool_execution_id \
+                 LEFT JOIN message AS cause_message ON cause_message.id = chat_turn_cause.source_message_id \
                  JOIN inference ON inference.id = COALESCE(tool_execution.inference_id, cause_message.source_inference_id) \
-                 WHERE inference.sequence_id IS NOT NULL \
+                 WHERE inference.chat_turn_id IS NOT NULL \
                  UNION \
-                 SELECT ancestry.failed_id, cause_message.trigger_sequence_id FROM ancestry \
-                 JOIN sequence_cause ON sequence_cause.child_sequence_id = ancestry.ancestor_id \
-                 JOIN message AS cause_message ON cause_message.id = sequence_cause.source_message_id \
-                 WHERE cause_message.trigger_sequence_id IS NOT NULL) \
-             SELECT sequence.id AS \"sequence_id!: i64\", sequence.error AS \"error!\", \
-                    sequence.error_position AS \"position!: i64\" \
+                 SELECT ancestry.failed_id, cause_message.trigger_chat_turn_id FROM ancestry \
+                 JOIN chat_turn_cause ON chat_turn_cause.child_chat_turn_id = ancestry.ancestor_id \
+                 JOIN message AS cause_message ON cause_message.id = chat_turn_cause.source_message_id \
+                 WHERE cause_message.trigger_chat_turn_id IS NOT NULL) \
+             SELECT chat_turn.id AS \"chat_turn_id!: i64\", chat_turn.error AS \"error!\", \
+                    chat_turn.error_position AS \"position!: i64\" \
              FROM ancestry \
-             JOIN sequence ON sequence.id = ancestry.failed_id \
-             JOIN message ON message.trigger_sequence_id = ancestry.ancestor_id \
+             JOIN chat_turn ON chat_turn.id = ancestry.failed_id \
+             JOIN message ON message.trigger_chat_turn_id = ancestry.ancestor_id \
              JOIN history_entry ON history_entry.id = message.id \
-             JOIN world_member ON world_member.world_id = sequence.world_id \
+             JOIN world_member ON world_member.world_id = chat_turn.world_id \
              JOIN player_character ON player_character.member_id = world_member.id \
              LEFT JOIN character_interaction_group ON character_interaction_group.character_id = player_character.character_id \
              LEFT JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id AND interaction_group.retired_at IS NULL \
              WHERE world_member.id = ? AND world_member.world_id = ? AND world_member.user_id = ? \
                AND world_member.access = 'active' \
                AND player_character.character_id = ? AND player_character.agent_id = ? \
-               AND sequence.error IS NOT NULL AND (? IS NULL OR sequence.id = ?) \
-               AND sequence.error_position > ? \
+               AND chat_turn.error IS NOT NULL AND (? IS NULL OR chat_turn.id = ?) \
+               AND chat_turn.error_position > ? \
                AND (history_entry.chat_id = (SELECT chat_id FROM agent_history WHERE agent_id = player_character.agent_id) \
                     OR (history_entry.chat_id = interaction_group.chat_id \
                         AND NOT EXISTS (SELECT 1 FROM message AS player_turn \
                             JOIN history_entry AS player_entry ON player_entry.id = player_turn.id \
                             JOIN agent_history ON agent_history.chat_id = player_entry.chat_id \
                             JOIN player_character AS turn_owner ON turn_owner.agent_id = agent_history.agent_id \
-                            WHERE player_turn.trigger_sequence_id = ancestry.ancestor_id))) \
-             GROUP BY sequence.id ORDER BY sequence.error_position",
+                            WHERE player_turn.trigger_chat_turn_id = ancestry.ancestor_id))) \
+             GROUP BY chat_turn.id ORDER BY chat_turn.error_position",
             member.member_id,
             member.world_id,
             member.user_id,
             member.character_id,
             member.agent_id,
-            only_sequence_id,
-            only_sequence_id,
+            only_chat_turn_id,
+            only_chat_turn_id,
             after_message_id,
         )
         .fetch_all(&self.pool)
@@ -2395,19 +2395,19 @@ impl Store {
                 speaker: None,
                 mine: false,
                 whispered: false,
-                sequence_id: Some(row.sequence_id),
+                chat_turn_id: Some(row.chat_turn_id),
             })
             .collect())
     }
 
-    /// The system error entry of one failed sequence, if this player may see it.
+    /// The system error entry of one failed chat turn, if this player may see it.
     pub async fn player_chat_error(
         &self,
         member: &PlayerAgent,
-        sequence_id: i64,
+        chat_turn_id: i64,
     ) -> Result<Option<PlayerChatEntry>> {
         Ok(self
-            .player_chat_errors(member, 0, Some(sequence_id))
+            .player_chat_errors(member, 0, Some(chat_turn_id))
             .await?
             .into_iter()
             .next())
@@ -2555,7 +2555,7 @@ impl Store {
             speaker,
             mine,
             whispered,
-            sequence_id: row.trigger_sequence_id.or(row.inference_sequence_id),
+            chat_turn_id: row.trigger_chat_turn_id.or(row.inference_chat_turn_id),
         }))
     }
 
@@ -2572,7 +2572,7 @@ impl Store {
         let after_message_id = after_message_id.unwrap_or_default();
         let rows = sqlx::query_as!(
             PlayerChatRow,
-            "SELECT message.id, message.role, message.content, message.action_id, message.trigger_sequence_id, inference.sequence_id AS inference_sequence_id \
+            "SELECT message.id, message.role, message.content, message.action_id, message.trigger_chat_turn_id, inference.chat_turn_id AS inference_chat_turn_id \
              FROM world_member AS member \
              JOIN player_character ON player_character.member_id = member.id \
              JOIN agent_history ON agent_history.agent_id = player_character.agent_id \
@@ -2612,7 +2612,7 @@ impl Store {
     /// all of a text's recipients referencing one `recorded_content` row - not a
     /// fresh copy of the text per recipient. NPCs who received a text are
     /// offered a chance to respond. Call this only after the triggering player
-    /// agent has settled, so its tool-call/result sequence stays intact.
+    /// agent has settled, so its tool-call/result chat turn stays intact.
     pub async fn append_interaction_group_narration(
         &self,
         world_id: i64,
@@ -2681,7 +2681,7 @@ impl Store {
             Self::offer_npc_responses(
                 transaction,
                 narration.interaction_group_id,
-                narration.sequence_id,
+                narration.chat_turn_id,
                 &heard_by_npcs,
             )
             .await?;
@@ -2987,7 +2987,7 @@ impl Store {
     pub async fn roll_hit_protection(
         &self,
         member: &PlayerAgent,
-        sequence_id: i64,
+        chat_turn_id: i64,
         call: Option<i64>,
     ) -> Result<i64> {
         let mut transaction = self.pool.begin().await.context("starting HP roll")?;
@@ -3012,7 +3012,7 @@ impl Store {
             "",
         )
         .await?;
-        Self::record_action(&mut transaction, sequence_id, call, None, result).await?;
+        Self::record_action(&mut transaction, chat_turn_id, call, None, result).await?;
         transaction.commit().await.context("committing HP roll")?;
         Ok(hp)
     }
@@ -3021,7 +3021,7 @@ impl Store {
     pub async fn roll_attributes(
         &self,
         member: &PlayerAgent,
-        sequence_id: i64,
+        chat_turn_id: i64,
         call: Option<i64>,
     ) -> Result<(i64, i64, i64)> {
         let mut transaction = self
@@ -3064,7 +3064,7 @@ impl Store {
             "",
         )
         .await?;
-        Self::record_action(&mut transaction, sequence_id, call, None, result).await?;
+        Self::record_action(&mut transaction, chat_turn_id, call, None, result).await?;
         transaction
             .commit()
             .await
@@ -3075,7 +3075,7 @@ impl Store {
     pub async fn ready_to_begin(
         &self,
         member: &PlayerAgent,
-        sequence_id: i64,
+        chat_turn_id: i64,
         call: Option<i64>,
     ) -> Result<()> {
         let mut transaction = self.pool.begin().await.context("starting ready-to-begin")?;
@@ -3103,7 +3103,7 @@ impl Store {
             "",
         )
         .await?;
-        Self::record_action(&mut transaction, sequence_id, call, None, result).await?;
+        Self::record_action(&mut transaction, chat_turn_id, call, None, result).await?;
         transaction
             .commit()
             .await
@@ -3187,7 +3187,7 @@ impl Store {
     pub async fn create_pending_action(
         &self,
         actor: &CharacterActor,
-        sequence_id: i64,
+        chat_turn_id: i64,
         requesting_tool_execution_id: i64,
         tool: &str,
         args: &str,
@@ -3201,7 +3201,7 @@ impl Store {
         let pending = Self::create_pending_action_in(
             &mut transaction,
             actor,
-            sequence_id,
+            chat_turn_id,
             requesting_tool_execution_id,
             (tool, args),
         )
@@ -3216,7 +3216,7 @@ impl Store {
     pub(super) async fn create_pending_action_in(
         transaction: &mut Transaction<'_, Sqlite>,
         actor: &CharacterActor,
-        sequence_id: i64,
+        chat_turn_id: i64,
         requesting_tool_execution_id: i64,
         (tool, args): (&str, &str),
     ) -> Result<PendingAction> {
@@ -3239,17 +3239,17 @@ impl Store {
             Self::character_may_act(transaction, character_id).await?,
             "character {character_id} has no active player and cannot act"
         );
-        let sequence_matches: Option<i64> = sqlx::query_scalar!(
-            "SELECT id FROM sequence WHERE id = ? AND world_id = ?",
-            sequence_id,
+        let chat_turn_matches: Option<i64> = sqlx::query_scalar!(
+            "SELECT id FROM chat_turn WHERE id = ? AND world_id = ?",
+            chat_turn_id,
             actor.world_id,
         )
         .fetch_optional(&mut **transaction)
         .await
         .context("checking action sequence world")?;
         ensure!(
-            sequence_matches.is_some(),
-            "sequence {sequence_id} is not in world {}",
+            chat_turn_matches.is_some(),
+            "sequence {chat_turn_id} is not in world {}",
             actor.world_id
         );
         let action_id: i64 = sqlx::query_scalar!(
@@ -3262,11 +3262,11 @@ impl Store {
         .with_context(|| format!("allocating action id in world {}", actor.world_id))?;
         sqlx::query!(
             "INSERT INTO pending_action \
-             (world_id, id, sequence_id, requesting_tool_execution_id, character_id, gm_agent_id, gm_chat_id, tool, args) \
+             (world_id, id, chat_turn_id, requesting_tool_execution_id, character_id, gm_agent_id, gm_chat_id, tool, args) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             actor.world_id,
             action_id,
-            sequence_id,
+            chat_turn_id,
             requesting_tool_execution_id,
             character_id,
             gm_agent_id,
@@ -3280,7 +3280,7 @@ impl Store {
         Ok(PendingAction {
             world_id: actor.world_id,
             id: action_id,
-            sequence_id,
+            chat_turn_id,
             requesting_tool_execution_id,
             character_id,
             gm_agent_id,
@@ -3319,7 +3319,7 @@ impl Store {
         let transaction = &mut owned;
         let pending: Option<PendingAction> = sqlx::query_as!(
             PendingActionRow,
-            "SELECT world_id, id, sequence_id, requesting_tool_execution_id, character_id, gm_agent_id, gm_chat_id, tool, args \
+            "SELECT world_id, id, chat_turn_id, requesting_tool_execution_id, character_id, gm_agent_id, gm_chat_id, tool, args \
              FROM pending_action WHERE world_id = ? AND id = ? AND gm_agent_id = ?",
             world_id,
             action_id,
@@ -3388,12 +3388,12 @@ impl Store {
         let resolved: Option<(bool, i64)> = sqlx::query!(
             "SELECT action.approved AS \"approved: bool\", action.result_content_id \
              FROM action \
-             JOIN sequence ON sequence.id = action.sequence_id \
+             JOIN chat_turn ON chat_turn.id = action.chat_turn_id \
              JOIN tool_execution AS approving_tool_execution \
                  ON approving_tool_execution.id = action.approving_tool_execution_id \
              JOIN inference AS approving_inference \
                  ON approving_inference.id = approving_tool_execution.inference_id \
-             WHERE sequence.world_id = ? AND action.pending_action_id = ? \
+             WHERE chat_turn.world_id = ? AND action.pending_action_id = ? \
                AND approving_inference.agent_id = ?",
             world_id,
             action_id,
@@ -3468,9 +3468,9 @@ impl Store {
             Self::content_in(transaction, &MessageContent::Text(result_text), "").await?;
         let recorded_action_id = sqlx::query_scalar!(
             "INSERT INTO action \
-             (sequence_id, requesting_tool_execution_id, approving_tool_execution_id, result_content_id, approved, pending_action_id) \
+             (chat_turn_id, requesting_tool_execution_id, approving_tool_execution_id, result_content_id, approved, pending_action_id) \
              VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
-            action.sequence_id,
+            action.chat_turn_id,
             action.requesting_tool_execution_id,
             approving_tool_execution_id,
             result_content_id,
@@ -3485,7 +3485,7 @@ impl Store {
             Self::commit_speech(
                 transaction,
                 plan,
-                action.sequence_id,
+                action.chat_turn_id,
                 recorded_action_id,
                 result_content_id,
             )
@@ -3903,22 +3903,22 @@ impl Store {
     /// arbitration can reject, so `approved` is always true here.
     async fn record_action(
         transaction: &mut Transaction<'_, Sqlite>,
-        sequence_id: i64,
+        chat_turn_id: i64,
         requesting_tool_execution_id: Option<i64>,
         approving_tool_execution_id: Option<i64>,
         result_content_id: i64,
     ) -> Result<()> {
         sqlx::query!(
-            "INSERT INTO action (sequence_id, requesting_tool_execution_id, approving_tool_execution_id, result_content_id, approved) \
+            "INSERT INTO action (chat_turn_id, requesting_tool_execution_id, approving_tool_execution_id, result_content_id, approved) \
              VALUES (?, ?, ?, ?, TRUE)",
-            sequence_id,
+            chat_turn_id,
             requesting_tool_execution_id,
             approving_tool_execution_id,
             result_content_id,
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("recording action for sequence {sequence_id}"))?;
+        .with_context(|| format!("recording action for sequence {chat_turn_id}"))?;
         Ok(())
     }
 
@@ -4010,16 +4010,16 @@ impl Store {
             .await
     }
 
-    /// Append player input that begins `trigger_sequence_id`, e.g. the message
+    /// Append player input that begins `trigger_chat_turn_id`, e.g. the message
     /// that started a player turn. No inference exists yet to resolve the
-    /// sequence through, so this entry names it directly.
-    pub async fn append_message_with_sequence(
+    /// chat turn through, so this entry names it directly.
+    pub async fn append_message_with_chat_turn(
         &self,
         agent_id: i64,
         message: &Message,
-        trigger_sequence_id: i64,
+        trigger_chat_turn_id: i64,
     ) -> Result<i64> {
-        self.append_message_from(agent_id, message, None, None, Some(trigger_sequence_id))
+        self.append_message_from(agent_id, message, None, None, Some(trigger_chat_turn_id))
             .await
     }
 
@@ -4030,7 +4030,7 @@ impl Store {
         &self,
         chat: AgentChat,
         message: &Message,
-        trigger_sequence_id: i64,
+        trigger_chat_turn_id: i64,
     ) -> Result<i64> {
         let mut transaction = self.pool.begin().await.with_context(|| {
             format!(
@@ -4045,7 +4045,7 @@ impl Store {
             message,
             None,
             None,
-            Some(trigger_sequence_id),
+            Some(trigger_chat_turn_id),
             MessageOrigin::Instruction,
         )
         .await?;
@@ -4065,7 +4065,7 @@ impl Store {
         message: &Message,
         source_inference_id: Option<i64>,
         source_tool_execution_id: Option<i64>,
-        trigger_sequence_id: Option<i64>,
+        trigger_chat_turn_id: Option<i64>,
     ) -> Result<i64> {
         let mut transaction = self
             .pool
@@ -4079,7 +4079,7 @@ impl Store {
             message,
             source_inference_id,
             source_tool_execution_id,
-            trigger_sequence_id,
+            trigger_chat_turn_id,
             MessageOrigin::Conversation,
         )
         .await?;
@@ -4161,7 +4161,7 @@ impl Store {
         message: &Message,
         source_inference_id: Option<i64>,
         source_tool_execution_id: Option<i64>,
-        trigger_sequence_id: Option<i64>,
+        trigger_chat_turn_id: Option<i64>,
         origin: MessageOrigin,
     ) -> Result<(i64, i64)> {
         let content = Self::content_in(transaction, &message.content, &message.reasoning).await?;
@@ -4172,7 +4172,7 @@ impl Store {
             content,
             source_inference_id,
             source_tool_execution_id,
-            trigger_sequence_id,
+            trigger_chat_turn_id,
         )
         .await?;
         Ok((message_id, content))
@@ -4190,14 +4190,14 @@ impl Store {
         content: i64,
         source_inference_id: Option<i64>,
         source_tool_execution_id: Option<i64>,
-        trigger_sequence_id: Option<i64>,
+        trigger_chat_turn_id: Option<i64>,
     ) -> Result<i64> {
         let (history_entry_id, _position) =
             Self::append_history_entry(transaction, chat_id, EntryKind::Message).await?;
         let role = serde_json::to_string(&role).context("serializing message role")?;
         let origin = origin.as_str();
         sqlx::query!(
-            "INSERT INTO message (id, role, origin, content, source_inference_id, source_tool_execution_id, trigger_sequence_id) \
+            "INSERT INTO message (id, role, origin, content, source_inference_id, source_tool_execution_id, trigger_chat_turn_id) \
              VALUES (?, ?, ?, ?, ?, ?, ?)",
             history_entry_id,
             role,
@@ -4205,7 +4205,7 @@ impl Store {
             content,
             source_inference_id,
             source_tool_execution_id,
-            trigger_sequence_id,
+            trigger_chat_turn_id,
         )
         .execute(&mut **transaction)
         .await
@@ -4219,7 +4219,7 @@ impl Store {
         let rows = sqlx::query_as!(
             PendingCompactionRow,
             "SELECT agent.world_id, chat.agent_id, \
-                    pending_compaction.chat_id, position, sequence_id, cause_inference_id, pending_compaction.reason, \
+                    pending_compaction.chat_id, position, chat_turn_id, cause_inference_id, pending_compaction.reason, \
                     next_input_tokens, sampling, model \
              FROM pending_compaction \
              JOIN chat ON chat.id = pending_compaction.chat_id \
@@ -4249,7 +4249,7 @@ impl Store {
         sqlx::query_as!(
             PendingCompactionRow,
             "SELECT agent.world_id, chat.agent_id, \
-                    pending_compaction.chat_id, position, sequence_id, cause_inference_id, pending_compaction.reason, \
+                    pending_compaction.chat_id, position, chat_turn_id, cause_inference_id, pending_compaction.reason, \
                     next_input_tokens, sampling, model \
              FROM pending_compaction \
              JOIN chat ON chat.id = pending_compaction.chat_id \
@@ -4294,10 +4294,10 @@ impl Store {
         let requested_tokens = i64::try_from(requested_tokens)
             .context("capacity-rejected input token count is too large")?;
         sqlx::query!(
-            "INSERT INTO pending_compaction (chat_id, position, sequence_id, cause_inference_id, reason, next_input_tokens, sampling, model) VALUES (?, ?, ?, ?, 'capacity_recovery', ?, ?, ?) ON CONFLICT(chat_id) DO NOTHING",
+            "INSERT INTO pending_compaction (chat_id, position, chat_turn_id, cause_inference_id, reason, next_input_tokens, sampling, model) VALUES (?, ?, ?, ?, 'capacity_recovery', ?, ?, ?) ON CONFLICT(chat_id) DO NOTHING",
             chat_id,
             position,
-            policy.sequence_id,
+            policy.chat_turn_id,
             rejected_inference_id,
             requested_tokens,
             sampling_json,
@@ -4788,42 +4788,42 @@ impl Store {
             .begin()
             .await
             .context("starting inference-start transaction")?;
-        // The invocation already resolved its chat at start_invocation time; every
+        // The agent turn already resolved its chat at start_agent_turn time; every
         // inference within it appends to that same chat
-        // (migrations/0001_recording.sql's invocation.chat_id: "the chat
+        // (migrations/0001_recording.sql's agent turn.chat_id: "the chat
         // it started on; each inference within it records its own actual
         // chat").
         let chat_id: i64 = sqlx::query_scalar!(
-            "SELECT chat_id FROM invocation WHERE id = ?",
-            input.invocation_id,
+            "SELECT chat_id FROM agent_turn WHERE id = ?",
+            input.agent_turn_id,
         )
         .fetch_optional(&mut *transaction)
         .await
         .context("loading invocation chat")?
-        .with_context(|| format!("invocation {} does not exist", input.invocation_id))?;
+        .with_context(|| format!("invocation {} does not exist", input.agent_turn_id))?;
         let (history_entry_id, _position) =
             Self::append_history_entry(&mut transaction, chat_id, EntryKind::Inference).await?;
-        // Successive inferences within one invocation are ordered by ordinal
-        // (design.md: "`inference.invocation_id` plus ordinal orders
-        // successive inferences within that invocation"); allocated as one
-        // point update on invocation.next_inference_ordinal (matching
+        // Successive inferences within one agent turn are ordered by ordinal
+        // (design.md: "`inference.agent_turn_id` plus ordinal orders
+        // successive inferences within that agent turn"); allocated as one
+        // point update on agent turn.next_inference_ordinal (matching
         // allocate_position's UPDATE...RETURNING pattern) rather than a
-        // COUNT(*) that rescans every prior inference in the invocation.
+        // COUNT(*) that rescans every prior inference in the agent turn.
         let ordinal: i64 = sqlx::query_scalar!(
-            "UPDATE invocation SET next_inference_ordinal = next_inference_ordinal + 1 \
+            "UPDATE agent_turn SET next_inference_ordinal = next_inference_ordinal + 1 \
              WHERE id = ? RETURNING next_inference_ordinal - 1",
-            input.invocation_id,
+            input.agent_turn_id,
         )
         .fetch_optional(&mut *transaction)
         .await
         .context("allocating inference ordinal")?
-        .with_context(|| format!("invocation {} does not exist", input.invocation_id))?;
+        .with_context(|| format!("invocation {} does not exist", input.agent_turn_id))?;
         let result = sqlx::query!(
-            "INSERT INTO inference (history_entry_id, agent_id, sequence_id, invocation_id, ordinal, segments, sampling, input_hash, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO inference (history_entry_id, agent_id, chat_turn_id, agent_turn_id, ordinal, segments, sampling, input_hash, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             history_entry_id,
             input.agent_id,
-            input.sequence_id,
-            input.invocation_id,
+            input.chat_turn_id,
+            input.agent_turn_id,
             ordinal,
             segments,
             sampling,
@@ -5070,10 +5070,10 @@ impl Store {
         let next_input_tokens =
             i64::try_from(next_input_tokens).context("next-input token count is too large")?;
         sqlx::query!(
-            "INSERT INTO pending_compaction (chat_id, position, sequence_id, cause_inference_id, next_input_tokens, sampling, model) VALUES (?, (SELECT position FROM history_entry WHERE id = ?), ?, ?, ?, ?, ?) ON CONFLICT(chat_id) DO NOTHING",
+            "INSERT INTO pending_compaction (chat_id, position, chat_turn_id, cause_inference_id, next_input_tokens, sampling, model) VALUES (?, (SELECT position FROM history_entry WHERE id = ?), ?, ?, ?, ?, ?) ON CONFLICT(chat_id) DO NOTHING",
             chat_id,
             message_id,
-            policy.sequence_id,
+            policy.chat_turn_id,
             inference_id,
             next_input_tokens,
             sampling_json,
@@ -5225,8 +5225,8 @@ impl Store {
     pub async fn reconstruct_inference(&self, id: i64) -> Result<RecordedInference> {
         let row = sqlx::query_as!(
             InferenceRow,
-            "SELECT inference.id, inference.agent_id, history_entry.chat_id, inference.history_entry_id, inference.sequence_id, inference.invocation_id, invocation.cause_inference_id, inference.segments, inference.sampling, inference.output, inference.error, inference.input_hash, inference.input_tokens, inference.output_tokens, inference.duration_ms, inference.model \
-             FROM inference JOIN history_entry ON history_entry.id = inference.history_entry_id JOIN invocation ON invocation.id = inference.invocation_id WHERE inference.id = ?",
+            "SELECT inference.id, inference.agent_id, history_entry.chat_id, inference.history_entry_id, inference.chat_turn_id, inference.agent_turn_id, agent_turn.cause_inference_id, inference.segments, inference.sampling, inference.output, inference.error, inference.input_hash, inference.input_tokens, inference.output_tokens, inference.duration_ms, inference.model \
+             FROM inference JOIN history_entry ON history_entry.id = inference.history_entry_id JOIN agent_turn ON agent_turn.id = inference.agent_turn_id WHERE inference.id = ?",
             id,
         )
         .fetch_optional(&self.pool)
@@ -5260,14 +5260,14 @@ impl Store {
             .reconstruct_model_prompt(id, &request, prompt_evidence.as_ref())
             .await?;
         let parent_inference_id = self
-            .invocation_parent_inference_id(row.invocation_id)
+            .agent_turn_parent_inference_id(row.agent_turn_id)
             .await?;
         Ok(RecordedInference {
             id: row.id,
             agent_id: row.agent_id,
             chat_id: row.chat_id,
             history_entry_id: row.history_entry_id,
-            sequence_id: row.sequence_id,
+            chat_turn_id: row.chat_turn_id,
             parent_inference_id,
             cause_inference_id: row.cause_inference_id,
             segments,
@@ -5334,17 +5334,17 @@ impl Store {
         })
     }
 
-    /// Every inference of a sequence, in recorded order. The sequence tree is
+    /// Every inference of a chat turn, in recorded order. The chat turn tree is
     /// then built from each inference's `parent_inference_id`. Consumed by the
     /// Developer Mode inspection queries.
-    pub(crate) async fn sequence_inference_ids(&self, sequence_id: i64) -> Result<Vec<i64>> {
+    pub(crate) async fn chat_turn_inference_ids(&self, chat_turn_id: i64) -> Result<Vec<i64>> {
         sqlx::query_scalar!(
-            "SELECT id FROM inference WHERE sequence_id = ? ORDER BY created_at, id",
-            sequence_id,
+            "SELECT id FROM inference WHERE chat_turn_id = ? ORDER BY created_at, id",
+            chat_turn_id,
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading inferences for sequence {sequence_id}"))
+        .with_context(|| format!("loading inferences for sequence {chat_turn_id}"))
     }
 
     /// The chat entries an inference produced: its assistant reply and, for a
@@ -5465,23 +5465,23 @@ impl Store {
     // rather than returned.
 
     /// External game triggers for a world, newest first, cursor-paged by
-    /// sequence id. Each carries its trigger label and inference count.
-    pub async fn world_sequences(
+    /// chat turn id. Each carries its trigger label and inference count.
+    pub async fn world_chat_turns(
         &self,
         viewer_id: i64,
         world_id: i64,
         before_id: Option<i64>,
         limit: i64,
-    ) -> Result<Vec<SequenceSummary>> {
+    ) -> Result<Vec<ChatTurnSummary>> {
         self.inspecting(viewer_id, world_id).await?;
         let before_id = before_id.unwrap_or(i64::MAX);
         sqlx::query_as!(
-            SequenceSummaryRow,
-            "SELECT sequence.id, sequence.trigger, sequence.started_at, \
+            ChatTurnSummaryRow,
+            "SELECT chat_turn.id, chat_turn.trigger, chat_turn.started_at, \
                     COUNT(inference.id) AS inference_count \
-             FROM sequence LEFT JOIN inference ON inference.sequence_id = sequence.id \
-             WHERE sequence.world_id = ? AND sequence.id < ? \
-             GROUP BY sequence.id ORDER BY sequence.id DESC LIMIT ?",
+             FROM chat_turn LEFT JOIN inference ON inference.chat_turn_id = chat_turn.id \
+             WHERE chat_turn.world_id = ? AND chat_turn.id < ? \
+             GROUP BY chat_turn.id ORDER BY chat_turn.id DESC LIMIT ?",
             world_id,
             before_id,
             limit,
@@ -5490,49 +5490,51 @@ impl Store {
         .await
         .with_context(|| format!("loading sequences for world {world_id}"))?
         .into_iter()
-        .map(SequenceSummary::try_from)
+        .map(ChatTurnSummary::try_from)
         .collect()
     }
 
     /// A turn's inference tree together with the earlier turns that caused it.
-    pub async fn sequence_inspection(
+    pub async fn chat_turn_inspection(
         &self,
         viewer_id: i64,
         world_id: i64,
-        sequence_id: i64,
-    ) -> Result<SequenceInspection> {
-        let own_nodes = self.sequence_tree(viewer_id, world_id, sequence_id).await?;
+        chat_turn_id: i64,
+    ) -> Result<ChatTurnInspection> {
+        let own_nodes = self
+            .chat_turn_tree(viewer_id, world_id, chat_turn_id)
+            .await?;
         let trigger =
-            sqlx::query_scalar!("SELECT trigger FROM sequence WHERE id = ?", sequence_id,)
+            sqlx::query_scalar!("SELECT trigger FROM chat_turn WHERE id = ?", chat_turn_id,)
                 .fetch_one(&self.pool)
                 .await
-                .with_context(|| format!("loading sequence {sequence_id}"))?;
+                .with_context(|| format!("loading sequence {chat_turn_id}"))?;
         let caused_by = sqlx::query_scalar!(
-            "SELECT DISTINCT COALESCE(cause_message.trigger_sequence_id, cause_inference.sequence_id) AS \"cause_sequence_id!: i64\" \
-             FROM sequence_cause \
-             LEFT JOIN tool_execution ON tool_execution.id = sequence_cause.source_tool_execution_id \
-             LEFT JOIN message AS cause_message ON cause_message.id = sequence_cause.source_message_id \
+            "SELECT DISTINCT COALESCE(cause_message.trigger_chat_turn_id, cause_inference.chat_turn_id) AS \"cause_chat_turn_id!: i64\" \
+             FROM chat_turn_cause \
+             LEFT JOIN tool_execution ON tool_execution.id = chat_turn_cause.source_tool_execution_id \
+             LEFT JOIN message AS cause_message ON cause_message.id = chat_turn_cause.source_message_id \
              LEFT JOIN inference AS cause_inference \
                     ON cause_inference.id = COALESCE(tool_execution.inference_id, cause_message.source_inference_id) \
-             WHERE sequence_cause.child_sequence_id = ? \
-               AND COALESCE(cause_message.trigger_sequence_id, cause_inference.sequence_id) IS NOT NULL \
+             WHERE chat_turn_cause.child_chat_turn_id = ? \
+               AND COALESCE(cause_message.trigger_chat_turn_id, cause_inference.chat_turn_id) IS NOT NULL \
              ORDER BY 1",
-            sequence_id,
+            chat_turn_id,
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading what caused sequence {sequence_id}"))?;
+        .with_context(|| format!("loading what caused sequence {chat_turn_id}"))?;
         // An NPC's spoken reply is the GM's approval of what the NPC decided to
         // say, so the turn a reader opens from the reply starts with that
         // decision, where the words and the NPC's own input are.
         let mut nodes = Vec::new();
         if trigger == "npc speech" {
             for cause in &caused_by {
-                nodes.extend(self.sequence_tree(viewer_id, world_id, *cause).await?);
+                nodes.extend(self.chat_turn_tree(viewer_id, world_id, *cause).await?);
             }
         }
         nodes.extend(own_nodes);
-        Ok(SequenceInspection {
+        Ok(ChatTurnInspection {
             trigger,
             caused_by,
             nodes,
@@ -5542,16 +5544,16 @@ impl Store {
     /// The full tool-call stack for one trigger: every inference in recorded
     /// order with its parent link, agent, lifecycle and the messages and
     /// actions it produced.
-    pub async fn sequence_tree(
+    pub async fn chat_turn_tree(
         &self,
         viewer_id: i64,
         world_id: i64,
-        sequence_id: i64,
-    ) -> Result<Vec<SequenceNode>> {
+        chat_turn_id: i64,
+    ) -> Result<Vec<ChatTurnNode>> {
         self.inspecting(viewer_id, world_id).await?;
         let in_world: Option<i64> = sqlx::query_scalar!(
-            "SELECT 1 FROM sequence WHERE id = ? AND world_id = ?",
-            sequence_id,
+            "SELECT 1 FROM chat_turn WHERE id = ? AND world_id = ?",
+            chat_turn_id,
             world_id,
         )
         .fetch_optional(&self.pool)
@@ -5559,12 +5561,12 @@ impl Store {
         .context("checking sequence world")?;
         ensure!(
             in_world.is_some(),
-            "sequence {sequence_id} is not in world {world_id}"
+            "sequence {chat_turn_id} is not in world {world_id}"
         );
         let mut nodes = Vec::new();
-        for id in self.sequence_inference_ids(sequence_id).await? {
+        for id in self.chat_turn_inference_ids(chat_turn_id).await? {
             let inference = self.reconstruct_inference(id).await?;
-            nodes.push(SequenceNode {
+            nodes.push(ChatTurnNode {
                 messages: self.inference_message_ids(id).await?,
                 actions: self.inference_actions(id).await?,
                 inference,
@@ -5798,8 +5800,8 @@ impl Store {
         let row: RawSummaryRow = sqlx::query_as!(
             RawSummaryRow,
             "SELECT summary.id, summary.covered_ranges, summary.inference_id, summary.reason, summary.retained_messages, \
-                    (SELECT invocation.cause_inference_id FROM inference \
-                     JOIN invocation ON invocation.id = inference.invocation_id \
+                    (SELECT agent_turn.cause_inference_id FROM inference \
+                     JOIN agent_turn ON agent_turn.id = inference.agent_turn_id \
                      WHERE inference.id = summary.inference_id) AS cause_inference_id, \
                     json_extract(summary.body, '$.content.value') AS \"content?: _\" \
              FROM summary_content AS summary WHERE summary.history_entry_id = ?",
@@ -6090,7 +6092,7 @@ impl Store {
 pub(crate) async fn record_tool_call_for_test(
     store: &Store,
     chat: AgentChat,
-    sequence_id: Option<i64>,
+    chat_turn_id: Option<i64>,
     call_id: &str,
     tool: &str,
     arguments: &str,
@@ -6104,25 +6106,25 @@ pub(crate) async fn record_tool_call_for_test(
             ..Default::default()
         },
     };
-    let sequence_id = match sequence_id {
+    let chat_turn_id = match chat_turn_id {
         Some(id) => id,
         None => {
             store
-                .begin_sequence(chat.world_id(), "test tool call")
+                .begin_chat_turn(chat.world_id(), "test tool call")
                 .await
                 .unwrap()
                 .id
         }
     };
-    let invocation_id = store
-        .start_invocation(Some(sequence_id), chat, None, None)
+    let agent_turn_id = store
+        .start_agent_turn(Some(chat_turn_id), chat, None, None)
         .await
         .unwrap();
     let inference_id = store
         .start_inference(InferenceInput {
             agent_id,
-            sequence_id: Some(sequence_id),
-            invocation_id,
+            chat_turn_id: Some(chat_turn_id),
+            agent_turn_id,
             segments: &[],
             request: &request,
             model: "scripted",
@@ -6158,22 +6160,22 @@ pub(crate) async fn record_tool_call_for_test(
 pub(crate) async fn record_tool_batch_for_test(
     store: &Store,
     chat: AgentChat,
-    sequence_id: i64,
+    chat_turn_id: i64,
     names: &[&str],
 ) -> (i64, Vec<i64>) {
     let sampling = Sampling {
         temperature: 0.0,
         ..Default::default()
     };
-    let invocation_id = store
-        .start_invocation(Some(sequence_id), chat, None, None)
+    let agent_turn_id = store
+        .start_agent_turn(Some(chat_turn_id), chat, None, None)
         .await
         .unwrap();
     let inference_id = store
         .start_inference(InferenceInput {
             agent_id: chat.agent_id(),
-            sequence_id: Some(sequence_id),
-            invocation_id,
+            chat_turn_id: Some(chat_turn_id),
+            agent_turn_id,
             segments: &[],
             request: &crate::llm::Request {
                 messages: vec![],
@@ -6206,7 +6208,7 @@ pub(crate) async fn record_tool_batch_for_test(
             }),
             0,
             CompactionPolicy {
-                sequence_id: Some(sequence_id),
+                chat_turn_id: Some(chat_turn_id),
                 compact_before_next_input_tokens: usize::MAX,
                 sampling: &sampling,
                 model: "scripted",
@@ -6239,17 +6241,17 @@ mod tests {
         duration_ms: u64,
     ) -> Result<i64> {
         let chat = store.agent_chat(agent_id).await?;
-        let sequence = store
-            .begin_sequence(chat.world_id(), "test inference")
+        let chat_turn = store
+            .begin_chat_turn(chat.world_id(), "test inference")
             .await?;
-        let invocation_id = store
-            .start_invocation(Some(sequence.id), chat, None, None)
+        let agent_turn_id = store
+            .start_agent_turn(Some(chat_turn.id), chat, None, None)
             .await?;
         let inference_id = store
             .start_inference(InferenceInput {
                 agent_id,
-                sequence_id: Some(sequence.id),
-                invocation_id,
+                chat_turn_id: Some(chat_turn.id),
+                agent_turn_id,
                 segments,
                 request,
                 model,
@@ -6278,7 +6280,7 @@ mod tests {
                 1,
                 None,
                 CompactionPolicy {
-                    sequence_id: None,
+                    chat_turn_id: None,
                     compact_before_next_input_tokens: 1,
                     sampling: &sampling,
                     model: "test-model",
@@ -6290,17 +6292,17 @@ mod tests {
             .pending_compaction_for_chat(chat_id)
             .await?
             .context("test summary did not queue compaction")?;
-        let sequence = store
-            .begin_sequence(chat.world_id(), "test summary")
+        let chat_turn = store
+            .begin_chat_turn(chat.world_id(), "test summary")
             .await?;
-        let invocation_id = store
-            .start_invocation(Some(sequence.id), chat, None, None)
+        let agent_turn_id = store
+            .start_agent_turn(Some(chat_turn.id), chat, None, None)
             .await?;
         let inference_id = store
             .start_inference(InferenceInput {
                 agent_id,
-                sequence_id: Some(sequence.id),
-                invocation_id,
+                chat_turn_id: Some(chat_turn.id),
+                agent_turn_id,
                 segments,
                 request,
                 model: "test-model",
@@ -6954,15 +6956,15 @@ mod tests {
             .await
             .unwrap();
         let chat = store.agent_chat(installed.member.agent_id).await.unwrap();
-        let sequence = store
-            .begin_sequence(installed.world_id, "internal instruction")
+        let chat_turn = store
+            .begin_chat_turn(installed.world_id, "internal instruction")
             .await
             .unwrap();
         store
             .append_instruction(
                 chat,
                 &Message::text(Role::User, "Speak directly to the player."),
-                sequence.id,
+                chat_turn.id,
             )
             .await
             .unwrap();
@@ -7581,32 +7583,32 @@ mod tests {
             .install_scenario(&owner, &test_scenario("creation"))
             .await
             .unwrap();
-        let sequence = store
-            .begin_sequence(installed.world_id, "creation test")
+        let chat_turn = store
+            .begin_chat_turn(installed.world_id, "creation test")
             .await
             .unwrap();
         assert!(
             store
-                .ready_to_begin(&installed.member, sequence.id, None)
+                .ready_to_begin(&installed.member, chat_turn.id, None)
                 .await
                 .is_err(),
             "a blank Adventurer must not skip the required rolls"
         );
         let hp = store
-            .roll_hit_protection(&installed.member, sequence.id, None)
+            .roll_hit_protection(&installed.member, chat_turn.id, None)
             .await
             .unwrap();
         assert!((1..=6).contains(&hp));
         assert_eq!(
             store
-                .roll_hit_protection(&installed.member, sequence.id, None)
+                .roll_hit_protection(&installed.member, chat_turn.id, None)
                 .await
                 .unwrap(),
             hp,
             "repeating a tool call must not create a player-selectable reroll"
         );
         let attributes = store
-            .roll_attributes(&installed.member, sequence.id, None)
+            .roll_attributes(&installed.member, chat_turn.id, None)
             .await
             .unwrap();
         assert!(
@@ -7616,14 +7618,14 @@ mod tests {
         );
         assert_eq!(
             store
-                .roll_attributes(&installed.member, sequence.id, None)
+                .roll_attributes(&installed.member, chat_turn.id, None)
                 .await
                 .unwrap(),
             attributes,
             "a second attribute call returns the same character sheet"
         );
         store
-            .ready_to_begin(&installed.member, sequence.id, None)
+            .ready_to_begin(&installed.member, chat_turn.id, None)
             .await
             .unwrap();
         assert!(store.is_ready_to_begin(&installed.member).await.unwrap());
@@ -7758,15 +7760,15 @@ mod tests {
             installed,
             ..
         } = TestWorld::hut("store-test", "warden@example.test", "Warden").await;
-        let sequence = store
-            .begin_sequence(installed.world_id, "player message")
+        let chat_turn = store
+            .begin_chat_turn(installed.world_id, "player message")
             .await
             .unwrap();
         let args = r#"{"description":"look through the rear window"}"#;
         let requesting_tool_execution_id = record_tool_call_for_test(
             &store,
             store.agent_chat(installed.member.agent_id).await.unwrap(),
-            Some(sequence.id),
+            Some(chat_turn.id),
             "call-1",
             "attempt",
             args,
@@ -7775,7 +7777,7 @@ mod tests {
         let action = store
             .create_pending_action(
                 &store.player_actor(&installed.member).await.unwrap(),
-                sequence.id,
+                chat_turn.id,
                 requesting_tool_execution_id,
                 "attempt",
                 args,
@@ -7785,7 +7787,7 @@ mod tests {
         assert_eq!(action.id, 1);
         assert_eq!(action.tool, "attempt");
         assert_eq!(action.args, args);
-        assert_eq!(action.sequence_id, sequence.id);
+        assert_eq!(action.chat_turn_id, chat_turn.id);
         let interaction_group_gm: i64 = sqlx::query_scalar(
             "SELECT chat.agent_id FROM player_character \
              JOIN character_interaction_group ON character_interaction_group.character_id = player_character.character_id \
@@ -7802,7 +7804,7 @@ mod tests {
         let approving_tool_execution_id = record_tool_call_for_test(
             &store,
             store.chat(action.gm_chat_id).await.unwrap(),
-            Some(sequence.id),
+            Some(chat_turn.id),
             "approve-1",
             "approve_action",
             "{}",
@@ -7836,9 +7838,9 @@ mod tests {
         let recorded_result: String = sqlx::query_scalar(
             "SELECT json_extract(recorded_content.body, '$.content.value') \
              FROM action JOIN recorded_content ON recorded_content.id = action.result_content_id \
-             WHERE action.sequence_id = ?",
+             WHERE action.chat_turn_id = ?",
         )
-        .bind(sequence.id)
+        .bind(chat_turn.id)
         .fetch_one(&store.pool)
         .await
         .unwrap();
@@ -7873,14 +7875,14 @@ mod tests {
         );
 
         let other_world = store.create_world("other").await.unwrap();
-        let other_sequence = store
-            .begin_sequence(other_world, "player message")
+        let other_chat_turn = store
+            .begin_chat_turn(other_world, "player message")
             .await
             .unwrap();
         let error = store
             .create_pending_action(
                 &store.player_actor(&installed.member).await.unwrap(),
-                other_sequence.id,
+                other_chat_turn.id,
                 requesting_tool_execution_id,
                 "attempt",
                 args,
@@ -7908,15 +7910,15 @@ mod tests {
             installed,
             ..
         } = TestWorld::hut("store-test", "taker@example.test", "Taker").await;
-        let sequence = store
-            .begin_sequence(installed.world_id, "player message")
+        let chat_turn = store
+            .begin_chat_turn(installed.world_id, "player message")
             .await
             .unwrap();
         let chat = store.agent_chat(installed.member.agent_id).await.unwrap();
         let requesting = record_tool_call_for_test(
             &store,
             chat,
-            Some(sequence.id),
+            Some(chat_turn.id),
             "call-1",
             "take",
             r#"{"item":"moon cheese"}"#,
@@ -7925,7 +7927,7 @@ mod tests {
         let action = store
             .create_pending_action(
                 &store.player_actor(&installed.member).await.unwrap(),
-                sequence.id,
+                chat_turn.id,
                 requesting,
                 "take",
                 r#"{"item":"moon cheese"}"#,
@@ -7935,7 +7937,7 @@ mod tests {
         let approving = record_tool_call_for_test(
             &store,
             store.chat(action.gm_chat_id).await.unwrap(),
-            Some(sequence.id),
+            Some(chat_turn.id),
             "approve-1",
             "approve_action",
             "{}",
@@ -7988,18 +7990,18 @@ mod tests {
                 installed,
                 ..
             } = TestWorld::hut("store-test", "speaker@example.test", "Speaker").await;
-            let sequence = store
-                .begin_sequence(installed.world_id, "player message")
+            let chat_turn = store
+                .begin_chat_turn(installed.world_id, "player message")
                 .await
                 .unwrap();
             let chat = store.agent_chat(installed.member.agent_id).await.unwrap();
             let requesting =
-                record_tool_call_for_test(&store, chat, Some(sequence.id), "call-1", tool, args)
+                record_tool_call_for_test(&store, chat, Some(chat_turn.id), "call-1", tool, args)
                     .await;
             let action = store
                 .create_pending_action(
                     &store.player_actor(&installed.member).await.unwrap(),
-                    sequence.id,
+                    chat_turn.id,
                     requesting,
                     tool,
                     args,
@@ -8009,7 +8011,7 @@ mod tests {
             let approving = record_tool_call_for_test(
                 &store,
                 store.chat(action.gm_chat_id).await.unwrap(),
-                Some(sequence.id),
+                Some(chat_turn.id),
                 "approve-1",
                 "approve_action",
                 "{}",
@@ -8061,17 +8063,17 @@ mod tests {
             .accept_invitation(&guest, &invitation.token)
             .await
             .unwrap();
-        let sequence = store
-            .begin_sequence(installed.world_id, "player message")
+        let chat_turn = store
+            .begin_chat_turn(installed.world_id, "player message")
             .await
             .unwrap();
         let chat = store.agent_chat(guest_member.agent_id).await.unwrap();
         let args = r#"{"item":"flour sack"}"#;
         let call =
-            record_tool_call_for_test(&store, chat, Some(sequence.id), "c1", "take", args).await;
+            record_tool_call_for_test(&store, chat, Some(chat_turn.id), "c1", "take", args).await;
         let actor = store.player_actor(&guest_member).await.unwrap();
         let pending = store
-            .create_pending_action(&actor, sequence.id, call, "take", args)
+            .create_pending_action(&actor, chat_turn.id, call, "take", args)
             .await
             .unwrap();
 
@@ -8082,16 +8084,16 @@ mod tests {
 
         // Authority held from before the removal does not allow a new submission...
         let second_call =
-            record_tool_call_for_test(&store, chat, Some(sequence.id), "c2", "take", args).await;
+            record_tool_call_for_test(&store, chat, Some(chat_turn.id), "c2", "take", args).await;
         store
-            .create_pending_action(&actor, sequence.id, second_call, "take", args)
+            .create_pending_action(&actor, chat_turn.id, second_call, "take", args)
             .await
             .expect_err("a removed member's character cannot submit a new action");
         // ...or let an action submitted earlier take effect.
         let approving = record_tool_call_for_test(
             &store,
             store.chat(pending.gm_chat_id).await.unwrap(),
-            Some(sequence.id),
+            Some(chat_turn.id),
             "a1",
             "approve_action",
             "{}",
@@ -8127,14 +8129,14 @@ mod tests {
             installed,
             ..
         } = TestWorld::hut("store-test", "taker@example.test", "Taker").await;
-        let sequence = store
-            .begin_sequence(installed.world_id, "player message")
+        let chat_turn = store
+            .begin_chat_turn(installed.world_id, "player message")
             .await
             .unwrap();
         let requesting_tool_execution_id = record_tool_call_for_test(
             &store,
             store.agent_chat(installed.member.agent_id).await.unwrap(),
-            Some(sequence.id),
+            Some(chat_turn.id),
             "call-1",
             "take",
             r#"{"item":"flour sack"}"#,
@@ -8143,7 +8145,7 @@ mod tests {
         let action = store
             .create_pending_action(
                 &store.player_actor(&installed.member).await.unwrap(),
-                sequence.id,
+                chat_turn.id,
                 requesting_tool_execution_id,
                 "take",
                 r#"{"item":"flour sack"}"#,
@@ -8153,7 +8155,7 @@ mod tests {
         let approving_tool_execution_id = record_tool_call_for_test(
             &store,
             store.chat(action.gm_chat_id).await.unwrap(),
-            Some(sequence.id),
+            Some(chat_turn.id),
             "approve-1",
             "approve_action",
             "{}",
@@ -8245,14 +8247,14 @@ mod tests {
             installed,
             ..
         } = TestWorld::hut("store-test", "taker@example.test", "Taker").await;
-        let sequence = store
-            .begin_sequence(installed.world_id, "player message")
+        let chat_turn = store
+            .begin_chat_turn(installed.world_id, "player message")
             .await
             .unwrap();
         let requesting_tool_execution_id = record_tool_call_for_test(
             &store,
             store.agent_chat(installed.member.agent_id).await.unwrap(),
-            Some(sequence.id),
+            Some(chat_turn.id),
             "call-1",
             "take",
             r#"{"item":"flour sack"}"#,
@@ -8261,7 +8263,7 @@ mod tests {
         let action = store
             .create_pending_action(
                 &store.player_actor(&installed.member).await.unwrap(),
-                sequence.id,
+                chat_turn.id,
                 requesting_tool_execution_id,
                 "take",
                 r#"{"item":"flour sack"}"#,
@@ -8271,7 +8273,7 @@ mod tests {
         let approving_tool_execution_id = record_tool_call_for_test(
             &store,
             store.chat(action.gm_chat_id).await.unwrap(),
-            Some(sequence.id),
+            Some(chat_turn.id),
             "approve-1",
             "approve_action",
             "{}",
@@ -8291,7 +8293,7 @@ mod tests {
         let reject_tool_execution_id = record_tool_call_for_test(
             &store,
             store.chat(action.gm_chat_id).await.unwrap(),
-            Some(sequence.id),
+            Some(chat_turn.id),
             "reject-1",
             "reject_action",
             "{}",
@@ -8348,15 +8350,15 @@ mod tests {
     #[tokio::test]
     async fn inference_identity_survives_execution_failure_and_restart() {
         let (store, db, agent, segments, request) = store_with_history().await;
-        let invocation_id = store
-            .start_invocation(None, store.agent_chat(agent).await.unwrap(), None, None)
+        let agent_turn_id = store
+            .start_agent_turn(None, store.agent_chat(agent).await.unwrap(), None, None)
             .await
             .unwrap();
         let id = store
             .start_inference(InferenceInput {
                 agent_id: agent,
-                sequence_id: None,
-                invocation_id,
+                chat_turn_id: None,
+                agent_turn_id,
                 segments: &segments,
                 request: &request,
                 model: "test-model",
@@ -8476,15 +8478,15 @@ mod tests {
         let store = Store::open(db.path()).await.unwrap();
         let world = store.create_world("test world").await.unwrap();
         let agent = store.create_agent(world).await.unwrap();
-        let invocation = store
-            .start_invocation(None, store.agent_chat(agent).await.unwrap(), None, None)
+        let agent_turn = store
+            .start_agent_turn(None, store.agent_chat(agent).await.unwrap(), None, None)
             .await
             .unwrap();
         let inference_id = store
             .start_inference(InferenceInput {
                 agent_id: agent,
-                sequence_id: None,
-                invocation_id: invocation,
+                chat_turn_id: None,
+                agent_turn_id: agent_turn,
                 segments: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "hello")],
@@ -8505,7 +8507,7 @@ mod tests {
                 }),
                 1,
                 CompactionPolicy {
-                    sequence_id: None,
+                    chat_turn_id: None,
                     compact_before_next_input_tokens: usize::MAX,
                     sampling: &Sampling::default(),
                     model: "test-model",
@@ -8533,15 +8535,15 @@ mod tests {
         // Two independent equal outputs must still get distinct rows
         // (design.md's Chat schema: "No uniqueness constraint on body") -
         // sharing must be an explicit reference, not accidental interning.
-        let other_invocation = store
-            .start_invocation(None, store.agent_chat(agent).await.unwrap(), None, None)
+        let other_agent_turn = store
+            .start_agent_turn(None, store.agent_chat(agent).await.unwrap(), None, None)
             .await
             .unwrap();
         let other_inference_id = store
             .start_inference(InferenceInput {
                 agent_id: agent,
-                sequence_id: None,
-                invocation_id: other_invocation,
+                chat_turn_id: None,
+                agent_turn_id: other_agent_turn,
                 segments: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "hello again")],
@@ -8562,7 +8564,7 @@ mod tests {
                 }),
                 1,
                 CompactionPolicy {
-                    sequence_id: None,
+                    chat_turn_id: None,
                     compact_before_next_input_tokens: usize::MAX,
                     sampling: &Sampling::default(),
                     model: "test-model",
@@ -8635,8 +8637,8 @@ mod tests {
         .unwrap();
 
         // One text for the whole interaction group, one only for the first character.
-        let sequence = store
-            .begin_sequence(installed.world_id, "test narration")
+        let chat_turn = store
+            .begin_chat_turn(installed.world_id, "test narration")
             .await
             .unwrap();
         store
@@ -8648,7 +8650,7 @@ mod tests {
                         .await
                         .unwrap(),
                     inference_id,
-                    sequence_id: sequence.id,
+                    chat_turn_id: chat_turn.id,
                     actor: None,
                     audience: store
                         .interaction_group_character_ids(
@@ -9011,7 +9013,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deferred_compaction_links_its_summary_to_the_triggering_sequence() {
+    async fn deferred_compaction_links_its_summary_to_the_triggering_chat_turn() {
         let db = database();
         let store = Store::open(db.path()).await.unwrap();
         let world = store.create_world("test world").await.unwrap();
@@ -9029,10 +9031,13 @@ mod tests {
                 .await
                 .unwrap();
         }
-        // The reply that crossed the threshold served this sequence.
-        let trigger = store.begin_sequence(world, "player message").await.unwrap();
-        let reply_invocation = store
-            .start_invocation(
+        // The reply that crossed the threshold served this chat turn.
+        let trigger = store
+            .begin_chat_turn(world, "player message")
+            .await
+            .unwrap();
+        let reply_agent_turn = store
+            .start_agent_turn(
                 Some(trigger.id),
                 store.agent_chat(agent).await.unwrap(),
                 None,
@@ -9043,8 +9048,8 @@ mod tests {
         let reply_inference = store
             .start_inference(InferenceInput {
                 agent_id: agent,
-                sequence_id: Some(trigger.id),
-                invocation_id: reply_invocation,
+                chat_turn_id: Some(trigger.id),
+                agent_turn_id: reply_agent_turn,
                 segments: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "q2")],
@@ -9065,7 +9070,7 @@ mod tests {
                 }),
                 1,
                 CompactionPolicy {
-                    sequence_id: Some(trigger.id),
+                    chat_turn_id: Some(trigger.id),
                     compact_before_next_input_tokens: 1,
                     sampling: &Sampling::default(),
                     model: "test-model",
@@ -9080,18 +9085,18 @@ mod tests {
             .unwrap()
             .expect("the over-threshold reply queued compaction");
         assert_eq!(
-            job.sequence_id,
+            job.chat_turn_id,
             Some(trigger.id),
             "the queued job records the sequence whose reply triggered it"
         );
 
         // Resolve the job through a real compaction inference that carries the
-        // job's sequence, as compaction::run does. Deferred compaction's
-        // invocation has no parent tool call; it records its triggering
+        // job's chat turn, as compaction::run does. Deferred compaction's
+        // agent turn has no parent tool call; it records its triggering
         // inference as cause_inference_id instead (design.md).
-        let compaction_invocation = store
-            .start_invocation(
-                job.sequence_id,
+        let compaction_agent_turn = store
+            .start_agent_turn(
+                job.chat_turn_id,
                 store.agent_chat(agent).await.unwrap(),
                 None,
                 Some(reply_inference),
@@ -9101,8 +9106,8 @@ mod tests {
         let summary_inference = store
             .start_inference(InferenceInput {
                 agent_id: agent,
-                sequence_id: job.sequence_id,
-                invocation_id: compaction_invocation,
+                chat_turn_id: job.chat_turn_id,
+                agent_turn_id: compaction_agent_turn,
                 segments: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "summarise")],
@@ -9134,7 +9139,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(
-            store.sequence_inference_ids(trigger.id).await.unwrap(),
+            store.chat_turn_inference_ids(trigger.id).await.unwrap(),
             vec![reply_inference, summary_inference],
             "the sequence owns both the reply and the compaction it triggered"
         );
@@ -9155,7 +9160,7 @@ mod tests {
     /// `pending_compactions()`; a second over-threshold reply while the first
     /// job is still pending does not collide (`ON CONFLICT DO NOTHING`); and
     /// resolving the job through `compaction::run`'s real shape (an
-    /// invocation started with the chat explicit) settles cleanly.
+    /// agent turn started with the chat explicit) settles cleanly.
     #[tokio::test]
     async fn a_interaction_group_gms_chat_compacts_like_any_other_chat() {
         let db = database();
@@ -9192,11 +9197,11 @@ mod tests {
         );
 
         let trigger = store
-            .begin_sequence(installed.world_id, "gm turn")
+            .begin_chat_turn(installed.world_id, "gm turn")
             .await
             .unwrap();
-        let reply_invocation = store
-            .start_invocation(
+        let reply_agent_turn = store
+            .start_agent_turn(
                 Some(trigger.id),
                 store.chat(gm_history.chat_id()).await.unwrap(),
                 None,
@@ -9207,8 +9212,8 @@ mod tests {
         let reply_inference = store
             .start_inference(InferenceInput {
                 agent_id: gm_history.agent_id(),
-                sequence_id: Some(trigger.id),
-                invocation_id: reply_invocation,
+                chat_turn_id: Some(trigger.id),
+                agent_turn_id: reply_agent_turn,
                 segments: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "narrate")],
@@ -9229,7 +9234,7 @@ mod tests {
                 }),
                 1,
                 CompactionPolicy {
-                    sequence_id: Some(trigger.id),
+                    chat_turn_id: Some(trigger.id),
                     compact_before_next_input_tokens: 1,
                     sampling: &Sampling::default(),
                     model: "test-model",
@@ -9265,8 +9270,8 @@ mod tests {
         // job is still pending must not collide (finish_chat_inference's own
         // INSERT has ON CONFLICT(chat_id) DO NOTHING, matching
         // enqueue_capacity_compaction's sibling).
-        let second_invocation = store
-            .start_invocation(
+        let second_agent_turn = store
+            .start_agent_turn(
                 Some(trigger.id),
                 store.chat(gm_history.chat_id()).await.unwrap(),
                 None,
@@ -9277,8 +9282,8 @@ mod tests {
         let second_inference = store
             .start_inference(InferenceInput {
                 agent_id: gm_history.agent_id(),
-                sequence_id: Some(trigger.id),
-                invocation_id: second_invocation,
+                chat_turn_id: Some(trigger.id),
+                agent_turn_id: second_agent_turn,
                 segments: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "narrate more")],
@@ -9299,7 +9304,7 @@ mod tests {
                 }),
                 1,
                 CompactionPolicy {
-                    sequence_id: Some(trigger.id),
+                    chat_turn_id: Some(trigger.id),
                     compact_before_next_input_tokens: 1,
                     sampling: &Sampling::default(),
                     model: "test-model",
@@ -9319,17 +9324,17 @@ mod tests {
             "the first job's row must stand unchanged, not be silently replaced"
         );
 
-        // Resolve the job exactly as compaction::run does: an explicit chat on invocation
+        // Resolve the job exactly as compaction::run does: an explicit chat on agent turn
         // start.
-        let compaction_invocation = store
-            .start_invocation(job.sequence_id, job.chat, None, Some(reply_inference))
+        let compaction_agent_turn = store
+            .start_agent_turn(job.chat_turn_id, job.chat, None, Some(reply_inference))
             .await
             .unwrap();
         let summary_inference = store
             .start_inference(InferenceInput {
                 agent_id: job.chat.agent_id(),
-                sequence_id: job.sequence_id,
-                invocation_id: compaction_invocation,
+                chat_turn_id: job.chat_turn_id,
+                agent_turn_id: compaction_agent_turn,
                 segments: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "summarise")],
@@ -9418,9 +9423,9 @@ mod tests {
             summary_text: &str,
         ) {
             let agent_id = store.chat(chat_id).await.unwrap().agent_id();
-            let trigger = store.begin_sequence(world_id, "seed").await.unwrap();
-            let invocation = store
-                .start_invocation(
+            let trigger = store.begin_chat_turn(world_id, "seed").await.unwrap();
+            let agent_turn = store
+                .start_agent_turn(
                     Some(trigger.id),
                     store.chat(chat_id).await.unwrap(),
                     None,
@@ -9431,8 +9436,8 @@ mod tests {
             let inference = store
                 .start_inference(InferenceInput {
                     agent_id,
-                    sequence_id: Some(trigger.id),
-                    invocation_id: invocation,
+                    chat_turn_id: Some(trigger.id),
+                    agent_turn_id: agent_turn,
                     segments: &[],
                     request: &Request {
                         messages: vec![Message::text(Role::User, "narrate")],
@@ -9453,7 +9458,7 @@ mod tests {
                     }),
                     1,
                     CompactionPolicy {
-                        sequence_id: Some(trigger.id),
+                        chat_turn_id: Some(trigger.id),
                         compact_before_next_input_tokens: 1,
                         sampling: &Sampling::default(),
                         model: "test-model",
@@ -9467,15 +9472,15 @@ mod tests {
                 .await
                 .unwrap()
                 .expect("the settled reply must have queued compaction on its own chat");
-            let summary_invocation = store
-                .start_invocation(job.sequence_id, job.chat, None, Some(inference))
+            let summary_agent_turn = store
+                .start_agent_turn(job.chat_turn_id, job.chat, None, Some(inference))
                 .await
                 .unwrap();
             let summary_inference = store
                 .start_inference(InferenceInput {
                     agent_id,
-                    sequence_id: Some(trigger.id),
-                    invocation_id: summary_invocation,
+                    chat_turn_id: Some(trigger.id),
+                    agent_turn_id: summary_agent_turn,
                     segments: &[],
                     request: &Request {
                         messages: vec![Message::text(Role::User, "summarise")],
@@ -9672,11 +9677,11 @@ mod tests {
             .unwrap();
 
         let trigger = store
-            .begin_sequence(installed.world_id, "split")
+            .begin_chat_turn(installed.world_id, "split")
             .await
             .unwrap();
-        let invocation = store
-            .start_invocation(
+        let agent_turn = store
+            .start_agent_turn(
                 Some(trigger.id),
                 store.chat(gm_history.chat_id()).await.unwrap(),
                 None,
@@ -9687,8 +9692,8 @@ mod tests {
         let inference = store
             .start_inference(InferenceInput {
                 agent_id: gm_history.agent_id(),
-                sequence_id: Some(trigger.id),
-                invocation_id: invocation,
+                chat_turn_id: Some(trigger.id),
+                agent_turn_id: agent_turn,
                 segments: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "split")],
@@ -10065,7 +10070,7 @@ mod tests {
 
         // Disabled: even an active member cannot inspect.
         store
-            .world_sequences(player.id, world_id, None, 50)
+            .world_chat_turns(player.id, world_id, None, 50)
             .await
             .expect_err("developer mode is off");
 
@@ -10076,17 +10081,17 @@ mod tests {
 
         // Enabled: every active member can, owner and player alike.
         store
-            .world_sequences(owner.id, world_id, None, 50)
+            .world_chat_turns(owner.id, world_id, None, 50)
             .await
             .unwrap();
         store
-            .world_sequences(player.id, world_id, None, 50)
+            .world_chat_turns(player.id, world_id, None, 50)
             .await
             .unwrap();
 
         // A non-member cannot, enabled or not.
         store
-            .world_sequences(stranger.id, world_id, None, 50)
+            .world_chat_turns(stranger.id, world_id, None, 50)
             .await
             .expect_err("a non-member cannot inspect");
 
@@ -10112,16 +10117,16 @@ mod tests {
             .set_developer_mode(owner.id, world_id, true)
             .await
             .unwrap();
-        // A second world with its own sequence and inference.
+        // A second world with its own chat turn and inference.
         let other_world = store.create_world("other").await.unwrap();
         let other_agent = store.create_agent(other_world).await.unwrap();
-        let other_sequence = store
-            .begin_sequence(other_world, "player message")
+        let other_chat_turn = store
+            .begin_chat_turn(other_world, "player message")
             .await
             .unwrap();
-        let other_invocation = store
-            .start_invocation(
-                Some(other_sequence.id),
+        let other_agent_turn = store
+            .start_agent_turn(
+                Some(other_chat_turn.id),
                 store.agent_chat(other_agent).await.unwrap(),
                 None,
                 None,
@@ -10131,8 +10136,8 @@ mod tests {
         let other_inference = store
             .start_inference(InferenceInput {
                 agent_id: other_agent,
-                sequence_id: Some(other_sequence.id),
-                invocation_id: other_invocation,
+                chat_turn_id: Some(other_chat_turn.id),
+                agent_turn_id: other_agent_turn,
                 segments: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "hi")],
@@ -10144,11 +10149,11 @@ mod tests {
             .await
             .unwrap();
 
-        let sequence_error = store
-            .sequence_tree(owner.id, world_id, other_sequence.id)
+        let chat_turn_error = store
+            .chat_turn_tree(owner.id, world_id, other_chat_turn.id)
             .await
             .unwrap_err();
-        assert!(format!("{sequence_error:#}").contains("is not in world"));
+        assert!(format!("{chat_turn_error:#}").contains("is not in world"));
         let inference_error = store
             .inference_evidence(owner.id, world_id, other_inference)
             .await
@@ -10173,7 +10178,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sequence_tree_resolves_a_recorded_turn() {
+    async fn chat_turn_tree_resolves_a_recorded_turn() {
         let (store, _db, world_id, owner, _player) = inspectable_world().await;
         store
             .set_developer_mode(owner.id, world_id, true)
@@ -10204,13 +10209,13 @@ mod tests {
             .request_for_segments(agent, &segments, Sampling::default())
             .await
             .unwrap();
-        let sequence = store
-            .begin_sequence(world_id, "player message")
+        let chat_turn = store
+            .begin_chat_turn(world_id, "player message")
             .await
             .unwrap();
-        let root_invocation = store
-            .start_invocation(
-                Some(sequence.id),
+        let root_agent_turn = store
+            .start_agent_turn(
+                Some(chat_turn.id),
                 store.agent_chat(agent).await.unwrap(),
                 None,
                 None,
@@ -10220,15 +10225,15 @@ mod tests {
         let parent = store
             .start_inference(InferenceInput {
                 agent_id: agent,
-                sequence_id: Some(sequence.id),
-                invocation_id: root_invocation,
+                chat_turn_id: Some(chat_turn.id),
+                agent_turn_id: root_agent_turn,
                 segments: &segments,
                 request: &recipe_request,
                 model: "test",
             })
             .await
             .unwrap();
-        // The parent's own output is a tool call; a nested invocation records
+        // The parent's own output is a tool call; a nested agent turn records
         // the exact tool_execution that spawned it (design.md).
         store
             .finish_inference(
@@ -10246,9 +10251,9 @@ mod tests {
             .await
             .unwrap();
         let parent_tool_execution_id = store.create_tool_executions(parent, 1).await.unwrap()[0];
-        let child_invocation = store
-            .start_invocation(
-                Some(sequence.id),
+        let child_agent_turn = store
+            .start_agent_turn(
+                Some(chat_turn.id),
                 store.agent_chat(agent).await.unwrap(),
                 Some(parent_tool_execution_id),
                 None,
@@ -10258,8 +10263,8 @@ mod tests {
         let child = store
             .start_inference(InferenceInput {
                 agent_id: agent,
-                sequence_id: Some(sequence.id),
-                invocation_id: child_invocation,
+                chat_turn_id: Some(chat_turn.id),
+                agent_turn_id: child_agent_turn,
                 segments: &segments,
                 request: &recipe_request,
                 model: "test",
@@ -10279,7 +10284,7 @@ mod tests {
             .unwrap();
 
         let tree = store
-            .sequence_tree(owner.id, world_id, sequence.id)
+            .chat_turn_tree(owner.id, world_id, chat_turn.id)
             .await
             .unwrap();
         assert_eq!(tree.len(), 2);
@@ -10308,15 +10313,15 @@ mod tests {
                 .unwrap();
         }
         // A failed inference for this agent.
-        let failed_invocation = store
-            .start_invocation(None, store.agent_chat(agent).await.unwrap(), None, None)
+        let failed_agent_turn = store
+            .start_agent_turn(None, store.agent_chat(agent).await.unwrap(), None, None)
             .await
             .unwrap();
         let failed = store
             .start_inference(InferenceInput {
                 agent_id: agent,
-                sequence_id: None,
-                invocation_id: failed_invocation,
+                chat_turn_id: None,
+                agent_turn_id: failed_agent_turn,
                 segments: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "q1")],
@@ -10332,15 +10337,15 @@ mod tests {
             .await
             .unwrap();
         // A compaction covering the first two messages.
-        let summary_invocation = store
-            .start_invocation(None, store.agent_chat(agent).await.unwrap(), None, None)
+        let summary_agent_turn = store
+            .start_agent_turn(None, store.agent_chat(agent).await.unwrap(), None, None)
             .await
             .unwrap();
         let summary_inference = store
             .start_inference(InferenceInput {
                 agent_id: agent,
-                sequence_id: None,
-                invocation_id: summary_invocation,
+                chat_turn_id: None,
+                agent_turn_id: summary_agent_turn,
                 segments: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "summarise")],
@@ -10358,7 +10363,7 @@ mod tests {
                 1,
                 None,
                 CompactionPolicy {
-                    sequence_id: None,
+                    chat_turn_id: None,
                     compact_before_next_input_tokens: 1,
                     sampling: &Sampling::default(),
                     model: "test",
@@ -10817,15 +10822,15 @@ mod tests {
             .await
             .unwrap();
         let before = store.interaction_group_chat(start).await.unwrap();
-        let sequence = store
-            .begin_sequence(installed.world_id, "before the newcomer")
+        let chat_turn = store
+            .begin_chat_turn(installed.world_id, "before the newcomer")
             .await
             .unwrap();
         store
             .append_instruction(
                 before,
                 &Message::text(Role::User, "Mara whispers a secret."),
-                sequence.id,
+                chat_turn.id,
             )
             .await
             .unwrap();

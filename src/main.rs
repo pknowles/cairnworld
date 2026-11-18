@@ -652,7 +652,7 @@ impl Chat {
             &self.store,
             &self.backend,
             &budget,
-            agent::Turn {
+            agent::AgentTurn {
                 events: self.events.clone(),
                 chat: self.chat,
                 static_messages: &self.static_messages,
@@ -750,8 +750,8 @@ fn print_recorded_inference(recorded: &store::RecordedInference) -> Result<()> {
 /// outcome, with no message or compaction side effect (design.md: "Detached replay writes only
 /// the outcome"), so it runs the shared recipe step and finishes it through the plain
 /// outcome-only `finish_inference` rather than `finish_chat_inference`. It still needs its own
-/// throwaway sequence/invocation to satisfy `inference.invocation_id` - every inference belongs
-/// to one - but this invocation is never finished as part of a live turn; it exists only to
+/// throwaway chat turn/agent turn to satisfy `inference.agent_turn_id` - every inference belongs
+/// to one - but this agent turn is never finished as part of a live turn; it exists only to
 /// give the replayed inference a valid parent.
 async fn replay_detached(
     store: &Store,
@@ -763,12 +763,12 @@ async fn replay_detached(
         .chat(recorded.chat_id)
         .await
         .context("resolving replayed inference's history chat")?;
-    let sequence = store
-        .begin_sequence(chat.world_id(), "detached replay")
+    let chat_turn = store
+        .begin_chat_turn(chat.world_id(), "detached replay")
         .await
         .context("starting detached replay sequence")?;
-    let invocation_id = store
-        .start_invocation(Some(sequence.id), chat, None, None)
+    let agent_turn_id = store
+        .start_agent_turn(Some(chat_turn.id), chat, None, None)
         .await
         .context("starting detached replay invocation")?;
     let run = context::run_recipe(
@@ -777,8 +777,8 @@ async fn replay_detached(
         context::RecipeCompletion {
             events: tokio::sync::broadcast::channel(256).0,
             agent_id: recorded.agent_id,
-            sequence_id: Some(sequence.id),
-            invocation_id,
+            chat_turn_id: Some(chat_turn.id),
+            agent_turn_id,
             segments: &recorded.segments,
             sampling: recorded.request.sampling.clone(),
             model: model_path,
@@ -800,12 +800,12 @@ async fn replay_detached(
         "error"
     };
     store
-        .finish_invocation(invocation_id, outcome)
+        .finish_agent_turn(agent_turn_id, outcome)
         .await
         .context("finishing detached replay invocation")?;
     store
-        .finish_sequence(
-            sequence.id,
+        .finish_chat_turn(
+            chat_turn.id,
             run.result
                 .as_ref()
                 .err()

@@ -208,8 +208,8 @@ impl Store {
                 .with_context(|| format!("loading the stage of world {world_id}"))?;
         let stage = GenerationStage::parse(&stage)?;
         let inferences = sqlx::query_scalar!(
-            "SELECT COUNT(*) FROM inference JOIN sequence ON sequence.id = inference.sequence_id \
-             WHERE sequence.world_id = ? AND sequence.trigger = 'world generation'",
+            "SELECT COUNT(*) FROM inference JOIN chat_turn ON chat_turn.id = inference.chat_turn_id \
+             WHERE chat_turn.world_id = ? AND chat_turn.trigger = 'world generation'",
             world_id,
         )
         .fetch_one(&self.pool)
@@ -374,7 +374,7 @@ impl Store {
     }
 
     /// Mark a world's initialization failed. The error stays on the failing
-    /// step's sequence.
+    /// step's chat turn.
     pub async fn fail_generation(&self, world_id: i64) -> Result<()> {
         let mut transaction = self
             .pool
@@ -555,18 +555,18 @@ mod tests {
             .await
             .unwrap();
         let before = store.next_generation(world_id).await.unwrap().unwrap();
-        let sequence = store
-            .begin_sequence(world_id, "world generation")
+        let chat_turn = store
+            .begin_chat_turn(world_id, "world generation")
             .await
             .unwrap();
-        // The process stops here: the sequence never finishes.
+        // The process stops here: the chat turn never finishes.
         store.close_interrupted_turns().await.unwrap();
         let world = store.world(world_id).await.unwrap().unwrap();
         assert_eq!(world.failure, None, "an interrupted step is not a failure");
         let after = store.next_generation(world_id).await.unwrap().unwrap();
         assert_eq!(after.stage, before.stage, "the same step comes next");
         assert_eq!(after.spent, before.spent);
-        let _ = sequence;
+        let _ = chat_turn;
     }
 
     #[tokio::test]

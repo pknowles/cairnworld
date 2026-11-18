@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO pending_action (world_id, id, chat_turn_id, requesting_tool_execution_id, character_id, gm_agent_id, gm_chat_id, tool, args) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "e289b278871a4569bd09c86f0a3e41a1d892f824d2d444fa6152204102f831a0"
+}

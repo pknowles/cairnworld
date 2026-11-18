@@ -76,7 +76,7 @@ sockets.on("connection", (socket) => {
       // The production socket echoes the durable player event after the
       // client has already shown its optimistic placeholder. Its ID makes
       // that one visible entry inspectable in Developer Mode.
-      socket.send(JSON.stringify({ type: "entry", role: "user", text: event.text, id: 25, sequence_id: 1 }));
+      socket.send(JSON.stringify({ type: "entry", role: "user", text: event.text, id: 25, chat_turn_id: 1 }));
       socket.send(JSON.stringify({ type: "activity", activity: "responding" }));
       socket.send(JSON.stringify({ type: "can_act", value: false }));
       const text = ++messages === 1 ? "Mara nods." : "A bell rings.";

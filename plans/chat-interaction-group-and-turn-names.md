@@ -8,7 +8,11 @@ like everything else (to `character_interaction_group`, column
 new names. Done so far: the "branch" to "chat" renames (migration 0028) and the code,
 database and document renames of "group" to `InteractionGroup` (migration 0029); the
 model-facing names (tool names, argument names, scenario keys, the `group` object kind,
-strings) are pinned to their old spelling until step 3. Also precedes
+strings) are pinned to their old spelling until step 3. The turn names are done too
+(migration 0030: `sequence` to `chat_turn`, `invocation` to `agent_turn`, the `RootTurn` guard
+to `ChatTurn`, the store's `Sequence` row to `ChatTurnRecord`, `agent::Turn` to `AgentTurn`);
+routes, HTML attribute names, UI text and developer error messages still say "sequence" and
+"invocation" and are renamed with the other strings. Also precedes
 [Typed object operations](typed-object-operations.md) (which builds on these names).
 
 ## Goal and authority

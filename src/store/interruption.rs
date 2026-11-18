@@ -14,8 +14,8 @@ use crate::{
     llm::{Message, MessageContent},
 };
 
-/// The error a sequence ends with when the process stopped during it.
-pub(super) const INTERRUPTED_SEQUENCE_ERROR: &str = "Interrupted by process restart";
+/// The error a chat turn ends with when the process stopped during it.
+pub(super) const INTERRUPTED_CHAT_TURN_ERROR: &str = "Interrupted by process restart";
 
 /// Why a batch's unanswered calls are being closed.
 pub(super) enum CallClosure<'a> {
@@ -222,16 +222,16 @@ impl Store {
         Ok(format!("{prefix} Recorded outcome: {outcome}"))
     }
 
-    /// Resolve every action `sequence_id` left pending as rejected, so the GM
+    /// Resolve every action `chat_turn_id` left pending as rejected, so the GM
     /// cannot later approve an action from a turn that did not complete.
     pub(super) async fn close_pending_actions(
         transaction: &mut Transaction<'_, Sqlite>,
-        sequence_id: i64,
+        chat_turn_id: i64,
         reason: &str,
     ) -> Result<()> {
         let pending = sqlx::query!(
-            "SELECT id, requesting_tool_execution_id FROM pending_action WHERE sequence_id = ?",
-            sequence_id,
+            "SELECT id, requesting_tool_execution_id FROM pending_action WHERE chat_turn_id = ?",
+            chat_turn_id,
         )
         .fetch_all(&mut **transaction)
         .await
@@ -244,8 +244,8 @@ impl Store {
             )
             .await?;
             sqlx::query!(
-                "INSERT INTO action (sequence_id, requesting_tool_execution_id, result_content_id, approved, pending_action_id)                  VALUES (?, ?, ?, FALSE, ?)",
-                sequence_id,
+                "INSERT INTO action (chat_turn_id, requesting_tool_execution_id, result_content_id, approved, pending_action_id)                  VALUES (?, ?, ?, FALSE, ?)",
+                chat_turn_id,
                 action.requesting_tool_execution_id,
                 result_content_id,
                 action.id,
@@ -254,8 +254,8 @@ impl Store {
             .await
             .with_context(|| format!("closing pending action {}", action.id))?;
             sqlx::query!(
-                "DELETE FROM pending_action WHERE sequence_id = ? AND id = ?",
-                sequence_id,
+                "DELETE FROM pending_action WHERE chat_turn_id = ? AND id = ?",
+                chat_turn_id,
                 action.id,
             )
             .execute(&mut **transaction)
@@ -272,9 +272,9 @@ impl Store {
     pub(super) async fn fail_interrupted_discussions(
         transaction: &mut Transaction<'_, Sqlite>,
     ) -> Result<()> {
-        let interrupted = INTERRUPTED_SEQUENCE_ERROR;
+        let interrupted = INTERRUPTED_CHAT_TURN_ERROR;
         let roots = sqlx::query_scalar!(
-            "SELECT DISTINCT npc_response_collection.root_sequence_id FROM npc_response_collection              WHERE npc_response_collection.state IN ('collecting', 'selected', 'executing') AND (                  EXISTS (SELECT 1 FROM npc_candidate                          JOIN invocation ON invocation.id = npc_candidate.decision_invocation_id                          WHERE npc_candidate.collection_id = npc_response_collection.id AND invocation.outcome = 'interrupted')                  OR EXISTS (SELECT 1 FROM npc_candidate                             JOIN sequence ON sequence.id = npc_candidate.execution_sequence_id                             WHERE npc_candidate.collection_id = npc_response_collection.id AND sequence.error = ?1)                  OR EXISTS (SELECT 1 FROM npc_response_source                             JOIN message ON message.id = npc_response_source.message_id                             LEFT JOIN inference ON inference.id = message.source_inference_id                             JOIN sequence ON sequence.id = COALESCE(message.trigger_sequence_id, inference.sequence_id)                             WHERE npc_response_source.collection_id = npc_response_collection.id AND sequence.error = ?1))",
+            "SELECT DISTINCT npc_response_collection.root_chat_turn_id FROM npc_response_collection              WHERE npc_response_collection.state IN ('collecting', 'selected', 'executing') AND (                  EXISTS (SELECT 1 FROM npc_candidate                          JOIN agent_turn ON agent_turn.id = npc_candidate.decision_agent_turn_id                          WHERE npc_candidate.collection_id = npc_response_collection.id AND agent_turn.outcome = 'interrupted')                  OR EXISTS (SELECT 1 FROM npc_candidate                             JOIN chat_turn ON chat_turn.id = npc_candidate.execution_chat_turn_id                             WHERE npc_candidate.collection_id = npc_response_collection.id AND chat_turn.error = ?1)                  OR EXISTS (SELECT 1 FROM npc_response_source                             JOIN message ON message.id = npc_response_source.message_id                             LEFT JOIN inference ON inference.id = message.source_inference_id                             JOIN chat_turn ON chat_turn.id = COALESCE(message.trigger_chat_turn_id, inference.chat_turn_id)                             WHERE npc_response_source.collection_id = npc_response_collection.id AND chat_turn.error = ?1))",
             interrupted,
         )
         .fetch_all(&mut **transaction)
@@ -282,14 +282,14 @@ impl Store {
         .context("finding discussions with an interrupted step")?;
         for root in roots {
             sqlx::query!(
-                "UPDATE npc_discussion SET state = 'failed', failure_sequence_id = root_sequence_id                  WHERE root_sequence_id = ? AND state <> 'failed'",
+                "UPDATE npc_discussion SET state = 'failed', failure_chat_turn_id = root_chat_turn_id                  WHERE root_chat_turn_id = ? AND state <> 'failed'",
                 root,
             )
             .execute(&mut **transaction)
             .await
             .context("failing an interrupted discussion")?;
             sqlx::query!(
-                "UPDATE npc_response_collection SET state = 'failed'                  WHERE root_sequence_id = ? AND state IN ('collecting', 'selected', 'executing')",
+                "UPDATE npc_response_collection SET state = 'failed'                  WHERE root_chat_turn_id = ? AND state IN ('collecting', 'selected', 'executing')",
                 root,
             )
             .execute(&mut **transaction)
@@ -357,8 +357,8 @@ impl Store {
             .context("starting interrupted turn closure")?;
         let inferences = sqlx::query_scalar!(
             "SELECT inference.id FROM inference \
-             JOIN sequence ON sequence.id = inference.sequence_id \
-             WHERE sequence.finished_at IS NULL AND inference.output IS NOT NULL \
+             JOIN chat_turn ON chat_turn.id = inference.chat_turn_id \
+             WHERE chat_turn.finished_at IS NULL AND inference.output IS NOT NULL \
              ORDER BY inference.id",
         )
         .fetch_all(&mut *transaction)
@@ -368,15 +368,15 @@ impl Store {
             Self::close_tool_calls(&mut transaction, inference_id, &CallClosure::Interrupted)
                 .await?;
         }
-        let sequences =
-            sqlx::query_scalar!("SELECT id FROM sequence WHERE finished_at IS NULL ORDER BY id")
+        let chat_turns =
+            sqlx::query_scalar!("SELECT id FROM chat_turn WHERE finished_at IS NULL ORDER BY id")
                 .fetch_all(&mut *transaction)
                 .await
                 .context("finding interrupted sequences")?;
-        for sequence_id in sequences {
+        for chat_turn_id in chat_turns {
             Self::close_pending_actions(
                 &mut transaction,
-                sequence_id,
+                chat_turn_id,
                 "interrupted: the server stopped before the GM resolved this action",
             )
             .await?;
@@ -388,7 +388,7 @@ impl Store {
         .await
         .context("marking interrupted inferences")?;
         sqlx::query!(
-            "UPDATE invocation SET outcome = 'interrupted', finished_at = CURRENT_TIMESTAMP WHERE finished_at IS NULL",
+            "UPDATE agent_turn SET outcome = 'interrupted', finished_at = CURRENT_TIMESTAMP WHERE finished_at IS NULL",
         )
         .execute(&mut *transaction)
         .await
@@ -396,17 +396,17 @@ impl Store {
         // A world still being made simply runs its step again on restart, so
         // that step is not a failure.
         sqlx::query!(
-            "UPDATE sequence SET finished_at = CURRENT_TIMESTAMP \
+            "UPDATE chat_turn SET finished_at = CURRENT_TIMESTAMP \
              WHERE finished_at IS NULL AND trigger = 'world generation'",
         )
         .execute(&mut *transaction)
         .await
         .context("closing interrupted world generation steps")?;
         sqlx::query!(
-            "UPDATE sequence SET error = ?, finished_at = CURRENT_TIMESTAMP, \
+            "UPDATE chat_turn SET error = ?, finished_at = CURRENT_TIMESTAMP, \
                     error_position = (SELECT COALESCE(MAX(id), 0) FROM history_entry) \
              WHERE finished_at IS NULL",
-            INTERRUPTED_SEQUENCE_ERROR,
+            INTERRUPTED_CHAT_TURN_ERROR,
         )
         .execute(&mut *transaction)
         .await
@@ -458,15 +458,15 @@ mod tests {
         results
     }
 
-    async fn agent_with_sequence(store: &Store) -> (AgentChat, i64) {
+    async fn agent_with_chat_turn(store: &Store) -> (AgentChat, i64) {
         let world = store.create_world("test").await.unwrap();
         let agent = store.create_agent(world).await.unwrap();
         store
             .append_message(agent, &Message::text(Role::User, "Begin."))
             .await
             .unwrap();
-        let sequence = store.begin_sequence(world, "test turn").await.unwrap();
-        (store.agent_chat(agent).await.unwrap(), sequence.id)
+        let chat_turn = store.begin_chat_turn(world, "test turn").await.unwrap();
+        (store.agent_chat(agent).await.unwrap(), chat_turn.id)
     }
 
     async fn installed_player(store: &Store) -> crate::store::InstalledWorld {
@@ -497,9 +497,9 @@ mod tests {
     async fn a_crash_between_calls_leaves_honest_results_and_valid_history() {
         let db = TestDatabase::new("interruption-test");
         let store = Store::open(db.path()).await.unwrap();
-        let (chat, sequence) = agent_with_sequence(&store).await;
+        let (chat, chat_turn) = agent_with_chat_turn(&store).await;
         let (inference, executions) =
-            tool_batch(&store, chat, sequence, &["done", "active", "waiting"]).await;
+            tool_batch(&store, chat, chat_turn, &["done", "active", "waiting"]).await;
         // The first call finished; the second had begun when the process died.
         store.begin_tool_execution(executions[0]).await.unwrap();
         store
@@ -534,14 +534,14 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(statuses, ["completed", "failed", "unexecuted"]);
-        let sequence_error: Option<String> =
-            sqlx::query_scalar("SELECT error FROM sequence WHERE id = ?")
-                .bind(sequence)
+        let chat_turn_error: Option<String> =
+            sqlx::query_scalar("SELECT error FROM chat_turn WHERE id = ?")
+                .bind(chat_turn)
                 .fetch_one(&store.pool)
                 .await
                 .unwrap();
         assert_eq!(
-            sequence_error.as_deref(),
+            chat_turn_error.as_deref(),
             Some("Interrupted by process restart")
         );
 
@@ -558,8 +558,8 @@ mod tests {
     async fn a_crash_before_execution_rows_exist_marks_every_call_not_executed() {
         let db = TestDatabase::new("interruption-test");
         let store = Store::open(db.path()).await.unwrap();
-        let (chat, sequence) = agent_with_sequence(&store).await;
-        let (inference, _) = tool_batch(&store, chat, sequence, &["one", "two"]).await;
+        let (chat, chat_turn) = agent_with_chat_turn(&store).await;
+        let (inference, _) = tool_batch(&store, chat, chat_turn, &["one", "two"]).await;
         sqlx::query("DELETE FROM tool_execution WHERE inference_id = ?")
             .bind(inference)
             .execute(&store.pool)
@@ -584,16 +584,17 @@ mod tests {
         let store = Store::open(db.path()).await.unwrap();
         let installed = installed_player(&store).await;
         let chat = store.agent_chat(installed.member.agent_id).await.unwrap();
-        let sequence = store
-            .begin_sequence(installed.world_id, "test turn")
+        let chat_turn = store
+            .begin_chat_turn(installed.world_id, "test turn")
             .await
             .unwrap();
-        let (_, executions) = tool_batch(&store, chat, sequence.id, &["roll_hit_protection"]).await;
+        let (_, executions) =
+            tool_batch(&store, chat, chat_turn.id, &["roll_hit_protection"]).await;
         store.begin_tool_execution(executions[0]).await.unwrap();
         // The roll committed with its recorded result; the process died before
         // the tool result message.
         let hp = store
-            .roll_hit_protection(&installed.member, sequence.id, Some(executions[0]))
+            .roll_hit_protection(&installed.member, chat_turn.id, Some(executions[0]))
             .await
             .unwrap();
 
@@ -614,16 +615,16 @@ mod tests {
             let store = Store::open(db.path()).await.unwrap();
             let installed = installed_player(&store).await;
             let chat = store.agent_chat(installed.member.agent_id).await.unwrap();
-            let sequence = store
-                .begin_sequence(installed.world_id, "test turn")
+            let chat_turn = store
+                .begin_chat_turn(installed.world_id, "test turn")
                 .await
                 .unwrap();
-            let (_, executions) = tool_batch(&store, chat, sequence.id, &["take"]).await;
+            let (_, executions) = tool_batch(&store, chat, chat_turn.id, &["take"]).await;
             store.begin_tool_execution(executions[0]).await.unwrap();
             let pending = store
                 .create_pending_action(
                     &store.player_actor(&installed.member).await.unwrap(),
-                    sequence.id,
+                    chat_turn.id,
                     executions[0],
                     "take",
                     r#"{"item":"flour sack"}"#,
@@ -635,7 +636,7 @@ mod tests {
                 store.close_interrupted_turns().await.unwrap();
             } else {
                 store
-                    .finish_sequence(sequence.id, Some("backend exploded"))
+                    .finish_chat_turn(chat_turn.id, Some("backend exploded"))
                     .await
                     .unwrap();
             }
@@ -669,8 +670,8 @@ mod tests {
     async fn a_failed_call_records_its_error_and_the_rest_of_the_batch_is_not_executed() {
         let db = TestDatabase::new("interruption-test");
         let store = Store::open(db.path()).await.unwrap();
-        let (chat, sequence) = agent_with_sequence(&store).await;
-        let (inference, executions) = tool_batch(&store, chat, sequence, &["a", "b", "c"]).await;
+        let (chat, chat_turn) = agent_with_chat_turn(&store).await;
+        let (inference, executions) = tool_batch(&store, chat, chat_turn, &["a", "b", "c"]).await;
         store.begin_tool_execution(executions[0]).await.unwrap();
         store
             .complete_tool_result(

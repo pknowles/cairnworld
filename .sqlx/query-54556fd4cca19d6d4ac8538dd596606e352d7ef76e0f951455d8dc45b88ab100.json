@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT DISTINCT npc_response_collection.root_chat_turn_id FROM npc_response_collection              WHERE npc_response_collection.state IN ('collecting', 'selected', 'executing') AND (                  EXISTS (SELECT 1 FROM npc_candidate                          JOIN agent_turn ON agent_turn.id = npc_candidate.decision_agent_turn_id                          WHERE npc_candidate.collection_id = npc_response_collection.id AND agent_turn.outcome = 'interrupted')                  OR EXISTS (SELECT 1 FROM npc_candidate                             JOIN chat_turn ON chat_turn.id = npc_candidate.execution_chat_turn_id                             WHERE npc_candidate.collection_id = npc_response_collection.id AND chat_turn.error = ?1)                  OR EXISTS (SELECT 1 FROM npc_response_source                             JOIN message ON message.id = npc_response_source.message_id                             LEFT JOIN inference ON inference.id = message.source_inference_id                             JOIN chat_turn ON chat_turn.id = COALESCE(message.trigger_chat_turn_id, inference.chat_turn_id)                             WHERE npc_response_source.collection_id = npc_response_collection.id AND chat_turn.error = ?1))",
+  "describe": {
+    "columns": [
+      {
+        "name": "root_chat_turn_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "54556fd4cca19d6d4ac8538dd596606e352d7ef76e0f951455d8dc45b88ab100"
+}

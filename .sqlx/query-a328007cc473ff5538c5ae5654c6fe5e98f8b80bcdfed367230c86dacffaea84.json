@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO agent_turn (chat_turn_id, agent_id, chat_id, parent_tool_execution_id, cause_inference_id) VALUES (?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "a328007cc473ff5538c5ae5654c6fe5e98f8b80bcdfed367230c86dacffaea84"
+}

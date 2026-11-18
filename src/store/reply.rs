@@ -217,7 +217,7 @@ impl Store {
     pub async fn reactions_to(&self, world_id: i64, action_id: i64) -> Result<Vec<PendingAction>> {
         sqlx::query_as!(
             PendingAction,
-            "SELECT world_id, id, sequence_id, requesting_tool_execution_id, character_id,              gm_agent_id, gm_chat_id, tool, args FROM pending_action              WHERE world_id = ? AND reacts_to = ? ORDER BY id",
+            "SELECT world_id, id, chat_turn_id, requesting_tool_execution_id, character_id,              gm_agent_id, gm_chat_id, tool, args FROM pending_action              WHERE world_id = ? AND reacts_to = ? ORDER BY id",
             world_id,
             action_id,
         )
@@ -234,7 +234,7 @@ impl Store {
     ) -> Result<Option<PendingAction>> {
         sqlx::query_as!(
             PendingAction,
-            "SELECT world_id, id, sequence_id, requesting_tool_execution_id, character_id,              gm_agent_id, gm_chat_id, tool, args FROM pending_action              WHERE world_id = ? AND id = ?",
+            "SELECT world_id, id, chat_turn_id, requesting_tool_execution_id, character_id,              gm_agent_id, gm_chat_id, tool, args FROM pending_action              WHERE world_id = ? AND id = ?",
             world_id,
             action_id,
         )
@@ -246,15 +246,15 @@ impl Store {
     /// The turn that decides a question is the one that owns its actions: if it
     /// fails they are closed with it, and the NPC discussion that answers what
     /// they say belongs to it.
-    pub async fn move_question_to_sequence(
+    pub async fn move_question_to_chat_turn(
         &self,
         world_id: i64,
         action_id: i64,
-        sequence_id: i64,
+        chat_turn_id: i64,
     ) -> Result<()> {
         sqlx::query!(
-            "UPDATE pending_action SET sequence_id = ? WHERE world_id = ? AND (id = ? OR reacts_to = ?)",
-            sequence_id,
+            "UPDATE pending_action SET chat_turn_id = ? WHERE world_id = ? AND (id = ? OR reacts_to = ?)",
+            chat_turn_id,
             world_id,
             action_id,
             action_id,

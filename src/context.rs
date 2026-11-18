@@ -17,8 +17,8 @@ pub struct RecordedCompletion<'a> {
     pub events: broadcast::Sender<DevEvent>,
     /// The already-validated chat this completion reads and appends to.
     pub chat: AgentChat,
-    pub sequence_id: Option<i64>,
-    pub invocation_id: i64,
+    pub chat_turn_id: Option<i64>,
+    pub agent_turn_id: i64,
     pub static_messages: &'a [Message],
     pub dynamic_context: &'a [&'a str],
     pub tools: &'a [ToolDefinition],
@@ -60,14 +60,14 @@ pub async fn complete_recorded<B: Backend>(
             RecipeCompletion {
                 events: completion.events.clone(),
                 agent_id: completion.chat.agent_id(),
-                sequence_id: completion.sequence_id,
-                invocation_id: completion.invocation_id,
+                chat_turn_id: completion.chat_turn_id,
+                agent_turn_id: completion.agent_turn_id,
                 segments: &segments,
                 sampling: completion.sampling.clone(),
                 model: completion.model,
             },
             CompactionPolicy {
-                sequence_id: completion.sequence_id,
+                chat_turn_id: completion.chat_turn_id,
                 compact_before_next_input_tokens: completion.compact_before_next_input_tokens,
                 sampling: &completion.sampling,
                 model: completion.model,
@@ -101,7 +101,7 @@ pub async fn complete_recorded<B: Backend>(
                             .downcast_ref::<RejectedInference>()
                             .map(|rejected| rejected.0),
                         CompactionPolicy {
-                            sequence_id: completion.sequence_id,
+                            chat_turn_id: completion.chat_turn_id,
                             compact_before_next_input_tokens: completion
                                 .compact_before_next_input_tokens,
                             sampling: &completion.sampling,
@@ -204,13 +204,13 @@ pub struct Completion {
 pub struct RecipeCompletion<'a> {
     pub events: broadcast::Sender<DevEvent>,
     pub agent_id: i64,
-    pub sequence_id: Option<i64>,
-    /// Every inference belongs to one invocation (design.md's `invocation` is
+    pub chat_turn_id: Option<i64>,
+    /// Every inference belongs to one agent turn (design.md's `agent turn` is
     /// "one agent loop"). Detached replay (`main.rs`'s `replay` command)
-    /// creates its own throwaway sequence/invocation for this rather than
-    /// running outside the concept entirely, so `inference.invocation_id`
+    /// creates its own throwaway chat turn/agent turn for this rather than
+    /// running outside the concept entirely, so `inference.agent_turn_id`
     /// never needs a NULL case.
-    pub invocation_id: i64,
+    pub agent_turn_id: i64,
     pub segments: &'a [Segment],
     pub sampling: Sampling,
     pub model: &'a str,
@@ -241,7 +241,7 @@ pub struct RunOutcome {
 pub struct Inference {
     pub id: i64,
     pub agent_id: i64,
-    sequence_id: Option<i64>,
+    chat_turn_id: Option<i64>,
     events: broadcast::Sender<DevEvent>,
 }
 
@@ -252,21 +252,21 @@ impl Inference {
         events: broadcast::Sender<DevEvent>,
     ) -> Result<Self> {
         let parent_inference_id = store
-            .invocation_parent_inference_id(input.invocation_id)
+            .agent_turn_parent_inference_id(input.agent_turn_id)
             .await?;
         let agent_id = input.agent_id;
-        let sequence_id = input.sequence_id;
+        let chat_turn_id = input.chat_turn_id;
         let id = store.start_inference(input).await?;
         let inference = Self {
             id,
             agent_id,
-            sequence_id,
+            chat_turn_id,
             events,
         };
         inference.publish(DevEvent::InferenceStarted {
             inference_id: id,
             agent_id,
-            sequence_id,
+            chat_turn_id,
             parent_inference_id,
         });
         Ok(inference)
@@ -286,7 +286,7 @@ impl Inference {
             error,
         });
         self.publish(DevEvent::Changed {
-            sequence_id: self.sequence_id,
+            chat_turn_id: self.chat_turn_id,
             inference_id: Some(self.id),
         });
         self.id
@@ -334,8 +334,8 @@ pub async fn run_recipe<B: Backend>(
         store,
         InferenceInput {
             agent_id: completion.agent_id,
-            sequence_id: completion.sequence_id,
-            invocation_id: completion.invocation_id,
+            chat_turn_id: completion.chat_turn_id,
+            agent_turn_id: completion.agent_turn_id,
             segments: completion.segments,
             request: &request,
             model: completion.model,
@@ -536,15 +536,15 @@ mod tests {
         agent
     }
 
-    /// A real invocation, so `RecordedCompletion`/`RecipeCompletion` can
-    /// thread a genuine `invocation_id` rather than a synthetic one - every
-    /// inference belongs to one (design.md's `invocation`).
-    async fn test_invocation(store: &Store, agent: i64) -> i64 {
+    /// A real agent turn, so `RecordedCompletion`/`RecipeCompletion` can
+    /// thread a genuine `agent_turn_id` rather than a synthetic one - every
+    /// inference belongs to one (design.md's `agent turn`).
+    async fn test_agent_turn(store: &Store, agent: i64) -> i64 {
         let world_id = store.world_id_for_agent(agent).await.unwrap();
-        let sequence = store.begin_sequence(world_id, "test").await.unwrap();
+        let chat_turn = store.begin_chat_turn(world_id, "test").await.unwrap();
         store
-            .start_invocation(
-                Some(sequence.id),
+            .start_agent_turn(
+                Some(chat_turn.id),
                 store.agent_chat(agent).await.unwrap(),
                 None,
                 None,
@@ -558,7 +558,7 @@ mod tests {
         let db = crate::store::TestDatabase::new("context-test");
         let store = Store::open(db.path()).await.expect("store should open");
         let agent = test_agent(&store).await;
-        let invocation_id = test_invocation(&store, agent).await;
+        let agent_turn_id = test_agent_turn(&store, agent).await;
         let other_id = store.create_world("another world").await.unwrap();
         let worlds = crate::world::World::load(&store).await.unwrap();
         let world =
@@ -576,8 +576,8 @@ mod tests {
             RecordedCompletion {
                 events: world.events.clone(),
                 chat: store.agent_chat(agent).await.unwrap(),
-                sequence_id: None,
-                invocation_id,
+                chat_turn_id: None,
+                agent_turn_id,
                 static_messages: &[Message::text(Role::System, "Be concise.")],
                 dynamic_context: &[],
                 tools: &[],
@@ -627,7 +627,7 @@ mod tests {
         let db = crate::store::TestDatabase::new("context-test");
         let store = Store::open(db.path()).await.expect("store should open");
         let agent = test_agent(&store).await;
-        let invocation_id = test_invocation(&store, agent).await;
+        let agent_turn_id = test_agent_turn(&store, agent).await;
 
         let (events, mut notifications) = broadcast::channel(256);
         let error = complete_recorded(
@@ -636,8 +636,8 @@ mod tests {
             RecordedCompletion {
                 events,
                 chat: store.agent_chat(agent).await.unwrap(),
-                sequence_id: None,
-                invocation_id,
+                chat_turn_id: None,
+                agent_turn_id,
                 static_messages: &[],
                 dynamic_context: &[],
                 tools: &[],
@@ -680,7 +680,7 @@ mod tests {
         let db = crate::store::TestDatabase::new("context-test");
         let store = Store::open(db.path()).await.expect("store should open");
         let agent = test_agent(&store).await;
-        let invocation_id = test_invocation(&store, agent).await;
+        let agent_turn_id = test_agent_turn(&store, agent).await;
         store
             .append_message(agent, &Message::text(Role::Assistant, "A first reply."))
             .await
@@ -747,8 +747,8 @@ mod tests {
             RecordedCompletion {
                 events: broadcast::channel(256).0,
                 chat: store.agent_chat(agent).await.unwrap(),
-                sequence_id: None,
-                invocation_id,
+                chat_turn_id: None,
+                agent_turn_id,
                 static_messages: &[],
                 dynamic_context: &[],
                 tools: &[],

@@ -23,7 +23,7 @@ Layers, each depending only on those above it:
 1. `llm` - inference backends behind one trait; every call recorded
 2. `store` - sqlite persistence: chat histories, game objects, inference
    records
-3. `agent` - context assembly, the agent loop, per-invocation tool lists,
+3. `agent` - context assembly, the agent loop, per-agent-turn tool lists,
    agent-to-agent call tree
 4. `game` - game objects, actions, dice, Cairn rules
 5. `web` - axum routes, websocket chat, Leptos frontend, dev mode views
@@ -136,7 +136,7 @@ than storing a copy of them.
 One loaded mistral.rs model accepts concurrent requests and schedules its
 sequences itself. Cairnworld controls admission policy, not model execution:
 `limits.max_concurrent_inferences` is configurable, initially 1 for the target GPU. At model load, the paged KV
-cache reserves `max_context_tokens` for every admitted sequence; this fixed
+cache reserves `max_context_tokens` for every admitted chat turn; this fixed
 total input-plus-output capacity, not compaction, determines the KV-cache budget.
 `max_output_tokens` bounds one generated reply within that capacity. After a
 completed turn, its reported input plus output is the starting size of the next
@@ -234,10 +234,10 @@ transaction; no payload is published before that transaction commits.
 | `chat_source` | Ordered immutable references to source chats through recorded positions; primary key `(chat_id, ordinal)`. A source predates its child. GM chat inheritance connects the agents of related interaction groups in the same world; it does not require one agent to own both chats. Validate authorized GM ancestry and world identity, preserving acyclic relationships and exact cuts. |
 | `agent_history` | `agent_id PRIMARY KEY, chat_id UNIQUE`; the single writable chat of a linear player, NPC, Storyteller or sandbox history. GM heads instead belong to interaction groups. |
 | `history_entry` | `id, chat_id, position, kind`; unique `(chat_id, position)`, kind is message, inference or summary. This is the raw history index, not a duplicate transcript. |
-| `message` | `id` is also its history_entry ID; `role, content, source_inference_id, source_tool_execution_id, trigger_sequence_id`. `content` is a plain `recorded_content` reference - every message uses its whole content, so no typed selection is needed. Only applicable provenance fields are set. |
+| `message` | `id` is also its history_entry ID; `role, content, source_inference_id, source_tool_execution_id, trigger_chat_turn_id`. `content` is a plain `recorded_content` reference - every message uses its whole content, so no typed selection is needed. Only applicable provenance fields are set. |
 | `inference` | Its start has a unique `history_entry_id`; input recipe and outcome remain on inference. Completion updates that row, not the original position. |
 | `summary` | Its activation has a unique `history_entry_id`; `inference_id, covered_ranges, reason, retained_messages` stores ordered chat/position ranges of original messages replaced and the compaction metadata. No summary text column. |
-| `pending_compaction` | Keyed by chat ID; immutable input head/cut, source invocation, sampling/model and static recipe. Completion inserts a summary activation and deletes the obligation atomically. |
+| `pending_compaction` | Keyed by chat ID; immutable input head/cut, source agent turn, sampling/model and static recipe. Completion inserts a summary activation and deletes the obligation atomically. |
 
 Normal chat completion writes the inference outcome, its assistant message
 reference and any due compaction obligation in one transaction. Summary completion
@@ -245,13 +245,13 @@ writes the outcome, summary activation and obligation removal together.
 Detached replay writes only the outcome. The three producer operations share the
 private content insertion code; they do not perform a later copy-and-link step.
 History selection resolves one `AgentChat` containing its world, agent and
-chat. Turns, invocation creation, deferred-work admission and capacity recovery
+chat. Turns, agent turn creation, deferred-work admission and capacity recovery
 carry that value instead of independently supplied identifiers or an optional
 chat selector. Persisted compaction jobs derive the same ownership from their
 history chat; replay selects the recorded chat. Interaction group activity is still
 validated when topology changes commit. Shared history queries accept the
 caller's SQLite connection, including a transaction's existing connection.
-Unexpected summary output remains a recorded response with a failed invocation,
+Unexpected summary output remains a recorded response with a failed agent turn,
 not a fabricated successful summary.
 
 Every content reference is a plain `recorded_content` ID: no view needs a typed
@@ -324,7 +324,7 @@ interesting as successes when debugging prompts and model behaviour, and an
 unrecorded failure is invisible after the fact. The full failed-inference
 record is not a model message. The separate brief interruption-entry proposal
 is listed under Product decisions below; it does not permit continuing a failed
-invocation. Dev mode's chat history renders messages, non-model-facing
+agent turn. Dev mode's chat history renders messages, non-model-facing
 chat notices, and failed inferences in causal order, so a failure appears
 inline in the transcript and
 opens into its inference view like any other entry.
@@ -606,12 +606,12 @@ head changes; completed ordinary results still get history references during
 failure finalization. No half-finished assistant/tool exchange is inherited.
 
 Subsequent GM work resolves the GM agent of the triggering character's resulting
-interaction group. A recorded invocation belongs to its actual agent: finish source-agent
-work and use ordinary invocation recording for successor-agent work under the
-same trigger and budget, rather than moving an invocation between agents or
+interaction group. A recorded agent turn belongs to its actual agent: finish source-agent
+work and use ordinary agent turn recording for successor-agent work under the
+same trigger and budget, rather than moving an agent turn between agents or
 replaying completed tools. For a GM event without a triggering
 character, split_group requires an explicit `continue_with_character_id` from
-the source interaction group. This binding is recorded on the invocation and visible in its
+the source interaction group. This binding is recorded on the agent turn and visible in its
 context, rather than an implicit choice of the first resulting interaction group. A merge
 has one resulting interaction group. Source-chat compaction settles before taking cuts;
 no database transaction spans inference execution.
@@ -756,11 +756,11 @@ worked: ending a turn the code can end is not left to the model
 Structural rules, enforced in rust:
 
 - Agent-to-agent calls form a tree. A `CallContext` carries the stack of agent
-  ids and the `sequence_id`; calling an agent already on the stack is an
+  ids and the `chat_turn_id`; calling an agent already on the stack is an
   error.
 - Errors only ever gain context (`anyhow` with `.context()` at each agent and
   tool boundary) and propagate to the top - all the way to the player's chat
-  and the recorded sequence. No silent failures, no defaults, production
+  and the recorded chat turn. No silent failures, no defaults, production
   included.
 
 ## Tools
@@ -801,13 +801,13 @@ letting a model template interpret a missing map as arbitrary parameters.
   browser.
 
 Dice rolls are rust (`rand`), never the model. Every roll is recorded (see
-sequences) so a session is fully replayable as data.
+chat turns) so a session is fully replayable as data.
 
 ## Concurrency
 
 Authority: Scheduling, Agent syntax and tool calls, Character actions' human
 replies. One Tokio task per world processes game events sequentially. An event
-runs until its invocation completes or fails. A turn that needs a player reply
+runs until its agent turn completes or fails. A turn that needs a player reply
 ends, with the reply stored as rows and a deadline: nothing runs or counts down
 while it waits. A later reply or deadline event starts a new turn of the asking
 agent with the answers. Other legal events can run while a reply is outstanding.
@@ -822,11 +822,11 @@ No SQLite transaction is held across an inference. Game mutation
 and its result commit together before narration is broadcast. Web and MCP call
 this same execution path rather than owning separate world tasks.
 
-# Sequences
+# Chat turns
 
-The sequence view reads the sequence/invocation/inference/tool_execution/action
+The chat turn view reads the chat turn/agent turn/inference/tool_execution/action
 relationships specified under Durable execution relationships. Every external
-trigger gets one sequence. Nested invocations identify the exact parent tool,
+trigger gets one chat turn. Nested agent turns identify the exact parent tool,
 and deferred work identifies its cause. This is the game execution record,
 not an additional logging subsystem. Usage totals count each inference once.
 
@@ -887,15 +887,15 @@ column navigates:
 - Agent list → raw chat history (infinite scroll, summaries shown as
   expandable inserts at their compaction points, failed inferences shown
   inline where they occurred)
-- Chat entries → sequence view: the call tree of inferences and actions for
-  that entry's sequence, with per-node and cumulative token/time costs
+- Chat entries → chat turn view: the call tree of inferences and actions for
+  that entry's chat turn, with per-node and cumulative token/time costs
 - Any inference → inference view: reconstructed verbatim input and verbatim
   output, or the recorded error for a failed one. Where a model emitted
   reasoning, it is shown collapsed beside the output - recorded like any other
   model output, but never re-fed into a later context
 - Game objects → current state and notes
 
-An in-progress sequence view shows each open inference's raw token stream
+An in-progress chat turn view shows each open inference's raw token stream
 live, verbatim, as it generates - tool-call syntax included. This is the
 direct, at-a-glance read on generation speed user_declarations.md asks for
 ("we need to know" when context size or performance blows up), and it uses
@@ -920,9 +920,9 @@ Banning ends inspection access as well as play access. Authentication data,
 OAuth secrets, and other worlds are never game objects available to inspection.
 
 The left chat remains mounted while the right panel changes. Each player entry,
-reply, narration, roll, and compaction summary links to its originating sequence
+reply, narration, roll, and compaction summary links to its originating chat turn
 or inference. The right panel has stable URLs and browser back/forward support:
-world overview → sequence → inference; inference → agent history at the relevant
+world overview → chat turn → inference; inference → agent history at the relevant
 message; history message or summary → inference; object → related agent/history.
 On narrow screens the same panes are selectable, preserving draft input and
 selection. Direct inspection URLs render the same views and enforce the same
@@ -932,7 +932,7 @@ scroll; loading another page never changes or skips the selected record.
 The **Turn** view is an ordered execution tree, not just a list of model calls.
 It names the triggering event and every actor by game role (player/NPC/Game
 Master plus character/interaction group context), then summarizes each inference, tool call
-and result, nested agent invocation, action/die, and final response or error in
+and result, nested agent turn, action/die, and final response or error in
 execution order. Each summary links to its detailed **Inference** view. Sibling
 tool calls retain their returned order; opaque call identifiers are not primary
 labels. Compaction is linked to its triggering reply and shown as deferred work
@@ -941,8 +941,8 @@ when appropriate; it is not silently assigned to the next player turn.
 The Inference view presents reconstructed input before output/reasoning, then
 errors when present. Model, effective settings, timing, token use, formatter and
 integrity evidence live behind the card's top-right technical popover rather
-than preceding or duplicating the debugging content. Sequence totals count each inference once; summed
-inference duration and wall-clock sequence duration have distinct labels because
+than preceding or duplicating the debugging content. Chat turn totals count each inference once; summed
+inference duration and wall-clock chat turn duration have distinct labels because
 deferred work can overlap. Missing usage on a failed attempt is unavailable, not
 zero. Raw fields are expandable and copyable without truncation; HTML escaping
 must preserve copied text. HTTP JSON is the transport representation for these
@@ -975,19 +975,19 @@ one pane using CSS visibility, leaving both mounted and preserving the draft.
 ### Durable execution relationships
 
 Authority: Agent syntax and tool calls, Debugging and Telemetry, Developer Mode.
-`sequence(id, world_id, trigger, started_at, finished_at, error)` is one external
-trigger and its lifecycle. `invocation(id, sequence_id, agent_id, chat_id,
+`chat_turn(id, world_id, trigger, started_at, finished_at, error)` is one external
+trigger and its lifecycle. `agent_turn(id, chat_turn_id, agent_id, chat_id,
 parent_tool_execution_id, cause_inference_id, started_at, finished_at, outcome)`
 is one agent loop; chat_id is its starting chat and each inference records
-its actual chat. Root invocation has no parent tool; deferred compaction has
-its triggering inference as cause. `inference.invocation_id` plus ordinal orders
-successive inferences within that invocation.
+its actual chat. Root agent turn has no parent tool; deferred compaction has
+its triggering inference as cause. `inference.agent_turn_id` plus ordinal orders
+successive inferences within that agent turn.
 
 `tool_execution(id, inference_id, ordinal, result_content_id, status, error,
 started_at, finished_at)` uniquely identifies each returned call by
 `(inference_id, ordinal)`. Its model call ID/name/arguments resolve from the
 original output. Status is running, completed, rejected, failed or unexecuted.
-Create rows for every call before executing the batch. Each nested invocation
+Create rows for every call before executing the batch. Each nested agent turn
 records this exact parent execution. Each consequential `action` references
 its requesting tool_execution, any approving tool_execution, and result content; remove its copied tool/args/result text.
 Pending actions retain validated typed arguments only while needed to execute,
@@ -998,7 +998,7 @@ the persisted action ID, decision and result-content reference, whether newly
 applied or already resolved. A repeat never re-executes the mutation. The tool
 compares the requested decision with that returned decision: matching repeats
 report the original result; conflicting requests are recorded tool rejections.
-No per-invocation claim flag mirrors durable action state. A later rejection
+No per-agent-turn claim flag mirrors durable action state. A later rejection
 reason cannot rewrite the original result.
 
 One awaited batch boundary covers tool execution, result persistence and result
@@ -1006,17 +1006,17 @@ delivery. Deliveries put messages into histories, possibly the caller's own, so
 they run only after every call of the batch has its result. On failure the
 batch preserves already committed results, records the active call's failure
 where no result committed, and marks subsequent unreached calls unexecuted. A
-delivery failure after commit belongs to the enclosing invocation and sequence;
+delivery failure after commit belongs to the enclosing agent turn and chat turn;
 it does not undo or rerun the action. Failure to persist finalization
 is reported with the original failure, with interruption recovery on restart.
 
-An invocation wrapper finishes its own outcome on every ordinary exit, including
+An agent turn wrapper finishes its own outcome on every ordinary exit, including
 schema rejection, execution error and safety-budget exhaustion. Exceptional
 process interruption fails its active turn without rolling back committed
 effects or replaying actions. Startup closes outstanding tool-call history
 truthfully before new model work, preserving original captured inference inputs.
 Total tokens/summed inference time aggregate distinct inference IDs;
-sequence wall time uses its own start/finish. Pending compaction is shown as
+chat turn wall time uses its own start/finish. Pending compaction is shown as
 caused deferred work rather than extending the foreground reply's wall time.
 
 ### Server shutdown and crashes
@@ -1048,8 +1048,8 @@ continues. A system failure fails the turn and every agent's history records it.
 The GM's approval result is a side-channel report of the approved action's
 outcome; the caller still receives its own result, or the error if the action
 errored. Players see only system failures, without Developer Mode: a failed
-sequence's `sequence.error` where it happened: after the last message that
-existed when it failed (`sequence.error_position`, recorded with the failure), for
+chat turn's `chat_turn.error` where it happened: after the last message that
+existed when it failed (`chat_turn.error_position`, recorded with the failure), for
 a failure that descends from one of their triggers (their own, or one on their
 current interaction group's GM chat).
 
@@ -1061,7 +1061,7 @@ drain order and crash cleanup replace full arbitrary crash continuation.
 Authority: owner visibility toggle, membership access, live Developer Mode and
 fail-loudly implementation directives. Keep the existing inspection websocket
 and HTTP queries; share the serializable protocol types through `src/lib.rs`.
-`Store` publishes `Changed { sequence_id, inference_id }` after relevant commits
+`Store` publishes `Changed { chat_turn_id, inference_id }` after relevant commits
 and `Token { inference_id, offset, text }` while generating. Offsets are per
 inference UTF-8 byte positions and detect lost chunks; tokens are not persisted.
 
@@ -1235,7 +1235,7 @@ same durable compaction job runs inline, with two separate fallbacks:
 
 Either fallback logs a warning with the configured and resulting counts, and the
 summary records `reason = capacity_recovery` and the count kept, and its
-compaction invocation names the rejected inference as its cause, which Developer
+compaction agent turn names the rejected inference as its cause, which Developer
 Mode links from the compaction entry. They should be rare;
 frequent entries mean messages are too long or the configured count too high.
 No request is pre-tokenized or predicted. Only Mistral's explicit fixed-KV
@@ -1289,7 +1289,7 @@ the database or loads another model. The server removes its owned socket path
 on shutdown and reports an occupied path instead of replacing it blindly.
 
 Each session binds the configured user once. Every tool resolves membership and
-world/Developer Mode at invocation time, through the same Store/Game operations.
+world/Developer Mode at agent turn time, through the same Store/Game operations.
 The user can operate only characters they own; NPC/GM tools are reached through
 the ordinary character-agent loop, not invoked as arbitrary unscoped mutations.
 No local proxy changes a user's authorization merely by supplying another ID.
@@ -1298,8 +1298,8 @@ No local proxy changes a user's authorization merely by supplying another ID.
 | --- | --- |
 | import_scenario(path) | Parse/validate Scenario and create a fresh owned development world; return world/character IDs. |
 | export_scenario(world_id,path) | Authorized existing export of reusable state, excluding private histories. |
-| enter(world_id,character_id) | Game::enter via the world task; return sequence and stored entry cursor. |
-| chat(world_id,character_id,text) | Game::player_message via the world task; return sequence/result or suspension. |
+| enter(world_id,character_id) | Game::enter via the world task; return chat turn and stored entry cursor. |
+| chat(world_id,character_id,text) | Game::player_message via the world task; return chat turn/result or suspension. |
 | history(world_id,agent_id,head,cursor) | The same bounded raw-history query as inspection. |
 | inspect_turn / inspect_inference / objects | The same typed Developer Mode queries and authorization. |
 | replay(world_id,inference_id,replacements) | Reconstruct originals; explicit text/segment replacements create a fresh recorded sandbox inference, never mutate the source history or execute returned game tools. |
@@ -1410,10 +1410,10 @@ offline PCs do not receive it (accepted 2026-09-18, see user_exerpts.md).
 
 All recipient references and the narrated presence snapshot commit in one short
 transaction. Generated inference and completed actions remain recorded if delivery
-fails. One world chat channel carries only wake-ups or failed sequence IDs;
+fails. One world chat channel carries only wake-ups or failed chat turn IDs;
 sockets subscribe once and fetch their own authorized history with a durable
 cursor, including after lag or interaction group changes. Failure details are resolved from
-the recorded sequence under current membership and interaction group authorization.
+the recorded chat turn under current membership and interaction group authorization.
 
 ## Recap storage and execution
 
@@ -1565,7 +1565,7 @@ from the activity and elapsed time. Store enough timing/source information to
 present that situation accurately. When all interaction group members share an identical
 activity and end time, the GM resolves their effects together. A long-activity
 start returns a started result;
-it does not hold an unresolved model tool call or an active GM invocation for
+it does not hold an unresolved model tool call or an active GM agent turn for
 the duration. Later resolution uses the explicit activity identity and ordinary
 recorded GM execution, with no agent re-entry or automatic replay of earlier tools.
 
@@ -1733,7 +1733,7 @@ changes require the prompt-standards review and real-chat verification.
 Response eligibility follows the messages actually received, not a speech-only
 audience query or a general history dirty flag. Store the source message IDs with
 pending decisions; a later interaction group change cannot rewrite who perceived the source.
-Link response sequences to those messages and their originating actions or
+Link response chat turns to those messages and their originating actions or
 inferences, retaining direct proposal-tool links for selected action execution.
 Each NPC decision's sources are its own received messages, not every source
 received by any NPC in the interaction group. Coalescing work does not merge audiences.
@@ -1755,7 +1755,7 @@ its action, not as automatic follow-up discussion.
 
 Changing the source from speech to narration does not reset its causal budget.
 A failed originating turn retains committed messages/actions but stops its pending
-automatic follow-ups under the existing sequence/discussion failure handling.
+automatic follow-ups under the existing chat turn/discussion failure handling.
 This applies the declared error propagation and the user's
 [no-continuation/history clarification](user_exerpts.md#2026-10-20-failure-results-in-history);
 it adds no rollback, new error subsystem or per-recipient failure notification.
@@ -1816,7 +1816,7 @@ private resolved character actor lets PC and selected NPC requests share action
 admission without pretending NPCs are players.
 
 After the originating stack unwinds, each selected utterance uses a fresh GM
-invocation and ordinary approve_action/reject_action for its presented action ID.
+agent turn and ordinary approve_action/reject_action for its presented action ID.
 Each approval commits its own utterance and hearing adjustments independently;
 a later rejection or failure does not undo earlier speech. Yield to the world
 worker between utterances; NPC reply collection waits until the selected set
@@ -1870,7 +1870,7 @@ then lower the sender's hand, so NPC work cannot overtake the input.
 InterventionCheck collects reaction intentions before an action resolves. NPC
 decision calls do not invoke the already-active GM. The GM may approve a proposed
 reaction directly, receive its actual result, then decide the original action.
-Record these intentions through existing child invocations and pending actions
+Record these intentions through existing child agent turns and pending actions
 inside the current turn, not scheduled follow-up responses. Only subsequent dialogue
 uses the world worker's pending NPC responses after the original stack unwinds.
 Nested decisions use the same originating-turn budget, including a decision that
@@ -2024,7 +2024,7 @@ Questioner reviews world artifacts, including that summary and the objects
 created so far, not Storyteller's answer history. During conceptual development
 the summary supplies the artifact under review; construction review includes
 persisted objects. The four declared phases and focused location/NPC development
-reuse these roles and bounded context assembly. Questioner is an invocation role,
+reuse these roles and bounded context assembly. Questioner is an agent turn role,
 not a separate autonomous agent. World creation has no limit on inferences or
 time: a step the server was stopped during is not a failure and runs again when
 the server starts, and only a step that errors fails the world. The world page
@@ -2104,9 +2104,9 @@ existing character's browser session does not choose a new entry placement.
 
 ## Campaign completion
 
-Authority: End Conditions, Epilogue sequence, GM UpdateStoryteller/EndWorld and
+Authority: End Conditions, Epilogue chat turn, GM UpdateStoryteller/EndWorld and
 World detail page. `update_storyteller(summary, referenced_object_ids)` is an
-ordinary nested invocation after consequential events. Typed object trigger
+ordinary nested agent turn after consequential events. Typed object trigger
 metadata identifies events requiring this update. The Storyteller may call
 `end_world(outcome, text)`; Rust also triggers loss when no living PC remains.
 The state transition from playing to epilogue happens once with a reference to
@@ -2136,8 +2136,8 @@ choices derived from the named requirements.
   written from its own history after its last connection is absent for 60 seconds.
   The declaration currently says per player despite multiple character agents.
 - **Failure context:** full errors remain in the original failed record and
-  player/developer display; affected invocations append one brief factual
-  interruption message for the next invocation, including unresolved tool IDs.
+  player/developer display; affected agent turns append one brief factual
+  interruption message for the next agent turn, including unresolved tool IDs.
   No model runs in response to the failure. This reconciles Implementation
   Directives / Chat with immediate propagation and the safety bounds.
 - **Unified time:** implement the declared activities, short resources and

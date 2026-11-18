@@ -478,15 +478,15 @@ mod tests {
                 ..Default::default()
             },
         };
-        let invocation_id = store
-            .start_invocation(None, store.agent_chat(agent).await.unwrap(), None, None)
+        let agent_turn_id = store
+            .start_agent_turn(None, store.agent_chat(agent).await.unwrap(), None, None)
             .await
             .unwrap();
         let inference_id = store
             .start_inference(InferenceInput {
                 agent_id: agent,
-                sequence_id: None,
-                invocation_id,
+                chat_turn_id: None,
+                agent_turn_id,
                 segments: &[],
                 request: &request,
                 model: "test",
@@ -507,7 +507,7 @@ mod tests {
                 }),
                 1,
                 CompactionPolicy {
-                    sequence_id: None,
+                    chat_turn_id: None,
                     compact_before_next_input_tokens: 2,
                     sampling: &Sampling {
                         temperature: 0.0,
@@ -564,7 +564,7 @@ mod tests {
                 panic!("expected a deferred root inference on this world's channel: {event:?}")
             }
         };
-        let cause: i64 = sqlx::query_scalar("SELECT invocation.cause_inference_id FROM inference JOIN invocation ON invocation.id = inference.invocation_id WHERE inference.id = ?")
+        let cause: i64 = sqlx::query_scalar("SELECT agent_turn.cause_inference_id FROM inference JOIN agent_turn ON agent_turn.id = inference.agent_turn_id WHERE inference.id = ?")
             .bind(summary_id).fetch_one(&store.pool()).await.unwrap();
         assert_eq!(
             cause, inference_id,

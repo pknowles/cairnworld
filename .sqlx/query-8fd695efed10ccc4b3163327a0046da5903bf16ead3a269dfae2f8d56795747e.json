@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE agent_turn SET finished_at = CURRENT_TIMESTAMP, outcome = 'settled' WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "8fd695efed10ccc4b3163327a0046da5903bf16ead3a269dfae2f8d56795747e"
+}

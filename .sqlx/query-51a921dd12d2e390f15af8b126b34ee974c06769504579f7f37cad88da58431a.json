@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT chat_turn.id, chat_turn.trigger, chat_turn.started_at, COUNT(inference.id) AS inference_count FROM chat_turn LEFT JOIN inference ON inference.chat_turn_id = chat_turn.id WHERE chat_turn.world_id = ? AND chat_turn.id < ? GROUP BY chat_turn.id ORDER BY chat_turn.id DESC LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "trigger",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "started_at",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "inference_count",
+        "ordinal": 3,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "51a921dd12d2e390f15af8b126b34ee974c06769504579f7f37cad88da58431a"
+}

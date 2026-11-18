@@ -1,6 +1,6 @@
 //! NPC response collections (design.md's NPC speech and responses). Speech an
 //! NPC hears opens a collection in which each hearing NPC may answer; progress is
-//! derived from the invocation, tool-execution and sequence records the steps
+//! derived from the agent turn, tool-execution and chat turn records the steps
 //! produce, never copied into a parallel state machine.
 
 use anyhow::{Context, Result, bail, ensure};
@@ -117,7 +117,7 @@ pub struct Person {
 #[derive(Clone, Copy)]
 pub struct ResponseCollection {
     pub id: i64,
-    pub root_sequence_id: i64,
+    pub root_chat_turn_id: i64,
     pub interaction_group_id: i64,
     pub world_id: i64,
 }
@@ -148,19 +148,19 @@ impl NpcStep {
     }
 }
 
-/// A started decision: its own sequence and invocation, claimed before inference.
+/// A started decision: its own chat turn and agent turn, claimed before inference.
 pub struct DecisionClaim {
-    pub root_sequence_id: i64,
-    pub sequence_id: i64,
-    pub invocation_id: i64,
+    pub root_chat_turn_id: i64,
+    pub chat_turn_id: i64,
+    pub agent_turn_id: i64,
     pub chat: AgentChat,
 }
 
 /// One selected utterance, now a pending action for the GM.
 pub struct ExecutionClaim {
     pub collection_id: i64,
-    pub root_sequence_id: i64,
-    pub sequence_id: i64,
+    pub root_chat_turn_id: i64,
+    pub chat_turn_id: i64,
     pub pending: PendingAction,
     /// Other replies were chosen alongside this one, composed without hearing it.
     pub tied: bool,
@@ -171,7 +171,7 @@ struct Decided {
     decision: Decision,
 }
 
-/// What a new NPC-work sequence answers.
+/// What a new NPC-work chat turn answers.
 enum Cause<'a> {
     /// The messages a collection received, all of them or one NPC's own.
     Received { collection_id: i64, by: Option<i64> },
@@ -188,22 +188,24 @@ impl Store {
     pub(super) async fn offer_npc_responses(
         transaction: &mut Transaction<'_, Sqlite>,
         interaction_group_id: i64,
-        sequence_id: i64,
+        chat_turn_id: i64,
         messages: &[i64],
     ) -> Result<()> {
         let revision = Self::advance_scene_revision(transaction, interaction_group_id).await?;
         // A follow-up belongs to the discussion whose step produced it;
         // anything else is a human turn starting its own.
         let own = sqlx::query!(
-            "SELECT npc_response_collection.id, npc_response_collection.root_sequence_id FROM npc_candidate \
+            "SELECT npc_response_collection.id, npc_response_collection.root_chat_turn_id FROM npc_candidate \
              JOIN npc_response_collection ON npc_response_collection.id = npc_candidate.collection_id \
-             WHERE npc_candidate.execution_sequence_id = ?",
-            sequence_id,
+             WHERE npc_candidate.execution_chat_turn_id = ?",
+            chat_turn_id,
         )
         .fetch_optional(&mut **transaction)
         .await
         .context("finding the discussion this speech continues")?;
-        let root = own.as_ref().map_or(sequence_id, |own| own.root_sequence_id);
+        let root = own
+            .as_ref()
+            .map_or(chat_turn_id, |own| own.root_chat_turn_id);
         let own_collection = own.map(|own| own.id);
         // The selected set's own utterances are its progress, not an outside
         // change, unless something else changed the scene since it was chosen.
@@ -247,7 +249,7 @@ impl Store {
     /// Supersede the interaction group's open collections (carrying the messages they had not
     /// yet answered), then open a collection at `revision` answering those messages
     /// plus `new_sources`, for the NPCs who received any of them and are still
-    /// present. It stays ineligible until the sequence that produced each source
+    /// present. It stays ineligible until the chat turn that produced each source
     /// message has finished successfully.
     async fn replace_pending_npc_responses(
         transaction: &mut Transaction<'_, Sqlite>,
@@ -260,7 +262,7 @@ impl Store {
         let mut sources = Vec::new();
         // `keep_collection` is the selected set executing this very speech.
         let open_collections = sqlx::query!(
-            "SELECT id, root_sequence_id FROM npc_response_collection              WHERE interaction_group_id = ?1 AND state IN ('collecting', 'selected') AND id IS NOT ?2",
+            "SELECT id, root_chat_turn_id FROM npc_response_collection              WHERE interaction_group_id = ?1 AND state IN ('collecting', 'selected') AND id IS NOT ?2",
             interaction_group_id,
             keep_collection,
         )
@@ -284,7 +286,7 @@ impl Store {
             .execute(&mut **transaction)
             .await
             .context("superseding an open collection")?;
-            Self::settle_idle_discussion(transaction, open.root_sequence_id).await?;
+            Self::settle_idle_discussion(transaction, open.root_chat_turn_id).await?;
         }
         sources.extend_from_slice(new_sources);
         sources.sort_unstable();
@@ -314,7 +316,7 @@ impl Store {
             return Ok(());
         }
         let collection_id = sqlx::query_scalar!(
-            "INSERT INTO npc_response_collection (root_sequence_id, interaction_group_id, scene_revision, state) \
+            "INSERT INTO npc_response_collection (root_chat_turn_id, interaction_group_id, scene_revision, state) \
              VALUES (?, ?, ?, 'collecting') RETURNING id",
             root,
             interaction_group_id,
@@ -369,8 +371,8 @@ impl Store {
     ) -> Result<()> {
         sqlx::query!(
             "UPDATE npc_discussion SET state = 'settled' \
-             WHERE root_sequence_id = ?1 AND state = 'ready' \
-               AND NOT EXISTS (SELECT 1 FROM npc_response_collection WHERE root_sequence_id = ?1 \
+             WHERE root_chat_turn_id = ?1 AND state = 'ready' \
+               AND NOT EXISTS (SELECT 1 FROM npc_response_collection WHERE root_chat_turn_id = ?1 \
                                AND state IN ('collecting', 'selected', 'executing'))",
             root,
         )
@@ -382,19 +384,19 @@ impl Store {
 
     /// Finish a human turn, making the collections its speech opened eligible with
     /// the budget it spent, or failing them if the turn failed.
-    pub async fn finish_root_turn(
+    pub async fn finish_chat_turn_with_npc_responses(
         &self,
-        sequence_id: i64,
+        chat_turn_id: i64,
         error: Option<&str>,
         spent: u32,
     ) -> Result<()> {
         let mut transaction = self.pool.begin().await.context("finishing a human turn")?;
-        Self::finish_sequence_in(&mut transaction, sequence_id, error).await?;
+        Self::finish_chat_turn_in(&mut transaction, chat_turn_id, error).await?;
         if error.is_some() {
             sqlx::query!(
                 "UPDATE npc_response_collection SET state = 'failed' \
-                 WHERE root_sequence_id = ? AND state IN ('collecting', 'selected', 'executing')",
-                sequence_id,
+                 WHERE root_chat_turn_id = ? AND state IN ('collecting', 'selected', 'executing')",
+                chat_turn_id,
             )
             .execute(&mut *transaction)
             .await
@@ -402,10 +404,10 @@ impl Store {
         } else {
             let spent = i64::from(spent);
             sqlx::query!(
-                "INSERT INTO npc_discussion (root_sequence_id, spent_total, state) \
-                 SELECT ?1, ?2, 'ready' WHERE EXISTS (SELECT 1 FROM npc_response_collection WHERE root_sequence_id = ?1) \
-                 ON CONFLICT(root_sequence_id) DO UPDATE SET spent_total = excluded.spent_total",
-                sequence_id,
+                "INSERT INTO npc_discussion (root_chat_turn_id, spent_total, state) \
+                 SELECT ?1, ?2, 'ready' WHERE EXISTS (SELECT 1 FROM npc_response_collection WHERE root_chat_turn_id = ?1) \
+                 ON CONFLICT(root_chat_turn_id) DO UPDATE SET spent_total = excluded.spent_total",
+                chat_turn_id,
                 spent,
             )
             .execute(&mut *transaction)
@@ -459,10 +461,10 @@ impl Store {
     }
 
     /// How many inferences the discussion has already spent.
-    pub async fn discussion_spent(&self, root_sequence_id: i64) -> Result<u32> {
+    pub async fn discussion_spent(&self, root_chat_turn_id: i64) -> Result<u32> {
         let spent = sqlx::query_scalar!(
-            "SELECT spent_total FROM npc_discussion WHERE root_sequence_id = ?",
-            root_sequence_id,
+            "SELECT spent_total FROM npc_discussion WHERE root_chat_turn_id = ?",
+            root_chat_turn_id,
         )
         .fetch_one(&self.pool)
         .await
@@ -481,12 +483,12 @@ impl Store {
         let held_interaction_groups =
             serde_json::to_string(held_interaction_groups).context("encoding held groups")?;
         let Some(row) = sqlx::query!(
-            "SELECT npc_response_collection.id, npc_response_collection.root_sequence_id, npc_response_collection.interaction_group_id, \
+            "SELECT npc_response_collection.id, npc_response_collection.root_chat_turn_id, npc_response_collection.interaction_group_id, \
                     npc_response_collection.state, npc_response_collection.scene_revision, \
                     interaction_group.scene_revision AS current_revision \
              FROM npc_response_collection \
              JOIN interaction_group ON interaction_group.id = npc_response_collection.interaction_group_id \
-             JOIN npc_discussion ON npc_discussion.root_sequence_id = npc_response_collection.root_sequence_id \
+             JOIN npc_discussion ON npc_discussion.root_chat_turn_id = npc_response_collection.root_chat_turn_id \
              WHERE interaction_group.world_id = ? AND interaction_group.retired_at IS NULL \
                AND npc_response_collection.interaction_group_id NOT IN (SELECT value FROM json_each(?)) \
                AND npc_response_collection.state IN ('collecting', 'selected') \
@@ -495,9 +497,9 @@ impl Store {
                    SELECT 1 FROM npc_response_source \
                    JOIN message ON message.id = npc_response_source.message_id \
                    LEFT JOIN inference ON inference.id = message.source_inference_id \
-                   JOIN sequence ON sequence.id = COALESCE(message.trigger_sequence_id, inference.sequence_id) \
+                   JOIN chat_turn ON chat_turn.id = COALESCE(message.trigger_chat_turn_id, inference.chat_turn_id) \
                    WHERE npc_response_source.collection_id = npc_response_collection.id \
-                     AND (sequence.finished_at IS NULL OR sequence.error IS NOT NULL)) \
+                     AND (chat_turn.finished_at IS NULL OR chat_turn.error IS NOT NULL)) \
              ORDER BY npc_response_collection.id LIMIT 1",
             world_id,
             held_interaction_groups,
@@ -510,7 +512,7 @@ impl Store {
         };
         let collection = ResponseCollection {
             id: row.id,
-            root_sequence_id: row.root_sequence_id,
+            root_chat_turn_id: row.root_chat_turn_id,
             interaction_group_id: row.interaction_group_id,
             world_id,
         };
@@ -522,7 +524,7 @@ impl Store {
         }
         let waiting = sqlx::query_scalar!(
             "SELECT character_id FROM npc_candidate \
-             WHERE collection_id = ? AND decision_invocation_id IS NULL \
+             WHERE collection_id = ? AND decision_agent_turn_id IS NULL \
              ORDER BY character_id LIMIT 1",
             collection.id,
         )
@@ -556,7 +558,7 @@ impl Store {
         Self::replace_pending_npc_responses(
             &mut transaction,
             collection.interaction_group_id,
-            collection.root_sequence_id,
+            collection.root_chat_turn_id,
             revision,
             None,
             &[],
@@ -568,8 +570,8 @@ impl Store {
             .context("committing a refreshed collection")
     }
 
-    /// Begin one NPC's decision: its own sequence, caused by the speech it
-    /// answers, and its decision invocation, attached to the candidate.
+    /// Begin one NPC's decision: its own chat turn, caused by the speech it
+    /// answers, and its decision agent turn, attached to the candidate.
     pub async fn claim_npc_decision(
         &self,
         collection: &ResponseCollection,
@@ -580,7 +582,7 @@ impl Store {
             .begin()
             .await
             .context("claiming an NPC decision")?;
-        let sequence_id = Self::begin_caused_sequence(
+        let chat_turn_id = Self::begin_caused_chat_turn(
             &mut transaction,
             collection.world_id,
             "npc response",
@@ -598,9 +600,9 @@ impl Store {
         .await
         .context("finding the NPC's agent")?;
         let chat_id = super::history::chat_for_agent(&mut transaction, agent_id).await?;
-        let invocation_id = sqlx::query_scalar!(
-            "INSERT INTO invocation (sequence_id, agent_id, chat_id) VALUES (?, ?, ?) RETURNING id",
-            sequence_id,
+        let agent_turn_id = sqlx::query_scalar!(
+            "INSERT INTO agent_turn (chat_turn_id, agent_id, chat_id) VALUES (?, ?, ?) RETURNING id",
+            chat_turn_id,
             agent_id,
             chat_id,
         )
@@ -608,9 +610,9 @@ impl Store {
         .await
         .context("starting the decision invocation")?;
         let claimed = sqlx::query!(
-            "UPDATE npc_candidate SET decision_invocation_id = ? \
-             WHERE collection_id = ? AND character_id = ? AND decision_invocation_id IS NULL",
-            invocation_id,
+            "UPDATE npc_candidate SET decision_agent_turn_id = ? \
+             WHERE collection_id = ? AND character_id = ? AND decision_agent_turn_id IS NULL",
+            agent_turn_id,
             collection.id,
             character_id,
         )
@@ -627,9 +629,9 @@ impl Store {
             .await
             .context("committing a decision claim")?;
         Ok(DecisionClaim {
-            root_sequence_id: collection.root_sequence_id,
-            sequence_id,
-            invocation_id,
+            root_chat_turn_id: collection.root_chat_turn_id,
+            chat_turn_id,
+            agent_turn_id,
             chat: AgentChat {
                 world_id: collection.world_id,
                 agent_id,
@@ -638,17 +640,17 @@ impl Store {
         })
     }
 
-    /// A sequence caused by what a collection answers: the messages it received
+    /// A chat turn caused by what a collection answers: the messages it received
     /// (only the one NPC's own, for that NPC's decision), or the winners'
     /// proposals.
-    async fn begin_caused_sequence(
+    async fn begin_caused_chat_turn(
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
         trigger: &str,
         cause: Cause<'_>,
     ) -> Result<i64> {
-        let sequence_id = sqlx::query_scalar!(
-            "INSERT INTO sequence (world_id, trigger) VALUES (?, ?) RETURNING id",
+        let chat_turn_id = sqlx::query_scalar!(
+            "INSERT INTO chat_turn (world_id, trigger) VALUES (?, ?) RETURNING id",
             world_id,
             trigger,
         )
@@ -659,8 +661,8 @@ impl Store {
             Cause::Proposals(proposals) => {
                 for proposal in proposals {
                     sqlx::query!(
-                        "INSERT INTO sequence_cause (child_sequence_id, source_tool_execution_id) VALUES (?, ?)",
-                        sequence_id,
+                        "INSERT INTO chat_turn_cause (child_chat_turn_id, source_tool_execution_id) VALUES (?, ?)",
+                        chat_turn_id,
                         proposal,
                     )
                     .execute(&mut **transaction)
@@ -684,8 +686,8 @@ impl Store {
                 .context("loading the messages the collection answers")?;
                 for message in messages {
                     sqlx::query!(
-                        "INSERT INTO sequence_cause (child_sequence_id, source_message_id) VALUES (?, ?)",
-                        sequence_id,
+                        "INSERT INTO chat_turn_cause (child_chat_turn_id, source_message_id) VALUES (?, ?)",
+                        chat_turn_id,
                         message,
                     )
                     .execute(&mut **transaction)
@@ -694,11 +696,11 @@ impl Store {
                 }
             }
         }
-        Ok(sequence_id)
+        Ok(chat_turn_id)
     }
 
     /// Record a valid decision's result in the NPC's history and finish its
-    /// invocation and sequence, with the discussion's budget checkpoint, in one
+    /// agent turn and chat turn, with the discussion's budget checkpoint, in one
     /// transaction.
     pub async fn finish_npc_decision(
         &self,
@@ -716,14 +718,14 @@ impl Store {
         Self::record_decision_call(
             &mut transaction,
             claim.chat.chat_id,
-            claim.invocation_id,
+            claim.agent_turn_id,
             inference_id,
             call,
             result,
         )
         .await?;
-        Self::finish_sequence_in(&mut transaction, claim.sequence_id, None).await?;
-        Self::save_discussion_budget(&mut transaction, claim.root_sequence_id, spent).await?;
+        Self::finish_chat_turn_in(&mut transaction, claim.chat_turn_id, None).await?;
+        Self::save_discussion_budget(&mut transaction, claim.root_chat_turn_id, spent).await?;
         transaction
             .commit()
             .await
@@ -731,11 +733,11 @@ impl Store {
     }
 
     /// Give an NPC's decision call its result in the NPC's history and end the
-    /// invocation that asked for it. Returns the call's tool execution.
+    /// agent turn that asked for it. Returns the call's tool execution.
     async fn record_decision_call(
         transaction: &mut Transaction<'_, Sqlite>,
         chat_id: i64,
-        invocation_id: i64,
+        agent_turn_id: i64,
         inference_id: i64,
         call: &ToolCall,
         result: &str,
@@ -767,8 +769,8 @@ impl Store {
         .await
         .context("completing the decision call")?;
         sqlx::query!(
-            "UPDATE invocation SET finished_at = CURRENT_TIMESTAMP, outcome = 'settled' WHERE id = ?",
-            invocation_id,
+            "UPDATE agent_turn SET finished_at = CURRENT_TIMESTAMP, outcome = 'settled' WHERE id = ?",
+            agent_turn_id,
         )
         .execute(&mut **transaction)
         .await
@@ -801,12 +803,12 @@ impl Store {
     }
 
     /// Record an NPC's answer to an InterventionCheck: the decision call and
-    /// its result, ending the invocation that asked. Returns the call's tool
+    /// its result, ending the agent turn that asked. Returns the call's tool
     /// execution, which a proposed reaction is requested by.
     pub async fn record_reaction(
         &self,
         chat: AgentChat,
-        invocation_id: i64,
+        agent_turn_id: i64,
         inference_id: i64,
         call: &ToolCall,
         result: &str,
@@ -815,7 +817,7 @@ impl Store {
         let execution_id = Self::record_decision_call(
             &mut transaction,
             chat.chat_id,
-            invocation_id,
+            agent_turn_id,
             inference_id,
             call,
             result,
@@ -829,10 +831,10 @@ impl Store {
     }
 
     /// An NPC's answer to an InterventionCheck failed: close any call of its
-    /// inference that got no result and end the invocation with the real error.
+    /// inference that got no result and end the agent turn with the real error.
     pub async fn fail_reaction(
         &self,
-        invocation_id: i64,
+        agent_turn_id: i64,
         inference_id: Option<i64>,
         error: &str,
     ) -> Result<()> {
@@ -849,9 +851,9 @@ impl Store {
             .await?;
         }
         sqlx::query!(
-            "UPDATE invocation SET finished_at = CURRENT_TIMESTAMP, outcome = 'error' \
+            "UPDATE agent_turn SET finished_at = CURRENT_TIMESTAMP, outcome = 'error' \
              WHERE id = ? AND finished_at IS NULL",
-            invocation_id,
+            agent_turn_id,
         )
         .execute(&mut *transaction)
         .await
@@ -867,7 +869,7 @@ impl Store {
         &self,
         world_id: i64,
         character_id: i64,
-        sequence_id: i64,
+        chat_turn_id: i64,
         requesting_tool_execution_id: i64,
         (tool, arguments): (&str, &str),
         reacts_to: Option<i64>,
@@ -878,7 +880,7 @@ impl Store {
                     world_id,
                     character_id,
                 },
-                sequence_id,
+                chat_turn_id,
                 requesting_tool_execution_id,
                 tool,
                 arguments,
@@ -905,7 +907,7 @@ impl Store {
     ) -> Result<()> {
         let spent = i64::from(spent);
         sqlx::query!(
-            "UPDATE npc_discussion SET spent_total = ? WHERE root_sequence_id = ?",
+            "UPDATE npc_discussion SET spent_total = ? WHERE root_chat_turn_id = ?",
             spent,
             root,
         )
@@ -920,8 +922,8 @@ impl Store {
     /// names a decision inference whose tool call got no result.
     pub async fn fail_npc_discussion(
         &self,
-        root_sequence_id: i64,
-        failing_sequence_id: i64,
+        root_chat_turn_id: i64,
+        failing_chat_turn_id: i64,
         unfinished: Option<(i64, Option<i64>)>,
         error: &str,
     ) -> Result<()> {
@@ -930,7 +932,7 @@ impl Store {
             .begin()
             .await
             .context("failing an NPC discussion")?;
-        if let Some((invocation_id, inference_id)) = unfinished {
+        if let Some((agent_turn_id, inference_id)) = unfinished {
             if let Some(inference_id) = inference_id {
                 Self::close_tool_calls(
                     &mut transaction,
@@ -943,28 +945,28 @@ impl Store {
                 .await?;
             }
             sqlx::query!(
-                "UPDATE invocation SET finished_at = CURRENT_TIMESTAMP, outcome = 'error' \
+                "UPDATE agent_turn SET finished_at = CURRENT_TIMESTAMP, outcome = 'error' \
                  WHERE id = ? AND finished_at IS NULL",
-                invocation_id,
+                agent_turn_id,
             )
             .execute(&mut *transaction)
             .await
             .context("ending the failed invocation")?;
         }
-        Self::finish_sequence_in(&mut transaction, failing_sequence_id, Some(error)).await?;
+        Self::finish_chat_turn_in(&mut transaction, failing_chat_turn_id, Some(error)).await?;
         sqlx::query!(
-            "UPDATE npc_discussion SET state = 'failed', failure_sequence_id = ? \
-             WHERE root_sequence_id = ? AND state <> 'failed'",
-            failing_sequence_id,
-            root_sequence_id,
+            "UPDATE npc_discussion SET state = 'failed', failure_chat_turn_id = ? \
+             WHERE root_chat_turn_id = ? AND state <> 'failed'",
+            failing_chat_turn_id,
+            root_chat_turn_id,
         )
         .execute(&mut *transaction)
         .await
         .context("failing the discussion")?;
         sqlx::query!(
             "UPDATE npc_response_collection SET state = 'failed' \
-             WHERE root_sequence_id = ? AND state IN ('collecting', 'selected', 'executing')",
-            root_sequence_id,
+             WHERE root_chat_turn_id = ? AND state IN ('collecting', 'selected', 'executing')",
+            root_chat_turn_id,
         )
         .execute(&mut *transaction)
         .await
@@ -975,10 +977,10 @@ impl Store {
             .context("committing a failed discussion")
     }
 
-    /// Stop a discussion whose step failed before it had a sequence of its
-    /// own to carry the error. The failure becomes a finished, failed sequence
+    /// Stop a discussion whose step failed before it had a chat turn of its
+    /// own to carry the error. The failure becomes a finished, failed chat turn
     /// caused by the speech the collection answers, so players see it where that
-    /// speech was said. Returns that sequence, or `None` if the discussion had
+    /// speech was said. Returns that chat turn, or `None` if the discussion had
     /// already failed.
     pub async fn ensure_discussion_failed(
         &self,
@@ -991,8 +993,8 @@ impl Store {
             .await
             .context("failing an NPC discussion")?;
         let state = sqlx::query_scalar!(
-            "SELECT state FROM npc_discussion WHERE root_sequence_id = ?",
-            collection.root_sequence_id,
+            "SELECT state FROM npc_discussion WHERE root_chat_turn_id = ?",
+            collection.root_chat_turn_id,
         )
         .fetch_one(&mut *transaction)
         .await
@@ -1000,7 +1002,7 @@ impl Store {
         let failure = if state == "failed" {
             None
         } else {
-            let sequence_id = Self::begin_caused_sequence(
+            let chat_turn_id = Self::begin_caused_chat_turn(
                 &mut transaction,
                 collection.world_id,
                 "npc discussion failed",
@@ -1010,20 +1012,20 @@ impl Store {
                 },
             )
             .await?;
-            Self::finish_sequence_in(&mut transaction, sequence_id, Some(error)).await?;
+            Self::finish_chat_turn_in(&mut transaction, chat_turn_id, Some(error)).await?;
             sqlx::query!(
-                "UPDATE npc_discussion SET state = 'failed', failure_sequence_id = ? WHERE root_sequence_id = ?",
-                sequence_id,
-                collection.root_sequence_id,
+                "UPDATE npc_discussion SET state = 'failed', failure_chat_turn_id = ? WHERE root_chat_turn_id = ?",
+                chat_turn_id,
+                collection.root_chat_turn_id,
             )
             .execute(&mut *transaction)
             .await
             .context("failing the discussion")?;
-            Some(sequence_id)
+            Some(chat_turn_id)
         };
         sqlx::query!(
-            "UPDATE npc_response_collection SET state = 'failed' WHERE root_sequence_id = ? AND state IN ('collecting', 'selected', 'executing')",
-            collection.root_sequence_id,
+            "UPDATE npc_response_collection SET state = 'failed' WHERE root_chat_turn_id = ? AND state IN ('collecting', 'selected', 'executing')",
+            collection.root_chat_turn_id,
         )
         .execute(&mut *transaction)
         .await
@@ -1039,7 +1041,7 @@ impl Store {
         let rows = sqlx::query!(
             "SELECT npc_candidate.character_id, inference.output AS \"output!: i64\" \
              FROM npc_candidate \
-             JOIN inference ON inference.invocation_id = npc_candidate.decision_invocation_id \
+             JOIN inference ON inference.agent_turn_id = npc_candidate.decision_agent_turn_id \
                            AND inference.ordinal = 0 \
              WHERE npc_candidate.collection_id = ? \
              ORDER BY npc_candidate.character_id",
@@ -1131,7 +1133,7 @@ impl Store {
             collection.id
         );
         if winners.is_empty() {
-            Self::settle_idle_discussion(&mut transaction, collection.root_sequence_id).await?;
+            Self::settle_idle_discussion(&mut transaction, collection.root_chat_turn_id).await?;
         }
         transaction
             .commit()
@@ -1139,7 +1141,7 @@ impl Store {
             .context("committing a collection's selection")
     }
 
-    /// Start taking the next selected utterance to the GM: its own sequence,
+    /// Start taking the next selected utterance to the GM: its own chat turn,
     /// caused by the NPC's proposal, with the proposal submitted as a pending
     /// action for that NPC.
     pub async fn claim_npc_execution(
@@ -1172,7 +1174,7 @@ impl Store {
         .await
         .context("listing the selected replies")?;
         let character_id = sqlx::query_scalar!(
-            "SELECT character_id FROM npc_candidate              WHERE collection_id = ? AND selected = 1 AND execution_sequence_id IS NULL              ORDER BY character_id LIMIT 1",
+            "SELECT character_id FROM npc_candidate              WHERE collection_id = ? AND selected = 1 AND execution_chat_turn_id IS NULL              ORDER BY character_id LIMIT 1",
             collection.id,
         )
         .fetch_optional(&mut *transaction)
@@ -1187,14 +1189,14 @@ impl Store {
             bail!("selected NPC {character_id} has no proposal");
         };
         let execution_id = sqlx::query_scalar!(
-            "SELECT tool_execution.id FROM npc_candidate              JOIN inference ON inference.invocation_id = npc_candidate.decision_invocation_id                            AND inference.ordinal = 0              JOIN tool_execution ON tool_execution.inference_id = inference.id AND tool_execution.ordinal = 0              WHERE npc_candidate.collection_id = ? AND npc_candidate.character_id = ?",
+            "SELECT tool_execution.id FROM npc_candidate              JOIN inference ON inference.agent_turn_id = npc_candidate.decision_agent_turn_id                            AND inference.ordinal = 0              JOIN tool_execution ON tool_execution.inference_id = inference.id AND tool_execution.ordinal = 0              WHERE npc_candidate.collection_id = ? AND npc_candidate.character_id = ?",
             collection.id,
             character_id,
         )
         .fetch_one(&mut *transaction)
         .await
         .context("finding the proposal's call")?;
-        let sequence_id = Self::begin_caused_sequence(
+        let chat_turn_id = Self::begin_caused_chat_turn(
             &mut transaction,
             collection.world_id,
             "npc speech",
@@ -1202,8 +1204,8 @@ impl Store {
         )
         .await?;
         sqlx::query!(
-            "UPDATE npc_candidate SET execution_sequence_id = ? WHERE collection_id = ? AND character_id = ?",
-            sequence_id,
+            "UPDATE npc_candidate SET execution_chat_turn_id = ? WHERE collection_id = ? AND character_id = ?",
+            chat_turn_id,
             collection.id,
             character_id,
         )
@@ -1216,7 +1218,7 @@ impl Store {
                 world_id: collection.world_id,
                 character_id,
             },
-            sequence_id,
+            chat_turn_id,
             execution_id,
             (proposal.tool.as_str(), &proposal.arguments),
         )
@@ -1227,8 +1229,8 @@ impl Store {
             .context("committing a collection's execution claim")?;
         Ok(ExecutionClaim {
             collection_id: collection.id,
-            root_sequence_id: collection.root_sequence_id,
-            sequence_id,
+            root_chat_turn_id: collection.root_chat_turn_id,
+            chat_turn_id,
             pending,
             tied: selected.len() > 1,
         })
@@ -1243,16 +1245,16 @@ impl Store {
             .begin()
             .await
             .context("finishing a collection's execution")?;
-        Self::finish_sequence_in(&mut transaction, claim.sequence_id, None).await?;
+        Self::finish_chat_turn_in(&mut transaction, claim.chat_turn_id, None).await?;
         sqlx::query!(
-            "UPDATE npc_response_collection SET state = CASE WHEN EXISTS (                  SELECT 1 FROM npc_candidate WHERE collection_id = ?1 AND selected = 1                    AND execution_sequence_id IS NULL) THEN 'selected' ELSE 'settled' END              WHERE id = ?1 AND state = 'executing'",
+            "UPDATE npc_response_collection SET state = CASE WHEN EXISTS (                  SELECT 1 FROM npc_candidate WHERE collection_id = ?1 AND selected = 1                    AND execution_chat_turn_id IS NULL) THEN 'selected' ELSE 'settled' END              WHERE id = ?1 AND state = 'executing'",
             claim.collection_id,
         )
         .execute(&mut *transaction)
         .await
         .context("returning the collection to the worker")?;
-        Self::save_discussion_budget(&mut transaction, claim.root_sequence_id, spent).await?;
-        Self::settle_idle_discussion(&mut transaction, claim.root_sequence_id).await?;
+        Self::save_discussion_budget(&mut transaction, claim.root_chat_turn_id, spent).await?;
+        Self::settle_idle_discussion(&mut transaction, claim.root_chat_turn_id).await?;
         transaction
             .commit()
             .await

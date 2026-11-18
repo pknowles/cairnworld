@@ -286,7 +286,7 @@ impl NarrationTools {
                 }
                 game.world(pending.world_id)?
                     .publish(crate::inspection::DevEvent::Changed {
-                        sequence_id: Some(pending.sequence_id),
+                        chat_turn_id: Some(pending.chat_turn_id),
                         inference_id: None,
                     });
                 *captured.lock().expect("narration lock poisoned") = Some(Draft {
@@ -341,10 +341,10 @@ impl NarrationTools {
     }
 
     /// The narration the GM's call captured, to deliver in `group_id` from
-    /// `sequence_id`. A turn that ended through a narrate tool always has one.
+    /// `chat_turn_id`. A turn that ended through a narrate tool always has one.
     pub fn finish(
         &self,
-        (interaction_group_id, sequence_id): (i64, i64),
+        (interaction_group_id, chat_turn_id): (i64, i64),
         inference_id: i64,
         actor: Option<i64>,
     ) -> Result<Narration> {
@@ -362,7 +362,7 @@ impl NarrationTools {
         Ok(Narration {
             interaction_group_id,
             inference_id,
-            sequence_id,
+            chat_turn_id,
             actor,
             audience,
             opens_scene: false,
@@ -463,7 +463,7 @@ where
         interaction_group_id: i64,
         scope: NarrationScope,
         request: String,
-        sequence_id: i64,
+        chat_turn_id: i64,
         budget: &Budget,
         call: &CallContext,
     ) -> Result<Narration> {
@@ -483,14 +483,14 @@ where
         let narrate = NarrationTools::new(self, scope)?;
         let reminder = narrate.reminder()?;
         self.store
-            .append_instruction(chat, &Message::text(Role::User, request), sequence_id)
+            .append_instruction(chat, &Message::text(Role::User, request), chat_turn_id)
             .await
             .context("storing the GM's narration request")?;
         let settled = self
             .complete_turn(
                 budget,
                 call,
-                agent::Turn {
+                agent::AgentTurn {
                     events: world.events.clone(),
                     chat,
                     static_messages: &[role],
@@ -505,7 +505,7 @@ where
             .await
             .context("asking the group GM to narrate")?;
         narrate.finish(
-            (interaction_group_id, sequence_id),
+            (interaction_group_id, chat_turn_id),
             settled.inference_id,
             actor,
         )
