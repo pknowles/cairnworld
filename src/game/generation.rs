@@ -375,7 +375,7 @@ where
             .store
             .begin_chat_turn(world.id, "world generation")
             .await
-            .context("starting a world generation sequence")?;
+            .context("starting a world generation chat turn")?;
         // Making a world takes as long as it takes: it is bounded by the model's
         // own output limits, not by a count of inferences.
         let limits = Limits {
@@ -401,7 +401,7 @@ where
         self.store
             .finish_chat_turn(chat_turn.id, error.as_deref())
             .await
-            .context("finishing a world generation sequence")?;
+            .context("finishing a world generation chat turn")?;
         if let Some(error) = error {
             tracing::error!(world_id = world.id, chat_turn_id = chat_turn.id, %error, "world generation failed");
             self.store

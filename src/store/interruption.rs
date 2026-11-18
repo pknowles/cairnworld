@@ -372,7 +372,7 @@ impl Store {
             sqlx::query_scalar!("SELECT id FROM chat_turn WHERE finished_at IS NULL ORDER BY id")
                 .fetch_all(&mut *transaction)
                 .await
-                .context("finding interrupted sequences")?;
+                .context("finding interrupted chat turns")?;
         for chat_turn_id in chat_turns {
             Self::close_pending_actions(
                 &mut transaction,
@@ -392,7 +392,7 @@ impl Store {
         )
         .execute(&mut *transaction)
         .await
-        .context("marking interrupted invocations")?;
+        .context("marking interrupted agent turns")?;
         // A world still being made simply runs its step again on restart, so
         // that step is not a failure.
         sqlx::query!(
@@ -410,7 +410,7 @@ impl Store {
         )
         .execute(&mut *transaction)
         .await
-        .context("marking interrupted sequences")?;
+        .context("marking interrupted chat turns")?;
         Self::fail_interrupted_discussions(&mut transaction).await?;
         transaction
             .commit()

@@ -7,14 +7,14 @@ Pending remaining implementation and verification; not a completed plan.
 The user prioritized game time over waiting for the graph on 2026-11-17.
 Finish verification of the existing GM ownership implementation in the main
 sequence in [todo.md](todo.md), then proceed through Character builder and the
-[chat, interaction-group and turn renames](chat-interaction-group-and-turn-names.md)
+[chat, interaction-group and turn renames](archive/chat-interaction-group-and-turn-names.md)
 to Unified game time. The graph and continuous history view are independent
 inspector work: neither is a prerequisite for that sequence. Keep the current
 chat browser usable until the complete replacement is verified; no temporary
 replacement interface is required.
 
 The inspector can be implemented in a separately assigned worktree without GPU
-inference, after the [chat, interaction-group and turn rename plan](chat-interaction-group-and-turn-names.md)
+inference, after the [chat, interaction-group and turn rename plan](archive/chat-interaction-group-and-turn-names.md)
 is completed, verified and committed. The inspector worktree must include those
 commits before parallel inspector work starts. That plan owns the shared chat/source
 renames; this plan uses its target names. Reuse the existing chat records and IDs

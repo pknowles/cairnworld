@@ -261,7 +261,7 @@ impl Store {
         )
         .execute(&self.pool)
         .await
-        .with_context(|| format!("moving action {action_id} to the sequence deciding it"))?;
+        .with_context(|| format!("moving action {action_id} to the chat turn deciding it"))?;
         Ok(())
     }
 }

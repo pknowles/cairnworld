@@ -766,11 +766,11 @@ async fn replay_detached(
     let chat_turn = store
         .begin_chat_turn(chat.world_id(), "detached replay")
         .await
-        .context("starting detached replay sequence")?;
+        .context("starting detached replay chat turn")?;
     let agent_turn_id = store
         .start_agent_turn(Some(chat_turn.id), chat, None, None)
         .await
-        .context("starting detached replay invocation")?;
+        .context("starting detached replay agent turn")?;
     let run = context::run_prompt_parts(
         store,
         backend,
@@ -802,7 +802,7 @@ async fn replay_detached(
     store
         .finish_agent_turn(agent_turn_id, outcome)
         .await
-        .context("finishing detached replay invocation")?;
+        .context("finishing detached replay agent turn")?;
     store
         .finish_chat_turn(
             chat_turn.id,
@@ -813,6 +813,6 @@ async fn replay_detached(
                 .as_deref(),
         )
         .await
-        .context("finishing detached replay sequence")?;
+        .context("finishing detached replay chat turn")?;
     run.result.context("running inference")
 }

@@ -16,7 +16,7 @@ use crate::tools::reject;
 // The kinds of top-level object the Questioner reviews, and the allowed values
 // of the Storyteller and Questioner tools' `object` argument. These names are what the models
 // read, so `Group` keeps its word until the model-facing names are chosen separately from the
-// code's `InteractionGroup` (plans/chat-interaction-group-and-turn-names.md).
+// code's `InteractionGroup` (plans/agent-tuning.md, "Model-facing interaction group wording").
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "snake_case")]
 #[schemars(inline)]
@@ -329,7 +329,7 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("creating group {}", interaction_group.name))?
+        .with_context(|| format!("creating interaction interaction group {}", interaction_group.name))?
         .last_insert_rowid();
         Self::attach_chat(transaction, chat_id, interaction_group_id).await?;
         Ok(interaction_group_id)

@@ -1,6 +1,8 @@
 # Consistent chat, interaction-group and turn names
 
-Pending implementation and verification. Comes before [Character builder](character-builder.md)
+Completed and verified 2026-11-17, except the model-facing wording, which moved to
+[agent tuning](../agent-tuning.md#model-facing-interaction-group-wording). This plan is a record; it is
+no longer maintained. It originally came before [Character builder](character-builder.md)
 (which removes `character_group`), before Unified game time and before any
 parallel inspector implementation. The `character_group` table is renamed here
 like everything else (to `character_interaction_group`, column

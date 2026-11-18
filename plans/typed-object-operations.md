@@ -1,8 +1,8 @@
 # Typed object operations
 
 Pending implementation and verification. Comes after [Character builder](character-builder.md)
-and the [chat, interaction-group and turn renames](chat-interaction-group-and-turn-names.md),
-and uses their names: `InteractionGroup` for what is now a group,
+and the [chat, interaction-group and turn renames](archive/chat-interaction-group-and-turn-names.md),
+and uses their names: `InteractionGroup` for what is now an interaction group,
 and `store/npc.rs` for NPC objects (its current contents become `store/npc_responses.rs`).
 
 ## Goal and authority
@@ -47,7 +47,7 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
 - `insert` (shared by scenario installation and the Storyteller's tools), `create` (the stage, name
   and reference checks, then `insert`), `update`, `delete`, `describe` and `export`, as one `impl`.
 
-Interaction groups have describe, review, existence and name operations, and no create, update
+Interaction interaction groups have describe, review, existence and name operations, and no create, update
 or delete through these tools (design.md's Storyteller tools: no DeleteGroup tool; a set goes with
 its last character).
 
@@ -66,7 +66,7 @@ type, kept compile-time checked:
 The refusal texts ("There is no npc with id 9 in the world. Existing npc ids: …", "The world already
 has …") come from one shared function each, so their wording stays identical.
 
-**References.** Today `scenario::Npc` names its group, and `scenario::Connection` names its two
+**References.** Today `scenario::Npc` names its interaction group, and `scenario::Connection` names its two
 locations. Creation knows these by ID, so `create_npc` and `create_connection` fill the names with
 empty strings. In the target model, the object structs hold only their own data. Each reference is
 an argument to `insert` and `create` (`location_id`, `from_id`/`to_id`, `item_type_id`), and the

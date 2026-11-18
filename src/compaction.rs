@@ -34,7 +34,7 @@ pub async fn run<B: Backend>(
     let agent_turn_id = store
         .start_agent_turn(job.chat_turn_id, job.chat, None, job.cause_inference_id)
         .await
-        .context("starting deferred compaction invocation")?;
+        .context("starting deferred compaction agent turn")?;
     let result = Compaction {
         store,
         backend,
@@ -58,7 +58,7 @@ pub async fn run<B: Backend>(
         tracing::error!(
             agent_turn_id,
             error = %format!("{finish_error:#}"),
-            "failed to finish deferred compaction invocation"
+            "failed to finish deferred compaction agent turn"
         );
     }
     result

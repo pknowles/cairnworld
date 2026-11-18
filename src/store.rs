@@ -500,6 +500,9 @@ pub struct PlayerChatEntry {
     pub chat_turn_id: Option<i64>,
 }
 
+/// The record of one started chat turn: everything one external event (a player message, entering
+/// the world, a deadline) triggers across all agents. It is the `chat_turn` row; the game's `ChatTurn`
+/// holds it while the turn runs, and `AgentTurn`s nest inside it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatTurnRecord {
     pub id: i64,
@@ -1316,7 +1319,7 @@ impl Store {
         let (starting_interaction_group_id, starting_position) =
             Self::owner_start(&mut transaction, invitation.world_id)
                 .await
-                .context("finding invitation world starting group")?
+                .context("finding invitation world starting interaction group")?
                 .with_context(|| {
                     format!(
                         "world {} has no owner Adventurer group",
@@ -1396,7 +1399,7 @@ impl Store {
         )
         .execute(&self.pool)
         .await
-        .with_context(|| format!("starting {trigger} sequence in world {world_id}"))?;
+        .with_context(|| format!("starting {trigger} chat turn in world {world_id}"))?;
         Ok(ChatTurnRecord {
             id: result.last_insert_rowid(),
             world_id,
@@ -1414,12 +1417,12 @@ impl Store {
             .pool
             .begin()
             .await
-            .with_context(|| format!("finishing sequence {chat_turn_id}"))?;
+            .with_context(|| format!("finishing chat turn {chat_turn_id}"))?;
         Self::finish_chat_turn_in(&mut transaction, chat_turn_id, error).await?;
         transaction
             .commit()
             .await
-            .with_context(|| format!("finishing sequence {chat_turn_id}"))
+            .with_context(|| format!("finishing chat turn {chat_turn_id}"))
     }
 
     pub(super) async fn finish_chat_turn_in(
@@ -1437,10 +1440,10 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("finishing sequence {chat_turn_id}"))?;
+        .with_context(|| format!("finishing chat turn {chat_turn_id}"))?;
         ensure!(
             result.rows_affected() == 1,
-            "sequence {chat_turn_id} is missing or already finished"
+            "chat turn {chat_turn_id} is missing or already finished"
         );
         // A failed turn leaves no action for a later GM turn to approve.
         if let Some(error) = error {
@@ -1479,7 +1482,7 @@ impl Store {
         )
         .execute(&self.pool)
         .await
-        .with_context(|| format!("starting invocation for agent {agent_id}"))?;
+        .with_context(|| format!("starting agent turn for agent {agent_id}"))?;
         Ok(result.last_insert_rowid())
     }
 
@@ -1497,10 +1500,10 @@ impl Store {
         )
         .execute(&self.pool)
         .await
-        .with_context(|| format!("finishing invocation {agent_turn_id}"))?;
+        .with_context(|| format!("finishing agent turn {agent_turn_id}"))?;
         ensure!(
             result.rows_affected() == 1,
-            "invocation {agent_turn_id} is missing or already finished"
+            "agent turn {agent_turn_id} is missing or already finished"
         );
         Ok(())
     }
@@ -1522,7 +1525,7 @@ impl Store {
         )
         .fetch_optional(&self.pool)
         .await
-        .with_context(|| format!("resolving parent inference for invocation {agent_turn_id}"))
+        .with_context(|| format!("resolving parent inference for agent turn {agent_turn_id}"))
     }
 
     /// Create an account only when its verified OAuth email is first seen.
@@ -1906,8 +1909,8 @@ impl Store {
         let (starting_interaction_group_id, starting_position) =
             Self::owner_start(&mut transaction, world_id)
                 .await
-                .context("loading world starting group")?
-                .with_context(|| format!("world {world_id} has no starting group"))?;
+                .context("loading world starting interaction group")?
+                .with_context(|| format!("world {world_id} has no starting interaction group"))?;
         let (character_id, agent_id, _) =
             Self::create_adventurer(&mut transaction, member_id, world_id).await?;
         Self::place_adventurer(
@@ -1948,7 +1951,7 @@ impl Store {
         .map(|row| (row.interaction_group_id, row.description))
         .fetch_optional(connection)
         .await
-        .context("selecting owner starting group")
+        .context("selecting owner starting interaction group")
     }
 
     /// Load exactly the player-visible state for the member's current location.
@@ -2049,8 +2052,8 @@ impl Store {
         )
         .fetch_optional(&self.pool)
         .await
-        .with_context(|| format!("loading group for character {character_id}"))?
-        .with_context(|| format!("character {character_id} has no group"))
+        .with_context(|| format!("loading interaction group for character {character_id}"))?
+        .with_context(|| format!("character {character_id} has no interaction group"))
     }
 
     /// The world an interaction group belongs to.
@@ -2061,8 +2064,8 @@ impl Store {
         )
         .fetch_optional(&self.pool)
         .await
-        .with_context(|| format!("looking up world for group {interaction_group_id}"))?
-        .with_context(|| format!("group {interaction_group_id} does not exist"))
+        .with_context(|| format!("looking up world for interaction group {interaction_group_id}"))?
+        .with_context(|| format!("interaction group {interaction_group_id} does not exist"))
     }
 
     /// This agent's chat, with its ordered bounded sources (the chats it continues) and, when
@@ -2104,7 +2107,7 @@ impl Store {
             )
             .fetch_optional(&self.pool)
             .await
-            .with_context(|| format!("checking current group head for chat {chat_id}"))?;
+            .with_context(|| format!("checking current interaction group head for chat {chat_id}"))?;
             nodes.push(ChatNode {
                 chat_id,
                 sources,
@@ -2152,7 +2155,7 @@ impl Store {
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading party presence for group {interaction_group_id}"))
+        .with_context(|| format!("loading party presence for interaction group {interaction_group_id}"))
     }
 
     /// Creation-ready, connected characters participate in arrival/departure
@@ -2165,7 +2168,7 @@ impl Store {
             .pool
             .acquire()
             .await
-            .context("acquiring group presence connection")?;
+            .context("acquiring interaction group presence connection")?;
         Self::ready_online_characters(&mut connection, interaction_group_id).await
     }
 
@@ -2179,7 +2182,7 @@ impl Store {
              WHERE interaction_group_id = ? AND absent_since IS NULL AND json_type(sheet, '$.ready') = 'true' \
              ORDER BY character_interaction_group.character_id",
             interaction_group_id,
-        ).fetch_all(connection).await.with_context(|| format!("loading ready online characters for group {interaction_group_id}"))
+        ).fetch_all(connection).await.with_context(|| format!("loading ready online characters for interaction group {interaction_group_id}"))
     }
 
     /// The current announced set and any outstanding transition deadline for
@@ -2195,7 +2198,7 @@ impl Store {
         )
         .fetch_one(&self.pool)
         .await
-        .with_context(|| format!("loading presence narration state for group {interaction_group_id}"))?
+        .with_context(|| format!("loading presence narration state for interaction group {interaction_group_id}"))?
         .try_into()
     }
 
@@ -2247,7 +2250,7 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("announcing presence for group {interaction_group_id}"))?
+        .with_context(|| format!("announcing presence for interaction group {interaction_group_id}"))?
         .rows_affected();
         ensure!(
             updated == 1,
@@ -2453,8 +2456,8 @@ impl Store {
         )
         .fetch_optional(&self.pool)
         .await
-        .with_context(|| format!("scheduling presence deadline for group {interaction_group_id}"))?
-        .with_context(|| format!("presence narration for group {interaction_group_id} changed before scheduling"))
+        .with_context(|| format!("scheduling presence deadline for interaction group {interaction_group_id}"))?
+        .with_context(|| format!("presence narration for interaction group {interaction_group_id} changed before scheduling"))
     }
 
     /// The display name of one character, for attributing an action to the GM.
@@ -2622,12 +2625,12 @@ impl Store {
             .pool
             .begin()
             .await
-            .context("starting group narration delivery")?;
+            .context("starting interaction group narration delivery")?;
         Self::append_interaction_group_narration_in(&mut transaction, world_id, narration).await?;
         transaction
             .commit()
             .await
-            .context("committing group narration delivery")
+            .context("committing interaction group narration delivery")
     }
 
     pub async fn append_presence_narration(
@@ -2669,7 +2672,7 @@ impl Store {
             )
             .execute(&mut **transaction)
             .await
-            .context("recording that the group's scene was narrated")?;
+            .context("recording that the interaction group's scene was narrated")?;
         }
         let heard_by_npcs = Self::store_narration_texts(
             transaction,
@@ -2711,7 +2714,7 @@ impl Store {
         )
         .fetch_all(&mut **transaction)
         .await
-        .context("finding connected player agents in narrated group")?
+        .context("finding connected player agents in narrated interaction group")?
         .into_iter()
         .map(|row| Hearer {
             agent_id: row.agent_id,
@@ -2728,7 +2731,7 @@ impl Store {
             )
             .fetch_all(&mut **transaction)
             .await
-            .context("finding the NPCs in the narrated group")?
+            .context("finding the NPCs in the narrated interaction group")?
             .into_iter()
             .map(|row| Hearer {
                 agent_id: row.agent_id,
@@ -2792,7 +2795,7 @@ impl Store {
         .with_context(|| {
             format!("loading whether group {interaction_group_id} has its scene narrated")
         })?
-        .with_context(|| format!("group {interaction_group_id} does not exist"))
+        .with_context(|| format!("interaction group {interaction_group_id} does not exist"))
     }
 
     /// The NPCs currently in an interaction group.
@@ -2806,7 +2809,7 @@ impl Store {
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading the NPCs in group {interaction_group_id}"))
+        .with_context(|| format!("loading the NPCs in interaction group {interaction_group_id}"))
     }
 
     /// The characters currently in an interaction group, players and NPCs.
@@ -2820,7 +2823,7 @@ impl Store {
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading the characters in group {interaction_group_id}"))
+        .with_context(|| format!("loading the characters in interaction group {interaction_group_id}"))
     }
 
     /// Mark an agent's plain-text reply as refused, so Developer Mode flags it.
@@ -2857,14 +2860,14 @@ impl Store {
         ).map(|row| (row.interaction_group_id, row.location_id, row.location_name, row.location_description, row.gm_notes, row.interaction_group_gm_notes,))
         .fetch_optional(&self.pool)
         .await
-        .context("loading group GM scene")?
-        .with_context(|| format!("chat {chat_id} is not a group's GM history in world {world_id}"))?;
+        .context("loading interaction group GM scene")?
+        .with_context(|| format!("chat {chat_id} is not an interaction group's GM history in world {world_id}"))?;
         Ok(GmScene {
             location_name,
             location_description,
             gm_notes: serde_json::from_str(&gm_notes).context("decoding location GM notes")?,
             interaction_group_gm_notes: serde_json::from_str(&interaction_group_gm_notes)
-                .context("decoding group GM notes")?,
+                .context("decoding interaction group GM notes")?,
             items: Self::location_items(&self.pool, location_id).await?,
             characters: Self::interaction_group_gm_characters(&self.pool, interaction_group_id)
                 .await?,
@@ -2892,7 +2895,7 @@ impl Store {
         )
         .fetch_all(pool)
         .await
-        .context("loading the other groups at the GM's location")?;
+        .context("loading the other interaction groups at the GM's location")?;
         let mut interaction_groups: Vec<OtherInteractionGroup> = Vec::new();
         for row in rows {
             let member = InteractionGroupMember {
@@ -2964,7 +2967,7 @@ impl Store {
         )
         .fetch_all(pool)
         .await
-        .context("loading group characters for GM")?;
+        .context("loading interaction group characters for GM")?;
         let mut characters = Vec::new();
         for row in rows {
             characters.push(GmSceneCharacter {
@@ -3233,8 +3236,8 @@ impl Store {
         .map(|row| (row.id, row.agent_id, row.chat_id))
         .fetch_optional(&mut **transaction)
         .await
-        .context("resolving action character and group GM")?
-        .context("the acting character has no group and GM")?;
+        .context("resolving action character and interaction group GM")?
+        .context("the acting character has no interaction group and GM")?;
         ensure!(
             Self::character_may_act(transaction, character_id).await?,
             "character {character_id} has no active player and cannot act"
@@ -3246,10 +3249,10 @@ impl Store {
         )
         .fetch_optional(&mut **transaction)
         .await
-        .context("checking action sequence world")?;
+        .context("checking action chat turn world")?;
         ensure!(
             chat_turn_matches.is_some(),
-            "sequence {chat_turn_id} is not in world {}",
+            "chat turn {chat_turn_id} is not in world {}",
             actor.world_id
         );
         let action_id: i64 = sqlx::query_scalar!(
@@ -3327,7 +3330,7 @@ impl Store {
         )
         .fetch_optional(&mut **transaction)
         .await
-        .context("loading pending action for group GM")?
+        .context("loading pending action for interaction group GM")?
         .map(Into::into);
         let Some(action) = pending else {
             return Self::already_resolved_action(transaction, world_id, gm_agent_id, action_id)
@@ -3676,7 +3679,7 @@ impl Store {
         )
         .fetch_one(&mut *connection)
         .await
-        .context("loading scenario starting group and location")?;
+        .context("loading scenario starting interaction group and location")?;
         Ok((start.interaction_group_name, start.location_name, position))
     }
 
@@ -3712,7 +3715,7 @@ impl Store {
             "SELECT interaction_group.name, location.name AS location_name, interaction_group.gm_notes, interaction_group.storyteller_notes \
              FROM interaction_group JOIN location ON location.id = interaction_group.location_id WHERE interaction_group.world_id = ? AND interaction_group.deleted = 0 ORDER BY interaction_group.id",
             world_id,
-        ).fetch_all(&self.pool).await.context("loading scenario groups")?.into_iter()
+        ).fetch_all(&self.pool).await.context("loading scenario interaction groups")?.into_iter()
             .map(|row| Ok(ScenarioInteractionGroup {
                 name: row.name, location: row.location_name,
                 notes: decode_notes(&row.gm_notes, &row.storyteller_notes)?,
@@ -3864,7 +3867,7 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("placing Adventurer {character_id} in group {interaction_group_id}"))?;
+        .with_context(|| format!("placing Adventurer {character_id} in interaction group {interaction_group_id}"))?;
         // NPCs in the interaction group now see one more character present.
         Self::advance_scene_revision(transaction, interaction_group_id).await?;
         Ok(())
@@ -3918,7 +3921,7 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("recording action for sequence {chat_turn_id}"))?;
+        .with_context(|| format!("recording action for chat turn {chat_turn_id}"))?;
         Ok(())
     }
 
@@ -4799,8 +4802,8 @@ impl Store {
         )
         .fetch_optional(&mut *transaction)
         .await
-        .context("loading invocation chat")?
-        .with_context(|| format!("invocation {} does not exist", input.agent_turn_id))?;
+        .context("loading agent turn chat")?
+        .with_context(|| format!("agent turn {} does not exist", input.agent_turn_id))?;
         let (history_entry_id, _position) =
             Self::append_history_entry(&mut transaction, chat_id, EntryKind::Inference).await?;
         // Successive inferences within one agent turn are ordered by ordinal
@@ -4817,7 +4820,7 @@ impl Store {
         .fetch_optional(&mut *transaction)
         .await
         .context("allocating inference ordinal")?
-        .with_context(|| format!("invocation {} does not exist", input.agent_turn_id))?;
+        .with_context(|| format!("agent turn {} does not exist", input.agent_turn_id))?;
         let result = sqlx::query!(
             "INSERT INTO inference (history_entry_id, agent_id, chat_turn_id, agent_turn_id, ordinal, prompt_parts, sampling, input_hash, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             history_entry_id,
@@ -5346,7 +5349,7 @@ impl Store {
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading inferences for sequence {chat_turn_id}"))
+        .with_context(|| format!("loading inferences for chat turn {chat_turn_id}"))
     }
 
     /// The chat entries an inference produced: its assistant reply and, for a
@@ -5490,7 +5493,7 @@ impl Store {
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading sequences for world {world_id}"))?
+        .with_context(|| format!("loading chat turns for world {world_id}"))?
         .into_iter()
         .map(ChatTurnSummary::try_from)
         .collect()
@@ -5510,7 +5513,7 @@ impl Store {
             sqlx::query_scalar!("SELECT trigger FROM chat_turn WHERE id = ?", chat_turn_id,)
                 .fetch_one(&self.pool)
                 .await
-                .with_context(|| format!("loading sequence {chat_turn_id}"))?;
+                .with_context(|| format!("loading chat turn {chat_turn_id}"))?;
         let caused_by = sqlx::query_scalar!(
             "SELECT DISTINCT COALESCE(cause_message.trigger_chat_turn_id, cause_inference.chat_turn_id) AS \"cause_chat_turn_id!: i64\" \
              FROM chat_turn_cause \
@@ -5525,7 +5528,7 @@ impl Store {
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading what caused sequence {chat_turn_id}"))?;
+        .with_context(|| format!("loading what caused chat turn {chat_turn_id}"))?;
         // An NPC's spoken reply is the GM's approval of what the NPC decided to
         // say, so the turn a reader opens from the reply starts with that
         // decision, where the words and the NPC's own input are.
@@ -5560,10 +5563,10 @@ impl Store {
         )
         .fetch_optional(&self.pool)
         .await
-        .context("checking sequence world")?;
+        .context("checking chat turn world")?;
         ensure!(
             in_world.is_some(),
-            "sequence {chat_turn_id} is not in world {world_id}"
+            "chat turn {chat_turn_id} is not in world {world_id}"
         );
         let mut nodes = Vec::new();
         for id in self.chat_turn_inference_ids(chat_turn_id).await? {

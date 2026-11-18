@@ -243,7 +243,7 @@ impl Store {
         )
         .fetch_one(&mut **transaction)
         .await
-        .context("advancing the group's scene revision")
+        .context("advancing the interaction interaction group's scene revision")
     }
 
     /// Supersede the interaction group's open collections (carrying the messages they had not
@@ -268,7 +268,7 @@ impl Store {
         )
         .fetch_all(&mut **transaction)
         .await
-        .context("finding the group's open collections")?;
+        .context("finding the interaction interaction group's open collections")?;
         for open in open_collections {
             sources.extend(
                 sqlx::query_scalar!(
@@ -360,7 +360,7 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .context("superseding a retired group's collection")?;
+        .context("superseding a retired interaction interaction group's collection")?;
         Ok(())
     }
 
@@ -480,8 +480,8 @@ impl Store {
         world_id: i64,
         held_interaction_groups: &[i64],
     ) -> Result<Option<NpcResponseStep>> {
-        let held_interaction_groups =
-            serde_json::to_string(held_interaction_groups).context("encoding held groups")?;
+        let held_interaction_groups = serde_json::to_string(held_interaction_groups)
+            .context("encoding held interaction interaction groups")?;
         let Some(row) = sqlx::query!(
             "SELECT npc_response_collection.id, npc_response_collection.root_chat_turn_id, npc_response_collection.interaction_group_id, \
                     npc_response_collection.state, npc_response_collection.scene_revision, \
@@ -554,7 +554,7 @@ impl Store {
         )
         .fetch_one(&mut *transaction)
         .await
-        .context("reading the group's scene revision")?;
+        .context("reading the interaction interaction group's scene revision")?;
         Self::replace_pending_npc_responses(
             &mut transaction,
             collection.interaction_group_id,
@@ -608,7 +608,7 @@ impl Store {
         )
         .fetch_one(&mut *transaction)
         .await
-        .context("starting the decision invocation")?;
+        .context("starting the decision agent turn")?;
         let claimed = sqlx::query!(
             "UPDATE npc_candidate SET decision_agent_turn_id = ? \
              WHERE collection_id = ? AND character_id = ? AND decision_agent_turn_id IS NULL",
@@ -656,7 +656,7 @@ impl Store {
         )
         .fetch_one(&mut **transaction)
         .await
-        .with_context(|| format!("starting {trigger} sequence in world {world_id}"))?;
+        .with_context(|| format!("starting {trigger} chat turn in world {world_id}"))?;
         match cause {
             Cause::Proposals(proposals) => {
                 for proposal in proposals {
@@ -667,7 +667,7 @@ impl Store {
                     )
                     .execute(&mut **transaction)
                     .await
-                    .context("linking a sequence to the proposal it executes")?;
+                    .context("linking a chat turn to the proposal it executes")?;
                 }
             }
             Cause::Received { collection_id, by } => {
@@ -692,7 +692,7 @@ impl Store {
                     )
                     .execute(&mut **transaction)
                     .await
-                    .context("linking a sequence to the message that caused it")?;
+                    .context("linking a chat turn to the message that caused it")?;
                 }
             }
         }
@@ -774,7 +774,7 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .context("finishing the decision invocation")?;
+        .context("finishing the decision agent turn")?;
         Ok(execution_id)
     }
 
@@ -951,7 +951,7 @@ impl Store {
             )
             .execute(&mut *transaction)
             .await
-            .context("ending the failed invocation")?;
+            .context("ending the failed agent turn")?;
         }
         Self::finish_chat_turn_in(&mut transaction, failing_chat_turn_id, Some(error)).await?;
         sqlx::query!(
@@ -1211,7 +1211,7 @@ impl Store {
         )
         .execute(&mut *transaction)
         .await
-        .context("recording the execution sequence")?;
+        .context("recording the execution chat turn")?;
         let pending = Self::create_pending_action_in(
             &mut transaction,
             &CharacterActor {

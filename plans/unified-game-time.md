@@ -35,13 +35,13 @@ do not reopen them as undecided requirements:
   with no explicit global game clock. Short turns last ten seconds; long
   activities last longer and receive their duration from the GM. Actions advance
   those times; the GM assigns durations and resolves effects, not clock advances.
-  Within each group, generally offer the oldest eligible ready time the next
+  Within each interaction group, generally offer the oldest eligible ready time the next
   action opportunity to keep characters together. Next idle time is the earliest
   ready time after current actions complete. A busy character's unused short
   resource does not make it idle before its activity ends; perceived events can still offer a
   response or a choice to stop. See the latest timing clarification in
   [user_exerpts.md](../user_exerpts.md#2026-11-15-action-driven-time-and-activity-responses).
-- Initiative is an individual DEX roll when group members first begin short
+- Initiative is an individual DEX roll when interaction group members first begin short
   actions. The declaration explicitly replaces the DEX-save approach with this
   roll; success/failure-first ordering is not an alternative still to select.
 - For generic Look/Investigate/Open/Ask/Gesture requests, the GM decides the
@@ -61,8 +61,8 @@ do not reopen them as undecided requirements:
   the character cannot do both. Combat moves, combat actions and initiating
   conversation interrupt the actor's long activity as declared; a recipient's
   reply does not itself interrupt theirs. The GM can also impose an interruption.
-- Travel approval starts an activity. The GM calls GroupTravel after its end
-  time to move the group to the destination. Travel remains a dependent feature,
+- Travel approval starts an activity. The GM calls Interaction groupTravel after its end
+  time to move the interaction group to the destination. Travel remains a dependent feature,
   but there is no remaining approval-versus-arrival contradiction to resolve.
 
 Implement the declared per-group next-idle calculation, specifying initial state
@@ -139,7 +139,7 @@ turn_time + 10)` update and immediate tool-call order as declared constraints.
   resolved once and that an interrupted one cannot later award completion too.
   Keep both causal history and already-applied effects on failure, under existing
   crash rules. Do not build automatic step replay or a rollback system.
-  When all characters in a group share an identical activity and end time, have
+  When all characters in an interaction group share an identical activity and end time, have
   the GM resolve their effects together, as declared, rather than once per character.
 - Add explicit-duration Wait and GM ReplaceActivity using this same lifecycle.
   An activity can coexist with compatible responses; merely receiving an event
@@ -160,21 +160,21 @@ turn_time + 10)` update and immediate tool-call order as declared constraints.
   completion must not automatically replay uncertain GM effects. Game-time due
   work uses the world loop; wall-clock human/presence deadlines retain their
   existing earliest-deadline wake-up. Do not add per-character polling loops.
-- Include NPC groups in the same character eligibility/activity processing. As
+- Include NPC interaction groups in the same character eligibility/activity processing. As
   action-driven time progresses, NPCs can act and interact under their own GM.
-  When time crosses a daylight boundary, give the group's GM the changed
+  When time crosses a daylight boundary, give the interaction group's GM the changed
   conditions for current context and ordinary narration to its characters.
 
-## Batched group splits
+## Batched interaction group splits
 
 Follow the current MoveToGroup/SplitGroup declaration: characters following the
 first mover should produce one split, rather than repeated splits and merges.
-The first split records a pending group and returns without waiting for catch-up;
+The first split records a pending interaction group and returns without waiting for catch-up;
 the GM sees that pending state. Resolve it when all characters of the source
-group catch up to the first mover's time. There is no extra ten-second margin in
-the current declaration. SplitGroup forms a new group; MoveToGroup names the
-existing or pending target group so later followers can join it. Implement this
-after the time checkpoint. Specify the pending group's identity and visible
+interaction group catch up to the first mover's time. There is no extra ten-second margin in
+the current declaration. SplitGroup forms a new interaction group; MoveToGroup names the
+existing or pending target interaction group so later followers can join it. Implement this
+after the time checkpoint. Specify the pending interaction group's identity and visible
 state, handling of stale requests, and the catch-up check together with the
 time-ordering algorithm. Preserve departure perception before the split resolves.
 
@@ -183,15 +183,15 @@ time-ordering algorithm. Preserve departure perception before the split resolves
 - [GM editing](gm-editing.md) adds actual within-location Move/CombatMove using
   this timing and canonical placement state; it does not add another clock.
 - [Rules and travel](playable-rules.md) adds actual attacks/damage and timed
-  Travel/Follow through the same resources/activity resolution and group history.
-  Approval starts the travel activity; GroupTravel moves the group only after
+  Travel/Follow through the same resources/activity resolution and interaction group history.
+  Approval starts the travel activity; Interaction groupTravel moves the interaction group only after
   its end time, as the current declaration specifies.
   Cross-group synchronization and mid-travel placement need explicit policy;
-  they are not solved by automatically completing activities when groups merge.
+  they are not solved by automatically completing activities when interaction groups merge.
 - [Storyteller initialization](storyteller-worlds.md) uses the resulting character
   constructors and fields, with all gameplay inactive until world generation completes.
 - Retain natural conversation stopping as user-owned tuning; a dialogue-initiation
-  cost does not prove replies terminate. Group drift by hours, time jumps on
+  cost does not prove replies terminate. Interaction group drift by hours, time jumps on
   merge, combat-length Delay and out-of-turn action queues remain exploratory.
 - Bounded parallel player actions are scheduled separately near the end of
   [todo.md](todo.md), in [their own plan](parallel-player-actions.md), at the
@@ -215,15 +215,15 @@ world or count an inference as proof that the intended outcome happened.
 | Optional and forced interruption | Hearing a line and choosing DoNothing/compatible response preserves the activity. The player can request abandonment without an external event. An incompatible action, abandonment or imposed unconsciousness resolves interruption without a later full completion. Actual partial progress remains. |
 | Explicit waiting and idle players | Wait has the agreed duration; EndTurn advances a short opportunity. An inactive human receives the configured deadline and skips without blocking indefinitely; replies reset the AFK count. Wall-clock delay does not alter game duration. |
 | Timed effects and current context | A real effect reaches GM state immediately, remains before expiry and leaves active context at expiry/explicit removal, with its recorded evidence intact. Same-time effects/completion follow the agreed order. |
-| Ordering and scope | Within each group, next idle time accounts for current action completion and resource readiness; the oldest eligible time generally acts first. Verify initiative against the specified ranking/tie policy. An unused resource on a busy character does not stall progression. Activity ends and effects are processed as action-driven time reaches them, including an NPC choosing a response before its previous activity ends. Unrelated groups do not receive private content or invented actions. |
+| Ordering and scope | Within each interaction group, next idle time accounts for current action completion and resource readiness; the oldest eligible time generally acts first. Verify initiative against the specified ranking/tie policy. An unused resource on a busy character does not stall progression. Activity ends and effects are processed as action-driven time reaches them, including an NPC choosing a response before its previous activity ends. Unrelated interaction groups do not receive private content or invented actions. |
 | Response during an activity | Hearing something offers a response or voluntary-stop choice. DoNothing or a conversational reply preserves the activity; agreeing to another action does not perform it. Combat movement, a combat action or conversation initiation interrupts the actor's long activity, while the recipient may ignore or reply. An imposed interruption can happen regardless of the character's choice. |
-| Batched splits | PC and NPC followers catch up to the first mover's timestamp and join one pending group. It resolves without an extra short turn, preserves departure perception and rejects stale requests appropriately. |
-| NPC progression and daylight | NPC groups use the shared timing path. Crossing a daylight boundary updates GM conditions and produces the declared narration, rather than merely updating an inspection field. |
+| Batched splits | PC and NPC followers catch up to the first mover's timestamp and join one pending interaction group. It resolves without an extra short turn, preserves departure perception and rejects stale requests appropriately. |
+| NPC progression and daylight | NPC interaction groups use the shared timing path. Crossing a daylight boundary updates GM conditions and produces the declared narration, rather than merely updating an inspection field. |
 
 Use scripted model outputs for scheduling/state boundaries and one representative
 real chat for activity/response interpretation; do not run speculative repeated
 GPU scenarios while policy is unresolved. Follow the five-minute testing budget.
 Update implementation_reference.md only after implementation, run the relevant
 Rust/SQL/browser checks, re-read both standards and complete AGENTS.md self-review.
-Do not mark complete until both checkpoints, batched group splits and every
+Do not mark complete until both checkpoints, batched interaction group splits and every
 applicable verification case pass.

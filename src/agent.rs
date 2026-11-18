@@ -157,8 +157,9 @@ impl DynamicContext<'_> {
     }
 }
 
-/// All stored inputs for one agent completion. The callbacks that surface its
-/// live output remain agent turn-local rather than becoming persisted state.
+/// One agent's turn: its inferences and tool calls until it stops calling tools, recorded as one
+/// `agent_turn` row inside a chat turn. It holds all stored inputs for the completion; the callbacks
+/// that surface live output stay local to the turn rather than becoming persisted state.
 pub struct AgentTurn<'a> {
     pub events: tokio::sync::broadcast::Sender<crate::inspection::DevEvent>,
     /// The chat selected and validated before this agent turn begins.
@@ -177,9 +178,9 @@ pub struct AgentTurn<'a> {
     pub perceiver: Option<i64>,
 }
 
-/// A settled turn's final completion: a plain-text reply, or the tool calls
-/// that ended it through a terminal tool. Only returned once the loop has
-/// actually settled, not for an intermediate tool-calling turn.
+/// The response that ended an agent turn: a plain-text reply, or the tool calls that ended it
+/// through a terminal tool. Only returned once the loop has actually finished, not for an
+/// intermediate tool-calling response.
 pub struct FinalResponse {
     pub response: Response,
     /// The final inference that ended this agent turn.
@@ -212,7 +213,7 @@ impl<'a> AgentTurnGuard<'a> {
         let agent_turn_id = store
             .start_agent_turn(chat_turn_id, chat, parent_tool_execution_id, None)
             .await
-            .context("starting agent invocation")?;
+            .context("starting agent turn")?;
         Ok(Self {
             store,
             agent_turn_id,
@@ -234,7 +235,7 @@ impl<'a> AgentTurnGuard<'a> {
                 if let Err(finish_error) = self.finish("error").await {
                     tracing::error!(
                         error = %format!("{finish_error:#}"),
-                        "failed to finish invocation after a turn error"
+                        "failed to finish agent turn after a turn error"
                     );
                 }
                 Err(error)
@@ -247,7 +248,7 @@ impl<'a> AgentTurnGuard<'a> {
         self.store
             .finish_agent_turn(self.agent_turn_id, outcome)
             .await
-            .context("finishing agent invocation")
+            .context("finishing agent turn")
     }
 }
 
@@ -265,7 +266,7 @@ impl Drop for AgentTurnGuard<'_> {
         // death (e.g. a panic), which Drop cannot reliably run for anyway.
         debug_assert!(
             self.finished,
-            "invocation {} dropped without an explicit outcome - a return path skipped finish()",
+            "agent turn {} dropped without an explicit outcome - a return path skipped finish()",
             self.agent_turn_id
         );
     }
@@ -545,7 +546,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
                 &Message::text(Role::User, reminder),
                 self.call
                     .chat_turn_id
-                    .context("a turn ending with a terminal tool runs in a sequence")?,
+                    .context("a turn ending with a terminal tool runs in a chat turn")?,
             )
             .await
             .context("telling the model to end its turn with a tool call")?;
@@ -722,7 +723,9 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
                 .store
                 .resolve_membership_changes(inference_id, pending_changes)
                 .await
-                .context("resolving group proposals in the invoking Game Master's world")?;
+                .context(
+                    "resolving interaction interaction group proposals in the invoking Game Master's world",
+                )?;
             let mut accepted = std::mem::take(
                 &mut *self
                     .accepted
@@ -733,7 +736,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
                 .store
                 .record_membership_proposals(&mut accepted, proposals)
                 .await
-                .context("recording group proposals");
+                .context("recording interaction interaction group proposals");
             *self
                 .accepted
                 .lock()
@@ -767,7 +770,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
             self.turn,
         )
         .await
-        .context("compacting merge source chats before applying topology changes")?;
+        .context("compacting merge source chats before applying membership changes")?;
         self.store
             .apply_accepted_membership(
                 accepted,
@@ -775,7 +778,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
                 self.budget.limits().presence_departure_seconds,
             )
             .await
-            .context("applying group topology changes")
+            .context("applying interaction interaction group membership changes")
     }
 }
 

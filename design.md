@@ -824,6 +824,12 @@ this same execution path rather than owning separate world tasks.
 
 # Chat turns
 
+A **chat turn** (the declarations' "chat-turn") is everything one external event triggers across all
+agents: a player message, entering the world, a reply deadline or a presence change. It is recorded as one
+`chat_turn` row. An **agent turn** is one agent's run of inferences and tool calls until it stops calling
+tools, recorded as one `agent_turn` row. A chat turn contains many agent turns, nested through tool calls,
+and they share the chat turn's inference budget. Both differ from the RPG game turns of game time.
+
 The chat turn view reads the chat turn/agent turn/inference/tool_execution/action
 relationships specified under Durable execution relationships. Every external
 trigger gets one chat turn. Nested agent turns identify the exact parent tool,
