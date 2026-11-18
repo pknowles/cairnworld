@@ -20,13 +20,13 @@ pub(super) struct WorldInteractionGroup {
 }
 
 /// One recorded tool batch scoped before any join preparation can run.
-pub struct TopologyChanges {
+pub struct MembershipChanges {
     pub(super) inference_id: i64,
     pub(super) chat: AgentChat,
     pub(super) changes: Vec<(
         String,
         i64,
-        Result<tools::TopologyChange<WorldInteractionGroup>>,
+        Result<tools::MembershipChange<WorldInteractionGroup>>,
     )>,
 }
 
@@ -34,7 +34,7 @@ pub struct TopologyChanges {
 /// GM's narration, so that narration reaches the interaction group that perceived the move.
 #[derive(Default)]
 pub struct AcceptedInteractionGroupChanges {
-    changes: Vec<tools::TopologyChange<WorldInteractionGroup>>,
+    changes: Vec<tools::MembershipChange<WorldInteractionGroup>>,
 }
 
 impl AcceptedInteractionGroupChanges {
@@ -45,7 +45,7 @@ impl AcceptedInteractionGroupChanges {
     /// A character moves once a turn: naming one an accepted proposal already moves is a mistake.
     fn ensure_not_moving(
         &self,
-        change: &tools::TopologyChange<WorldInteractionGroup>,
+        change: &tools::MembershipChange<WorldInteractionGroup>,
     ) -> Result<()> {
         for id in &change.split.character_ids {
             if self
@@ -62,7 +62,7 @@ impl AcceptedInteractionGroupChanges {
     /// The chats of the interaction groups that are joined by an accepted proposal, which are compacted first.
     pub fn joined_chats(&self) -> impl Iterator<Item = AgentChat> + '_ {
         self.changes.iter().flat_map(|change| match change {
-            tools::TopologyChange {
+            tools::MembershipChange {
                 interaction_group_id,
                 target_interaction_group_id: Some(target),
                 ..
@@ -74,11 +74,11 @@ impl AcceptedInteractionGroupChanges {
 
 impl Store {
     /// Scope a complete proposal before exposing any source to compaction.
-    pub async fn resolve_topology_changes(
+    pub async fn resolve_membership_changes(
         &self,
         inference_id: i64,
-        changes: Vec<(String, i64, tools::TopologyChange)>,
-    ) -> Result<TopologyChanges> {
+        changes: Vec<(String, i64, tools::MembershipChange)>,
+    ) -> Result<MembershipChanges> {
         let mut connection = self
             .pool
             .acquire()
@@ -112,7 +112,7 @@ impl Store {
             };
             resolved.push((call_id, execution_id, scoped));
         }
-        Ok(TopologyChanges {
+        Ok(MembershipChanges {
             inference_id,
             chat: AgentChat {
                 world_id,
@@ -162,12 +162,12 @@ impl Store {
     /// record each call's result. A mistake in one is a rejected result and the GM may correct
     /// it. The accepted ones wait in `accepted` until the turn ends (design.md's "Tool
     /// boundary"): the GM narrates to the interaction group as it is, and the regrouping then applies.
-    pub async fn record_topology_proposals(
+    pub async fn record_membership_proposals(
         &self,
         accepted: &mut AcceptedInteractionGroupChanges,
-        proposals: TopologyChanges,
+        proposals: MembershipChanges,
     ) -> Result<()> {
-        let TopologyChanges {
+        let MembershipChanges {
             inference_id,
             chat,
             changes,
@@ -198,7 +198,7 @@ impl Store {
                 Err(error) if error.is::<Rejection>() => ("rejected", rejection_text(&error)),
                 Err(error) => return Err(error),
             };
-            Self::finish_topology_call(
+            Self::finish_membership_call(
                 &mut transaction,
                 (chat.chat_id(), inference_id),
                 (&tool_call_id, tool_execution_id),
@@ -216,7 +216,7 @@ impl Store {
     /// Apply the proposals a finished turn accepted, together, in call order. The chats of the
     /// interaction groups they change are closed at the end of what the turn wrote, and an interaction group left with no
     /// characters ends.
-    pub async fn apply_accepted_topology(
+    pub async fn apply_accepted_membership(
         &self,
         accepted: AcceptedInteractionGroupChanges,
         world_id: i64,
@@ -241,7 +241,7 @@ impl Store {
     /// mistake in it is a `Rejection`.
     async fn check_change(
         transaction: &mut Transaction<'_, Sqlite>,
-        change: &tools::TopologyChange<WorldInteractionGroup>,
+        change: &tools::MembershipChange<WorldInteractionGroup>,
     ) -> Result<()> {
         SplitPlan::check(
             transaction,
@@ -256,7 +256,7 @@ impl Store {
     /// Apply one proposal; a mistake in it is a `Rejection` and nothing is written.
     async fn apply_change(
         transaction: &mut Transaction<'_, Sqlite>,
-        change: tools::TopologyChange<WorldInteractionGroup>,
+        change: tools::MembershipChange<WorldInteractionGroup>,
         presence_seconds: u64,
     ) -> Result<()> {
         Self::apply_split(
@@ -270,7 +270,7 @@ impl Store {
     }
 
     /// Record a proposal's outcome as its call's result on the recorded chat.
-    async fn finish_topology_call(
+    async fn finish_membership_call(
         transaction: &mut Transaction<'_, Sqlite>,
         (chat_id, inference_id): (i64, i64),
         (tool_call_id, tool_execution_id): (&str, i64),
@@ -304,12 +304,12 @@ impl Store {
         Ok(())
     }
 
-    /// A new agent with a chat that continues the given `(chat, position)` parents. Returns the
+    /// A new agent with a chat that continues the given `(chat, position)` sources. Returns the
     /// chat, which belongs to an interaction group once `attach_chat` is called for it.
     pub(super) async fn new_interaction_group_chat(
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
-        parents: &[(i64, i64)],
+        sources: &[(i64, i64)],
     ) -> Result<i64> {
         let agent_id = sqlx::query_scalar!(
             "INSERT INTO agent (world_id) VALUES (?) RETURNING id",
@@ -319,7 +319,7 @@ impl Store {
         .await
         .with_context(|| format!("creating an agent for an group chat in world {world_id}"))?;
         let chat_id = Self::create_agent_history(transaction, agent_id).await?;
-        for (ordinal, (source_chat_id, through_position)) in parents.iter().enumerate() {
+        for (ordinal, (source_chat_id, through_position)) in sources.iter().enumerate() {
             let ordinal = i64::try_from(ordinal).expect("parent ordinal fits in i64");
             sqlx::query!(
                 "INSERT INTO chat_source (chat_id, ordinal, source_chat_id, through_position) \
@@ -360,9 +360,9 @@ impl Store {
         world_id: i64,
         location_id: i64,
         name: &str,
-        parents: &[(i64, i64)],
+        sources: &[(i64, i64)],
     ) -> Result<(i64, i64)> {
-        let chat_id = Self::new_interaction_group_chat(transaction, world_id, parents).await?;
+        let chat_id = Self::new_interaction_group_chat(transaction, world_id, sources).await?;
         let interaction_group_id = sqlx::query_scalar!(
             "INSERT INTO interaction_group (world_id, name, location_id, chat_id) \
              VALUES (?, ?, ?, ?) RETURNING id",
@@ -423,10 +423,10 @@ impl Store {
         .with_context(|| format!("loading group {interaction_group_id}'s chat"))?;
         Self::record_chat_label(transaction, interaction_group_id).await?;
         let through = Self::settled_position(transaction, closed).await?;
-        let parents: Vec<(i64, i64)> = std::iter::once((closed, through))
+        let sources: Vec<(i64, i64)> = std::iter::once((closed, through))
             .chain(joining.iter().copied())
             .collect();
-        let new_chat = Self::new_interaction_group_chat(transaction, world_id, &parents).await?;
+        let new_chat = Self::new_interaction_group_chat(transaction, world_id, &sources).await?;
         sqlx::query!(
             "UPDATE interaction_group SET chat_id = ? WHERE id = ?",
             new_chat,
@@ -462,15 +462,15 @@ impl Store {
 
     /// Proposals recorded and applied at once, as a GM turn's end does, for tests that have no turn.
     #[cfg(test)]
-    pub(crate) async fn apply_topology_for_test(
+    pub(crate) async fn apply_membership_for_test(
         &self,
-        changes: TopologyChanges,
+        changes: MembershipChanges,
         world_id: i64,
     ) -> Result<()> {
         let mut accepted = AcceptedInteractionGroupChanges::default();
-        self.record_topology_proposals(&mut accepted, changes)
+        self.record_membership_proposals(&mut accepted, changes)
             .await?;
-        self.apply_accepted_topology(accepted, world_id, 60).await
+        self.apply_accepted_membership(accepted, world_id, 60).await
     }
 
     /// A split applied in its own committed transaction, as the GM's tool batch does, for
@@ -788,12 +788,12 @@ struct InteractionGroupSite {
 
 impl InteractionGroupSite {
     /// A new interaction group named `name` (made unique among the world's active interaction groups)
-    /// whose chat continues the given `(chat, position)` parents.
+    /// whose chat continues the given `(chat, position)` sources.
     async fn spawn_named(
         &self,
         transaction: &mut Transaction<'_, Sqlite>,
         name: &str,
-        parents: &[(i64, i64)],
+        sources: &[(i64, i64)],
     ) -> Result<i64> {
         let name =
             Store::unique_interaction_group_name(transaction, self.world_id, name, &[]).await?;
@@ -802,7 +802,7 @@ impl InteractionGroupSite {
             self.world_id,
             self.location_id,
             &name,
-            parents,
+            sources,
         )
         .await?;
         Ok(interaction_group_id)
@@ -1014,11 +1014,11 @@ fn check_split_names(split: &tools::SplitInteractionGroup, someone_stays: bool) 
 
 /// A proposal scoped to the interaction groups it names.
 fn scope_change(
-    change: tools::TopologyChange,
+    change: tools::MembershipChange,
     interaction_groups: Vec<WorldInteractionGroup>,
-) -> tools::TopologyChange<WorldInteractionGroup> {
+) -> tools::MembershipChange<WorldInteractionGroup> {
     let mut interaction_groups = interaction_groups.into_iter();
-    tools::TopologyChange {
+    tools::MembershipChange {
         interaction_group_id: interaction_groups
             .next()
             .expect("a proposal resolves its own group"),

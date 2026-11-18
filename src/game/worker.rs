@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, watch};
 use super::Game;
 use crate::{
     llm::Backend,
-    store::{Generation, NpcStep, ReplyDeadline, Store},
+    store::{Generation, NpcResponseStep, ReplyDeadline, Store},
     world::{self, World, WorldEvent},
 };
 
@@ -26,7 +26,7 @@ use crate::{
 /// has a hand raised. A world still being initialized takes its next finite
 /// step the same way, after any NPC reply.
 enum Automatic {
-    Npc(NpcStep),
+    Npc(NpcResponseStep),
     Generation(Generation),
 }
 
@@ -301,7 +301,7 @@ where
                 });
             }
             #[cfg(test)]
-            WorldEvent::Settled(reply) => {
+            WorldEvent::FinalResponse(reply) => {
                 let _test_finished = reply.send(());
             }
             #[cfg(test)]

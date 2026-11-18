@@ -28,7 +28,7 @@ pub type AfterToolResult = Pin<Box<dyn Future<Output = Result<()>> + Send>>;
 /// them all in one transaction when the turn ends (design.md's "Tool boundary"), after the GM has
 /// narrated to the interaction group as it was.
 #[derive(Clone)]
-pub struct TopologyChange<G = i64> {
+pub struct MembershipChange<G = i64> {
     pub interaction_group_id: G,
     /// An existing interaction group at the same location for the characters to join.
     pub target_interaction_group_id: Option<G>,
@@ -58,8 +58,8 @@ pub enum ToolOutcome {
     /// The call completed and the answer it asked for will arrive later: it
     /// ends the turn, and the calls after it in the response do not run.
     Waiting(String),
-    /// A proposed split or move, not yet applied - see `TopologyChange`.
-    PendingTopologyChange(TopologyChange),
+    /// A proposed split or move, not yet applied - see `MembershipChange`.
+    PendingMembershipChange(MembershipChange),
 }
 
 impl ToolOutcome {

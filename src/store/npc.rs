@@ -123,7 +123,7 @@ pub struct ResponseCollection {
 }
 
 /// The next finite piece of NPC work in a world.
-pub enum NpcStep {
+pub enum NpcResponseStep {
     /// The scene changed since the collection was gathered; answer afresh.
     Refresh(ResponseCollection),
     /// Collect one NPC's decision.
@@ -137,7 +137,7 @@ pub enum NpcStep {
     Execute(ResponseCollection),
 }
 
-impl NpcStep {
+impl NpcResponseStep {
     pub fn collection(&self) -> &ResponseCollection {
         match self {
             Self::Decide { collection, .. }
@@ -479,7 +479,7 @@ impl Store {
         &self,
         world_id: i64,
         held_interaction_groups: &[i64],
-    ) -> Result<Option<NpcStep>> {
+    ) -> Result<Option<NpcResponseStep>> {
         let held_interaction_groups =
             serde_json::to_string(held_interaction_groups).context("encoding held groups")?;
         let Some(row) = sqlx::query!(
@@ -517,10 +517,10 @@ impl Store {
             world_id,
         };
         if row.scene_revision != row.current_revision {
-            return Ok(Some(NpcStep::Refresh(collection)));
+            return Ok(Some(NpcResponseStep::Refresh(collection)));
         }
         if row.state == "selected" {
-            return Ok(Some(NpcStep::Execute(collection)));
+            return Ok(Some(NpcResponseStep::Execute(collection)));
         }
         let waiting = sqlx::query_scalar!(
             "SELECT character_id FROM npc_candidate \
@@ -532,11 +532,11 @@ impl Store {
         .await
         .context("looking for a waiting NPC")?;
         Ok(Some(match waiting {
-            Some(character_id) => NpcStep::Decide {
+            Some(character_id) => NpcResponseStep::Decide {
                 collection,
                 character_id,
             },
-            None => NpcStep::Select(collection),
+            None => NpcResponseStep::Select(collection),
         }))
     }
 

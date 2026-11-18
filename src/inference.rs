@@ -487,7 +487,7 @@ mod tests {
                 agent_id: agent,
                 chat_turn_id: None,
                 agent_turn_id,
-                segments: &[],
+                prompt_parts: &[],
                 request: &request,
                 model: "test",
             })

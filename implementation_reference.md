@@ -152,13 +152,13 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   the folder.
 - `src/context.rs` - the only model-call boundary. It assembles a request from
   stored static prompt text and persisted agent messages, records the bounded
-  input recipe before execution, then completes that same inference ID with
+  input prompt parts before execution, then completes that same inference ID with
   either output or the full failure. The completion carries its `chat_turn_id`
   so every message, deferred compaction and capacity recovery it produces links
-  back to the same triggering event. Its recipe identifies the inference record so a
+  back to the same triggering event. Its prompt parts identify the inference record so a
   compaction result can refer to the exact request that produced it. A
   structured fixed-KV rejection is recovered here by persisting and waiting for
-  a compaction job before retrying the same recipe. The retry must report fewer
+  a compaction job before retrying the same prompt parts. The retry must report fewer
   required tokens. CUDA out-of-memory remains an ordinary model error because
   it does not establish that compaction can reduce the failed allocation.
 - `src/agent.rs` - resolves one recorded chat turn: persists each assistant
@@ -210,14 +210,14 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   (`context::RejectedInference`), shown as a link on the compaction entry. The compaction inference and summary carry the job's `chat_turn_id`, so
   a summary links back to the reply that queued it. The input
   is the system text and per-request context of the inference that made the job due
-  (`Store::standing_segments`; not its tools, since the summary must be text; none for a
+  (`Store::standing_prompt_parts`; not its tools, since the summary must be text; none for a
   merge-time job), then the previous summary and that raw range, closed by the compaction
   instruction as a user-role message. If that request is rejected for capacity,
   it retains one more raw row and tries the real summary request again. If no
   older row remains on a threshold pass, it retires the no-op job; if recovering
   capacity, it fails. It never predicts token use or retries unchanged history.
   `run()` passes the job's own `chat_id` into `start_agent_turn`.
-  `summary_segments`, `Store::latest_summary_for_chat` and
+  `summary_prompt_parts`, `Store::latest_summary_for_chat` and
   `Store::raw_split_for_chat` take that same explicit chat_id; the
   agent_id-keyed `pending_compaction`/`latest_summary` remain only as thin
   test wrappers over `chat_for_agent`. The enqueue in
@@ -284,7 +284,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `chat.agent_id` is unique, so every agent has one chat. An interaction group's GM
   agent is made the same way (`Store::new_gm_chat`), and `chat_source` links
   chats across agents of one world (a trigger rejects another world). `AgentChat` proves the selected world, agent and chat once;
-  `agent::Turn`/`context::segments`/`store::live_segments` carry that proof,
+  `agent::Turn`/`context::prompt_parts`/`store::live_prompt_parts` carry that proof,
   so a GM call cannot fall back to an unrelated agent-history chat.
   `Store::agent_chat`, `interaction_group_chat` and `chat` resolve ownership
   from durable relationships; `chat_for_viewer` also validates the requested
@@ -300,34 +300,34 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   while a summary's activation is a distinct entry from the message range it
   covers (`summary.covered_ranges`, JSON `[{chat_id, first_position,
   last_position}, ...]`). `chat_source(chat_id, ordinal, source_chat_id,
-  through_position)` is the bounded-parent list `split_group`/`move_to_group` populate
+  through_position)` is the bounded source list `split_group`/`move_to_group` populate
   (`Store::replace_chat`, `spawn_interaction_group_chat`): an interaction group whose characters change gets a new chat
   continuing its old one (each chat is a new GM agent's), plus the source's chat when characters join; a new
   interaction group's chat continues the source's. A chat records its interaction group's name (`chat.interaction_group_name`) and its characters as IDs
   (`chat_participant`, migration 0027) when it stops being the interaction group's current chat, for the history
-  labels; `Store::live_segments_for` cuts a merged history to the chats the asking character (by ID) was in,
+  labels; `Store::live_prompt_parts_for` cuts a merged history to the chats the asking character (by ID) was in,
   for a GM answering their ask; each chat is labelled `GM history for <its characters' names>:`. A trigger makes both
   chats share one world, and `CHECK (source_chat_id < chat_id)` makes cycles
   unrepresentable, so readers never check either. When a reply's grouping calls apply, the chats they make continue the reply's chat through its last
-  entry, after the calls' results (`apply_topology_changes`). `Store::request_for_segments` accepts
+  entry, after the calls' results (`apply_membership_changes`). `Store::request_for_prompt_parts` accepts
   only message ranges and summaries of the agent's own chat or one it continues
   (`own_and_continued_chats`).
-  `reach(AgentChat, cut)` traverses bounded parents with one recursive query,
-  taking the furthest cut for each reached chat. Parent IDs precede child IDs,
+  `reach(AgentChat, cut)` traverses bounded sources with one recursive query,
+  taking the furthest cut for each reached chat. Source IDs precede child IDs,
   so ordering by chat ID gives ancestor-first traversal without a visited set.
   `RawCursor` adds a fixed cut and next chat/position to that validated owner.
   `first_raw_cursor`, `raw_cursor_at` and `resume_raw_cursor` construct it; the
   latter two reject positions outside the selected history's reach.
   `raw_page(RawCursor, limit)` joins that reach to history entries, selecting all
   kinds with keyset pagination and one extra row to determine the next cursor.
-  `history_live_segments(AgentChat)` instead selects each reached chat's
+  `history_live_prompt_parts(AgentChat)` instead selects each reached chat's
   newest summary within its cut, then only messages outside that summary's
-  covered range on that chat. Each merged parent contributes its own summary
+  covered range on that chat. Each merged source contributes its own summary
   and uncovered messages; summary activation positions do not stand in for coverage.
-  `Store::live_segments(AgentChat)` delegates to this shared selector.
+  `Store::live_prompt_parts(AgentChat)` delegates to this shared selector.
   `raw_split_for_chat` and the compaction operations use the same chat
   position space. Pending compaction is keyed by chat, including each GM head.
-  `check_message_range_ownership(agent_id, segments)` validates all referenced
+  `check_message_range_ownership(agent_id, prompt_parts)` validates all referenced
   chats with one parameterized QueryBuilder query before assembling a request.
 - `Store::finish_chat_inference` and `finish_summary_inference` are the two
   single-transaction completion operations design.md's Chat schema
@@ -342,9 +342,9 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   success, writes the summary activation and retires the
   `pending_compaction` job atomically; a capacity-rejected attempt still
   records its failed inference in full but leaves the job untouched so
-  `compaction::run`'s retry loop can resubmit a smaller recipe. `context.rs`'s
-  `run_recipe` is the shared "assemble, start, execute" step under both;
-  `complete_recipe`/`complete_summary_recipe` are its two finishing wrappers,
+  `compaction::run`'s retry loop can resubmit smaller prompt parts. `context.rs`'s
+  `run_prompt_parts` is the shared "assemble, start, execute" step under both;
+  `complete_prompt_parts`/`complete_summary_prompt_parts` are its two finishing wrappers,
   and `RunOutcome.result` keeps the original `anyhow::Error` (not a
   re-wrapped string) so a caller can still `downcast_ref::<ContextCapacityExceeded>`
   through it.
@@ -362,7 +362,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `web.rs`'s `RawHistoryPage` query param carries the cursor JSON-encoded
   plus an optional `chat` (D6) used only when `after` is absent.
   `Store::gm_chat_graph(viewer_id, world_id, agent_id)` (D6)
-  returns the agent's chat (`ChatNode{chat_id, parents:
+  returns the agent's chat (`ChatNode{chat_id, sources:
   Vec<ChatSource{chat_id, through_position}>, head:
   Option<InteractingCharactersLabel{group_id, group_name}>}`): one node, since an agent has one
   chat. `ui.rs`'s `AgentHistoryView` fetches
@@ -457,7 +457,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `inference_evidence`, `world_agents`, `agent_raw_history` (cursor-paged over
   the ordered history index - see above) and `world_objects` (world,
   character, location, item and path families with their notes - current
-  state, never a `Segment`) each reject a record from another world by name.
+  state, never a `PromptPart`) each reject a record from another world by name.
 - `src/store/prompt.rs` - model prompt formatting evidence. Mistral's normal
   tokenization path supplies the rendered prompt, token IDs and original template
   inputs. Its awaited observer retains one shared template artifact plus the
@@ -537,7 +537,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   fit entirely on the GPU; `--allow-cpu` explicitly permits a CPU/GPU split.
   `serve [--model <name|path>]` shares the same selection path. `cairnworld
   replay [--model <name|path>] [--database <path>]
-  <inference-id>` reconstructs and validates the recorded recipe, displays its
+  <inference-id>` reconstructs and validates the recorded prompt parts, displays its
   response or error and verified model prompt when available, and records the replay by calling the same context
   boundary. `cairnworld import-scenario --owner-email <email> --owner-name
   <name> [--database <path>] <scenario.json>` initializes a fresh scenario
@@ -622,13 +622,13 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   parts are `game/worker.rs` (a world's worker loop), `game/chat_turn.rs` (a
   foreground turn's lifecycle), `game/arbitration.rs` (the location GM's tools and
   turn), `game/narration.rs` (narrate tools and `Game::narration_turn`),
-  `game/npc.rs`, `game/authoring.rs` and `game/generation.rs`.
+  `game/npc.rs`, `game/object_tools.rs` and `game/generation.rs`.
   It serializes each world's events, opens a blank Adventurer's player agent
   proactively. Each GM opening, presence, or arbitration trigger is appended
   to its validated interaction group chat before inference, carrying the chat turn that
   began it; the stored event is therefore the newest GM history message and is
   visible in Developer Mode. The GM role prompt is one fixed text, while its
-  rebuilt scene packet is a separate `Segment::Context` folded into the leading
+  rebuilt scene packet is a separate `PromptPart::Context` folded into the leading
   system message and never becomes history. The player agent's initial entry
   remains temporary because player chat correctly renders stored user messages
   as player speech. The ordinary agent loop executes any creation-roll
@@ -639,7 +639,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   The tools are offered speech first (`action_kinds`). A failure later in a response
   still delivers the narration of the calls that completed. Empty player-agent completions end the turn without a chat
   entry; Developer Mode names them "No player-facing response." in turns,
-  inference detail and raw history. `agent::Settled` retains whether tools
+  inference detail and raw history. `agent::FinalResponse` retains whether tools
   ran and the final inference ID, so an empty first reply logs durable
   chat turn/inference context as anomalous without blocking a player re-prompt.
   The first viewer starts one server-owned
@@ -728,7 +728,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   tools that take an `object` kind and the IDs the tools return: `create_object` (every kind requires a
   description), `update_object` (the same fields, described once in `create_object`) and `delete_object`
   (object and ID only; what depends on an object blocks the delete and is listed in the refusal)
-  (`game/authoring.rs`), `group_npcs` and `give_item`. An interaction group has no tool of its own: a new NPC starts in an interaction group of its
+  (`game/object_tools.rs`), `group_npcs` and `give_item`. An interaction group has no tool of its own: a new NPC starts in an interaction group of its
   own, named after it, at its `location_id` (`Store::start_interaction_group`); `group_npcs` (`Store::interaction_group_npcs`) makes a new
   interaction group at a location, moves the listed NPCs into it with a description written to each of them, and an interaction group
   left without a member is flagged deleted, so no interaction group is ever empty. Names of interaction groups, connections and the
@@ -776,7 +776,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
 - NPC speech responses (design.md: Character perceptions and NPC responses; migrations
   0005-0006; `src/store/npc.rs`, `src/game/npc.rs`). Committing speech
   (`commit_speech`) opens an `npc_response_collection` whose candidates are the NPCs who heard
-  it. The world worker runs one `NpcStep` at a time at lowest priority
+  it. The world worker runs one `NpcResponseStep` at a time at lowest priority
   (`Store::next_npc_step`, none while draining): Refresh (stale
   `interaction_group.scene_revision`), Decide (one recorded inference per NPC, exactly one
   `do_nothing` or an action, the same `action_kinds` a player is offered plus eagerness 1 to 3;
@@ -861,7 +861,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   Migration 0003 adds `waiting_for_return`: empty periods retain last-narrated
   membership, and returns start a shared window even for the same returning set.
   An interaction group change gives each resulting interaction group the snapshot of its characters and the earliest
-  pending deadline of the interaction groups involved, within the topology transaction; an interaction group that
+  pending deadline of the interaction groups involved, within the membership transaction; an interaction group that
   persists keeps its row.
 - GM narration tools (`src/game/narration.rs`, `[gm.tools.narrate_*]` in
   `prompts.toml`). Every GM turn (action arbitration, opening, presence) ends with
@@ -914,7 +914,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   active PCs inside one transaction and commits every recipient reference together.
   `append_presence_narration` also advances the narrated snapshot in that transaction.
   Delivery rollback retains generated inference and completed actions. Thus
-  sharing a physical location cannot leak narration on reload. After a topology
+  sharing a physical location cannot leak narration on reload. After a membership-change
   tool batch, the GM's narration is delivered to the triggering character's
   resulting interaction group. The isolation test performs real split/action/GM tool rounds
   and checks both live delivery and reloaded histories; it no longer inserts
@@ -927,11 +927,11 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   and failed chat turn IDs. Existing sockets follow split/merge through their own
   authorized stored-history cursor. Failure details require current membership
   and player-agent or current interaction group agent turn authorization.
-- Interaction group changes: `Store::resolve_topology_changes` constructs `TopologyChanges`
+- Interaction group changes: `Store::resolve_membership_changes` constructs `MembershipChanges`
   from the recorded invoking Game Master's world. Private `WorldInteractionGroup` values
   scope both `agent::compact_merge_sources` and transaction writes; unavailable
   or foreign interaction groups reject the whole proposal before preparation. The tool loop
-  preserves sibling results and proposal order. `SplitPlan` (`store/topology.rs`)
+  preserves sibling results and proposal order. `SplitPlan` (`store/membership.rs`)
   rechecks mutable constraints, then replaces chats, retires an emptied interaction group and
   moves characters. Moving every character of an interaction group into another is the same call. The game
   regression covers foreign splits, missing IDs, compaction isolation and sibling results.
@@ -1156,18 +1156,18 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `World::set_developer_mode` and `remove_member` perform the authorized write
   and then publish its notifications. `context::Inference` retains a recorded
   inference's IDs and world channel from start through tokens and completion;
-  finishing consumes that value. `run_recipe` wraps the backend token callback,
+  finishing consumes that value. `run_prompt_parts` wraps the backend token callback,
   while chat/summary/replay paths publish completion after their respective
   transactions. `InferenceScheduler` passes the same channel into deferred jobs,
   including startup-resumed jobs. The Mistral backend only records prompt
   evidence; it has no world lookup or live-notification responsibility.
   `DevEvent` adds `AccessChanged` (a wake-up published
   after `set_developer_mode`/`remove_member` commit, never itself an
-  authorization decision), `Changed { chat_turn_id, inference_id }` (published
+  authorization decision), `ChangedObject { chat_turn_id, inference_id }` (published
   by the operation after its inference/action completion commits), and
   `ResyncRequired { skipped }`; `Token` now carries `offset` (the emitted
   UTF-8 byte count before this chunk, tracked by
-  `context::run_recipe` for every backend), letting a receiver that
+  `context::run_prompt_parts` for every backend), letting a receiver that
   missed earlier chunks tell its accumulated text is short.
   `web.rs::inspect_events`/`dev_events_connection` retains `Store`/viewer/
   world identity and re-runs `access_for` before every private outbound
@@ -1191,7 +1191,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `inspect_pane` tracks a `generation: RwSignal<u64>` bumped on every
   selection change; `fetch_selection` tags its request with the active
   generation and discards a response that arrives after the pane has moved
-  on. A `Changed` event matching the open view refetches immediately, or - if
+  on. A `ChangedObject` event matching the open view refetches immediately, or - if
   a fetch for the current generation is already in flight
   (`fetch_in_flight`) - marks `invalidated_during_fetch` so the just-landed
   snapshot is refetched once more rather than trusted (never a refetch loop).

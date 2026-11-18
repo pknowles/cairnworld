@@ -155,7 +155,7 @@ mod tests {
             tools: vec![],
             sampling: Sampling::default(),
         };
-        let segments = context::segments(
+        let prompt_parts = context::prompt_parts(
             &store,
             store.agent_chat(agent).await.unwrap(),
             &request.messages,
@@ -183,7 +183,7 @@ mod tests {
                     agent_id: agent,
                     chat_turn_id: None,
                     agent_turn_id,
-                    segments: &segments,
+                    prompt_parts: &prompt_parts,
                     request: &request,
                     model: "test",
                 })

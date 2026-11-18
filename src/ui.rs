@@ -342,7 +342,7 @@ impl InspectSelection {
 #[derive(Clone, Debug)]
 struct ChatSection {
     chat_id: i64,
-    parents: Vec<ChatSource>,
+    sources: Vec<ChatSource>,
     head: Option<InteractionGroupLabel>,
     entries: Vec<RawHistoryEntry>,
     cursor: Option<RawHistoryCursor>,
@@ -679,7 +679,7 @@ fn fetch_chat_sections(
         let apply = apply.clone();
         let ChatNode {
             chat_id,
-            parents,
+            sources,
             head,
         } = node;
         let entry = (selected_chat == Some(chat_id))
@@ -696,7 +696,7 @@ fn fetch_chat_sections(
             move |page: RawHistoryPageResponse| {
                 sections.borrow_mut()[index] = Some(ChatSection {
                     chat_id,
-                    parents: parents.clone(),
+                    sources: sources.clone(),
                     head: head.clone(),
                     entries: page.entries,
                     cursor: page.cursor,
@@ -937,7 +937,7 @@ fn running_chat_turn_node(
             chat_turn_id,
             parent_inference_id,
             cause_inference_id: None,
-            segments: Vec::new(),
+            prompt_parts: Vec::new(),
             request: Request {
                 messages: Vec::new(),
                 tools: Vec::new(),
@@ -2084,15 +2084,15 @@ fn ChatSectionView(
             Some(head) => format!("Chat {} - {} (current)", number(chat_id), head.interaction_group_name),
             None => format!("Chat {} - earlier", number(chat_id)),
         };
-        let parents = section.parents.clone();
+        let sources = section.sources.clone();
         view! {
             <div class="flex flex-wrap items-baseline gap-2 border-t border-base-300 pt-2 text-xs">
                 <span class="font-semibold">{label}</span>
-                {(!parents.is_empty()).then(|| view! {
+                {(!sources.is_empty()).then(|| view! {
                     <span class="text-base-content/60">
                         {format!(
                             "continues from {}",
-                            parents.iter()
+                            sources.iter()
                                 .map(|parent| format!("chat {} @{}", number(parent.chat_id), parent.through_position))
                                 .collect::<Vec<_>>()
                                 .join(", "),

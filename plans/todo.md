@@ -21,7 +21,7 @@ there yet". Remove and archive only verified completions.
 - [Unified game time](unified-game-time.md): resolve the explicit timing design
   questions, then implement character activities, short-resource ready-times,
   EndTurn, individual initiative, player deadlines and timed effects. Supplies
-  timing/admission for the movement and world-authoring features below.
+  timing/admission for the movement and world-creation features below.
 - [Typed object operations](typed-object-operations.md): one module per object
   type with typed operations; "kind" exists only in the tool layer, which
   translates the merged `*_object` tools by hand; reviewed becomes a flag on

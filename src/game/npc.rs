@@ -14,7 +14,7 @@ use crate::{
     inspection::DevEvent,
     llm::{Backend, Message, Role, ToolCall},
     prompts,
-    store::{AgentChat, Decision, NpcStep, ResponseCollection, with_eagerness},
+    store::{AgentChat, Decision, NpcResponseStep, ResponseCollection, with_eagerness},
     world::{ChatChange, World},
 };
 
@@ -25,16 +25,26 @@ where
     /// Run one finite step of NPC work. A failure is recorded on the
     /// discussion, announced to the players it concerns and logged; it is
     /// never retried, and the world stays usable.
-    pub(super) async fn run_npc_step_logged(self: &Arc<Self>, world: &Arc<World>, step: NpcStep) {
+    pub(super) async fn run_npc_step_logged(
+        self: &Arc<Self>,
+        world: &Arc<World>,
+        step: NpcResponseStep,
+    ) {
         let collection = *step.collection();
         let result = match step {
-            NpcStep::Refresh(collection) => self.store.recollect_responses(&collection).await,
-            NpcStep::Select(collection) => self.store.select_winning_responses(&collection).await,
-            NpcStep::Decide {
+            NpcResponseStep::Refresh(collection) => {
+                self.store.recollect_responses(&collection).await
+            }
+            NpcResponseStep::Select(collection) => {
+                self.store.select_winning_responses(&collection).await
+            }
+            NpcResponseStep::Decide {
                 collection,
                 character_id,
             } => self.decide(world, collection, character_id).await,
-            NpcStep::Execute(collection) => self.execute_selected_response(world, collection).await,
+            NpcResponseStep::Execute(collection) => {
+                self.execute_selected_response(world, collection).await
+            }
         };
         let Err(error) = result else { return };
         let message = format!("{error:#}");

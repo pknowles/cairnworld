@@ -1,5 +1,5 @@
 //! Creating a world's objects, for scenario installation and for the
-//! Storyteller's authoring tools alike: one insert per kind of object, so both
+//! Storyteller's world-creation tools alike: one insert per kind of object, so both
 //! build identical records. The Storyteller refers to objects by the IDs the
 //! tools return; names stay distinct within a kind so people and the other
 //! agents can still refer to them.
@@ -189,7 +189,7 @@ impl Fields {
 
 /// The object a change created or acted on.
 #[derive(Debug, Serialize)]
-pub struct Changed {
+pub struct ChangedObject {
     pub kind: &'static str,
     pub id: i64,
     /// The interaction group made for an NPC that started a new one.
@@ -444,7 +444,7 @@ impl Store {
         world_id: i64,
         kind: ObjectKind,
         fields: &Fields,
-    ) -> Result<Changed> {
+    ) -> Result<ChangedObject> {
         if kind == ObjectKind::Group {
             return reject(
                 "A group is made with an NPC: create the NPC at a location, and put NPCs together with group_npcs.",
@@ -474,7 +474,7 @@ impl Store {
             .commit()
             .await
             .with_context(|| format!("committing an object of world {world_id}"))?;
-        Ok(Changed {
+        Ok(ChangedObject {
             kind: kind.as_str(),
             id,
             interaction_group,
@@ -875,7 +875,7 @@ impl Store {
     }
 }
 
-/// Fixtures the tests of the three authoring modules share.
+/// Fixtures the tests of the three world-creation modules share.
 #[cfg(test)]
 pub(in crate::store) mod fixtures {
     use crate::store::{Fields, ObjectKind, Store, TestDatabase};

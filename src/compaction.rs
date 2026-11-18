@@ -5,7 +5,7 @@ use crate::{
     inspection::DevEvent,
     llm::{Backend, Content, ContextCapacityExceeded, Role},
     settings::Limits,
-    store::{PendingCompaction, PositionRange, Segment, Store},
+    store::{PendingCompaction, PositionRange, PromptPart, Store},
 };
 
 /// Resolve one persisted compaction obligation. The normal path performs one
@@ -88,10 +88,10 @@ struct RawToKeep {
     summary_overflowed: bool,
 }
 
-/// What a summary is made from: the segments to show the agent and the
+/// What a summary is made from: the prompt parts to show the agent and the
 /// positions already covered and to be covered.
 struct SummaryInput {
-    segments: Vec<Segment>,
+    prompt_parts: Vec<PromptPart>,
     covered: i64,
     split: i64,
 }
@@ -176,16 +176,16 @@ impl<B: Backend> Compaction<'_, B> {
             first_position: input.covered + 1,
             last_position: input.split,
         }];
-        let completion = context::complete_summary_recipe(
+        let completion = context::complete_summary_prompt_parts(
             self.store,
             self.backend,
-            context::RecipeCompletion {
+            context::StoredRequest {
                 events: self.events.clone(),
                 agent_id: self.job.chat.agent_id(),
                 // Ties the summary's inference to the event that queued this job.
                 chat_turn_id: self.job.chat_turn_id,
                 agent_turn_id: self.agent_turn_id,
-                segments: &input.segments,
+                prompt_parts: &input.prompt_parts,
                 sampling: self.job.sampling.clone(),
                 model: &self.job.model,
             },
@@ -284,17 +284,17 @@ async fn summary_input(
     // the job due; a merge-time job has none. Its tools stay out: the summary has to be
     // text, and the Questioner given its tools called one instead
     // (the_real_model_creates_and_reviews_core_objects_from_a_summary).
-    let mut segments: Vec<Segment> = match cause_inference_id {
-        Some(cause) => store.standing_segments(cause).await?,
+    let mut prompt_parts: Vec<PromptPart> = match cause_inference_id {
+        Some(cause) => store.standing_prompt_parts(cause).await?,
         None => Vec::new(),
     };
     if let Some(summary) = previous {
-        segments.push(Segment::Summary {
+        prompt_parts.push(PromptPart::Summary {
             summary: summary.id,
         });
     }
     if split > covered {
-        segments.push(Segment::Messages {
+        prompt_parts.push(PromptPart::Messages {
             messages: PositionRange {
                 chat_id,
                 first_position: covered + 1,
@@ -304,12 +304,12 @@ async fn summary_input(
     }
     // The task comes last, as a user turn: the history above is the material
     // to summarize, and instruct models expect the request at the end.
-    segments.push(Segment::Text {
+    prompt_parts.push(PromptPart::Text {
         text: prompt,
         role: Role::User,
     });
     Ok(SummaryInput {
-        segments,
+        prompt_parts,
         covered,
         split,
     })
@@ -404,23 +404,23 @@ mod tests {
         tools: &[crate::llm::ToolDefinition],
     ) {
         let chat = store.agent_chat(agent_id).await.unwrap();
-        let segments =
-            context::segments(store, chat, static_messages, dynamic_context, tools, None)
+        let prompt_parts =
+            context::prompt_parts(store, chat, static_messages, dynamic_context, tools, None)
                 .await
                 .unwrap();
         let agent_turn_id = store
             .start_agent_turn(None, chat, None, None)
             .await
             .unwrap();
-        context::complete_recipe(
+        context::complete_prompt_parts(
             store,
             backend,
-            context::RecipeCompletion {
+            context::StoredRequest {
                 agent_id,
                 events: tokio::sync::broadcast::channel(256).0,
                 chat_turn_id: None,
                 agent_turn_id,
-                segments: &segments,
+                prompt_parts: &prompt_parts,
                 sampling: Sampling {
                     temperature: 0.0,
                     ..Default::default()
@@ -777,11 +777,11 @@ mod tests {
         let summary = store.latest_summary(agent).await.unwrap().unwrap();
         assert_eq!(summary.covered_ranges.last().unwrap().last_position, 1);
         let live = store
-            .live_segments(store.agent_chat(agent).await.unwrap())
+            .live_prompt_parts(store.agent_chat(agent).await.unwrap())
             .await
             .unwrap();
         let request = store
-            .request_for_segments(
+            .request_for_prompt_parts(
                 agent,
                 &live,
                 Sampling {
@@ -809,7 +809,7 @@ mod tests {
                 .reconstruct_inference(summary.inference_id)
                 .await
                 .unwrap()
-                .segments
+                .prompt_parts
                 .len(),
             2
         );
@@ -953,13 +953,13 @@ mod tests {
             second_reconstructed.outcome,
             crate::store::RecordedOutcome::Response(response("second summary"))
         );
-        // The second recipe's summary segment refers to the first summary,
+        // The second prompt parts' summary part refers to the first summary,
         // proving a summary-of-a-summary chain reconstructs too.
         assert!(
             second_reconstructed
-                .segments
+                .prompt_parts
                 .iter()
-                .any(|segment| matches!(segment, Segment::Summary { summary } if *summary == first_summary.id))
+                .any(|prompt_part| matches!(prompt_part, PromptPart::Summary { summary } if *summary == first_summary.id))
         );
     }
 }

@@ -12,7 +12,11 @@ strings) are pinned to their old spelling until step 3. The turn names are done 
 (migration 0030: `sequence` to `chat_turn`, `invocation` to `agent_turn`, the `RootTurn` guard
 to `ChatTurn`, the store's `Sequence` row to `ChatTurnRecord`, `agent::Turn` to `AgentTurn`);
 routes, HTML attribute names, UI text and developer error messages still say "sequence" and
-"invocation" and are renamed with the other strings. Also precedes
+"invocation" and are renamed with the other strings. The remaining type and file renames are
+done as well (migration 0031: `Settled`, `RecipeCompletion`, `Segment` and "recipe", `NpcStep`,
+`Change`/`Changed`, `Advance`, `TopologyChange`, `prompts::Shared`, `game/object_tools.rs`,
+`store/interaction_group.rs`, a chat's `sources`); `store/npc.rs` is not renamed until the
+user approves the name. Also precedes
 [Typed object operations](typed-object-operations.md) (which builds on these names).
 
 ## Goal and authority

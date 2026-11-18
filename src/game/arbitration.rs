@@ -24,7 +24,7 @@ use crate::{
         ActionOutcome, AgentChat, Decision, Hearing, InvalidHearing, MAX_PREFIX_CHARS, Narration,
         PendingAction, ResolvedAction,
     },
-    tools::{self, Tool, ToolOutcome, TopologyChange, reject, rejection},
+    tools::{self, MembershipChange, Tool, ToolOutcome, reject, rejection},
     world::ChatChange,
 };
 
@@ -765,7 +765,7 @@ where
             .store
             .character_interaction_group_id(self.pending.character_id)
             .await?;
-        Ok(ToolOutcome::PendingTopologyChange(TopologyChange {
+        Ok(ToolOutcome::PendingMembershipChange(MembershipChange {
             interaction_group_id,
             target_interaction_group_id: None,
             split: tools::SplitInteractionGroup {
@@ -787,7 +787,7 @@ where
             .store
             .character_interaction_group_id(self.pending.character_id)
             .await?;
-        Ok(ToolOutcome::PendingTopologyChange(TopologyChange {
+        Ok(ToolOutcome::PendingMembershipChange(MembershipChange {
             interaction_group_id,
             target_interaction_group_id: Some(moving.interaction_group_id),
             split: tools::SplitInteractionGroup {

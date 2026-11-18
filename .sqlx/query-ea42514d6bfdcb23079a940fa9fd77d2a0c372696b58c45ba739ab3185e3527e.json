@@ -1,10 +1,10 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT segments FROM inference WHERE id = ?",
+  "query": "SELECT prompt_parts FROM inference WHERE id = ?",
   "describe": {
     "columns": [
       {
-        "name": "segments",
+        "name": "prompt_parts",
         "ordinal": 0,
         "type_info": "Text"
       }
@@ -16,5 +16,5 @@
       false
     ]
   },
-  "hash": "952c4875dcb59f1c72413e86f283a0e2db5d04c45406b7a71a23c28accade9db"
+  "hash": "ea42514d6bfdcb23079a940fa9fd77d2a0c372696b58c45ba739ab3185e3527e"
 }
