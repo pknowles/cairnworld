@@ -53,8 +53,8 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
 - A group keeps its identity while it has characters. Changing its participants
   closes its chat and starts its new GM agent's chat, continuing the source chats
   through their settled positions. Leavers form a new group or join another
-  existing group. A group is deleted when its last
-  character leaves; its GM agent/chat retains the participant IDs, labels and source
+  existing group. A group is retired when its last
+  character leaves (its row is kept for Developer Mode); its GM agent/chat retains the participant IDs, labels and source
   relationships needed for inspection. Only GMs attached to existing groups take
   gameplay turns; recorded inferences and compaction belong to stored chats.
 - Preserve each chat's own messages separately from its inherited context.
@@ -95,12 +95,9 @@ shared-ancestor deduplication and captured input ranges with corrected ownership
 Derive graph edges and history boundaries from these same transition records;
 do not maintain another graph or duplicate the transcripts.
 
-Gameplay groups and recorded chats have different lifetimes. Keeping retired
-gameplay groups would require active/retired filtering and name-reuse handling
-throughout gameplay. Keeping transcripts alone would lose the participants and
-relationships required for context privacy and navigation. Retain that metadata
-with the chats and delete replaced gameplay groups; no separate historical-group
-system is needed.
+An emptied group is retired, not deleted (user, 2026-11-17: Developer Mode needs its identity and its one name
+for the container that holds its chats). Its row stays with `retired_at` set, and gameplay queries
+filter on it. Chats keep their participant IDs, labels and source relationships.
 
 Existing development saves are not a compatibility requirement for this change
 (user clarification, recorded in user_exerpts.md). Target fresh databases, retain
@@ -135,110 +132,74 @@ the renamed `gm_chat_graph` inspection API.
 Keep existing source compaction and context privacy; this inspector work does
 not introduce a new summarization or history-filtering policy.
 
-## Inspector implementation decision (API review, 2026-11-17)
+## Inspector implementation decision (library evidence, 2026-11-17)
 
-This is source/API review, not a claim of compilation, browser testing or
-implemented pagination. No library was installed and no application code was run.
+An earlier version of this plan required saved layout checkpoints, because it had judged the
+layout libraries by whether they could save and resume their own state. Other infinite-scrolling
+commit graphs do not need that: Dolt Workbench and VS Code Git Graph fetch pages of commit metadata,
+keep the loaded metadata in the browser and redraw the graph, and fetch the contents separately
+([Dolt Workbench's component](https://github.com/dolthub/dolt-workbench/blob/81397f7b505eea32424ca40d5f5fc3decebbcab5/web/renderer/components/CommitGraph/Inner.tsx),
+[VS Code Git Graph's automatic loading](https://github.com/mhutchie/vscode-git-graph/blob/d7f43f429a9e024e896bac9fc65fdc530935c812/web/main.ts#L2008)).
+Our server pages by keyset on the chat ID rather than their OFFSET or growing limit, and keeps no layout
+state. The browser keeps the loaded nodes and one streaming renderer.
 
-| Approach | API evidence and fit | Decision |
+Both libraries were built and run in a scratch project, for the server target and for
+`wasm32-unknown-unknown`.
+
+| Approach | Evidence | Decision |
 | --- | --- | --- |
-| `vix-git-graph` 2.0.2 | `assign_lanes(&[Commit])` initializes its lanes for each call; `Panel::append_page` retains and recomputes the full prefix. No public layout checkpoint/resume API. Prefix-stability tests are useful, but do not establish bounded incremental work. | Reject as a dependency. |
-| `sapling-renderdag` 0.1.0 | `GraphRowRenderer<N>::next_row` streams arbitrary node IDs and returns structured `GraphRow` geometry. However, `columns` and `Column` are private, and neither renderer checkpoint export nor restoration is exposed. The `serialize` feature serializes output rows, not renderer state. | Reject as a dependency; do not prescribe a fork or synthetic-node workaround. |
-| Application-owned streaming lane state | Store the small lane frontier explicitly with the page continuation. Follow the inspected row-at-a-time algorithms, with domain chat IDs and serializable state instead of Git CLI/TUI dependencies. | Selected because the required continuation API is absent from both candidates. |
+| `sapling-renderdag` 0.3.0 (MIT, Meta) | Generic over the node ID. `GraphRowRenderer::next_row(node, parents, ..)` streams rows of abstract lane, node and link geometry that "the actual rendering logic (svg, box drawing, etc) can decide"; `Ancestor::Anonymous` marks a link to a node that is not loaded. Dependencies: `bitflags` and `sapling-small-set`. Builds for `wasm32-unknown-unknown`. A diamond, a split and merge, independent heads and a multi-parent merge fed in page sizes 1, 2 and 3 produced rows identical to one page. | Selected. Library source: [render.rs](https://docs.rs/crate/sapling-renderdag/0.3.0/source/src/render.rs). |
+| `vix-git-graph` 2.0.2 | Built around parsing `git log` output (`Commit`, `parse_log`). `assign_lanes` recomputes from the start on each call. Depends on `vix-authority` (about thirty crates, including `ignore` and `trash`); its default build fails for `wasm32-unknown-unknown`. | Rejected. |
+| Our own lane algorithm | More code to write and test than the library, which already does it. | Rejected. |
 
-References, including exact infinite-scrolling DAG implementations:
-
-- [Vix published layout and paging API](https://docs.rs/crate/vix-git-graph/2.0.2/source/src/lib.rs),
-  [prefix-stability property test](https://docs.rs/crate/vix-git-graph/2.0.2/source/tests/lanes.rs).
-- Sapling published [renderer](https://docs.rs/crate/sapling-renderdag/0.1.0/source/src/render.rs)
-  and [private column state](https://docs.rs/crate/sapling-renderdag/0.1.0/source/src/column.rs).
-- Dolt Workbench's actual [infinite DAG component](https://github.com/dolthub/dolt-workbench/blob/81397f7b505eea32424ca40d5f5fc3decebbcab5/web/renderer/components/CommitGraph/Inner.tsx),
-  [page fetching](https://github.com/dolthub/dolt-workbench/blob/81397f7b505eea32424ca40d5f5fc3decebbcab5/web/renderer/hooks/useCommitListForCommitGraph/index.ts)
-  and [SQL](https://github.com/dolthub/dolt-workbench/blob/81397f7b505eea32424ca40d5f5fc3decebbcab5/graphql-server/src/queryFactory/dolt/queries.ts#L83).
-  This proves database-backed DAG infinite scroll, but its OFFSET/full-prefix
-  accumulation is not our continuation strategy.
-- VS Code Git Graph's [automatic loading](https://github.com/mhutchie/vscode-git-graph/blob/d7f43f429a9e024e896bac9fc65fdc530935c812/web/main.ts#L2008)
-  and [unloaded-parent edges](https://github.com/mhutchie/vscode-git-graph/blob/d7f43f429a9e024e896bac9fc65fdc530935c812/web/graph.ts#L384).
-  It reloads a growing prefix; reuse the behavior as a reference, not that query strategy.
+The streaming renderer lives in the browser (WebAssembly) next to the loaded nodes. Rows are small, and
+are kept as pages load. Do not add eviction, caching or saved state unless a measurement on a long and a
+wide graph shows a need.
 
 ### Graph pages and layout
 
 - The network is the world's GM chats, not just one selected chat's ancestry.
-  Return chat IDs, owning group IDs/available labels, recorded participant counts
-  and ordered `(source_chat_id, through_position)` edges. A shared ancestor is
-  one node with several edges. Message text is fetched only in the history pane.
-- Capture a world-scoped snapshot upper chat ID and page by descending chat ID,
-  using keyset predicates and LIMIT (existing inspection default 50, maximum 200).
-  `chat_source` requires source IDs smaller than the continuing chat's ID, so this is already
-  child-before-parent topological order. Filter to the authorized world's GM
-  chats in SQL. Fetch the page's parent edges/counts in bounded set queries, not
-  a recursive all-ancestor expansion or one query per node. Reuse
-  `chat.id` as the chat ID and join through `chat.agent_id`
-  to filter by `agent.world_id`. There is no new chat identifier or copied world
-  field. Record EXPLAIN QUERY PLAN and page timings on interleaved multi-world
-  fixtures. LIMIT bounds returned nodes, not rows examined by SQLite; do not
-  assume the join sorts all chats, or promise constant database work per page.
-  A measured performance problem needs a separate concrete proposal; it is not
-  authorization for the excluded schema changes above.
-  This inspector task adds the reverse lookup index on
-  `chat_source(source_chat_id, chat_id)` unless that exact index already exists.
-  It finds chats that continue a selected source chat. The rename plan owns the table/
-  column renames; this index adds no new chat or relationship.
-  Preserve `interaction_group_id` as the chat's recorded group identity when an empty live
-  group is deleted: its foreign key must not require that live row to survive or
-  clear the chat's GM classification. Follow the current fresh-schema policy.
-- `GraphFrontier` owns the ordered lane slots waiting for parent chat IDs.
-  For each node, record all incoming lanes waiting for it, join those at the
-  node, reuse a vacant lane for a new head, then continue to its ordered parents,
-  reusing a lane already waiting for the same parent. Preserve other lanes as
-  through-lines. Emit explicit node/link/padding geometry so a crossing is not
-  mistaken for a junction. Keep vacant slots until their routing is emitted;
-  trim trailing vacancies afterwards. This is layout state, not another graph
-  ownership model. Do not implement force-directed/general DAG optimization.
-- Persist the frontier at page boundaries as an inspection-derived checkpoint,
-  keyed by world, snapshot upper chat ID, layout-version and next chat key.
-  A checkpoint is that key plus the serialized ordered lane slots; use a small
-  derived store table, not a separate graph service or worker. The opaque
-  continuation carries the full key as well as the checkpoint reference, so
-  an evicted cache entry does not destroy the position. Older-page requests resume that frontier and
-  process only the next page. Save the entering and exiting checkpoint for each
-  page so revisiting newer pages reconstructs identical geometry without
-  reversing the algorithm or keeping SQLite cursors/transactions open. The
-  checkpoint cache contains layout state only, never transcripts or another
-  canonical edge table; it is disposable and isolated from gameplay.
-- Bound resident checkpoint memory, stored cache bytes, page payload/edge count
-  and lane frontier memory explicitly before enabling this endpoint. On cache
-  eviction, regenerate the requested checkpoint from the nearest retained one
-  (or the same snapshot's start) in bounded chunks with cancellable progress.
-  Restore the same graph position/lanes; do not force a refresh or lose the scroll
-  anchor merely because cached layout expired. Never
-  drop an edge/lane silently to meet a limit. Measure wide graphs as well as
-  long ones. A page's layout work may scale with the open frontier and its own
-  edges, not all earlier pages or message count. Measure database query work
-  separately; bounded layout and response sizes do not imply bounded SQL reads.
-- Leptos renders the returned geometry as SVG alongside clickable chat rows.
-  An unloaded parent continues to the viewport edge and connects when loaded;
-  it is not a root or a terminated edge. Group containers continue across page
-  edges and are keyed by the stored group ID, even if their chats are interleaved.
-  A name belongs only to the object storing it; do not duplicate group labels
-  onto every chat or invent container names for deleted group rows.
-- Keep a bounded window of rendered pages, using measured spacer heights and
-  the saved checkpoint IDs to reload evicted pages. Preserve the visible row's
-  ID/pixel offset when prepending, evicting or expanding content. Graph and
-  message lists have separate continuation state. Discard late responses for a
-  replaced selection/snapshot and prevent duplicate requests per direction.
-- New chat nodes are announced as newer data; refresh starts a new snapshot
-  instead of inserting nodes above a partially consumed layout. Running
-  inference completion updates its existing message/history row by stable ID.
-  It does not allocate a second visible row or silently move a snapshot's cuts.
+  Return chat IDs, owning group IDs, recorded participant counts and ordered
+  `(source_chat_id, through_position)` edges. The names of the groups in a page are returned
+  once per group ID, from the group objects that store them. A shared ancestor is one node with
+  several edges. Message text is fetched only in the history pane.
+- Page by descending chat ID with keyset predicates and LIMIT (existing inspection default 50,
+  maximum 200), under a snapshot: the highest chat ID when the view opened, which the browser
+  sends back with each page request. `chat_source` requires source IDs smaller than the continuing
+  chat's ID, so this is already child-before-source order. Filter to the authorized world's GM
+  chats in SQL. Fetch the page's edges and counts in bounded set queries, not a recursive
+  all-ancestor expansion or one query per node. Reuse `chat.id` as the chat ID and join through
+  `chat.agent_id` to filter by `agent.world_id`. There is no new chat identifier or copied world
+  field. Record EXPLAIN QUERY PLAN and page timings on interleaved multi-world fixtures. LIMIT bounds
+  returned nodes, not rows examined by SQLite; do not assume the join sorts all chats, or promise
+  constant database work per page. A measured performance problem needs a separate concrete
+  proposal; it is not authorization for the excluded schema changes above.
+  This inspector task adds the reverse lookup index on `chat_source(source_chat_id, chat_id)` unless
+  that exact index already exists. It finds chats that continue a selected source chat.
+  An emptied interaction group is retired, not deleted: its row keeps its name and identity, and its
+  chats keep `interaction_group_id`.
+- The browser keeps the loaded nodes and one `GraphRowRenderer`, and feeds each arriving page to it
+  newest first. A source whose node has not loaded leaves its lane open until the node arrives. The
+  rows the renderer returns are drawn as SVG next to clickable chat rows. Nothing about the layout is
+  stored on the server.
+- Group containers are computed from the loaded nodes' group IDs, so they continue across page edges even
+  if their chats are interleaved. A name belongs only to the object storing it; do not repeat a group name
+  on every chat.
+- Preserve the visible row's ID and pixel offset when rows are added or content expands. Graph and
+  message lists have separate loading state. Discard late responses for a replaced selection or snapshot
+  and prevent duplicate requests per direction.
+- New chat nodes are announced as newer data; refreshing starts a new snapshot instead of inserting
+  nodes above a partially loaded layout. A running inference completing updates its existing
+  message/history row by stable ID; it does not allocate a second visible row.
+- Measure SQL work separately from the loaded rows' memory and the SVG size, on a long narrow graph and
+  a wide one, before deciding whether any limit or eviction is needed.
 
 ### Continuous message history and deep links
 
 - Open a chat or message deep link directly with its own indexed entries, even
   if the graph has not reached that node. Graph layout cannot start halfway
-  through with an empty frontier and claim the same lanes: locate a cached
-  checkpoint or advance through bounded metadata pages to the target, showing
-  cancellable progress. A cold graph seek can be proportional to preceding
+  through and claim the same lanes: advance through bounded
+  metadata pages to the target, showing cancellable progress. A cold graph seek can be proportional to preceding
   graph nodes; do not hide that as constant-time access or load their messages.
 - The history window has an independent continuation at each end. Each records
   the selected chat/position, direction, immutable cuts and chosen transition
@@ -260,12 +221,12 @@ References, including exact infinite-scrolling DAG implementations:
   Markers and empty-chat transitions count against the response work budget so
   a chain of empty chats still makes bounded progress with a continuation.
   Use chat/entry identity, never equal text, to reconcile overlapping pages.
-- Every initial, continuation, checkpoint and target-entry request rechecks
+- Every initial, continuation and target-entry request rechecks
   membership, Developer Mode and world ownership. A cursor/cache hit does not
   grant access; changing a world/chat key cannot expose foreign content.
 
-Implement the paging query/frontier codec and deterministic geometry first,
-then consume that exact response in Leptos, and finally connect message-path
+Implement the paging query first, then the browser graph (the streaming renderer
+and SVG) consuming that exact response, and finally connect message-path
 scrolling and deep links. This is one complete inspector slice; its prerequisite
 checks are not permission to ship a disconnected library demo as the feature.
 
@@ -286,7 +247,7 @@ The graph is not part of the completion gate for ownership verification.
    old inputs or introduce another group-to-GM selector.
 3. Verify gameplay: the grouping calls of a reply are worked out together; a split creates a
    new group with its own GM agent/chat, a join adds the arriving history to the
-   destination's chat, and a group is deleted when its last character leaves; GM turns select
+   destination's chat, and a group is retired when its last character leaves; GM turns select
    the group's GM agent. Successor work uses its actual agent's invocation under
    the same trigger/budget, not a source invocation reassigned to another agent.
    Shutdown, replay and admission retain their existing behaviour.
@@ -299,7 +260,7 @@ The graph is not part of the completion gate for ownership verification.
 ### Independent inspector implementation
 
 1. Implement the paging queries using the existing chat ID and agent/world join,
-   inspection checkpoints, graph layout and continuous history path specified
+   the browser graph and continuous history path specified
    above as one inspector slice. Reuse ordinary message rendering and scroll
    anchoring, not the old all-ancestor raw-history selector. Remove stacked
    sections and obsolete selection plumbing when this lands. Retained/new
@@ -317,18 +278,18 @@ The graph is not part of the completion gate for ownership verification.
 
 | Case | Required outcome |
 | --- | --- |
-| Group deletion and retained history | Each populated group retains its identity and points at its current GM chat; only emptied groups disappear. Closed chats, participant IDs, recorded responses and inference evidence remain inspectable. |
+| Group deletion and retained history | Each populated group retains its identity and points at its current GM chat; only emptied groups are retired. Closed chats, participant IDs, recorded responses and inference evidence remain inspectable. |
 | Calls in one reply | Two characters moved into one group by two calls both join it, and the group keeps its id. A group whose last character is moved out and into which another character is moved in the same reply continues with that character. A call that cannot be satisfied is refused with a reason while the others apply. |
 | Joining brings history | After characters join, the destination GM's captured input contains the arriving chat's history with recorded character-ID provenance and the shared ancestor once. Group names remain developer labels. |
 | Split then merge | New own messages appear only in their group's chat; captured GM input contains the required source context, with the shared ancestor once. Expandable compaction and old inference reconstruction remain valid. |
 | Graph and selection | Browser displays groups connected by split/merge edges. Selecting either group opens that group's own entries, not all ancestors' messages. |
 | Navigation | Scrolling across both kinds of boundary chooses by PC count, then total count, allowing either final tie. Named boundary links reach every other source/result. No messages are lost or duplicated across paged navigation. |
-| Layout and page continuation | With page sizes 1, 2 and 50, a diamond, independent heads, repeated split/merge and a multi-parent merge produce the same graph edges and page geometry as uninterrupted traversal. Also assert the fixture's explicit node/edge IDs independently: full and paged runs agreeing is insufficient if both omit or invent the same edge. Serialize/restore every frontier and reopen saved pages. Unloaded parents remain continuations; crossings never invent joins. |
-| Bounded work | Compare early/late pages of a long narrow graph and a wide graph, including many interleaved foreign-world chats. Record SQL plans/rows, response bytes, lane-state size, resident UI pages and elapsed work. Ordinary continuation pages resume their checkpoint without prefix replay or transcript fetches. Measure cache-miss regeneration and cold seeking separately as explicit bounded-progress operations. |
+| Layout and page continuation | With page sizes 1, 2 and 50, a diamond, independent heads, repeated split/merge and a multi-parent merge produce the same rows as one page. Also assert the fixture's explicit node/edge IDs independently: full and paged runs agreeing is insufficient if both omit or invent the same edge. Unloaded sources leave their lane open until the node arrives; crossings never invent joins. |
+| Bounded work | Compare early/late pages of a long narrow graph and a wide graph, including many interleaved foreign-world chats. Record SQL plans/rows, response bytes, loaded row memory, SVG size and elapsed work. Pages come without prefix replay or transcript fetches. Cold seeking to a deep-linked chat is a separate, cancellable operation. |
 | History page seams | Use tiny pages through empty chats and both sides of a merge, summary/failed-inference markers and repeated equal text with different IDs. Assert the chosen path/cuts and exactly the expected entry IDs, then reverse direction. No automatic ancestor-union traversal or pane reset. |
-| Browser scroll and live data | Scroll far enough to evict/reload pages in both directions, expand summaries and choose another fork. Preserve the visible entry and draft, ignore late requests for old selections, and update a running inference in place. New graph nodes require a refreshed snapshot; no changed lanes in the old snapshot. |
+| Browser scroll and live data | Scroll far in both directions, expand summaries and choose another fork. Preserve the visible entry and draft, ignore late requests for old selections, and update a running inference in place. New graph nodes require a refreshed snapshot; no changed lanes in the old snapshot. |
 | Deep links and containers | Open a message in an unloaded chat directly, then scroll both ways. Graph seeking shows progress when needed. Group containers/labels continue accurately across page edges without repeating a group name on each chat. |
-| Checkpoint lifetime and authorization | Evict the needed checkpoint and regenerate it under the same snapshot; backwards/forwards scrolling still reaches the same nodes with the same lanes. Wrong-world, malformed, unsupported-version and over-budget continuations fail visibly. Cached or regenerated layout never bypasses current membership or Developer Mode checks. No foreign chat/participant metadata is returned. |
+| Authorization | Wrong-world, malformed and over-limit page requests fail visibly. Every request rechecks membership and Developer Mode. No foreign chat/participant metadata is returned. |
 | Scope | Foreign-world or unrelated-agent ancestry and inspection requests fail without exposing private content. |
 
 Reuse existing split/merge/presence tests and the Developer Mode browser check.
