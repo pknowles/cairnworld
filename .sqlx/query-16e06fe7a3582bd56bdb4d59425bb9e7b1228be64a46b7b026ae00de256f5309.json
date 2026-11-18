@@ -1,0 +1,32 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT chat_participant.chat_id, COUNT(*) AS \"total!: i64\", COALESCE(SUM(character.role = 'pc'), 0) AS \"players!: i64\" FROM chat_participant JOIN character ON character.id = chat_participant.character_id JOIN json_each(?) AS page ON page.value = chat_participant.chat_id GROUP BY chat_participant.chat_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "total!: i64",
+        "ordinal": 1,
+        "type_info": "Null"
+      },
+      {
+        "name": "players!: i64",
+        "ordinal": 2,
+        "type_info": "Null"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "16e06fe7a3582bd56bdb4d59425bb9e7b1228be64a46b7b026ae00de256f5309"
+}

@@ -361,10 +361,16 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   inference-view link must name.
   `web.rs`'s `RawHistoryPage` query param carries the cursor JSON-encoded
   plus an optional `chat` (D6) used only when `after` is absent.
+  `Store::chat_graph_page(viewer_id, world_id, snapshot, before, limit)` (`store/chat_graph.rs`, route
+  `GET /world/{id}/inspect/chats`) pages the world's GM chats newest first by keyset on the chat ID
+  under a snapshot (the newest GM chat when the view opened): `ChatGraphPage{snapshot, nodes:
+  Vec<ChatGraphNode{chat_id, agent_id, interaction_group_id, sources, participants}>, groups:
+  Vec<InteractionGroupLabel>, next_before}`. It keeps no layout state; the browser keeps the loaded
+  pages. Closed chats count their recorded `chat_participant` characters, current chats their group's.
   `Store::gm_chat_graph(viewer_id, world_id, agent_id)` (D6)
   returns the agent's chat (`ChatNode{chat_id, sources:
   Vec<ChatSource{chat_id, through_position}>, head:
-  Option<InteractingCharactersLabel{group_id, group_name}>}`): one node, since an agent has one
+  Option<InteractionGroupLabel{interaction_group_id, interaction_group_name}>}`): one node, since an agent has one
   chat. `ui.rs`'s `AgentHistoryView` fetches
   that graph first, then the chat's first history page,
   combining them into `InspectData::AgentHistory{agent_id,

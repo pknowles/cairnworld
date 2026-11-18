@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT interaction_group.id AS interaction_group_id, interaction_group.name AS interaction_group_name FROM interaction_group JOIN json_each(?) AS page ON page.value = interaction_group.id WHERE interaction_group.world_id = ? ORDER BY interaction_group.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "interaction_group_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "interaction_group_name",
+        "ordinal": 1,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "bdf2b4404a00e7e0e14e65de50a312c3ba132119f18c704bdd442269e7e8fe81"
+}

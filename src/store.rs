@@ -1,4 +1,5 @@
 mod authoring;
+mod chat_graph;
 mod content;
 mod editing;
 mod generation;
