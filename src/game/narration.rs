@@ -476,7 +476,7 @@ where
             .store
             .gm_scene(scope.world_id, chat.chat_id())
             .await
-            .context("loading the interaction interaction group GM's scene")?;
+            .context("loading the interaction group GM's scene")?;
         let scene_packet = Self::gm_packet(&scene)?;
         let role = Message::text(Role::System, &prompts::current()?.gm.role);
         let actor = scope.actor;
@@ -503,7 +503,7 @@ where
                 },
             )
             .await
-            .context("asking the interaction interaction group GM to narrate")?;
+            .context("asking the interaction group GM to narrate")?;
         narrate.finish(
             (interaction_group_id, chat_turn_id),
             settled.inference_id,

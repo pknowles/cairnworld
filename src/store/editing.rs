@@ -333,7 +333,7 @@ impl Store {
                 )
                 .fetch_one(&mut **transaction)
                 .await
-                .context("finding an NPC's interaction interaction group")?,
+                .context("finding an NPC's interaction group")?,
             );
         }
         Ok(current)
@@ -358,7 +358,7 @@ impl Store {
                 )
                 .execute(&mut **transaction)
                 .await
-                .context("moving an interaction interaction group")?;
+                .context("moving an interaction group")?;
                 Ok(existing)
             }
             Some(existing) => reject(format!(
@@ -399,7 +399,7 @@ impl Store {
             )
             .execute(&mut **transaction)
             .await
-            .context("moving an NPC to another interaction interaction group")?;
+            .context("moving an NPC to another interaction group")?;
             if old != new_interaction_group && Self::active_members(transaction, old).await? == 0 {
                 Self::flag_deleted(transaction, ObjectKind::Group, old).await?;
             }
@@ -494,7 +494,7 @@ impl Store {
         )
         .fetch_all(&mut **transaction)
         .await
-        .context("finding the interaction interaction groups at a location")?;
+        .context("finding the interaction groups at a location")?;
         // An interaction group is never empty, so one here still has characters.
         if !interaction_groups.is_empty() {
             return reject(format!(
@@ -550,7 +550,7 @@ impl Store {
         )
         .fetch_optional(&mut **transaction)
         .await
-        .context("finding an NPC's interaction interaction group")?;
+        .context("finding an NPC's interaction group")?;
         Self::flag_deleted(transaction, ObjectKind::Npc, id).await?;
         if let Some(interaction_group) = interaction_group
             && Self::active_members(transaction, interaction_group).await? == 0

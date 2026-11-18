@@ -239,9 +239,7 @@ where
         let interaction_group_id = store
             .character_interaction_group_id(pending.character_id)
             .await
-            .context(
-                "resolving acting character's interaction interaction group for arbitration",
-            )?;
+            .context("resolving acting character's interaction group for arbitration")?;
         let chat = store.interaction_group_chat(interaction_group_id).await?;
         ensure!(
             chat.chat_id() == pending.gm_chat_id && chat.agent_id() == pending.gm_agent_id,
@@ -310,7 +308,7 @@ where
         let scene = store
             .gm_scene(pending.world_id, pending.gm_chat_id)
             .await
-            .context("loading interaction interaction group GM scene for prompt")?;
+            .context("loading interaction group GM scene for prompt")?;
         let scene_packet = Game::<B>::gm_packet(&scene)?;
         let prompts = prompts::current()?;
         let role = Message::text(

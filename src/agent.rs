@@ -724,7 +724,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
                 .resolve_membership_changes(inference_id, pending_changes)
                 .await
                 .context(
-                    "resolving interaction interaction group proposals in the invoking Game Master's world",
+                    "resolving interaction group proposals in the invoking Game Master's world",
                 )?;
             let mut accepted = std::mem::take(
                 &mut *self
@@ -736,7 +736,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
                 .store
                 .record_membership_proposals(&mut accepted, proposals)
                 .await
-                .context("recording interaction interaction group proposals");
+                .context("recording interaction group proposals");
             *self
                 .accepted
                 .lock()
@@ -778,7 +778,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
                 self.budget.limits().presence_departure_seconds,
             )
             .await
-            .context("applying interaction interaction group membership changes")
+            .context("applying interaction group membership changes")
     }
 }
 

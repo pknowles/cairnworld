@@ -243,7 +243,7 @@ impl Store {
         )
         .fetch_one(&mut **transaction)
         .await
-        .context("advancing the interaction interaction group's scene revision")
+        .context("advancing the interaction group's scene revision")
     }
 
     /// Supersede the interaction group's open collections (carrying the messages they had not
@@ -268,7 +268,7 @@ impl Store {
         )
         .fetch_all(&mut **transaction)
         .await
-        .context("finding the interaction interaction group's open collections")?;
+        .context("finding the interaction group's open collections")?;
         for open in open_collections {
             sources.extend(
                 sqlx::query_scalar!(
@@ -360,7 +360,7 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .context("superseding a retired interaction interaction group's collection")?;
+        .context("superseding a retired interaction group's collection")?;
         Ok(())
     }
 
@@ -481,7 +481,7 @@ impl Store {
         held_interaction_groups: &[i64],
     ) -> Result<Option<NpcResponseStep>> {
         let held_interaction_groups = serde_json::to_string(held_interaction_groups)
-            .context("encoding held interaction interaction groups")?;
+            .context("encoding held interaction groups")?;
         let Some(row) = sqlx::query!(
             "SELECT npc_response_collection.id, npc_response_collection.root_chat_turn_id, npc_response_collection.interaction_group_id, \
                     npc_response_collection.state, npc_response_collection.scene_revision, \
@@ -554,7 +554,7 @@ impl Store {
         )
         .fetch_one(&mut *transaction)
         .await
-        .context("reading the interaction interaction group's scene revision")?;
+        .context("reading the interaction group's scene revision")?;
         Self::replace_pending_npc_responses(
             &mut transaction,
             collection.interaction_group_id,
