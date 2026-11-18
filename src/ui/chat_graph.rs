@@ -1,8 +1,10 @@
-//! Developer Mode's chat graph: the world's GM chats and how they continue one another, drawn like
-//! `git log --graph` and paged as the developer scrolls (design.md's "Developer navigation").
+//! Developer Mode's chat graph: the world's GM chats and how they continue one another, drawn as an SVG
+//! next to each chat's label and paged as the developer scrolls (design.md's "Developer navigation").
 //!
 //! The browser keeps the loaded pages and one streaming layout (`ChatGraphLayout`), so nothing about
-//! the drawing is stored on the server. Selecting a chat opens its history in the same pane.
+//! the drawing is stored on the server. Every cell of the drawing writes its joins onto its SVG group
+//! (`data-joins`), so the lanes can be traced from the page itself. Selecting a chat opens its history
+//! in the same pane.
 
 use leptos::prelude::*;
 use wasm_bindgen::{JsCast, closure::Closure};
@@ -10,7 +12,7 @@ use web_sys::{IntersectionObserver, IntersectionObserverEntry};
 
 use super::{InspectSelection, fetch_json};
 use crate::{
-    chat_graph_layout::{ChatGraphLayout, ChatGraphRow},
+    chat_graph_layout::{CELL_HEIGHT, CELL_WIDTH, ChatGraphLayout, ChatGraphRow, grid},
     inspection::{ChatGraphNode, ChatGraphPage, InteractionGroupLabel},
 };
 
@@ -21,7 +23,7 @@ struct DrawnChat {
     agent_id: i64,
 }
 
-/// What the row of a chat says about it, after the graph lines.
+/// What the row of a chat says about it, beside the drawing.
 fn chat_label(node: &ChatGraphNode) -> String {
     let players = if node.participants.players == 1 {
         "1 player".to_string()
@@ -145,9 +147,7 @@ pub(super) fn ChatGraphView(
                 }).collect_view()}
             </ul>
             {move || load_error.get().map(|error| view! { <p class="text-error">{error}</p> })}
-            <div class="font-mono text-xs leading-tight" data-chat-graph>
-                {move || rows.get().into_iter().map(|drawn| view! { <ChatGraphRowView drawn selection/> }).collect_view()}
-            </div>
+            {move || view! { <ChatGraphDrawing drawn=rows.get() selection/> }}
             <div node_ref=sentinel class="h-px" aria-hidden="true"></div>
             {move || next_before.get().map(|_| view! {
                 <button class="btn btn-outline btn-sm self-start" disabled=move || loading.get() on:click=move |_| load_older()>
@@ -158,34 +158,100 @@ pub(super) fn ChatGraphView(
     }
 }
 
-/// A chat's line, which opens its history, and the connector lines under it.
+/// How tall one line of the drawing is, and so of each label beside it, in `rem`. A cell is
+/// [`CELL_WIDTH`] by [`CELL_HEIGHT`] drawing units, sixteen to the `rem`.
+const LINE_REM: f32 = 1.5;
+
+/// The drawing of every loaded chat, with each chat's label beside it.
 #[component]
-fn ChatGraphRowView(
+fn ChatGraphDrawing(
+    drawn: Vec<DrawnChat>,
+    selection: RwSignal<Option<InspectSelection>>,
+) -> impl IntoView {
+    let rows: Vec<ChatGraphRow> = drawn.iter().map(|drawn| drawn.row.clone()).collect();
+    let cells = grid(&rows);
+    let columns = cells.iter().map(Vec::len).max().unwrap_or(0);
+    let lines = cells.len();
+    // The chat whose node is on each line.
+    let mut chat_of_line = vec![None; lines];
+    let mut line = 0;
+    for row in &rows {
+        chat_of_line[line] = Some(row.chat_id);
+        line += row.lines.len();
+    }
+    let drawing = cells
+        .iter()
+        .enumerate()
+        .flat_map(|(y, line)| line.iter().enumerate().map(move |(x, cell)| (y, x, *cell)))
+        .filter(|(_, _, cell)| cell.node || !cell.joins().is_empty())
+        .map(|(y, x, cell)| {
+            let chat = if cell.node { chat_of_line[y] } else { None };
+            let dot = cell.node.then(|| {
+                view! { <circle cx=CELL_WIDTH / 2 cy=CELL_HEIGHT / 2 r="4.5" fill="currentColor" stroke="none"/> }
+            });
+            view! {
+                <g
+                    transform=format!("translate({} {})", x as u32 * CELL_WIDTH, y as u32 * CELL_HEIGHT)
+                    data-x=x
+                    data-y=y
+                    data-joins=cell.joins().join(" ")
+                    data-node-chat=chat
+                    data-stub-up=cell.node.then(|| cell.stub_up.to_string())
+                    data-stub-down=cell.node.then(|| cell.stub_down.to_string())
+                >
+                    <path d=cell.svg_path()/>
+                    {dot}
+                </g>
+            }
+        })
+        .collect_view();
+    let labels = drawn
+        .into_iter()
+        .map(|drawn| view! { <ChatGraphLabel drawn selection/> })
+        .collect_view();
+    view! {
+        <div class="flex font-mono text-xs" data-chat-graph>
+            <svg
+                class="shrink-0 text-base-content"
+                viewBox=format!("0 0 {} {}", columns as u32 * CELL_WIDTH, lines as u32 * CELL_HEIGHT)
+                style=format!("width: {columns}rem; height: {}rem", lines as f32 * LINE_REM)
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+            >
+                {drawing}
+            </svg>
+            <div class="min-w-0 flex-1">{labels}</div>
+        </div>
+    }
+}
+
+/// A chat's label, which opens its history, and a blank for each further line of its row so the labels
+/// stay level with the drawing.
+#[component]
+fn ChatGraphLabel(
     drawn: DrawnChat,
     selection: RwSignal<Option<InspectSelection>>,
 ) -> impl IntoView {
     let DrawnChat { row, agent_id } = drawn;
     let chat_id = row.chat_id;
-    let chat_line = row.chat_line().to_string();
-    let connectors = row
-        .connector_lines()
-        .map(|line| view! { <div class="whitespace-pre">{line.to_string()}</div> })
+    let blanks = (1..row.lines.len())
+        .map(|_| view! { <div class="h-6"></div> })
         .collect_view();
     view! {
-        <div>
-            <button
-                class="block w-full whitespace-pre text-left hover:bg-base-200"
-                data-chat=chat_id
-                on:click=move |_| selection.set(Some(InspectSelection::AgentHistory {
-                    agent_id,
-                    chat_id: Some(chat_id),
-                    entry_id: None,
-                }))
-            >
-                {chat_line}
-            </button>
-            {connectors}
-        </div>
+        <button
+            class="block h-6 w-full truncate whitespace-pre text-left leading-6 hover:bg-base-200"
+            data-chat=chat_id
+            on:click=move |_| selection.set(Some(InspectSelection::AgentHistory {
+                agent_id,
+                chat_id: Some(chat_id),
+                entry_id: None,
+            }))
+        >
+            {row.label}
+        </button>
+        {blanks}
     }
 }
 
