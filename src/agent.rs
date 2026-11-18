@@ -7,8 +7,8 @@ use crate::{
     inspection::ToolDefinition,
     llm::{Backend, Content, Message, Response, Role, Sampling, ToolCall},
     settings::Limits,
-    store::{AgentChat, CompactionPolicy, Segment, Store},
-    tools::{self, AfterToolResult, Tool, TopologyChange},
+    store::{AgentChat, CompactionPolicy, PromptPart, Store},
+    tools::{self, AfterToolResult, MembershipChange, Tool},
 };
 
 /// Inference budget for one external trigger, shared by every agent it
@@ -180,7 +180,7 @@ pub struct AgentTurn<'a> {
 /// A settled turn's final completion: a plain-text reply, or the tool calls
 /// that ended it through a terminal tool. Only returned once the loop has
 /// actually settled, not for an intermediate tool-calling turn.
-pub struct Settled {
+pub struct FinalResponse {
     pub response: Response,
     /// The final inference that ended this agent turn.
     pub inference_id: i64,
@@ -224,7 +224,7 @@ impl<'a> AgentTurnGuard<'a> {
     /// error is the one the caller needs; if finishing the agent turn row also
     /// fails (e.g. an unexpected double-finish race), that is a secondary
     /// bookkeeping problem and must not replace or hide the real cause.
-    async fn settle(self, result: Result<Settled>) -> Result<Settled> {
+    async fn settle(self, result: Result<FinalResponse>) -> Result<FinalResponse> {
         match result {
             Ok(settled) => {
                 self.finish("settled").await?;
@@ -283,7 +283,7 @@ pub async fn complete_aside<B: Backend>(
     turn: AgentTurn<'_>,
     request: &str,
     call: &CallContext,
-) -> Result<Settled> {
+) -> Result<FinalResponse> {
     ensure!(
         turn.tools.is_empty() && turn.terminal_reminder.is_none(),
         "a side inference has no tools"
@@ -297,14 +297,14 @@ pub async fn complete_aside<B: Backend>(
     )
     .await?;
     let agent_turn_id = agent_turn.agent_turn_id;
-    let result: Result<Settled> = async {
+    let result: Result<FinalResponse> = async {
         budget.spend(0).context("resolving this side inference")?;
         backend
             .before_agent(store, turn.chat, &turn.events)
             .await
             .context("waiting for earlier deferred work for this agent")?;
         let dynamic_context = turn.dynamic_context.read().await?;
-        let mut segments = context::segments(
+        let mut prompt_parts = context::prompt_parts(
             store,
             turn.chat,
             turn.static_messages,
@@ -316,22 +316,22 @@ pub async fn complete_aside<B: Backend>(
             turn.perceiver,
         )
         .await?;
-        segments.push(Segment::Text {
+        prompt_parts.push(PromptPart::Text {
             text: store
                 .store_prompt_text(request)
                 .await
                 .context("storing the side request")?,
             role: Role::User,
         });
-        let run = context::run_recipe(
+        let run = context::run_prompt_parts(
             store,
             backend,
-            context::RecipeCompletion {
+            context::StoredRequest {
                 events: turn.events.clone(),
                 agent_id: turn.chat.agent_id(),
                 chat_turn_id: call.chat_turn_id,
                 agent_turn_id,
-                segments: &segments,
+                prompt_parts: &prompt_parts,
                 sampling: turn.sampling.clone(),
                 model: turn.model,
             },
@@ -344,7 +344,7 @@ pub async fn complete_aside<B: Backend>(
             .finish(store, run.outcome, run.duration_ms)
             .await
             .context("recording the side inference")?;
-        Ok(Settled {
+        Ok(FinalResponse {
             response: run.result.context("running the side inference")?,
             inference_id,
             used_tools: false,
@@ -379,7 +379,7 @@ pub async fn complete_with_call_context<B: Backend>(
     call: &CallContext,
     on_token: impl FnMut(&str) + Send,
     on_activity: impl FnMut(String),
-) -> Result<Settled> {
+) -> Result<FinalResponse> {
     let _active = call.enter(turn.chat.agent_id())?;
     let agent_turn = AgentTurnGuard::start(
         store,
@@ -466,7 +466,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
         &self,
         mut on_token: impl FnMut(&str) + Send,
         mut on_activity: impl FnMut(String),
-    ) -> Result<Settled> {
+    ) -> Result<FinalResponse> {
         let mut chat_spent = 0;
         let mut used_tools = false;
         loop {
@@ -552,13 +552,13 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
         Ok(true)
     }
 
-    async fn settle(&self, completion: Completion, used_tools: bool) -> Result<Settled> {
+    async fn settle(&self, completion: Completion, used_tools: bool) -> Result<FinalResponse> {
         self.apply_accepted_interaction_group_changes().await?;
         self.backend
             .after_agent(self.store, self.turn.chat, &self.turn.events)
             .await
             .context("admitting any due deferred compaction")?;
-        Ok(Settled {
+        Ok(FinalResponse {
             response: completion.response,
             inference_id: completion.inference_id,
             used_tools,
@@ -715,12 +715,12 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
     async fn record_interaction_group_proposals(
         &self,
         inference_id: i64,
-        pending_changes: Vec<(String, i64, TopologyChange)>,
+        pending_changes: Vec<(String, i64, MembershipChange)>,
     ) -> Result<()> {
         let recorded: Result<()> = async {
             let proposals = self
                 .store
-                .resolve_topology_changes(inference_id, pending_changes)
+                .resolve_membership_changes(inference_id, pending_changes)
                 .await
                 .context("resolving group proposals in the invoking Game Master's world")?;
             let mut accepted = std::mem::take(
@@ -731,7 +731,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
             );
             let recorded = self
                 .store
-                .record_topology_proposals(&mut accepted, proposals)
+                .record_membership_proposals(&mut accepted, proposals)
                 .await
                 .context("recording group proposals");
             *self
@@ -769,7 +769,7 @@ impl<'a, 't, B: Backend> TurnRun<'a, 't, B> {
         .await
         .context("compacting merge source chats before applying topology changes")?;
         self.store
-            .apply_accepted_topology(
+            .apply_accepted_membership(
                 accepted,
                 self.turn.chat.world_id(),
                 self.budget.limits().presence_departure_seconds,
@@ -792,7 +792,7 @@ struct Batch<'a> {
     cut_off: bool,
     /// Grouping proposals, collected in call order and applied together, once,
     /// only after every ordinary call has settled with no error.
-    pending_changes: Vec<(String, i64, TopologyChange)>,
+    pending_changes: Vec<(String, i64, MembershipChange)>,
     /// A completed terminal tool call ends the turn once the batch is done.
     ended: bool,
     /// An earlier call in this response was rejected, so the response cannot
@@ -873,7 +873,7 @@ impl<'a> Batch<'a> {
                 );
                 Some(("rejected", content, None))
             }
-            tools::ToolOutcome::PendingTopologyChange(change) => {
+            tools::ToolOutcome::PendingMembershipChange(change) => {
                 self.pending_changes
                     .push((call.id.clone(), self.executions[index], change));
                 None
@@ -905,12 +905,12 @@ async fn close_failed_calls(
 /// compacting first (design.md's "Interaction groups and shared GM history": "Before
 /// committing a merge, each incoming chat's unique suffix is eligible for
 /// compaction if its raw-message count exceeds `merge_chat_messages`...
-/// Run these jobs before capturing the final parent cuts, so their
+/// Run these jobs before capturing the final source cuts, so their
 /// activation entries belong to the inherited history" and "interaction group changes
 /// wait for affected pending compactions"). This runs before
-/// `apply_topology_changes`'s own transaction - no database transaction may
+/// `apply_membership_changes`'s own transaction - no database transaction may
 /// span inference execution - so `apply_merge` naturally reads each source
-/// chat's already-updated settled position as its parent cut, with no
+/// chat's already-updated settled position as its source cut, with no
 /// change needed there. Only proposals resolved in the invoking Game Master's
 /// world expose sources here; rejected proposals cannot trigger preparation.
 ///
@@ -1045,14 +1045,14 @@ mod tests {
     }
 
     async fn history(store: &Store, agent: i64) -> Vec<Message> {
-        let segments = store
-            .live_segments(store.agent_chat(agent).await.unwrap())
+        let prompt_parts = store
+            .live_prompt_parts(store.agent_chat(agent).await.unwrap())
             .await
             .unwrap();
         store
-            .request_for_segments(
+            .request_for_prompt_parts(
                 agent,
-                &segments,
+                &prompt_parts,
                 Sampling {
                     temperature: 0.0,
                     ..Default::default()
@@ -1964,7 +1964,7 @@ mod tests {
                 agent_id: gm_history.agent_id(),
                 chat_turn_id: Some(split_trigger.id),
                 agent_turn_id: split_agent_turn,
-                segments: &[],
+                prompt_parts: &[],
                 request: &crate::llm::Request {
                     messages: vec![Message::text(crate::llm::Role::User, "split")],
                     tools: Vec::new(),
@@ -1979,12 +1979,12 @@ mod tests {
             .await
             .unwrap();
         let changes = store
-            .resolve_topology_changes(
+            .resolve_membership_changes(
                 split_inference,
                 vec![(
                     "split-1".to_string(),
                     executions[0],
-                    tools::TopologyChange {
+                    tools::MembershipChange {
                         interaction_group_id: original_interaction_group_id,
                         target_interaction_group_id: None,
                         split: tools::SplitInteractionGroup {
@@ -2001,11 +2001,11 @@ mod tests {
 
         let mut accepted = crate::store::AcceptedInteractionGroupChanges::default();
         store
-            .record_topology_proposals(&mut accepted, changes)
+            .record_membership_proposals(&mut accepted, changes)
             .await
             .unwrap();
         store
-            .apply_accepted_topology(
+            .apply_accepted_membership(
                 accepted,
                 installed.world_id,
                 Limits::default().presence_departure_seconds,
@@ -2049,7 +2049,7 @@ mod tests {
                     agent_id: over_history.agent_id(),
                     chat_turn_id: Some(trigger.id),
                     agent_turn_id: agent_turn,
-                    segments: &[],
+                    prompt_parts: &[],
                     request: &crate::llm::Request {
                         messages: vec![Message::text(crate::llm::Role::User, "narrate")],
                         tools: Vec::new(),
@@ -2122,7 +2122,7 @@ mod tests {
                 agent_id: over_history.agent_id(),
                 chat_turn_id: Some(split_trigger.id),
                 agent_turn_id: merge_agent_turn,
-                segments: &[],
+                prompt_parts: &[],
                 request: &crate::llm::Request {
                     messages: vec![Message::text(crate::llm::Role::User, "merge")],
                     tools: Vec::new(),
@@ -2139,7 +2139,7 @@ mod tests {
         let changes = vec![(
             "merge-1".to_string(),
             merge_executions[0],
-            tools::TopologyChange {
+            tools::MembershipChange {
                 interaction_group_id: over_interaction_group_id,
                 target_interaction_group_id: Some(under_interaction_group_id),
                 split: tools::SplitInteractionGroup {
@@ -2151,12 +2151,12 @@ mod tests {
             },
         )];
         let changes = store
-            .resolve_topology_changes(merge_inference, changes)
+            .resolve_membership_changes(merge_inference, changes)
             .await
             .unwrap();
         let mut accepted = crate::store::AcceptedInteractionGroupChanges::default();
         store
-            .record_topology_proposals(&mut accepted, changes)
+            .record_membership_proposals(&mut accepted, changes)
             .await
             .unwrap();
         compact_merge_sources(&store, &backend, accepted.joined_chats(), limits, &turn)

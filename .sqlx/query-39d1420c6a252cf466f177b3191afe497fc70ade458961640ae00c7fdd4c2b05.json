@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO inference (history_entry_id, agent_id, chat_turn_id, agent_turn_id, ordinal, prompt_parts, sampling, input_hash, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "39d1420c6a252cf466f177b3191afe497fc70ade458961640ae00c7fdd4c2b05"
+}

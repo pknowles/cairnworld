@@ -15,14 +15,14 @@ use anyhow::{Context, Result, bail, ensure};
 use schemars::{JsonSchema, schema_for};
 use serde::Deserialize;
 
-use super::{Budget, CallContext, Game, authoring};
+use super::{Budget, CallContext, Game, object_tools};
 use crate::{
-    agent::{self, DynamicContext, Settled},
+    agent::{self, DynamicContext, FinalResponse},
     inspection::DevEvent,
     llm::{Backend, Content, Message, Role, Sampling},
     prompts,
     settings::Limits,
-    store::{Advance, AgentChat, Generation, GenerationStage, ReviewEntry},
+    store::{AgentChat, FinishedStep, Generation, GenerationStage, ReviewEntry},
     tools::{Tool, ToolFuture, ToolOutcome},
     world::World,
 };
@@ -134,7 +134,7 @@ fn bullets(items: &[String]) -> String {
 }
 
 /// The name of the tool the agent's turn ended with. `what` names the turn in the error.
-fn last_called_tool<'a>(settled: &'a Settled, what: &str) -> Result<&'a str> {
+fn last_called_tool<'a>(settled: &'a FinalResponse, what: &str) -> Result<&'a str> {
     let Content::ToolCalls(calls) = &settled.response.content else {
         bail!("the Questioner ended its {what} without calling a tool");
     };
@@ -158,7 +158,7 @@ fn storyteller_world_state(
 }
 
 /// What an agent replied in plain text.
-fn reply_text(settled: &Settled) -> Result<&str> {
+fn reply_text(settled: &FinalResponse) -> Result<&str> {
     match &settled.response.content {
         Content::Text(text) => Ok(text),
         Content::ToolCalls(_) => bail!("the agent called a tool where text was expected"),
@@ -420,14 +420,14 @@ where
         self: &Arc<Self>,
         scope: &StepScope,
         generation: &Generation,
-    ) -> Result<Advance> {
+    ) -> Result<FinishedStep> {
         match generation.stage {
             GenerationStage::Meta => self.generate_meta(scope, generation).await,
             GenerationStage::Ask => self.generate_ask(scope, generation).await,
             GenerationStage::Name => self.generate_name(scope, generation).await,
             GenerationStage::CreateObjects => {
                 self.storyteller_creates_first_objects(scope).await?;
-                Ok(Advance::ObjectsCreated)
+                Ok(FinishedStep::ObjectsCreated)
             }
             GenerationStage::Review => self.generate_review(scope, generation).await,
             stage @ (GenerationStage::Failed | GenerationStage::Complete) => {
@@ -444,7 +444,7 @@ where
         self: &Arc<Self>,
         scope: &StepScope,
         generation: &Generation,
-    ) -> Result<Advance> {
+    ) -> Result<FinishedStep> {
         let prompts = prompts::current()?;
         let questioner = &prompts.questioner;
         let (seed, _) = seed_and_summary(&prompts, generation);
@@ -467,7 +467,7 @@ where
             Request::reply(generation.questioner, &questioner.role, text),
         )
         .await?;
-        Ok(Advance::MetaQuestionsAnswered)
+        Ok(FinishedStep::MetaQuestionsAnswered)
     }
 
     /// The Questioner asks the Storyteller questions until it says the world summary is complete.
@@ -475,7 +475,7 @@ where
         self: &Arc<Self>,
         scope: &StepScope,
         generation: &Generation,
-    ) -> Result<Advance> {
+    ) -> Result<FinishedStep> {
         let prompts = prompts::current()?;
         let questioner = &prompts.questioner;
         let settled = self
@@ -494,7 +494,7 @@ where
             )
             .await?;
         match last_called_tool(&settled, "turn")? {
-            "world_summary_complete" => Ok(Advance::WorldSummaryComplete),
+            "world_summary_complete" => Ok(FinishedStep::WorldSummaryComplete),
             other => bail!("the Questioner ended its turn with `{other}`"),
         }
     }
@@ -504,12 +504,12 @@ where
         self: &Arc<Self>,
         scope: &StepScope,
         generation: &Generation,
-    ) -> Result<Advance> {
+    ) -> Result<FinishedStep> {
         let request_text = prompts::current()?.storyteller.name_request.clone();
         let settled = self
             .generation_turn(scope, self.storyteller_request(generation, request_text)?)
             .await?;
-        Ok(Advance::Name(reply_text(&settled)?.to_string()))
+        Ok(FinishedStep::Name(reply_text(&settled)?.to_string()))
     }
 
     /// The Questioner reviews the objects until it says the core objects are created.
@@ -517,11 +517,11 @@ where
         self: &Arc<Self>,
         scope: &StepScope,
         generation: &Generation,
-    ) -> Result<Advance> {
+    ) -> Result<FinishedStep> {
         let prompts = prompts::current()?;
         let questioner = &prompts.questioner;
         let mut tools = vec![ask_questions_tool(self, scope, Round::Objects)?];
-        tools.extend(authoring::review_tools(&self.store, scope.world.id)?);
+        tools.extend(object_tools::review_tools(&self.store, scope.world.id)?);
         let settled = self
             .generation_turn(
                 scope,
@@ -538,7 +538,7 @@ where
             )
             .await?;
         match last_called_tool(&settled, "review")? {
-            "core_objects_created" => Ok(Advance::CoreObjectsCreated),
+            "core_objects_created" => Ok(FinishedStep::CoreObjectsCreated),
             other => bail!("the Questioner ended its review with `{other}`"),
         }
     }
@@ -813,7 +813,7 @@ where
         self: &Arc<Self>,
         scope: &StepScope,
         questions: &[String],
-    ) -> Result<Settled> {
+    ) -> Result<FinalResponse> {
         let text = prompts::fill(
             &prompts::current()?.storyteller.fix_request,
             &[("questions", &bullets(questions))],
@@ -844,10 +844,10 @@ where
         self: &Arc<Self>,
         scope: &StepScope,
         text: String,
-    ) -> Result<Settled> {
+    ) -> Result<FinalResponse> {
         let generation = self.current_generation(scope).await?;
         let request = Request {
-            tools: authoring::storyteller_tools(&self.store, &scope.world)?,
+            tools: object_tools::storyteller_tools(&self.store, &scope.world)?,
             context: ContextKind::StorytellerCreatingObjects,
             ..self.storyteller_request(&generation, text)?
         };
@@ -878,7 +878,7 @@ where
             .collect())
     }
 
-    async fn generation_turn(&self, scope: &StepScope, request: Request) -> Result<Settled> {
+    async fn generation_turn(&self, scope: &StepScope, request: Request) -> Result<FinalResponse> {
         self.store
             .append_instruction(
                 request.chat,
@@ -891,7 +891,11 @@ where
     }
 
     /// The agent answers its chat as it now is.
-    async fn run_generation_turn(&self, scope: &StepScope, request: &Request) -> Result<Settled> {
+    async fn run_generation_turn(
+        &self,
+        scope: &StepScope,
+        request: &Request,
+    ) -> Result<FinalResponse> {
         let role = [Message::text(Role::System, &request.role)];
         let read =
             || -> agent::ContextFuture<'_> { Box::pin(self.context_texts(scope, request.context)) };
@@ -927,7 +931,7 @@ where
         };
         let generation = self.current_generation(&scope).await?;
         let request = Request {
-            tools: authoring::storyteller_tools(&self.store, &scope.world)?,
+            tools: object_tools::storyteller_tools(&self.store, &scope.world)?,
             context: ContextKind::StorytellerCreatingObjects,
             ..self.storyteller_request(&generation, String::new())?
         };
@@ -960,7 +964,7 @@ where
 
     /// The request is asked of the agent without entering its chat, and so is
     /// its reply.
-    async fn generation_aside(&self, scope: &StepScope, request: Request) -> Result<Settled> {
+    async fn generation_aside(&self, scope: &StepScope, request: Request) -> Result<FinalResponse> {
         let role = [Message::text(Role::System, &request.role)];
         let read =
             || -> agent::ContextFuture<'_> { Box::pin(self.context_texts(scope, request.context)) };

@@ -2308,7 +2308,7 @@ mod tests {
                 agent_id: gm_history.agent_id(),
                 chat_turn_id: Some(split_trigger.id),
                 agent_turn_id: split_agent_turn,
-                segments: &[],
+                prompt_parts: &[],
                 request: &crate::llm::Request {
                     messages: vec![Message::text(Role::User, "split")],
                     tools: Vec::new(),
@@ -2323,12 +2323,12 @@ mod tests {
             .await
             .unwrap();
         let changes = store
-            .resolve_topology_changes(
+            .resolve_membership_changes(
                 split_inference,
                 vec![(
                     "split-1".to_string(),
                     split_executions[0],
-                    crate::tools::TopologyChange {
+                    crate::tools::MembershipChange {
                         interaction_group_id: original_interaction_group_id,
                         target_interaction_group_id: None,
                         split: crate::tools::SplitInteractionGroup {
@@ -2343,7 +2343,7 @@ mod tests {
             .await
             .unwrap();
         store
-            .apply_topology_for_test(changes, installed.world_id)
+            .apply_membership_for_test(changes, installed.world_id)
             .await
             .unwrap();
         // This fixture used to construct an inference, tool execution and
@@ -2693,12 +2693,12 @@ mod tests {
             let events = events.clone();
             let live_inferences = Arc::clone(&started_inferences);
             async move {
-                let segments = store
-                    .live_segments(store.agent_chat(step.agent_id).await.unwrap())
+                let prompt_parts = store
+                    .live_prompt_parts(store.agent_chat(step.agent_id).await.unwrap())
                     .await
                     .unwrap();
                 let request = store
-                    .request_for_segments(step.agent_id, &segments, Sampling::default())
+                    .request_for_prompt_parts(step.agent_id, &prompt_parts, Sampling::default())
                     .await
                     .unwrap();
                 let agent_turn_id = store
@@ -2716,7 +2716,7 @@ mod tests {
                         agent_id: step.agent_id,
                         chat_turn_id: Some(step.chat_turn_id),
                         agent_turn_id,
-                        segments: &segments,
+                        prompt_parts: &prompt_parts,
                         request: &request,
                         model: "browser-test",
                     },
@@ -2863,7 +2863,7 @@ mod tests {
                         store
                             .advance_generation(
                                 making_world_id,
-                                crate::store::Advance::MetaQuestionsAnswered,
+                                crate::store::FinishedStep::MetaQuestionsAnswered,
                                 0,
                             )
                             .await
@@ -3041,7 +3041,7 @@ mod tests {
                 .world(world.id)
                 .unwrap()
                 .sender
-                .send(crate::world::WorldEvent::Settled(settled))
+                .send(crate::world::WorldEvent::FinalResponse(settled))
                 .await
                 .unwrap();
             tokio::time::timeout(std::time::Duration::from_secs(10), processed)
@@ -3143,7 +3143,7 @@ mod tests {
         }
 
         // This is current world state, deliberately outside the immutable
-        // recipe retained for a past inference. The old record must remain
+        // prompt parts retained for a past inference. The old record must remain
         // exactly reconstructable after it changes.
         sqlx::query("UPDATE world SET gm_notes = ? WHERE id = ?")
             .bind(r#"{"changed_after_capture":true}"#)

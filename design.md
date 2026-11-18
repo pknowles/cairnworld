@@ -160,7 +160,7 @@ reduce available memory after this launch check.
 Deferred work is persisted before it is admitted. Restarting loads unfinished
 jobs again, so a completed reply cannot lose its required compaction merely
 because the server exits. A job records the model and sampling of the turn
-that created it plus its static prompt/tool recipe, and is written atomically
+that created it plus its static prompt/tool prompt parts, and is written atomically
 with that reply. A capacity rejection inside a tool loop creates the same job
 against the already-persisted tool history, then retries only after it settles.
 The final completion atomically stores its developer-visible notice and removes
@@ -207,13 +207,13 @@ no separate debug transcript or second saved copy of an assembled conversation.
 | --- | --- |
 | Player chat, including reload and scrolling | Resolve that character's ordered message references and player-visible notices. Apply player visibility rules; raw tools, other agents' private context and reasoning remain developer-only. |
 | Developer raw agent history | Resolve all message references in original order up to the selected historical cursor. Show summaries as expandable inserts at their actual compaction points, while preserving the raw messages they cover. Link outputs, tool results, failures and summaries to their sources. |
-| Developer inference input | Resolve that inference's ordered recipe: the exact historical role prompt, dynamic context, tools, selected summary and bounded raw-message ranges, with the original formatting inputs and settings. |
+| Developer inference input | Resolve that inference's ordered prompt parts: the exact historical role prompt, dynamic context, tools, selected summary and bounded raw-message ranges, with the original formatting inputs and settings. |
 | Developer inference output and turn stack | Resolve the original recorded output or error and its causal links. A reply in chat and its inference output refer to the same content; a summary and its compaction output do too. |
 
 An historical cursor denotes recorded event order, not a guessed timestamp or
 matching message text. Preserve both the history range a summary covers and
 when it became available/was used: those can differ when compaction is deferred.
-The recipe identifies which summary each inference actually used. Later
+The prompt parts identify which summary each inference actually used. Later
 messages, compactions, edits to world notes, configuration changes and restarts
 cannot change any earlier view. Historical prompts retain the context actually
 supplied; rebuilding the entire world's state at every instant is not required
@@ -235,9 +235,9 @@ transaction; no payload is published before that transaction commits.
 | `agent_history` | `agent_id PRIMARY KEY, chat_id UNIQUE`; the single writable chat of a linear player, NPC, Storyteller or sandbox history. GM heads instead belong to interaction groups. |
 | `history_entry` | `id, chat_id, position, kind`; unique `(chat_id, position)`, kind is message, inference or summary. This is the raw history index, not a duplicate transcript. |
 | `message` | `id` is also its history_entry ID; `role, content, source_inference_id, source_tool_execution_id, trigger_chat_turn_id`. `content` is a plain `recorded_content` reference - every message uses its whole content, so no typed selection is needed. Only applicable provenance fields are set. |
-| `inference` | Its start has a unique `history_entry_id`; input recipe and outcome remain on inference. Completion updates that row, not the original position. |
+| `inference` | Its start has a unique `history_entry_id`; input prompt parts and outcome remain on inference. Completion updates that row, not the original position. |
 | `summary` | Its activation has a unique `history_entry_id`; `inference_id, covered_ranges, reason, retained_messages` stores ordered chat/position ranges of original messages replaced and the compaction metadata. No summary text column. |
-| `pending_compaction` | Keyed by chat ID; immutable input head/cut, source agent turn, sampling/model and static recipe. Completion inserts a summary activation and deletes the obligation atomically. |
+| `pending_compaction` | Keyed by chat ID; immutable input head/cut, source agent turn, sampling/model and static prompt parts. Completion inserts a summary activation and deletes the obligation atomically. |
 
 Normal chat completion writes the inference outcome, its assistant message
 reference and any due compaction obligation in one transaction. Summary completion
@@ -249,7 +249,7 @@ chat. Turns, agent turn creation, deferred-work admission and capacity recovery
 carry that value instead of independently supplied identifiers or an optional
 chat selector. Persisted compaction jobs derive the same ownership from their
 history chat; replay selects the recorded chat. Interaction group activity is still
-validated when topology changes commit. Shared history queries accept the
+validated when membership changes commit. Shared history queries accept the
 caller's SQLite connection, including a transaction's existing connection.
 Unexpected summary output remains a recorded response with a failed agent turn,
 not a fabricated successful summary.
@@ -267,7 +267,7 @@ ID shared by their history entry, execution and action. Original JSON arguments
 remain intact inside the model output; names, IDs and argument fragments do not
 get separate interned rows.
 
-Raw history queries traverse bounded parent chats, then their own entries in
+Raw history queries traverse bounded source chats, then their own entries in
 position order. They return typed entries and an opaque cursor containing the
 selected head/cut and the next chat/position in that traversal. The cursor is
 world-validated. Message-free histories can therefore contain failed inferences;
@@ -277,7 +277,7 @@ updates a running inference in place when its outcome arrives.
 Alternatives: unrelated table IDs cannot establish order; a second universal
 world event log would duplicate existing payloads/causal records; one typed
 history index gives all chat views the same actual order. Chats are plain
-parent/range references over that index, not a second history implementation.
+source/range references over that index, not a second history implementation.
 
 ## Inference records and reconstruction
 
@@ -292,14 +292,14 @@ Necessary source content and causal metadata are not duplicate conversations.
 No full assembled prompt, per-view transcript, second copy of model output,
 or second copy of summary text is stored for convenience.
 
-An inference owns an ordered recipe of references, effective settings,
+An inference owns ordered prompt parts (references), effective settings,
 model/formatter identity, output content reference or error, measured usage,
 lifecycle and causal relationships. The same output reference supplies any
 assistant message, summary or narration delivery derived from that inference.
 Tool execution links to its original call within that output and its one
 recorded result, rather than repeating arguments/results in each view.
 
-`segments` is a JSON array describing the input in order, e.g.
+`prompt_parts` is a JSON array describing the input in order, e.g.
 `[{text: <id>}, {summary: <id>},
 {messages: {chat: <id>, first_position: <n>, last_position: <m>}},
 {text: <id>}]`. Reconstruction resolves the references; `input_hash` is the
@@ -310,7 +310,7 @@ alone does not prove equality with template-expanded model input.
 
 `input_hash` is an implementation choice for verification, not a user-declared
 feature, game identifier, or an ingredient used to reconstruct the prompt.
-The recipe reconstructs the request; the checksum detects whether that result
+The prompt parts reconstruct the request; the checksum detects whether that result
 changed. It is retained in production as an integrity check when historical
 inputs are inspected or replayed. Tests must also compare directly against the
 request observed during inference: a matching checksum cannot prove that the
@@ -318,7 +318,7 @@ correct input was recorded in the first place.
 
 An inference is recorded before execution and then completed. For a completed
 inference exactly one of its output reference or error is set; running or interrupted work
-has an explicit lifecycle state, and a failure keeps its full recipe and `input_hash` so the prompt
+has an explicit lifecycle state, and a failure keeps its full prompt parts and `input_hash` so the prompt
 that produced it reconstructs and replays like any other. Failures are as
 interesting as successes when debugging prompts and model behaviour, and an
 unrecorded failure is invisible after the fact. The full failed-inference
@@ -545,7 +545,7 @@ arrive and those already in the interaction group, so when characters join an in
 of the interaction group they come from, through its settled position, as a merge has always meant
 (user_declarations.md, Interaction groups). That history typically holds a compaction summary and the
 messages since, which is simply what the chat contains. Each such source is compacted first
-when it is large, as a merge prepares (`TopologyChanges::joined_chats`). The inherited history
+when it is large, as a merge prepares (`MembershipChanges::joined_chats`). The inherited history
 is labelled with the interaction group it came from. A chat's participants never change: whenever the
 characters of an interaction group change, its GM agent and chat are closed (recording the interaction group's name and
 participants) and a new GM agent with a new chat continues it, together with the source's chat when
@@ -585,7 +585,7 @@ split call returns before it resolves; it resolves once all characters of the so
 catch up to the first mover's time, and the GM sees the pending split meanwhile.
 MoveToGroup may name the pending interaction group so followers join it in one call.
 
-**Tool boundary.** Grouping tools produce a typed pending topology change in
+**Tool boundary.** Grouping tools produce a typed pending membership change in
 `ToolOutcome`; it is applied at the end of the current model-returned tool batch.
 The recorded invoking Game Master establishes the world. Interaction group IDs resolve only
 within that world into private, validated interaction group values before merge compaction
@@ -624,9 +624,9 @@ compaction markers and inference links. Additional prompt/context belongs in the
 inference view. Use the same recorded source edges and cuts as context assembly,
 not another canonical graph or copied transcript.
 
-Page the world's GM nodes by descending chat ID under a fixed snapshot; parents
+Page the world's GM nodes by descending chat ID under a fixed snapshot; sources
 precede children in storage, so no full-graph sort is required. Layout consumes
-one node and its parents at a time, retaining a serializable frontier of open
+one node and its sources at a time, retaining a serializable frontier of open
 lanes. Inspection-derived checkpoints resume that state across HTTP requests
 without open database cursors, full-prefix replay or a cursor per drawn chat.
 They are disposable rendering data, not gameplay state. The
@@ -654,7 +654,7 @@ network starts a new snapshot instead of changing a partially paged layout.
 
 **Context order.** Like a git history with merges: every chat reachable from
 the head appears once, with the longest prefix any path reaches, in chat
-creation order (ancestors always first, since a parent predates its child), and
+creation order (ancestors always first, since a source predates its child), and
 each chat in position order. Shared ancestors therefore appear once, while
 distinct entries with equal text are preserved. Compute this reach from chat
 metadata before loading entries; ordinary inference fetches only selected
@@ -664,7 +664,7 @@ cut applies only to that chat's own entries. Thus root `[a,b]`, left suffix
 wall-clock interleaving never changes it. Labels identify chat/interaction group provenance
 without adding another model role: each lists the characters who were in that chat, as IDs
 recorded on the chat at each join, split and deletion. The interaction group's name is for Developer Mode and is not shown to models. A GM answering one character's ask is shown only the interaction groups that
-character was in, since a character may only learn what they perceived (Observed Events). Input recipes record the resulting ordered
+character was in, since a character may only learn what they perceived (Observed Events). Input prompt parts record the resulting ordered
 ranges, not a pointer to a mutable current head.
 
 **Summaries.** Resolve each summary's covered ranges to original message IDs.
@@ -687,7 +687,7 @@ estimated tokens or happy-path tokenization. Shared ancestor material is kept
 once. These summaries cover only that suffix through its last settled exchange;
 the current grouping tool batch is excluded. Existing summaries may be used
 only when wholly inside that suffix. Run these jobs before capturing the final
-parent cuts, so their activation entries belong to the inherited history. A summary request never includes messages outside
+source cuts, so their activation entries belong to the inherited history. A summary request never includes messages outside
 its coverage. The committed merged context then uses the selector above and ordinary
 post-inference compaction can summarize its whole prefix. Exact capacity
 rejection follows the ordinary compaction path. All summary jobs and source
@@ -696,7 +696,7 @@ cuts are durable before execution, so restart cannot lose the merge's work.
 Alternatives: a location-owned history conflates distinct interaction groups and loses
 travelling context; copying transcripts loses shared ancestry and duplicates
 storage; bounded immutable chats support the declared split/merge behavior
-with the existing SQLite content/recipe machinery. The chosen representation
+with the existing SQLite content/prompt parts machinery. The chosen representation
 uses no graph database, generic workflow engine or location-handoff histories.
 
 ## Character tool identifiers
@@ -817,7 +817,7 @@ cannot postpone a disconnect or ban.
 
 Deferred compaction/recap use the existing inference admission policy. A chat's
 next inference waits for its own compaction; unrelated chats can use remaining
-capacity. Interaction group topology transitions wait for the source histories to settle.
+capacity. Interaction group membership transitions wait for the source histories to settle.
 No SQLite transaction is held across an inference. Game mutation
 and its result commit together before narration is broadcast. Web and MCP call
 this same execution path rather than owning separate world tasks.
@@ -966,7 +966,7 @@ Move wire structs for content, inference/turn/history/object responses and
 DevEvent into `src/inspection.rs`, exported from the existing library. Gate
 Store and backend dependencies to server modules. Both server and WASM use those
 structs; the browser never rebuilds model context. Render complete serialized
-request, recipe, effective settings and returned content as expandable JSON,
+request, prompt parts, effective settings and returned content as expandable JSON,
 with dedicated message/prompt text fields and exact clipboard text. Object IDs
 and typed relationships are links; search filters name/type/ID over paged server
 queries. At widths below the existing `sm` breakpoint, Chat/Inspect buttons show
@@ -1061,7 +1061,7 @@ drain order and crash cleanup replace full arbitrary crash continuation.
 Authority: owner visibility toggle, membership access, live Developer Mode and
 fail-loudly implementation directives. Keep the existing inspection websocket
 and HTTP queries; share the serializable protocol types through `src/lib.rs`.
-`Store` publishes `Changed { chat_turn_id, inference_id }` after relevant commits
+`Store` publishes `ChangedObject { chat_turn_id, inference_id }` after relevant commits
 and `Token { inference_id, offset, text }` while generating. Offsets are per
 inference UTF-8 byte positions and detect lost chunks; tokens are not persisted.
 
@@ -1117,7 +1117,7 @@ inference panel exposes both the structured request and the final template
 input, clearly labelled. Neither is rebuilt using current world notes, prompts,
 settings, summaries, templates, or model defaults.
 
-Retain the existing immutable text/summary/message-range recipe for structured
+Retain the existing immutable text/summary/message-range prompt parts for structured
 requests. Hash the actual request crossing the backend boundary and require
 reconstruction to match. The existing `inference.model` column already
 records which configured model served the call, so a later run against the
@@ -1156,7 +1156,7 @@ Alternatives considered against the recording declaration and coding standards:
   histories on every inference and violates the requested storage approach.
 - Rebuild from current state/templates: small storage, but changes historical
   evidence and cannot support trustworthy debugging.
-- Immutable recipes plus boundary evidence: reuses the existing recorder,
+- Immutable prompt parts plus boundary evidence: reuses the existing recorder,
   retains small request metadata, and proves equality. This is the chosen
   approach; establish the exact formatter inputs needed before implementation.
 
@@ -1164,7 +1164,7 @@ Retained model evidence is the existing `inference.model` column — the
 configured `[models.<name>]` name that served the call (see
 [settings.rs](implementation_reference.md)) — a plain record, not a
 content-addressed identity. `inference_prompt.format_id` already references
-the recipe text used to render the prompt, and `max_output_tokens` the
+the prompt parts text used to render the prompt, and `max_output_tokens` the
 resolved output limit; no further settings blob is needed. Reconstruction and
 formatting always use the current runtime; tracking historical
 formatter/tokenizer revisions across code changes is not a requirement, so
@@ -1302,7 +1302,7 @@ No local proxy changes a user's authorization merely by supplying another ID.
 | chat(world_id,character_id,text) | Game::player_message via the world task; return chat turn/result or suspension. |
 | history(world_id,agent_id,head,cursor) | The same bounded raw-history query as inspection. |
 | inspect_turn / inspect_inference / objects | The same typed Developer Mode queries and authorization. |
-| replay(world_id,inference_id,replacements) | Reconstruct originals; explicit text/segment replacements create a fresh recorded sandbox inference, never mutate the source history or execute returned game tools. |
+| replay(world_id,inference_id,replacements) | Reconstruct originals; explicit text/prompt part replacements create a fresh recorded sandbox inference, never mutate the source history or execute returned game tools. |
 
 An MCP play session registers a presence connection on enter and releases it
 on leave/session close through the same connection events as the web client.
@@ -1805,7 +1805,7 @@ choose one tied proposal randomly and record the selection.
 Unselected proposals are superseded, not failed or executed tools. After a
 committed event, NPCs reconsider against the new history instead of executing
 stale replies. All-DoNothing consumes the pending sources; unchanged history does not trigger
-another check. Recheck actor eligibility, hearers and interaction group topology before
+another check. Recheck actor eligibility, hearers and interaction group membership before
 executing any selected action through the ordinary shared character action path.
 Collect each NPC decision with one recorded inference and exactly one terminal
 do_nothing or real character-action tool call, using the same action schema and

@@ -1,8 +1,8 @@
 //! The shared raw-history backbone: allocating positions, indexing entries,
-//! and traversing bounded parent chats. design.md's Chat schema and
-//! "Raw history queries traverse bounded parent chats, then their own
+//! and traversing bounded source chats. design.md's Chat schema and
+//! "Raw history queries traverse bounded source chats, then their own
 //! entries in position order" define the contract this module implements
-//! once, so context assembly (live segments) and raw inspection paging both
+//! once, so context assembly (live prompt parts) and raw inspection paging both
 //! walk the same selector instead of duplicating chat logic.
 
 use anyhow::{Context, Result, ensure};
@@ -16,10 +16,10 @@ struct Member {
     name: String,
 }
 
-// `PositionRange` and `Segment` live in `crate::inspection` (shared with the
+// `PositionRange` and `PromptPart` live in `crate::inspection` (shared with the
 // browser); re-export the range since this module builds and consumes it.
 pub use crate::inspection::PositionRange;
-use crate::inspection::Segment;
+use crate::inspection::PromptPart;
 
 /// One chat proven to belong to one world and agent. The Store resolves this
 /// once at the boundary where a caller selects a history; all later readers
@@ -186,13 +186,13 @@ impl Store {
     /// position any path from `head` reaches it through (several paths to
     /// one chat collapse to its longest prefix - the union of prefixes -
     /// so nothing downstream needs to deduplicate), in ancestor-first order.
-    /// One query: `chat_source`'s keys guarantee every parent exists,
+    /// One query: `chat_source`'s keys guarantee every source exists,
     /// shares this chat's agent and has a strictly smaller id, so a plain
     /// `ORDER BY chat_id` is already a valid topological (ancestors-first)
     /// order, and the recursion always terminates without a visited-set of
     /// its own.
     async fn reach(&self, chat: AgentChat, cut: i64) -> Result<Vec<(i64, i64)>> {
-        // The seed is two Rust integers; parent keys/cuts are NOT NULL. Every
+        // The seed is two Rust integers; source keys/cuts are NOT NULL. Every
         // aggregate interaction group therefore contains at least one non-null cut.
         let rows = sqlx::query!(
             "WITH RECURSIVE reach(chat_id, cut) AS ( \
@@ -350,13 +350,13 @@ impl Store {
         .with_context(|| format!("loading the characters of the group using chat {chat_id}"))
     }
 
-    /// The live history is, per chat touched by the bounded-parent
+    /// The live history is, per chat touched by the bounded-source
     /// traversal, that chat's own newest disjoint summary (if any)
     /// followed by every one of its raw messages not covered by any selected
     /// summary. A merge can bring in several chats, each with its own
     /// independent summary covering its own disjoint range - unlike a plain
     /// linear chat, "the newest summary in the whole traversal" is not
-    /// enough, since an older parent chat's summary is never superseded by
+    /// enough, since an older source chat's summary is never superseded by
     /// a sibling chat's newer one. Older messages remain stored for replay
     /// and debugging.
     ///
@@ -365,12 +365,12 @@ impl Store {
     /// within its bounded cut, `covered_ranges` decoding (bounded by chat
     /// count, not entry count) finds how far it covers *this* chat, and a
     /// second query per chat selects only the uncovered message positions.
-    pub async fn history_live_segments(
+    pub async fn history_live_prompt_parts(
         &self,
         chat: AgentChat,
         perceiver: Option<i64>,
-    ) -> Result<Vec<Segment>> {
-        let mut segments = Vec::new();
+    ) -> Result<Vec<PromptPart>> {
+        let mut prompt_parts = Vec::new();
         let cut = self.current_cut(chat.chat_id).await?;
         let reached = self.reach(chat, cut).await?;
         let spans_several_chats = reached.len() > 1;
@@ -386,7 +386,7 @@ impl Store {
                 let text = self
                     .store_prompt_text(&format!("GM history for {}:", names.join(", ")))
                     .await?;
-                segments.push(Segment::Provenance { provenance: text });
+                prompt_parts.push(PromptPart::Provenance { provenance: text });
             }
             let summary: Option<(i64, String)> = sqlx::query!(
                 "SELECT summary.id, summary.covered_ranges \
@@ -413,7 +413,7 @@ impl Store {
                 Some((summary_id, covered_ranges)) => {
                     let covered_ranges: Vec<PositionRange> = serde_json::from_str(&covered_ranges)
                         .context("decoding summary covered ranges")?;
-                    segments.push(Segment::Summary {
+                    prompt_parts.push(PromptPart::Summary {
                         summary: summary_id,
                     });
                     covered_ranges
@@ -438,7 +438,7 @@ impl Store {
             .await
             .with_context(|| format!("finding uncovered message range for chat {chat_id}"))?;
             if let (Some(first_position), Some(last_position)) = range {
-                segments.push(Segment::Messages {
+                prompt_parts.push(PromptPart::Messages {
                     messages: PositionRange {
                         chat_id,
                         first_position,
@@ -447,7 +447,7 @@ impl Store {
                 });
             }
         }
-        Ok(segments)
+        Ok(prompt_parts)
     }
 
     async fn current_cut(&self, chat_id: i64) -> Result<i64> {

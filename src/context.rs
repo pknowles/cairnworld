@@ -9,7 +9,7 @@ use crate::{
         Backend, ContextCapacityExceeded, Message, MessageContent, Response, Sampling,
         ToolDefinition,
     },
-    store::{AgentChat, CompactionPolicy, InferenceInput, InferenceOutcome, Segment, Store},
+    store::{AgentChat, CompactionPolicy, InferenceInput, InferenceOutcome, PromptPart, Store},
 };
 
 /// Everything required to record one agent inference from its visible context.
@@ -32,10 +32,10 @@ pub struct RecordedCompletion<'a> {
     pub perceiver: Option<i64>,
 }
 
-/// Runs one recipe as an ordinary chat turn and finishes it through
+/// Runs one set of prompt parts as an ordinary chat turn and finishes it through
 /// `finish_chat_inference`: the outcome, its own message (a tool-calling
 /// reply or the settled final reply) and any due compaction obligation, all
-/// in one transaction - see `complete_recipe`'s doc comment. Compaction is
+/// in one transaction - see `complete_prompt_parts`'s doc comment. Compaction is
 /// enqueued only when the outcome settled with a text reply whose exact
 /// next-context size reaches `completion.compact_before_next_input_tokens`.
 pub async fn complete_recorded<B: Backend>(
@@ -45,7 +45,7 @@ pub async fn complete_recorded<B: Backend>(
     mut on_token: impl FnMut(&str) + Send,
 ) -> Result<Completion> {
     loop {
-        let segments = segments(
+        let prompt_parts = prompt_parts(
             store,
             completion.chat,
             completion.static_messages,
@@ -54,15 +54,15 @@ pub async fn complete_recorded<B: Backend>(
             completion.perceiver,
         )
         .await?;
-        match complete_recipe(
+        match complete_prompt_parts(
             store,
             backend,
-            RecipeCompletion {
+            StoredRequest {
                 events: completion.events.clone(),
                 agent_id: completion.chat.agent_id(),
                 chat_turn_id: completion.chat_turn_id,
                 agent_turn_id: completion.agent_turn_id,
-                segments: &segments,
+                prompt_parts: &prompt_parts,
                 sampling: completion.sampling.clone(),
                 model: completion.model,
             },
@@ -133,15 +133,15 @@ pub async fn complete_recorded<B: Backend>(
     }
 }
 
-pub async fn segments(
+pub async fn prompt_parts(
     store: &Store,
     chat: AgentChat,
     static_messages: &[Message],
     dynamic_context: &[&str],
     tools: &[ToolDefinition],
     perceiver: Option<i64>,
-) -> Result<Vec<Segment>> {
-    let mut segments = Vec::new();
+) -> Result<Vec<PromptPart>> {
+    let mut prompt_parts = Vec::new();
     for message in static_messages {
         let MessageContent::Text(content) = &message.content else {
             anyhow::bail!("static context messages must contain text");
@@ -150,13 +150,13 @@ pub async fn segments(
             .store_prompt_text(content)
             .await
             .context("storing static context text")?;
-        segments.push(Segment::Text {
+        prompt_parts.push(PromptPart::Text {
             text,
             role: message.role.clone(),
         });
     }
     for context in dynamic_context {
-        segments.push(Segment::Context {
+        prompt_parts.push(PromptPart::Context {
             context: store
                 .store_prompt_text(context)
                 .await
@@ -165,20 +165,20 @@ pub async fn segments(
     }
     if !tools.is_empty() {
         let definitions = serde_json::to_string(tools).context("serializing tool definitions")?;
-        segments.push(Segment::Tools {
+        prompt_parts.push(PromptPart::Tools {
             text: store
                 .store_prompt_text(&definitions)
                 .await
                 .context("storing tool definitions")?,
         });
     }
-    segments.extend(
+    prompt_parts.extend(
         store
-            .live_segments_for(chat, perceiver)
+            .live_prompt_parts_for(chat, perceiver)
             .await
             .context("assembling agent message context")?,
     );
-    Ok(segments)
+    Ok(prompt_parts)
 }
 
 /// Carried by the error of a request the fixed context rejected: the recorded
@@ -200,8 +200,8 @@ pub struct Completion {
     pub inference_id: i64,
 }
 
-/// Everything required to record one inference from already assembled segments.
-pub struct RecipeCompletion<'a> {
+/// Everything required to record one inference from already assembled prompt parts.
+pub struct StoredRequest<'a> {
     pub events: broadcast::Sender<DevEvent>,
     pub agent_id: i64,
     pub chat_turn_id: Option<i64>,
@@ -211,12 +211,12 @@ pub struct RecipeCompletion<'a> {
     /// running outside the concept entirely, so `inference.agent_turn_id`
     /// never needs a NULL case.
     pub agent_turn_id: i64,
-    pub segments: &'a [Segment],
+    pub prompt_parts: &'a [PromptPart],
     pub sampling: Sampling,
     pub model: &'a str,
 }
 
-/// A model outcome not yet recorded as complete. Every recipe completion
+/// A model outcome not yet recorded as complete. Every stored request
 /// stops here rather than finishing itself, so the caller can choose the
 /// finishing transaction its record kind needs: `finish_chat_inference` for
 /// an ordinary agent turn, `finish_summary_inference` for compaction, or
@@ -314,18 +314,18 @@ impl Inference {
     }
 }
 
-/// Run one recipe against the backend and record its start, without deciding
+/// Run one set of prompt parts against the backend and record its start, without deciding
 /// how to finish it - see `RunOutcome`.
-pub async fn run_recipe<B: Backend>(
+pub async fn run_prompt_parts<B: Backend>(
     store: &Store,
     backend: &B,
-    completion: RecipeCompletion<'_>,
+    completion: StoredRequest<'_>,
     mut on_token: impl FnMut(&str) + Send,
 ) -> Result<RunOutcome> {
     let request = store
-        .request_for_segments(
+        .request_for_prompt_parts(
             completion.agent_id,
-            completion.segments,
+            completion.prompt_parts,
             completion.sampling,
         )
         .await
@@ -336,7 +336,7 @@ pub async fn run_recipe<B: Backend>(
             agent_id: completion.agent_id,
             chat_turn_id: completion.chat_turn_id,
             agent_turn_id: completion.agent_turn_id,
-            segments: completion.segments,
+            prompt_parts: completion.prompt_parts,
             request: &request,
             model: completion.model,
         },
@@ -372,20 +372,20 @@ pub async fn run_recipe<B: Backend>(
     })
 }
 
-/// Run a recipe and finish it as an ordinary chat turn (design.md's
+/// Run a set of prompt parts and finish it as an ordinary chat turn (design.md's
 /// `finish_chat_inference`): the outcome, its own reply message (a
 /// tool-calling turn's assistant message or the settled final reply) and any
 /// due compaction obligation, in one transaction. `policy` supplies the
-/// compaction threshold/recipe; whether this outcome is even eligible
+/// compaction threshold/prompt parts; whether this outcome is even eligible
 /// (a settled text reply, not tool calls) is decided from the outcome itself.
-pub async fn complete_recipe<B: Backend>(
+pub async fn complete_prompt_parts<B: Backend>(
     store: &Store,
     backend: &B,
-    completion: RecipeCompletion<'_>,
+    completion: StoredRequest<'_>,
     policy: CompactionPolicy<'_>,
     on_token: impl FnMut(&str) + Send,
 ) -> Result<Completion> {
-    let mut run = run_recipe(store, backend, completion, on_token).await?;
+    let mut run = run_prompt_parts(store, backend, completion, on_token).await?;
     let succeeded = run.result.is_ok();
     // A request the fixed context rejected says which inference it was, so the
     // compaction it causes can name its cause.
@@ -421,20 +421,20 @@ pub async fn complete_recipe<B: Backend>(
     })
 }
 
-/// Run a recipe and finish it as a compaction inference (design.md's
+/// Run a set of prompt parts and finish it as a compaction inference (design.md's
 /// `finish_summary_inference`): the outcome, its summary activation (when
 /// `covered_ranges` names an eligible range) and completion of `job`'s
 /// obligation, all in one transaction.
-pub async fn complete_summary_recipe<B: Backend>(
+pub async fn complete_summary_prompt_parts<B: Backend>(
     store: &Store,
     backend: &B,
-    completion: RecipeCompletion<'_>,
+    completion: StoredRequest<'_>,
     job: &crate::store::PendingCompaction,
     covered_ranges: Option<&[crate::store::PositionRange]>,
     summary_metadata: (&str, i64),
     on_token: impl FnMut(&str) + Send,
 ) -> Result<Completion> {
-    let run = run_recipe(store, backend, completion, on_token).await?;
+    let run = run_prompt_parts(store, backend, completion, on_token).await?;
     let succeeded = run.result.is_ok();
     store
         .finish_summary_inference(
@@ -536,7 +536,7 @@ mod tests {
         agent
     }
 
-    /// A real agent turn, so `RecordedCompletion`/`RecipeCompletion` can
+    /// A real agent turn, so `RecordedCompletion`/`StoredRequest` can
     /// thread a genuine `agent_turn_id` rather than a synthetic one - every
     /// inference belongs to one (design.md's `agent turn`).
     async fn test_agent_turn(store: &Store, agent: i64) -> i64 {
@@ -554,7 +554,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn assembled_completion_streams_and_records_a_history_recipe() {
+    async fn assembled_completion_streams_and_records_a_history_prompt_parts() {
         let db = crate::store::TestDatabase::new("context-test");
         let store = Store::open(db.path()).await.expect("store should open");
         let agent = test_agent(&store).await;

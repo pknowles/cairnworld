@@ -221,11 +221,11 @@ pub struct Usage {
     pub output_tokens: usize,
 }
 
-// --- Chat history recipe (moved from store.rs, which re-exports these) ----
+// --- Chat history prompt parts (moved from store.rs, which re-exports these) ----
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(untagged)]
-pub enum Segment {
+pub enum PromptPart {
     /// Frozen interaction group provenance for a historical chat, presented as a user turn.
     Provenance {
         provenance: i64,
@@ -325,7 +325,7 @@ pub struct RecordedInference {
     pub parent_inference_id: Option<i64>,
     /// Set only for a deferred compaction caused by a completed inference.
     pub cause_inference_id: Option<i64>,
-    pub segments: Vec<Segment>,
+    pub prompt_parts: Vec<PromptPart>,
     pub request: Request,
     pub model_prompt: Option<String>,
     pub prompt_evidence: Option<PromptEvidenceView>,
@@ -466,16 +466,16 @@ pub struct RawHistoryCursor {
     pub backward: bool,
 }
 
-/// A chat: its ordered bounded parents (design.md's split/merge), and, when a non-retired
+/// A chat: its ordered bounded sources (design.md's split/merge), and, when a non-retired
 /// interaction group currently uses it as its chat, that interaction group's id/name. A chat its interaction group has replaced
 /// has no interaction group.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ChatNode {
     pub chat_id: i64,
-    /// Ordered bounded parents (`chat_source`'s own ordinal order): this
-    /// chat's history is each parent's own entries up to `through_position`,
+    /// Ordered bounded sources (`chat_source`'s own ordinal order): this
+    /// chat's history is each source's own entries up to `through_position`,
     /// in this order, followed by this chat's own entries.
-    pub parents: Vec<ChatSource>,
+    pub sources: Vec<ChatSource>,
     pub head: Option<InteractionGroupLabel>,
 }
 
@@ -553,7 +553,7 @@ pub struct ObjectField {
     pub value: String,
 }
 
-/// One current object. Present state only - never a `Segment`, never
+/// One current object. Present state only - never a `PromptPart`, never
 /// assembled into a model request.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct GameObject {

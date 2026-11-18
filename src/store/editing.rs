@@ -10,11 +10,11 @@ use crate::tools::reject;
 
 use super::{
     Store,
-    authoring::{Changed, Fields, Holder, ObjectKind},
+    authoring::{ChangedObject, Fields, Holder, ObjectKind},
 };
 
 /// One change to the world being built.
-pub enum Change<'a> {
+pub enum ObjectChange<'a> {
     Create {
         kind: ObjectKind,
         fields: &'a Fields,
@@ -30,7 +30,7 @@ pub enum Change<'a> {
     },
 }
 
-impl Change<'_> {
+impl ObjectChange<'_> {
     /// How a completed change is reported.
     pub fn past_tense(&self) -> &'static str {
         match self {
@@ -42,13 +42,19 @@ impl Change<'_> {
 }
 
 impl Store {
-    pub async fn change_object(&self, world_id: i64, change: Change<'_>) -> Result<Changed> {
+    pub async fn change_object(
+        &self,
+        world_id: i64,
+        change: ObjectChange<'_>,
+    ) -> Result<ChangedObject> {
         match change {
-            Change::Create { kind, fields } => self.create_object(world_id, kind, fields).await,
-            Change::Update { kind, id, fields } => {
+            ObjectChange::Create { kind, fields } => {
+                self.create_object(world_id, kind, fields).await
+            }
+            ObjectChange::Update { kind, id, fields } => {
                 self.update_object(world_id, kind, id, fields).await
             }
-            Change::Delete { kind, id } => self.delete_object(world_id, kind, id).await,
+            ObjectChange::Delete { kind, id } => self.delete_object(world_id, kind, id).await,
         }
     }
 
@@ -60,7 +66,7 @@ impl Store {
         kind: ObjectKind,
         id: i64,
         fields: &Fields,
-    ) -> Result<Changed> {
+    ) -> Result<ChangedObject> {
         if kind == ObjectKind::Group {
             return reject("A group cannot be changed; put NPCs together with group_npcs.");
         }
@@ -81,7 +87,7 @@ impl Store {
             .commit()
             .await
             .with_context(|| format!("committing an update in world {world_id}"))?;
-        Ok(Changed {
+        Ok(ChangedObject {
             kind: kind.as_str(),
             id,
             interaction_group: None,
@@ -425,7 +431,12 @@ impl Store {
 
     /// Flag an object as deleted. What depends on it blocks the delete, which
     /// says what to deal with first; nothing is removed.
-    pub async fn delete_object(&self, world_id: i64, kind: ObjectKind, id: i64) -> Result<Changed> {
+    pub async fn delete_object(
+        &self,
+        world_id: i64,
+        kind: ObjectKind,
+        id: i64,
+    ) -> Result<ChangedObject> {
         let mut transaction = self
             .pool
             .begin()
@@ -448,7 +459,7 @@ impl Store {
             .commit()
             .await
             .with_context(|| format!("committing a delete in world {world_id}"))?;
-        Ok(Changed {
+        Ok(ChangedObject {
             kind: kind.as_str(),
             id,
             interaction_group: None,

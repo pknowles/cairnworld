@@ -618,7 +618,7 @@ pub(crate) mod tests {
         let store = crate::store::Store::open(database.path()).await.unwrap();
         let world = store.create_world("prompt evidence").await.unwrap();
         let agent = store.create_agent(world).await.unwrap();
-        let segments = crate::context::segments(
+        let prompt_parts = crate::context::prompt_parts(
             &store,
             store.agent_chat(agent).await.unwrap(),
             &request.messages,
@@ -637,7 +637,7 @@ pub(crate) mod tests {
                 agent_id: agent,
                 chat_turn_id: None,
                 agent_turn_id,
-                segments: &segments,
+                prompt_parts: &prompt_parts,
                 request: &request,
                 model: "dev-qwen35",
             })

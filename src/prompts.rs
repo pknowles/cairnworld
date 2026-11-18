@@ -27,7 +27,7 @@ pub struct Prompts {
     pub compaction: Compaction,
     pub history: History,
     /// Tools players and NPCs both call.
-    pub shared: Shared,
+    pub shared_tools: Tools,
     pub world: WorldTexts,
     pub questioner: Questioner,
     pub storyteller: Storyteller,
@@ -135,12 +135,6 @@ pub struct Npc {
     pub situation: String,
     pub before_deciding: String,
     pub eagerness: String,
-    pub tools: Tools,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Shared {
     pub tools: Tools,
 }
 
@@ -527,7 +521,7 @@ rolle = \"typo\"",
             "properties": {"words": {"type": "string"}, "to": {"type": "string"}, "private": {"type": "boolean"}},
         });
         let prompts = current().unwrap();
-        let tools = &prompts.shared.tools;
+        let tools = &prompts.shared_tools;
         assert!(tools.tool("speak", schema.clone()).is_ok());
         let extra = serde_json::json!({
             "type": "object",

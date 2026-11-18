@@ -18,7 +18,7 @@ use crate::{
     inspection::DevEvent,
     llm::ToolDefinition,
     prompts,
-    store::{Change, Fields, ObjectKind, Store},
+    store::{Fields, ObjectChange, ObjectKind, Store},
     tools::{Rejection, Tool, ToolOutcome},
     world::World,
 };
@@ -86,7 +86,7 @@ pub(super) fn storyteller_tools(store: &Store, world: &Arc<World>) -> Result<Vec
             .into_iter()
             .chain(Fields::names())
             .collect(),
-        Box::new(|call| Change::Create {
+        Box::new(|call| ObjectChange::Create {
             kind: call.object,
             fields: &call.fields,
         }),
@@ -105,7 +105,7 @@ pub(super) fn storyteller_tools(store: &Store, world: &Arc<World>) -> Result<Vec
             .into_iter()
             .chain(Fields::names())
             .collect(),
-        Box::new(|call| Change::Update {
+        Box::new(|call| ObjectChange::Update {
             kind: call.object,
             id: call.id,
             fields: &call.fields,
@@ -136,7 +136,7 @@ pub(super) fn storyteller_tools(store: &Store, world: &Arc<World>) -> Result<Vec
         world,
         delete,
         ["object", "id"].map(String::from).to_vec(),
-        Box::new(|call| Change::Delete {
+        Box::new(|call| ObjectChange::Delete {
             kind: call.object,
             id: call.id,
         }),
@@ -238,7 +238,7 @@ fn interaction_group_npcs_tool(
     })
 }
 
-type Wrap<T> = Box<dyn for<'a> Fn(&'a T) -> Change<'a> + Send + Sync>;
+type Wrap<T> = Box<dyn for<'a> Fn(&'a T) -> ObjectChange<'a> + Send + Sync>;
 
 fn changer<T>(
     (store, world): (&Store, &Arc<World>),

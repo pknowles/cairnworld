@@ -4,11 +4,11 @@ use std::sync::{
 };
 
 mod arbitration;
-mod authoring;
 mod chat_turn;
 mod generation;
 mod narration;
 mod npc;
+mod object_tools;
 mod worker;
 
 use arbitration::ArbitrationRequest;
@@ -105,7 +105,7 @@ fn action_kinds() -> Result<Vec<ActionKind>> {
     let prompts = prompts::current()?;
     Ok(vec![
         ActionKind {
-            definition: prompts.shared.tools.tool(
+            definition: prompts.shared_tools.tool(
                 "speak",
                 serde_json::to_value(schema_for!(SpeakAction))
                     .expect("speak action schema should serialize"),
@@ -991,7 +991,7 @@ where
         budget: &Budget,
         call: &CallContext,
         turn: agent::AgentTurn<'_>,
-    ) -> Result<agent::Settled> {
+    ) -> Result<agent::FinalResponse> {
         agent::complete_with_call_context(
             &self.store,
             &self.backend,
@@ -1034,7 +1034,7 @@ where
         &self,
         member: &PlayerAgent,
         chat_turn_id: i64,
-        settled: &agent::Settled,
+        settled: &agent::FinalResponse,
     ) {
         if !settled.used_tools
             && matches!(&settled.response.content, Content::Text(text) if text.is_empty())
@@ -2231,7 +2231,7 @@ mod tests {
     async fn saltgate_ready_for_objects(
         name: &str,
     ) -> (crate::store::TestDatabase, Store, crate::store::PlayerAgent) {
-        use crate::store::Advance;
+        use crate::store::FinishedStep;
         const SALTGATE_SUMMARY: &str = "Saltgate is a smuggler town on an estuary whose tide has stopped             coming in. The Harbor Guild, led by Warden [[Ysolde Varn]] and her clerk [[Tamsin Reed]], blames the smugglers and             wants the channel dredged. The smugglers, led by [[Captain Brannoch]] and his boatswain [[Old Pell]], hide their             cargo in the [[Bell Cellar]] below [[Saltgate Quay]], where a drowned bell rings             against the tide; Brannoch wants the tide to stay wrong because it hides his boats.             Ysolde's brother drowned near the bell and she will not let the cellar stay hidden.             The bell is tended by [[Mother Wick]], who answers to neither side. Players arrive at the quay with a [[Guild writ]] from a distant client who wants the             bell silenced, and must choose between the Guild, the smugglers and their own aims.";
         let db = crate::store::TestDatabase::new(name);
         let store = Store::open(db.path()).await.unwrap();
@@ -2251,9 +2251,9 @@ mod tests {
             .await
             .unwrap();
         for advance in [
-            Advance::MetaQuestionsAnswered,
-            Advance::WorldSummaryComplete,
-            Advance::Name("Saltgate".into()),
+            FinishedStep::MetaQuestionsAnswered,
+            FinishedStep::WorldSummaryComplete,
+            FinishedStep::Name("Saltgate".into()),
         ] {
             store
                 .advance_generation(member.world_id, advance, 0)
@@ -2443,7 +2443,7 @@ mod tests {
     /// With `leave_gaps` the Storyteller's creating of objects is replaced by a partial
     /// world, so the first thing that happens is the Questioner's review.
     async fn real_core_object_phases(leave_gaps: bool) {
-        use crate::store::{Advance, Fields, ObjectKind};
+        use crate::store::{Fields, FinishedStep, ObjectKind};
         let model = DeviceModel::load().await;
         let (shared, name, sampling, limits) = model.parts();
         let observed = model.observed();
@@ -2479,7 +2479,7 @@ mod tests {
                 .await
                 .unwrap();
             store
-                .advance_generation(member.world_id, Advance::ObjectsCreated, 0)
+                .advance_generation(member.world_id, FinishedStep::ObjectsCreated, 0)
                 .await
                 .unwrap();
         }
@@ -2509,9 +2509,9 @@ mod tests {
         for role in ["questioner", "storyteller"] {
             let agent = store.role_agent(member.world_id, role).await.unwrap();
             let chat = store.agent_chat(agent).await.unwrap();
-            let segments = store.history_live_segments(chat, None).await.unwrap();
+            let prompt_parts = store.history_live_prompt_parts(chat, None).await.unwrap();
             let request = store
-                .request_for_segments(agent, &segments, Sampling::default())
+                .request_for_prompt_parts(agent, &prompt_parts, Sampling::default())
                 .await
                 .unwrap();
             println!(
@@ -2561,10 +2561,10 @@ mod tests {
                 .await
                 .unwrap();
             let chat = store.agent_chat(agent).await.unwrap();
-            let segments = store.history_live_segments(chat, None).await.unwrap();
+            let prompt_parts = store.history_live_prompt_parts(chat, None).await.unwrap();
             let chat = shown(
                 &store
-                    .request_for_segments(agent, &segments, Sampling::default())
+                    .request_for_prompt_parts(agent, &prompt_parts, Sampling::default())
                     .await
                     .unwrap(),
             );
@@ -2640,9 +2640,9 @@ mod tests {
         for role in ["questioner", "storyteller"] {
             let agent = store.role_agent(member.world_id, role).await.unwrap();
             let chat = store.agent_chat(agent).await.unwrap();
-            let segments = store.history_live_segments(chat, None).await.unwrap();
+            let prompt_parts = store.history_live_prompt_parts(chat, None).await.unwrap();
             let request = store
-                .request_for_segments(agent, &segments, Sampling::default())
+                .request_for_prompt_parts(agent, &prompt_parts, Sampling::default())
                 .await
                 .unwrap();
             println!("CHAT {role}\n{}", shown(&request));
@@ -3923,10 +3923,10 @@ mod tests {
             "the same GM narration must reach every co-located character's history"
         );
         let request = store
-            .request_for_segments(
+            .request_for_prompt_parts(
                 installed.member.agent_id,
                 &store
-                    .live_segments(store.agent_chat(installed.member.agent_id).await.unwrap())
+                    .live_prompt_parts(store.agent_chat(installed.member.agent_id).await.unwrap())
                     .await
                     .unwrap(),
                 Sampling {
@@ -3961,9 +3961,9 @@ mod tests {
         assert_eq!(gm_inference.parent_inference_id, Some(player_inference.id));
         assert!(
             gm_inference
-                .segments
+                .prompt_parts
                 .iter()
-                .any(|segment| matches!(segment, crate::store::Segment::Context { .. })),
+                .any(|prompt_part| matches!(prompt_part, crate::store::PromptPart::Context { .. })),
             "the recorded GM request must keep its current scene as a distinct context segment"
         );
         // The player message remains inspectable, while the silent completion
@@ -4835,7 +4835,7 @@ mod tests {
             .await
             .unwrap()
             .chat_id();
-        let parents: Vec<i64> = sqlx::query_scalar(
+        let sources: Vec<i64> = sqlx::query_scalar(
             "SELECT source_chat_id FROM chat_source WHERE chat_id = ? ORDER BY ordinal",
         )
         .bind(joined_chat)
@@ -4854,18 +4854,18 @@ mod tests {
                 .fetch_one(&store.pool())
                 .await
                 .unwrap();
-        assert_eq!(parents.len(), 2, "the new chat continues both chats");
-        assert_eq!(parents[1], leavers_chat);
+        assert_eq!(sources.len(), 2, "the new chat continues both chats");
+        assert_eq!(sources[1], leavers_chat);
         // The chat the joined interaction group left behind says whose it was.
         let name: String =
             sqlx::query_scalar("SELECT interaction_group_name FROM chat WHERE id = ?")
-                .bind(parents[0])
+                .bind(sources[0])
                 .fetch_one(&store.pool())
                 .await
                 .unwrap();
         let participants: Vec<i64> =
             sqlx::query_scalar("SELECT character_id FROM chat_participant WHERE chat_id = ?")
-                .bind(parents[0])
+                .bind(sources[0])
                 .fetch_all(&store.pool())
                 .await
                 .unwrap();
@@ -4896,11 +4896,11 @@ mod tests {
             (Some(toma), "hid the lantern", Some("the password is heron")),
             (None, "the password is heron", None),
         ] {
-            let segments = store.live_segments_for(chat, perceiver).await.unwrap();
+            let prompt_parts = store.live_prompt_parts_for(chat, perceiver).await.unwrap();
             let request = store
-                .request_for_segments(
+                .request_for_prompt_parts(
                     chat.agent_id(),
-                    &segments,
+                    &prompt_parts,
                     Sampling {
                         temperature: 0.0,
                         ..Default::default()
@@ -6700,7 +6700,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_second_topology_proposal_in_one_batch_against_an_already_split_interaction_group_is_rejected()
+    async fn a_second_membership_proposal_in_one_batch_against_an_already_split_interaction_group_is_rejected()
      {
         let TestWorld {
             db: _db,
@@ -7055,7 +7055,7 @@ mod tests {
         game.world(member.world_id)
             .unwrap()
             .sender
-            .send(WorldEvent::Settled(settled))
+            .send(WorldEvent::FinalResponse(settled))
             .await
             .unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(10), processed)
@@ -7090,7 +7090,10 @@ mod tests {
         let mut completions = Vec::new();
         while world.sender.capacity() > 0 {
             let (reply, receive) = oneshot::channel();
-            world.sender.try_send(WorldEvent::Settled(reply)).unwrap();
+            world
+                .sender
+                .try_send(WorldEvent::FinalResponse(reply))
+                .unwrap();
             completions.push(receive);
         }
         // More transitions than the action queue can hold, while its consumer
@@ -7332,10 +7335,10 @@ mod tests {
         let gm_report = tool_results(&requests.lock().unwrap()[2]);
         // The player's agent is not run again, but its history holds the result.
         let chat = store.agent_chat(member.agent_id).await.unwrap();
-        let segments = store.live_segments(chat).await.unwrap();
+        let prompt_parts = store.live_prompt_parts(chat).await.unwrap();
         let player_result = tool_results(
             &store
-                .request_for_segments(chat.agent_id(), &segments, Sampling::default())
+                .request_for_prompt_parts(chat.agent_id(), &prompt_parts, Sampling::default())
                 .await
                 .unwrap(),
         );
@@ -7475,9 +7478,9 @@ mod tests {
             // A model request needs something to answer, so there is none to read.
             return Vec::new();
         }
-        let segments = store.live_segments(chat).await.unwrap();
+        let prompt_parts = store.live_prompt_parts(chat).await.unwrap();
         store
-            .request_for_segments(agent_id, &segments, Sampling::default())
+            .request_for_prompt_parts(agent_id, &prompt_parts, Sampling::default())
             .await
             .unwrap()
             .messages
@@ -7638,10 +7641,10 @@ mod tests {
                 .await
                 .unwrap(),
         ] {
-            let segments = scene.store.live_segments(chat).await.unwrap();
+            let prompt_parts = scene.store.live_prompt_parts(chat).await.unwrap();
             let messages = scene
                 .store
-                .request_for_segments(chat.agent_id(), &segments, Sampling::default())
+                .request_for_prompt_parts(chat.agent_id(), &prompt_parts, Sampling::default())
                 .await
                 .unwrap()
                 .messages;
@@ -9181,10 +9184,10 @@ mod tests {
             .unwrap();
 
         let chat = scene.store.agent_chat(scene.first.agent_id).await.unwrap();
-        let segments = scene.store.live_segments(chat).await.unwrap();
+        let prompt_parts = scene.store.live_prompt_parts(chat).await.unwrap();
         let messages = scene
             .store
-            .request_for_segments(chat.agent_id(), &segments, Sampling::default())
+            .request_for_prompt_parts(chat.agent_id(), &prompt_parts, Sampling::default())
             .await
             .unwrap()
             .messages;
@@ -12031,7 +12034,7 @@ mod tests {
         game.world(member.world_id)
             .unwrap()
             .sender
-            .send(WorldEvent::Settled(reply))
+            .send(WorldEvent::FinalResponse(reply))
             .await
             .unwrap();
         completed.await.unwrap();
@@ -12837,7 +12840,7 @@ mod tests {
         assert_eq!(requests.load(Ordering::SeqCst), 1);
         assert!(
             !store
-                .live_segments(store.agent_chat(member.agent_id).await.unwrap())
+                .live_prompt_parts(store.agent_chat(member.agent_id).await.unwrap())
                 .await
                 .unwrap()
                 .is_empty(),

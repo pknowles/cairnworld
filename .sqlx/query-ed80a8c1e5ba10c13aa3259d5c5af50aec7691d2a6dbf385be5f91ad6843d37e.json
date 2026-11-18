@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT inference.id, inference.agent_id, history_entry.chat_id, inference.history_entry_id, inference.chat_turn_id, inference.agent_turn_id, agent_turn.cause_inference_id, inference.segments, inference.sampling, inference.output, inference.error, inference.input_hash, inference.input_tokens, inference.output_tokens, inference.duration_ms, inference.model FROM inference JOIN history_entry ON history_entry.id = inference.history_entry_id JOIN agent_turn ON agent_turn.id = inference.agent_turn_id WHERE inference.id = ?",
+  "query": "SELECT inference.id, inference.agent_id, history_entry.chat_id, inference.history_entry_id, inference.chat_turn_id, inference.agent_turn_id, agent_turn.cause_inference_id, inference.prompt_parts, inference.sampling, inference.output, inference.error, inference.input_hash, inference.input_tokens, inference.output_tokens, inference.duration_ms, inference.model FROM inference JOIN history_entry ON history_entry.id = inference.history_entry_id JOIN agent_turn ON agent_turn.id = inference.agent_turn_id WHERE inference.id = ?",
   "describe": {
     "columns": [
       {
@@ -39,7 +39,7 @@
         "type_info": "Integer"
       },
       {
-        "name": "segments",
+        "name": "prompt_parts",
         "ordinal": 7,
         "type_info": "Text"
       },
@@ -106,5 +106,5 @@
       false
     ]
   },
-  "hash": "310d7ae17c8ea8be88c7753e9f118c6520bffe0cdd2327bca814a891e1c1c5be"
+  "hash": "ed80a8c1e5ba10c13aa3259d5c5af50aec7691d2a6dbf385be5f91ad6843d37e"
 }

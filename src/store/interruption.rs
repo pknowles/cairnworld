@@ -431,9 +431,9 @@ mod tests {
     /// Every tool call the agent's next inference would be shown, with the
     /// text of its result if it has one.
     async fn history_results(store: &Store, chat: AgentChat) -> Vec<(String, Option<String>)> {
-        let segments = store.live_segments(chat).await.unwrap();
+        let prompt_parts = store.live_prompt_parts(chat).await.unwrap();
         let request = store
-            .request_for_segments(chat.agent_id(), &segments, Sampling::default())
+            .request_for_prompt_parts(chat.agent_id(), &prompt_parts, Sampling::default())
             .await
             .unwrap();
         let mut results: Vec<(String, Option<String>)> = Vec::new();

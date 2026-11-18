@@ -3,25 +3,25 @@ mod content;
 mod editing;
 mod generation;
 mod history;
+mod interaction_group;
 mod interruption;
 mod npc;
 mod prompt;
 mod reply;
 mod review;
 mod speech;
-mod topology;
 use authoring::Holder;
 pub use authoring::{Fields, ObjectKind};
-pub use editing::Change;
-pub use generation::{Advance, Generation, GenerationStage};
+pub use editing::ObjectChange;
+pub use generation::{FinishedStep, Generation, GenerationStage};
 use history::EntryKind;
 pub use history::{AgentChat, PositionRange, RawCursor};
-pub use npc::{Decision, NpcStep, ResponseCollection, with_eagerness};
+pub use interaction_group::AcceptedInteractionGroupChanges;
+pub use npc::{Decision, NpcResponseStep, ResponseCollection, with_eagerness};
 pub use prompt::PromptEvidence;
 pub use reply::{AFK_AFTER_MISSES, ReplyDeadline};
 pub use review::ReviewEntry;
 pub use speech::{Hearing, InvalidHearing, MAX_PREFIX_CHARS, SpeakAction};
-pub use topology::AcceptedInteractionGroupChanges;
 
 // Developer Mode's inspection view types are shared with the browser; see
 // crate::inspection's doc comment. Re-exported here since this module's
@@ -29,8 +29,8 @@ pub use topology::AcceptedInteractionGroupChanges;
 pub use crate::inspection::{
     AgentInfo, ChatNode, ChatSource, ChatTurnInspection, ChatTurnNode, ChatTurnSummary, GameObject,
     InferenceMessage, InteractionGroupLabel, MessageOrigin, ObjectField, ObjectLink, ObjectType,
-    RawHistoryCursor, RawHistoryEntry, RawHistoryPageResponse, RecordedAction, RecordedInference,
-    RecordedOutcome, Segment, WorldObjectCursor, WorldObjects,
+    PromptPart, RawHistoryCursor, RawHistoryEntry, RawHistoryPageResponse, RecordedAction,
+    RecordedInference, RecordedOutcome, WorldObjectCursor, WorldObjects,
 };
 
 use std::{collections::HashMap, path::Path};
@@ -770,7 +770,7 @@ pub struct InferenceInput<'a> {
     pub agent_id: i64,
     pub chat_turn_id: Option<i64>,
     /// The agent turn this inference belongs to. Every inference, including a
-    /// standalone recipe run outside a live agent loop (e.g. detached replay,
+    /// standalone prompt parts run outside a live agent loop (e.g. detached replay,
     /// `main.rs`'s `replay` command), runs inside one - `inference.agent_turn_id`
     /// is `NOT NULL` (design.md's `agent turn` is "one agent loop"; a detached
     /// replay still "needs its own throwaway chat turn/agent turn to satisfy
@@ -778,7 +778,7 @@ pub struct InferenceInput<'a> {
     /// allocated automatically (design.md: "`inference.agent_turn_id` plus
     /// ordinal orders successive inferences within that agent turn").
     pub agent_turn_id: i64,
-    pub segments: &'a [Segment],
+    pub prompt_parts: &'a [PromptPart],
     pub request: &'a Request,
     pub model: &'a str,
 }
@@ -792,7 +792,7 @@ struct InferenceRow {
     chat_turn_id: Option<i64>,
     agent_turn_id: i64,
     cause_inference_id: Option<i64>,
-    segments: String,
+    prompt_parts: String,
     sampling: String,
     output: Option<i64>,
     error: Option<String>,
@@ -2065,7 +2065,7 @@ impl Store {
         .with_context(|| format!("group {interaction_group_id} does not exist"))
     }
 
-    /// This agent's chat, with its ordered bounded parents (the chats it continues) and, when
+    /// This agent's chat, with its ordered bounded sources (the chats it continues) and, when
     /// a non-retired interaction group currently uses it as its chat, that interaction group's identity. A plain
     /// player/NPC/Storyteller agent's has no parents and no interaction group.
     pub async fn gm_chat_graph(
@@ -2088,7 +2088,7 @@ impl Store {
         .with_context(|| format!("loading chats for agent {agent_id}"))?;
         let mut nodes = Vec::with_capacity(chat_ids.len());
         for chat_id in chat_ids {
-            let parents = sqlx::query_as!(
+            let sources = sqlx::query_as!(
                 ChatSource,
                 "SELECT source_chat_id AS chat_id, through_position FROM chat_source \
                  WHERE chat_id = ? ORDER BY ordinal",
@@ -2107,7 +2107,7 @@ impl Store {
             .with_context(|| format!("checking current group head for chat {chat_id}"))?;
             nodes.push(ChatNode {
                 chat_id,
-                parents,
+                sources,
                 head,
             });
         }
@@ -4309,7 +4309,7 @@ impl Store {
         Ok(())
     }
 
-    /// Store one static prompt piece and return the id a recipe refers to.
+    /// Store one static prompt piece and return the id prompt parts refer to.
     /// Rows are never updated, so the reference stays true to what was sent.
     pub async fn store_prompt_text(&self, content: &str) -> Result<i64> {
         let mut transaction = self
@@ -4363,18 +4363,18 @@ impl Store {
     /// Load live history through a chat whose ownership was established at
     /// the turn/inspection boundary.
     #[cfg(test)]
-    pub async fn live_segments(&self, chat: AgentChat) -> Result<Vec<Segment>> {
-        self.history_live_segments(chat, None).await
+    pub async fn live_prompt_parts(&self, chat: AgentChat) -> Result<Vec<PromptPart>> {
+        self.history_live_prompt_parts(chat, None).await
     }
 
-    /// As `live_segments`, for a GM answering the character `perceiver`: a merged
+    /// As `live_prompt_parts`, for a GM answering the character `perceiver`: a merged
     /// history is cut to the interaction groups that character was in.
-    pub async fn live_segments_for(
+    pub async fn live_prompt_parts_for(
         &self,
         chat: AgentChat,
         perceiver: Option<i64>,
-    ) -> Result<Vec<Segment>> {
-        self.history_live_segments(chat, perceiver).await
+    ) -> Result<Vec<PromptPart>> {
+        self.history_live_prompt_parts(chat, perceiver).await
     }
 
     /// This chat's own raw message count not yet covered by its own newest
@@ -4498,17 +4498,17 @@ impl Store {
         .with_context(|| format!("loading the chats agent {agent_id} continues"))
     }
 
-    pub async fn request_for_segments(
+    pub async fn request_for_prompt_parts(
         &self,
         agent_id: i64,
-        segments: &[Segment],
+        prompt_parts: &[PromptPart],
         sampling: Sampling,
     ) -> Result<Request> {
         let chats = self.own_and_continued_chats(agent_id).await?;
         let mut messages = Vec::new();
         let mut tools = Vec::new();
-        for segment in segments {
-            self.add_segment(agent_id, &chats, segment, &mut messages, &mut tools)
+        for prompt_part in prompt_parts {
+            self.add_prompt_part(agent_id, &chats, prompt_part, &mut messages, &mut tools)
                 .await?;
         }
         Self::ensure_one_system_message_first(agent_id, &messages)?;
@@ -4519,35 +4519,35 @@ impl Store {
         })
     }
 
-    /// Add what one segment of a recipe stands for to the request being assembled.
-    async fn add_segment(
+    /// Add what one prompt part stands for to the request being assembled.
+    async fn add_prompt_part(
         &self,
         agent_id: i64,
         chats: &[(i64, i64)],
-        segment: &Segment,
+        prompt_part: &PromptPart,
         messages: &mut Vec<Message>,
         tools: &mut Vec<ToolDefinition>,
     ) -> Result<()> {
-        match segment {
-            Segment::Provenance { provenance } => {
+        match prompt_part {
+            PromptPart::Provenance { provenance } => {
                 messages.push(Message::text(Role::User, self.text(*provenance).await?));
             }
-            Segment::Text { text, role } => {
+            PromptPart::Text { text, role } => {
                 messages.push(Message::text(role.clone(), self.text(*text).await?));
             }
-            Segment::Context { context } => {
+            PromptPart::Context { context } => {
                 Self::add_context(messages, self.text(*context).await?);
             }
-            Segment::Tools { text } => {
+            PromptPart::Tools { text } => {
                 let definitions: Vec<ToolDefinition> =
                     serde_json::from_str(&self.text(*text).await?)
                         .context("deserializing tool definitions")?;
                 tools.extend(definitions);
             }
-            Segment::Summary { summary } => {
+            PromptPart::Summary { summary } => {
                 messages.push(self.summary_message(agent_id, chats, *summary).await?);
             }
-            Segment::Messages { messages: range } => {
+            PromptPart::Messages { messages: range } => {
                 messages.extend(self.range_messages(agent_id, chats, range).await?);
             }
         }
@@ -4777,11 +4777,11 @@ impl Store {
     }
 
     pub async fn start_inference(&self, input: InferenceInput<'_>) -> Result<i64> {
-        let segments =
-            serde_json::to_string(input.segments).context("serializing inference segments")?;
+        let prompt_parts =
+            serde_json::to_string(input.prompt_parts).context("serializing inference segments")?;
         let sampling = serde_json::to_string(&input.request.sampling)
             .context("serializing inference sampling")?;
-        // Verification only: reconstruction uses the bounded recipe, never the hash.
+        // Verification only: reconstruction uses the bounded prompt parts, never the hash.
         let input_hash = inference_input_hash(input.request)?;
         let mut transaction = self
             .pool
@@ -4819,13 +4819,13 @@ impl Store {
         .context("allocating inference ordinal")?
         .with_context(|| format!("invocation {} does not exist", input.agent_turn_id))?;
         let result = sqlx::query!(
-            "INSERT INTO inference (history_entry_id, agent_id, chat_turn_id, agent_turn_id, ordinal, segments, sampling, input_hash, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO inference (history_entry_id, agent_id, chat_turn_id, agent_turn_id, ordinal, prompt_parts, sampling, input_hash, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             history_entry_id,
             input.agent_id,
             input.chat_turn_id,
             input.agent_turn_id,
             ordinal,
-            segments,
+            prompt_parts,
             sampling,
             input_hash,
             input.model,
@@ -4908,7 +4908,7 @@ impl Store {
     /// Complete an inference with no other side effect: no message, no
     /// compaction obligation. Used only by detached replay (`reconstruct_inference`'s
     /// callers via the CLI `replay` command), which re-runs a historical
-    /// recipe purely to compare outcomes and must not mutate live history.
+    /// prompt parts purely to compare outcomes and must not mutate live history.
     pub async fn finish_inference(
         &self,
         id: i64,
@@ -5093,7 +5093,7 @@ impl Store {
     /// inference in full - "Failures are as interesting as successes when
     /// debugging prompts and model behaviour" (design.md) - but leaves the
     /// obligation itself untouched, since the caller (compaction::run) is
-    /// about to retry it with a smaller recipe; only a successful summary
+    /// about to retry it with smaller prompt parts; only a successful summary
     /// writes the activation and retires the job.
     pub async fn finish_summary_inference(
         &self,
@@ -5197,26 +5197,28 @@ impl Store {
             .context("committing compaction abandonment")
     }
 
-    /// The parts of an inference's recipe that stand in front of the chat and tell the agent
+    /// The parts of an inference's prompt parts that stand in front of the chat and tell the agent
     /// what is expected of it: its system text and the per-request context. Its tools are
     /// not among them.
-    pub async fn standing_segments(&self, inference_id: i64) -> Result<Vec<Segment>> {
-        let segments =
-            sqlx::query_scalar!("SELECT segments FROM inference WHERE id = ?", inference_id)
-                .fetch_one(&self.pool)
-                .await
-                .with_context(|| format!("loading the recipe of inference {inference_id}"))?;
-        let segments: Vec<Segment> =
-            serde_json::from_str(&segments).context("deserializing inference segments")?;
-        Ok(segments
+    pub async fn standing_prompt_parts(&self, inference_id: i64) -> Result<Vec<PromptPart>> {
+        let prompt_parts = sqlx::query_scalar!(
+            "SELECT prompt_parts FROM inference WHERE id = ?",
+            inference_id
+        )
+        .fetch_one(&self.pool)
+        .await
+        .with_context(|| format!("loading the recipe of inference {inference_id}"))?;
+        let prompt_parts: Vec<PromptPart> =
+            serde_json::from_str(&prompt_parts).context("deserializing inference segments")?;
+        Ok(prompt_parts
             .into_iter()
-            .filter(|segment| {
+            .filter(|prompt_part| {
                 matches!(
-                    segment,
-                    Segment::Text {
+                    prompt_part,
+                    PromptPart::Text {
                         role: Role::System,
                         ..
-                    } | Segment::Context { .. }
+                    } | PromptPart::Context { .. }
                 )
             })
             .collect())
@@ -5225,7 +5227,7 @@ impl Store {
     pub async fn reconstruct_inference(&self, id: i64) -> Result<RecordedInference> {
         let row = sqlx::query_as!(
             InferenceRow,
-            "SELECT inference.id, inference.agent_id, history_entry.chat_id, inference.history_entry_id, inference.chat_turn_id, inference.agent_turn_id, agent_turn.cause_inference_id, inference.segments, inference.sampling, inference.output, inference.error, inference.input_hash, inference.input_tokens, inference.output_tokens, inference.duration_ms, inference.model \
+            "SELECT inference.id, inference.agent_id, history_entry.chat_id, inference.history_entry_id, inference.chat_turn_id, inference.agent_turn_id, agent_turn.cause_inference_id, inference.prompt_parts, inference.sampling, inference.output, inference.error, inference.input_hash, inference.input_tokens, inference.output_tokens, inference.duration_ms, inference.model \
              FROM inference JOIN history_entry ON history_entry.id = inference.history_entry_id JOIN agent_turn ON agent_turn.id = inference.agent_turn_id WHERE inference.id = ?",
             id,
         )
@@ -5233,12 +5235,12 @@ impl Store {
         .await
         .with_context(|| format!("loading inference {id}"))?
         .with_context(|| format!("inference {id} does not exist"))?;
-        let segments: Vec<Segment> =
-            serde_json::from_str(&row.segments).context("deserializing inference segments")?;
+        let prompt_parts: Vec<PromptPart> =
+            serde_json::from_str(&row.prompt_parts).context("deserializing inference segments")?;
         let sampling: Sampling =
             serde_json::from_str(&row.sampling).context("deserializing recorded sampling")?;
         let request = self
-            .request_for_segments(row.agent_id, &segments, sampling)
+            .request_for_prompt_parts(row.agent_id, &prompt_parts, sampling)
             .await
             .with_context(|| format!("reassembling inference {} from its recipe", row.id))?;
         ensure!(
@@ -5270,7 +5272,7 @@ impl Store {
             chat_turn_id: row.chat_turn_id,
             parent_inference_id,
             cause_inference_id: row.cause_inference_id,
-            segments,
+            prompt_parts,
             request,
             model_prompt,
             prompt_evidence,
@@ -5856,7 +5858,7 @@ impl Store {
 
     /// A world's current game objects and notes, for the inspection object
     /// navigator. This is present state, never historical context - it is
-    /// deliberately not a `Segment` and is never assembled into a request.
+    /// deliberately not a `PromptPart` and is never assembled into a request.
     pub async fn world_objects(
         &self,
         viewer_id: i64,
@@ -6125,7 +6127,7 @@ pub(crate) async fn record_tool_call_for_test(
             agent_id,
             chat_turn_id: Some(chat_turn_id),
             agent_turn_id,
-            segments: &[],
+            prompt_parts: &[],
             request: &request,
             model: "scripted",
         })
@@ -6176,7 +6178,7 @@ pub(crate) async fn record_tool_batch_for_test(
             agent_id: chat.agent_id(),
             chat_turn_id: Some(chat_turn_id),
             agent_turn_id,
-            segments: &[],
+            prompt_parts: &[],
             request: &crate::llm::Request {
                 messages: vec![],
                 tools: vec![],
@@ -6226,7 +6228,7 @@ pub(crate) async fn record_tool_batch_for_test(
 
 #[cfg(test)]
 mod tests {
-    use super::topology::WorldInteractionGroup;
+    use super::interaction_group::WorldInteractionGroup;
     use super::*;
     use crate::llm::{Content, ToolCall};
     use crate::tools;
@@ -6234,7 +6236,7 @@ mod tests {
     async fn record_inference(
         store: &Store,
         agent_id: i64,
-        segments: &[Segment],
+        prompt_parts: &[PromptPart],
         request: &Request,
         outcome: InferenceOutcome,
         model: &str,
@@ -6252,7 +6254,7 @@ mod tests {
                 agent_id,
                 chat_turn_id: Some(chat_turn.id),
                 agent_turn_id,
-                segments,
+                prompt_parts,
                 request,
                 model,
             })
@@ -6266,7 +6268,7 @@ mod tests {
     async fn complete_summary(
         store: &Store,
         agent_id: i64,
-        segments: &[Segment],
+        prompt_parts: &[PromptPart],
         request: &Request,
         content: &str,
         covers_through_position: i64,
@@ -6303,7 +6305,7 @@ mod tests {
                 agent_id,
                 chat_turn_id: Some(chat_turn.id),
                 agent_turn_id,
-                segments,
+                prompt_parts,
                 request,
                 model: "test-model",
             })
@@ -6707,7 +6709,7 @@ mod tests {
         }
     }
 
-    async fn store_with_history() -> (Store, super::TestDatabase, i64, Vec<Segment>, Request) {
+    async fn store_with_history() -> (Store, super::TestDatabase, i64, Vec<PromptPart>, Request) {
         let db = database();
         let store = Store::open(db.path()).await.expect("store should open");
         let world = store
@@ -6739,22 +6741,22 @@ mod tests {
             .store_prompt_text("You are a careful guide.")
             .await
             .expect("prompt should persist");
-        let segments = vec![
-            Segment::Text {
+        let prompt_parts = vec![
+            PromptPart::Text {
                 text: prompt,
                 role: Role::System,
             },
             store
-                .live_segments(store.agent_chat(agent).await.unwrap())
+                .live_prompt_parts(store.agent_chat(agent).await.unwrap())
                 .await
                 .unwrap()
                 .pop()
                 .unwrap(),
         ];
         let request = store
-            .request_for_segments(
+            .request_for_prompt_parts(
                 agent,
-                &segments,
+                &prompt_parts,
                 Sampling {
                     temperature: 0.7,
                     ..Default::default()
@@ -6775,7 +6777,7 @@ mod tests {
         .expect("assistant reasoning should persist");
         assert_eq!(stored_reasoning, "scratch work");
         assert!(request.messages[1].reasoning.is_empty());
-        (store, db, agent, segments, request)
+        (store, db, agent, prompt_parts, request)
     }
 
     #[tokio::test]
@@ -7161,14 +7163,14 @@ mod tests {
         .unwrap();
         assert_eq!(closed_name, "Toma by the fire");
         assert_eq!(closed_participants, vec![toma]);
-        let parents: i64 = sqlx::query_scalar(
+        let sources: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM chat_source WHERE chat_id = (SELECT chat_id FROM interaction_group WHERE id = ?)",
         )
         .bind(together)
         .fetch_one(&store.pool())
         .await
         .unwrap();
-        assert_eq!(parents, 2);
+        assert_eq!(sources, 2);
 
         // Bad character lists, empty names and a target that is not another interaction group are
         // refused, and nothing changes.
@@ -7350,7 +7352,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn starting_interaction_group_lookup_sees_uncommitted_topology_and_preserves_rollback() {
+    async fn starting_interaction_group_lookup_sees_uncommitted_membership_and_preserves_rollback()
+    {
         let db = database();
         let store = Store::open(db.path()).await.unwrap();
         let owner = store
@@ -8349,7 +8352,7 @@ mod tests {
 
     #[tokio::test]
     async fn inference_identity_survives_execution_failure_and_restart() {
-        let (store, db, agent, segments, request) = store_with_history().await;
+        let (store, db, agent, prompt_parts, request) = store_with_history().await;
         let agent_turn_id = store
             .start_agent_turn(None, store.agent_chat(agent).await.unwrap(), None, None)
             .await
@@ -8359,7 +8362,7 @@ mod tests {
                 agent_id: agent,
                 chat_turn_id: None,
                 agent_turn_id,
-                segments: &segments,
+                prompt_parts: &prompt_parts,
                 request: &request,
                 model: "test-model",
             })
@@ -8400,12 +8403,12 @@ mod tests {
     /// was the pre-slice-B behavior this schema intentionally changed.
     #[tokio::test]
     async fn repeated_equal_text_stays_distinct_as_events() {
-        let (store, _db, agent, segments, request) = store_with_history().await;
+        let (store, _db, agent, prompt_parts, request) = store_with_history().await;
         let response = response();
         let id = record_inference(
             &store,
             agent,
-            &segments,
+            &prompt_parts,
             &request,
             InferenceOutcome::Response(response.clone()),
             "test-model",
@@ -8487,7 +8490,7 @@ mod tests {
                 agent_id: agent,
                 chat_turn_id: None,
                 agent_turn_id: agent_turn,
-                segments: &[],
+                prompt_parts: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "hello")],
                     tools: Vec::new(),
@@ -8544,7 +8547,7 @@ mod tests {
                 agent_id: agent,
                 chat_turn_id: None,
                 agent_turn_id: other_agent_turn,
-                segments: &[],
+                prompt_parts: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "hello again")],
                     tools: Vec::new(),
@@ -8710,12 +8713,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reconstructs_history_recipe_without_copying_messages() {
-        let (store, _db, agent, segments, request) = store_with_history().await;
+    async fn reconstructs_history_prompt_parts_without_copying_messages() {
+        let (store, _db, agent, prompt_parts, request) = store_with_history().await;
         let first = record_inference(
             &store,
             agent,
-            &segments,
+            &prompt_parts,
             &request,
             InferenceOutcome::Response(response()),
             "test-model",
@@ -8726,7 +8729,7 @@ mod tests {
         let second = record_inference(
             &store,
             agent,
-            &segments,
+            &prompt_parts,
             &request,
             InferenceOutcome::Response(response()),
             "test-model",
@@ -8766,11 +8769,11 @@ mod tests {
 
     #[tokio::test]
     async fn reconstruction_rejects_corrupt_or_invalid_references() {
-        let (store, _db, agent, segments, request) = store_with_history().await;
+        let (store, _db, agent, prompt_parts, request) = store_with_history().await;
         let id = record_inference(
             &store,
             agent,
-            &segments,
+            &prompt_parts,
             &request,
             InferenceOutcome::Response(response()),
             "test-model",
@@ -8778,8 +8781,8 @@ mod tests {
         )
         .await
         .expect("record should persist");
-        let text = match &segments[0] {
-            Segment::Text { text, .. } => text,
+        let text = match &prompt_parts[0] {
+            PromptPart::Text { text, .. } => text,
             _ => unreachable!(),
         };
         // Prompt rows are written once and never updated. Rewriting one is
@@ -8838,7 +8841,7 @@ mod tests {
 
     #[tokio::test]
     async fn reconstruction_rejects_cross_agent_references_and_preserves_failures() {
-        let (store, _db, agent, mut segments, request) = store_with_history().await;
+        let (store, _db, agent, mut prompt_parts, request) = store_with_history().await;
         let world: i64 = sqlx::query_scalar("SELECT world_id FROM agent WHERE id = ?")
             .bind(agent)
             .fetch_one(&store.pool)
@@ -8847,13 +8850,13 @@ mod tests {
         let other = store.create_agent(world).await.unwrap();
         let other_chat = store.agent_chat(other).await.unwrap().chat_id();
         let own_chat = store.agent_chat(agent).await.unwrap().chat_id();
-        if let Segment::Messages { messages } = &mut segments[1] {
+        if let PromptPart::Messages { messages } = &mut prompt_parts[1] {
             messages.chat_id = other_chat;
         }
         let id = record_inference(
             &store,
             agent,
-            &segments,
+            &prompt_parts,
             &request,
             InferenceOutcome::Error("backend disconnected".to_string()),
             "test-model",
@@ -8866,11 +8869,11 @@ mod tests {
                 .contains("references messages from chat")
         );
 
-        if let Segment::Messages { messages } = &mut segments[1] {
+        if let PromptPart::Messages { messages } = &mut prompt_parts[1] {
             messages.chat_id = own_chat;
         }
-        sqlx::query("UPDATE inference SET segments = ? WHERE id = ?")
-            .bind(serde_json::to_string(&segments).unwrap())
+        sqlx::query("UPDATE inference SET prompt_parts = ? WHERE id = ?")
+            .bind(serde_json::to_string(&prompt_parts).unwrap())
             .bind(id)
             .execute(&store.pool)
             .await
@@ -8882,15 +8885,15 @@ mod tests {
         );
     }
 
-    /// Every `Segment::Messages` range must be of the agent's own chat or one it continues -
-    /// a merge's recipe can carry several. This proves it checks every one, not only the first.
+    /// Every `PromptPart::Messages` range must be of the agent's own chat or one it continues -
+    /// a merge's prompt parts can carry several. This proves it checks every one, not only the first.
     #[tokio::test]
-    async fn request_for_segments_rejects_a_foreign_chat_among_several_message_ranges() {
-        let (store, _db, agent, segments, request) = store_with_history().await;
+    async fn request_for_prompt_parts_rejects_a_foreign_chat_among_several_message_ranges() {
+        let (store, _db, agent, prompt_parts, request) = store_with_history().await;
         record_inference(
             &store,
             agent,
-            &segments,
+            &prompt_parts,
             &request,
             InferenceOutcome::Response(response()),
             "test-model",
@@ -8905,17 +8908,17 @@ mod tests {
             .unwrap();
         let other = store.create_agent(world).await.unwrap();
         let other_chat = store.agent_chat(other).await.unwrap().chat_id();
-        let Segment::Messages {
+        let PromptPart::Messages {
             messages: own_range,
-        } = segments[1].clone()
+        } = prompt_parts[1].clone()
         else {
             panic!("expected a message range segment");
         };
-        let recipe = vec![
-            Segment::Messages {
+        let prompt_parts = vec![
+            PromptPart::Messages {
                 messages: own_range,
             },
-            Segment::Messages {
+            PromptPart::Messages {
                 messages: PositionRange {
                     chat_id: other_chat,
                     first_position: 0,
@@ -8924,7 +8927,7 @@ mod tests {
             },
         ];
         let error = store
-            .request_for_segments(agent, &recipe, Sampling::default())
+            .request_for_prompt_parts(agent, &prompt_parts, Sampling::default())
             .await
             .unwrap_err();
         assert!(
@@ -8933,11 +8936,11 @@ mod tests {
         );
         // The valid range alone must still succeed, confirming the rejection
         // above is really about the foreign chat, not something else in
-        // the recipe.
+        // the prompt parts.
         store
-            .request_for_segments(
+            .request_for_prompt_parts(
                 agent,
-                &[Segment::Messages {
+                &[PromptPart::Messages {
                     messages: own_range,
                 }],
                 Sampling::default(),
@@ -8948,11 +8951,11 @@ mod tests {
 
     #[tokio::test]
     async fn latest_summary_replaces_only_the_history_it_covers() {
-        let (store, _db, agent, segments, request) = store_with_history().await;
+        let (store, _db, agent, prompt_parts, request) = store_with_history().await;
         let summary = complete_summary(
             &store,
             agent,
-            &segments,
+            &prompt_parts,
             &request,
             "The floorboards hide a locked chest.",
             0,
@@ -8965,7 +8968,7 @@ mod tests {
             .await
             .unwrap();
         let history = store
-            .live_segments(store.agent_chat(agent).await.unwrap())
+            .live_prompt_parts(store.agent_chat(agent).await.unwrap())
             .await
             .unwrap();
         // The summary covers only position 0 ("What is beneath the
@@ -8976,23 +8979,23 @@ mod tests {
         assert!(matches!(
             history.as_slice(),
             [
-                Segment::Summary { summary: stored },
-                Segment::Messages { messages: PositionRange { first_position: 1, .. } },
+                PromptPart::Summary { summary: stored },
+                PromptPart::Messages { messages: PositionRange { first_position: 1, .. } },
             ] if *stored == summary
         ));
         let prompt = store
             .store_prompt_text("You are a careful guide.")
             .await
             .unwrap();
-        let mut recipe = vec![Segment::Text {
+        let mut prompt_parts = vec![PromptPart::Text {
             text: prompt,
             role: Role::System,
         }];
-        recipe.extend(history);
+        prompt_parts.extend(history);
         let assembled = store
-            .request_for_segments(
+            .request_for_prompt_parts(
                 agent,
-                &recipe,
+                &prompt_parts,
                 Sampling {
                     temperature: 0.7,
                     ..Default::default()
@@ -9050,7 +9053,7 @@ mod tests {
                 agent_id: agent,
                 chat_turn_id: Some(trigger.id),
                 agent_turn_id: reply_agent_turn,
-                segments: &[],
+                prompt_parts: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "q2")],
                     tools: Vec::new(),
@@ -9108,7 +9111,7 @@ mod tests {
                 agent_id: agent,
                 chat_turn_id: job.chat_turn_id,
                 agent_turn_id: compaction_agent_turn,
-                segments: &[],
+                prompt_parts: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "summarise")],
                     tools: Vec::new(),
@@ -9214,7 +9217,7 @@ mod tests {
                 agent_id: gm_history.agent_id(),
                 chat_turn_id: Some(trigger.id),
                 agent_turn_id: reply_agent_turn,
-                segments: &[],
+                prompt_parts: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "narrate")],
                     tools: Vec::new(),
@@ -9284,7 +9287,7 @@ mod tests {
                 agent_id: gm_history.agent_id(),
                 chat_turn_id: Some(trigger.id),
                 agent_turn_id: second_agent_turn,
-                segments: &[],
+                prompt_parts: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "narrate more")],
                     tools: Vec::new(),
@@ -9335,7 +9338,7 @@ mod tests {
                 agent_id: job.chat.agent_id(),
                 chat_turn_id: job.chat_turn_id,
                 agent_turn_id: compaction_agent_turn,
-                segments: &[],
+                prompt_parts: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "summarise")],
                     tools: Vec::new(),
@@ -9383,14 +9386,14 @@ mod tests {
         );
     }
 
-    /// After a merge, the merged chat's parents each carry their own
-    /// independent summary over their own disjoint range. `live_segments`
+    /// After a merge, the merged chat's sources each carry their own
+    /// independent summary over their own disjoint range. `live_prompt_parts`
     /// must surface both - not just the single newest one across the whole
     /// traversal - or the model silently loses one parent's compaction and
     /// pays full raw-message cost for it (plans/developer-inspection.md's
     /// D5 "longest-disjoint-summary selector").
     #[tokio::test]
-    async fn live_segments_after_a_merge_carries_each_parent_chats_own_summary() {
+    async fn live_prompt_parts_after_a_merge_carries_each_parent_chats_own_summary() {
         let db = database();
         let store = Store::open(db.path()).await.unwrap();
         let owner = store
@@ -9438,7 +9441,7 @@ mod tests {
                     agent_id,
                     chat_turn_id: Some(trigger.id),
                     agent_turn_id: agent_turn,
-                    segments: &[],
+                    prompt_parts: &[],
                     request: &Request {
                         messages: vec![Message::text(Role::User, "narrate")],
                         tools: Vec::new(),
@@ -9481,7 +9484,7 @@ mod tests {
                     agent_id,
                     chat_turn_id: Some(trigger.id),
                     agent_turn_id: summary_agent_turn,
-                    segments: &[],
+                    prompt_parts: &[],
                     request: &Request {
                         messages: vec![Message::text(Role::User, "summarise")],
                         tools: Vec::new(),
@@ -9575,8 +9578,8 @@ mod tests {
         .unwrap();
         transaction.commit().await.unwrap();
 
-        let segments = store
-            .live_segments(
+        let prompt_parts = store
+            .live_prompt_parts(
                 store
                     .interaction_group_chat(merged_interaction_group_id)
                     .await
@@ -9584,28 +9587,28 @@ mod tests {
             )
             .await
             .unwrap();
-        let summary_count = segments
+        let summary_count = prompt_parts
             .iter()
-            .filter(|segment| matches!(segment, Segment::Summary { .. }))
+            .filter(|prompt_part| matches!(prompt_part, PromptPart::Summary { .. }))
             .count();
         assert_eq!(
             summary_count, 2,
-            "both parent chats' independent summaries must survive the merge, not just the newest one: {segments:?}"
+            "both parent chats' independent summaries must survive the merge, not just the newest one: {prompt_parts:?}"
         );
-        let message_segments: Vec<&PositionRange> = segments
+        let message_prompt_parts: Vec<&PositionRange> = prompt_parts
             .iter()
-            .filter_map(|segment| match segment {
-                Segment::Messages { messages } => Some(messages),
+            .filter_map(|prompt_part| match prompt_part {
+                PromptPart::Messages { messages } => Some(messages),
                 _ => None,
             })
             .collect();
         assert!(
-            message_segments.is_empty(),
-            "every message on both chats is already covered by its own chat's summary: {segments:?}"
+            message_prompt_parts.is_empty(),
+            "every message on both chats is already covered by its own chat's summary: {prompt_parts:?}"
         );
     }
 
-    /// A plain player agent's chat graph is its one chat, no parents, no
+    /// A plain player agent's chat graph is its one chat, no sources, no
     /// interaction group head - the trivial case every non-GM agent must keep rendering
     /// as today's single linear view.
     #[tokio::test]
@@ -9638,7 +9641,7 @@ mod tests {
             "a plain agent has exactly one chat: {nodes:?}"
         );
         assert!(
-            nodes[0].parents.is_empty(),
+            nodes[0].sources.is_empty(),
             "a plain agent's chat has no parents: {nodes:?}"
         );
         assert!(
@@ -9694,7 +9697,7 @@ mod tests {
                 agent_id: gm_history.agent_id(),
                 chat_turn_id: Some(trigger.id),
                 agent_turn_id: agent_turn,
-                segments: &[],
+                prompt_parts: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "split")],
                     tools: Vec::new(),
@@ -9706,12 +9709,12 @@ mod tests {
             .unwrap();
         let executions = store.create_tool_executions(inference, 1).await.unwrap();
         let changes = store
-            .resolve_topology_changes(
+            .resolve_membership_changes(
                 inference,
                 vec![(
                     "split-1".to_string(),
                     executions[0],
-                    tools::TopologyChange {
+                    tools::MembershipChange {
                         interaction_group_id: original_interaction_group_id,
                         target_interaction_group_id: None,
                         split: tools::SplitInteractionGroup {
@@ -9727,7 +9730,7 @@ mod tests {
             .unwrap();
 
         store
-            .apply_topology_for_test(changes, installed.world_id)
+            .apply_membership_for_test(changes, installed.world_id)
             .await
             .unwrap();
 
@@ -9761,7 +9764,7 @@ mod tests {
             "one chat per GM agent: {source_nodes:?}"
         );
         assert!(
-            source_nodes[0].parents.is_empty() && source_nodes[0].head.is_none(),
+            source_nodes[0].sources.is_empty() && source_nodes[0].head.is_none(),
             "the closed source chat continues nothing and is no group's current chat: {source_nodes:?}"
         );
 
@@ -9785,7 +9788,7 @@ mod tests {
                 .unwrap();
             assert_eq!(nodes.len(), 1, "one chat per GM agent: {nodes:?}");
             assert_eq!(
-                nodes[0].parents,
+                nodes[0].sources,
                 vec![ChatSource {
                     chat_id: gm_history.chat_id(),
                     through_position: source_through_position
@@ -9802,8 +9805,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_summary_without_a_role_prompt_is_the_leading_user_turn() {
-        let (store, _db, agent, segments, request) = store_with_history().await;
-        complete_summary(&store, agent, &segments, &request, "Earlier events.", 0)
+        let (store, _db, agent, prompt_parts, request) = store_with_history().await;
+        complete_summary(&store, agent, &prompt_parts, &request, "Earlier events.", 0)
             .await
             .unwrap();
         // A fresh event follows the summary, as one always does in production.
@@ -9812,10 +9815,10 @@ mod tests {
             .await
             .unwrap();
         let request = store
-            .request_for_segments(
+            .request_for_prompt_parts(
                 agent,
                 &store
-                    .live_segments(store.agent_chat(agent).await.unwrap())
+                    .live_prompt_parts(store.agent_chat(agent).await.unwrap())
                     .await
                     .unwrap(),
                 Sampling {
@@ -9841,11 +9844,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn summary_recipe_reconstructs_and_rejects_cross_agent_summary() {
-        let (store, _db, agent, segments, request) = store_with_history().await;
-        let summary = complete_summary(&store, agent, &segments, &request, "Earlier events.", 0)
-            .await
-            .unwrap();
+    async fn summary_prompt_parts_reconstructs_and_rejects_cross_agent_summary() {
+        let (store, _db, agent, prompt_parts, request) = store_with_history().await;
+        let summary =
+            complete_summary(&store, agent, &prompt_parts, &request, "Earlier events.", 0)
+                .await
+                .unwrap();
         let new_message = store
             .append_message(agent, &Message::text(Role::User, "And then?"))
             .await
@@ -9857,9 +9861,9 @@ mod tests {
                 .fetch_one(&store.pool)
                 .await
                 .unwrap();
-        let recipe = vec![
-            Segment::Summary { summary },
-            Segment::Messages {
+        let prompt_parts = vec![
+            PromptPart::Summary { summary },
+            PromptPart::Messages {
                 messages: PositionRange {
                     chat_id,
                     first_position: new_position,
@@ -9868,9 +9872,9 @@ mod tests {
             },
         ];
         let summary_request = store
-            .request_for_segments(
+            .request_for_prompt_parts(
                 agent,
-                &recipe,
+                &prompt_parts,
                 Sampling {
                     temperature: 0.7,
                     ..Default::default()
@@ -9881,7 +9885,7 @@ mod tests {
         let recorded = record_inference(
             &store,
             agent,
-            &recipe,
+            &prompt_parts,
             &summary_request,
             InferenceOutcome::Response(response()),
             "test-model",
@@ -9902,11 +9906,11 @@ mod tests {
         let other = store.create_agent(world).await.unwrap();
         // Reference only the other agent's summary, so the rejection is about the summary
         // and not about the message range that also belongs to `agent`.
-        let summary_only_recipe = vec![Segment::Summary { summary }];
+        let summary_only_prompt_parts = vec![PromptPart::Summary { summary }];
         let error = store
-            .request_for_segments(
+            .request_for_prompt_parts(
                 other,
-                &summary_only_recipe,
+                &summary_only_prompt_parts,
                 Sampling {
                     temperature: 0.7,
                     ..Default::default()
@@ -9936,7 +9940,7 @@ mod tests {
         let latest_error = store.latest_summary_for_chat(chat_id).await.unwrap_err();
         assert!(format!("{latest_error:#}").contains("has no text content"));
         let request_error = store
-            .request_for_segments(agent, &summary_only_recipe, Sampling::default())
+            .request_for_prompt_parts(agent, &summary_only_prompt_parts, Sampling::default())
             .await
             .unwrap_err();
         assert!(format!("{request_error:#}").contains("has no text content"));
@@ -9957,7 +9961,7 @@ mod tests {
         .unwrap();
         store.latest_summary_for_chat(chat_id).await.unwrap_err();
         store
-            .request_for_segments(agent, &summary_only_recipe, Sampling::default())
+            .request_for_prompt_parts(agent, &summary_only_prompt_parts, Sampling::default())
             .await
             .unwrap_err();
         store
@@ -9971,11 +9975,11 @@ mod tests {
         let (store, _db, agent, ..) = store_with_history().await;
         let chat_id = store.agent_chat(agent).await.unwrap().chat_id();
         let prompt = store.store_prompt_text("Guide.").await.unwrap();
-        let system = Segment::Text {
+        let system = PromptPart::Text {
             text: prompt,
             role: Role::System,
         };
-        let history = Segment::Messages {
+        let history = PromptPart::Messages {
             messages: PositionRange {
                 chat_id,
                 first_position: 0,
@@ -9989,7 +9993,7 @@ mod tests {
 
         // A second system message anywhere but first is rejected.
         let error = store
-            .request_for_segments(
+            .request_for_prompt_parts(
                 agent,
                 &[system.clone(), history.clone(), system.clone()],
                 sampling.clone(),
@@ -10000,7 +10004,7 @@ mod tests {
 
         // A leading system message plus history is accepted.
         store
-            .request_for_segments(agent, &[system, history], sampling)
+            .request_for_prompt_parts(agent, &[system, history], sampling)
             .await
             .unwrap();
     }
@@ -10138,7 +10142,7 @@ mod tests {
                 agent_id: other_agent,
                 chat_turn_id: Some(other_chat_turn.id),
                 agent_turn_id: other_agent_turn,
-                segments: &[],
+                prompt_parts: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "hi")],
                     tools: Vec::new(),
@@ -10193,20 +10197,20 @@ mod tests {
             .store_prompt_text("You guide the players.")
             .await
             .unwrap();
-        let segments = vec![
-            Segment::Text {
+        let prompt_parts = vec![
+            PromptPart::Text {
                 text: prompt,
                 role: Role::System,
             },
             store
-                .live_segments(store.agent_chat(agent).await.unwrap())
+                .live_prompt_parts(store.agent_chat(agent).await.unwrap())
                 .await
                 .unwrap()
                 .pop()
                 .unwrap(),
         ];
-        let recipe_request = store
-            .request_for_segments(agent, &segments, Sampling::default())
+        let prompt_parts_request = store
+            .request_for_prompt_parts(agent, &prompt_parts, Sampling::default())
             .await
             .unwrap();
         let chat_turn = store
@@ -10227,8 +10231,8 @@ mod tests {
                 agent_id: agent,
                 chat_turn_id: Some(chat_turn.id),
                 agent_turn_id: root_agent_turn,
-                segments: &segments,
-                request: &recipe_request,
+                prompt_parts: &prompt_parts,
+                request: &prompt_parts_request,
                 model: "test",
             })
             .await
@@ -10265,8 +10269,8 @@ mod tests {
                 agent_id: agent,
                 chat_turn_id: Some(chat_turn.id),
                 agent_turn_id: child_agent_turn,
-                segments: &segments,
-                request: &recipe_request,
+                prompt_parts: &prompt_parts,
+                request: &prompt_parts_request,
                 model: "test",
             })
             .await
@@ -10322,7 +10326,7 @@ mod tests {
                 agent_id: agent,
                 chat_turn_id: None,
                 agent_turn_id: failed_agent_turn,
-                segments: &[],
+                prompt_parts: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "q1")],
                     tools: Vec::new(),
@@ -10346,7 +10350,7 @@ mod tests {
                 agent_id: agent,
                 chat_turn_id: None,
                 agent_turn_id: summary_agent_turn,
-                segments: &[],
+                prompt_parts: &[],
                 request: &Request {
                     messages: vec![Message::text(Role::User, "summarise")],
                     tools: Vec::new(),
@@ -10763,8 +10767,8 @@ mod tests {
             "the next cursor advances the stable type/id index"
         );
         // The world's current time is present state, distinct from any turn's
-        // recorded segments. `WorldObjects` is not a `Segment`, so the type
-        // system already prevents `request_for_segments` from consuming it.
+        // recorded prompt parts. `WorldObjects` is not a `PromptPart`, so the type
+        // system already prevents `request_for_prompt_parts` from consuming it.
         assert_eq!(objects.time, 0, "a fresh world starts at time 0");
     }
 
@@ -10847,8 +10851,8 @@ mod tests {
             interaction_group, start,
             "the newcomer joins the starting group"
         );
-        let segments = store
-            .live_segments_for(
+        let prompt_parts = store
+            .live_prompt_parts_for(
                 store
                     .interaction_group_chat(interaction_group)
                     .await
@@ -10857,12 +10861,12 @@ mod tests {
             )
             .await
             .unwrap();
-        let shown_before = segments.iter().any(|segment| {
-            matches!(segment, Segment::Messages { messages } if messages.chat_id == before.chat_id())
+        let shown_before = prompt_parts.iter().any(|prompt_part| {
+            matches!(prompt_part, PromptPart::Messages { messages } if messages.chat_id == before.chat_id())
         });
         assert!(
             !shown_before,
-            "the newcomer is shown what the group held before they arrived: {segments:?}"
+            "the newcomer is shown what the group held before they arrived: {prompt_parts:?}"
         );
     }
 

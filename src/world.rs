@@ -214,7 +214,7 @@ pub enum WorldEvent {
     /// A character's reply to a question about a pending action is overdue.
     ReplyDeadline { action_id: i64, character_id: i64 },
     #[cfg(test)]
-    Settled(oneshot::Sender<()>),
+    FinalResponse(oneshot::Sender<()>),
     /// Kills this world's worker, to test that one world's failure is reported
     /// without disturbing the others.
     #[cfg(test)]

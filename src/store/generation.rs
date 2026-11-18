@@ -22,7 +22,7 @@ pub enum GenerationStage {
     Ask,
     /// The Storyteller replies with the world name.
     Name,
-    /// The Storyteller creates objects with the authoring tools.
+    /// The Storyteller creates objects with the world-creation tools.
     CreateObjects,
     /// The Questioner reviews the objects.
     Review,
@@ -72,7 +72,7 @@ impl GenerationStage {
 }
 
 /// What one finished step produced, which decides the next stage.
-pub enum Advance {
+pub enum FinishedStep {
     MetaQuestionsAnswered,
     /// The Questioner is satisfied with the world summary.
     WorldSummaryComplete,
@@ -301,7 +301,7 @@ impl Store {
     pub async fn advance_generation(
         &self,
         world_id: i64,
-        advance: Advance,
+        advance: FinishedStep,
         spent: u32,
     ) -> Result<()> {
         let mut transaction = self
@@ -320,9 +320,9 @@ impl Store {
         .with_context(|| format!("loading generation of world {world_id}"))?;
         let stage = GenerationStage::parse(&current.generation_stage)?;
         let next = match (stage, advance) {
-            (GenerationStage::Meta, Advance::MetaQuestionsAnswered) => GenerationStage::Ask,
-            (GenerationStage::Ask, Advance::WorldSummaryComplete) => GenerationStage::Name,
-            (GenerationStage::Name, Advance::Name(name)) => {
+            (GenerationStage::Meta, FinishedStep::MetaQuestionsAnswered) => GenerationStage::Ask,
+            (GenerationStage::Ask, FinishedStep::WorldSummaryComplete) => GenerationStage::Name,
+            (GenerationStage::Name, FinishedStep::Name(name)) => {
                 let name = name.trim();
                 ensure!(!name.is_empty(), "the Storyteller's world name is empty");
                 sqlx::query!("UPDATE world SET name = ? WHERE id = ?", name, world_id)
@@ -331,8 +331,10 @@ impl Store {
                     .context("storing the world name")?;
                 GenerationStage::CreateObjects
             }
-            (GenerationStage::CreateObjects, Advance::ObjectsCreated) => GenerationStage::Review,
-            (GenerationStage::Review, Advance::CoreObjectsCreated) => {
+            (GenerationStage::CreateObjects, FinishedStep::ObjectsCreated) => {
+                GenerationStage::Review
+            }
+            (GenerationStage::Review, FinishedStep::CoreObjectsCreated) => {
                 let problems = Self::core_problems(&mut transaction, world_id).await?;
                 ensure!(
                     problems.is_empty(),
@@ -478,7 +480,7 @@ mod tests {
     async fn a_step_that_does_not_apply_changes_nothing() {
         let (store, _db, world_id) = new_world("generation-order").await;
         let error = store
-            .advance_generation(world_id, Advance::ObjectsCreated, 3)
+            .advance_generation(world_id, FinishedStep::ObjectsCreated, 3)
             .await
             .unwrap_err();
         assert!(format!("{error:#}").contains("does not apply"));
@@ -494,7 +496,7 @@ mod tests {
         let first = store.next_generation(world_id).await.unwrap().unwrap();
 
         store
-            .advance_generation(world_id, Advance::MetaQuestionsAnswered, 1)
+            .advance_generation(world_id, FinishedStep::MetaQuestionsAnswered, 1)
             .await
             .unwrap();
         store
@@ -518,21 +520,21 @@ mod tests {
     async fn a_name_ends_the_summary_and_an_empty_one_is_refused() {
         let (store, _db, world_id) = new_world("generation-empty").await;
         store
-            .advance_generation(world_id, Advance::MetaQuestionsAnswered, 1)
+            .advance_generation(world_id, FinishedStep::MetaQuestionsAnswered, 1)
             .await
             .unwrap();
         store
-            .advance_generation(world_id, Advance::WorldSummaryComplete, 5)
+            .advance_generation(world_id, FinishedStep::WorldSummaryComplete, 5)
             .await
             .unwrap();
         assert!(
             store
-                .advance_generation(world_id, Advance::Name(" ".into()), 6)
+                .advance_generation(world_id, FinishedStep::Name(" ".into()), 6)
                 .await
                 .is_err()
         );
         store
-            .advance_generation(world_id, Advance::Name(" Saltmarsh \n".into()), 6)
+            .advance_generation(world_id, FinishedStep::Name(" Saltmarsh \n".into()), 6)
             .await
             .unwrap();
         assert_eq!(
@@ -551,7 +553,7 @@ mod tests {
     async fn a_world_being_made_continues_after_the_server_stops() {
         let (store, _db, world_id) = new_world("generation-restart").await;
         store
-            .advance_generation(world_id, Advance::MetaQuestionsAnswered, 7)
+            .advance_generation(world_id, FinishedStep::MetaQuestionsAnswered, 7)
             .await
             .unwrap();
         let before = store.next_generation(world_id).await.unwrap().unwrap();
@@ -573,7 +575,7 @@ mod tests {
     async fn a_failed_world_has_no_step_left_and_keeps_what_it_spent() {
         let (store, _db, world_id) = new_world("generation-failed").await;
         store
-            .advance_generation(world_id, Advance::MetaQuestionsAnswered, 7)
+            .advance_generation(world_id, FinishedStep::MetaQuestionsAnswered, 7)
             .await
             .unwrap();
         store.fail_generation(world_id).await.unwrap();

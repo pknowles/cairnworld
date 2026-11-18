@@ -748,7 +748,7 @@ fn print_recorded_inference(recorded: &store::RecordedInference) -> Result<()> {
 
 /// Run the recorded inference again, streaming its output. Detached replay records only the
 /// outcome, with no message or compaction side effect (design.md: "Detached replay writes only
-/// the outcome"), so it runs the shared recipe step and finishes it through the plain
+/// the outcome"), so it runs the shared prompt parts step and finishes it through the plain
 /// outcome-only `finish_inference` rather than `finish_chat_inference`. It still needs its own
 /// throwaway chat turn/agent turn to satisfy `inference.agent_turn_id` - every inference belongs
 /// to one - but this agent turn is never finished as part of a live turn; it exists only to
@@ -771,15 +771,15 @@ async fn replay_detached(
         .start_agent_turn(Some(chat_turn.id), chat, None, None)
         .await
         .context("starting detached replay invocation")?;
-    let run = context::run_recipe(
+    let run = context::run_prompt_parts(
         store,
         backend,
-        context::RecipeCompletion {
+        context::StoredRequest {
             events: tokio::sync::broadcast::channel(256).0,
             agent_id: recorded.agent_id,
             chat_turn_id: Some(chat_turn.id),
             agent_turn_id,
-            segments: &recorded.segments,
+            prompt_parts: &recorded.prompt_parts,
             sampling: recorded.request.sampling.clone(),
             model: model_path,
         },
