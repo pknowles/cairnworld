@@ -1810,8 +1810,8 @@ The developer view will need to be able to display the following.
   will likely be many. The aim is to just present data cleanly and intuitively
   including relations/links without any effort to project or transform relations
   into simplified displays. This is for developers.
-- A chat-turn view. User messages may trigger or be involved in full agent
-  turns, where a turn is the entire stack of messages and tool calls,
+- A chat-turn view. User messages may trigger or be involved in a tree of agent
+  and player invocations. A turn is the entire stack of messages and tool calls,
   appropriately displaying tool calls and their results. In most cases turns are
   initiated by players, but some player messages may be responses (e.g. when a
   travel action asks players if they will to join).
