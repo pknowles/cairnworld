@@ -266,3 +266,29 @@ an ask is shown only the groups the asker was in (`live_segments_for`, the `perc
 turn). The real-model check (`the_gm_keeps_each_side_private_after_a_merge`, in the suite as
 "merge privacy") passes, and a scripted test checks the cut. Narration to several characters
 still relies on the GM's recipients; only the answers to asks are cut this way.
+
+## Model-facing interaction group wording
+
+Moved from the naming plan (user, 2026-11-17: defer it to this tuning work so all the testing
+happens at once). The code and database now say `InteractionGroup`; everything a model reads
+still says "group". That is: prompts.toml (42 lines), the tool names `split_group`, `move_to_group`,
+`narrate_group` and `group_npcs` (the user chose `within_interaction_range` for `group_npcs`, 2026-11-16), their
+argument names (`current_group_name`, `new_group_name`, `joined_group_name`, `group_id`, `group_name`),
+the scene packet keys `group_gm_notes` and `other_groups`, the `group` object kind value, the
+scenario file keys (`starting_group`, `groups`, `group`), and the tool results and refusals that
+say "group" (about 15, for example "character 3 is not in this group" and "Grouped in new group 7.").
+The serde renames that pin those names are the `#[serde(rename = ...)]` attributes naming a
+"group" word (find them with `rg -n 'serde.rename.*group'`); remove each one when its name changes. A rejected tool call shows the model the whole error chain
+(`rejection_text`), so some error messages also reach models; the recorded-input comparison in the
+naming plan finds them.
+
+Keep model-facing wording independent of Rust and table names: describe the concept as characters
+who can currently interact, starting from the existing "interacting characters" wording (the models
+did better with it) and the declared action semantics. Do not mechanically substitute
+`InteractionGroup`. Evaluate each wording change per [prompt standards](../prompt_standards.md),
+including its review checklist, and record the selected tool-layer names. Then one real-model run
+each of world creation (`the_real_model_creates_and_reviews_core_objects_from_a_summary`) and GM
+regrouping (`the_gm_regroups_characters_as_they_move`), one at a time on the GPU. Read each run's
+transcript for whether the Storyteller and GM treat these as characters able to interact, rather than
+factions or characters already performing an action, and whether they can start an interaction and use
+the exposed tools correctly. Make this a separate commit so a prompt regression bisects to it.

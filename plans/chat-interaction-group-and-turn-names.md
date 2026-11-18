@@ -131,24 +131,18 @@ graph completion still does not block game time.
    about 500 `sequence_id`/`invocation_id` references across 24 source files, and 480 `group_id`
    references across 21. The text the model sees doesn't change in this step, so string literals
    that reach a model keep the old words until step 3.
-3. **Everything the model sees**: not only prompts.toml (42 uses of "group"), but every text built
-   in code that reaches a model: tool names (`group_npcs`, `split_group`, …), argument and schema
-   field names (`group_name`, …), tool result and refusal strings ("in new group 7"), and the keys
-   and labels of context packets. Find them with `rg -n -i 'group|branch' src prompts.toml` and the tool
-   definitions. Keep model-facing wording independent of Rust/table names:
-   describe the concept as characters who can currently interact, starting from
-   the existing "interacting characters" wording and the declared action semantics.
-   Retain the chosen `within_interaction_range` tool name. Do not mechanically
-   substitute `InteractionGroup` into every prompt, tool name or schema key.
-   Evaluate wording changes per [prompt standards](../prompt_standards.md),
-   including its review checklist, and record the selected tool-layer names.
-   Then one real-model run each of world creation
-   (`the_real_model_creates_and_reviews_core_objects_from_a_summary`) and GM regrouping
-   (`the_gm_regroups_characters_as_they_move`), one at a time on the GPU. Read each run's
-   transcript for whether the Storyteller and GM treat these as characters able
-   to interact, rather than factions or characters already performing an action.
-   Check that they can initiate interaction and use the exposed tools correctly.
-   This is a separate commit, so a prompt regression bisects to it.
+3. **Strings no model reads**: Developer Mode routes (`/inspect/sequences/...`, `?inspect=turn`),
+   HTML attribute names (`data-inspect-sequence`), UI text (the "Turn" heading, which shows a
+   chat-turn) and developer error messages. Rename them with the same words as the code. A string
+   a model might read is not renamed here: a rejected tool call is shown to the model as
+   "Tool arguments were rejected: " followed by the whole error chain, so some error messages
+   reach models. Rename the strings, then compare the recorded model inputs of the scripted tests
+   before and after (the tests keep them in `target/tmp/test-databases`); any difference means that
+   string is model-facing, so restore it and leave it for the model-facing wording below.
+   **Model-facing wording is deferred** to [agent tuning](agent-tuning.md#model-facing-interaction-group-wording)
+   (user, 2026-11-17: defer it so all the testing happens at once). Until then the tool names, argument
+   names, tool results, context packet keys, the `group` object kind, the scenario file keys and
+   prompts.toml keep the word "group", pinned with serde renames where the code names changed.
 4. **Documents**: design.md, implementation_reference.md and the plans use the new names. design.md
    defines the two turns in one place, and the doc comments on `ChatTurn` and `AgentTurn` say the
    same: a **chat-turn** is everything one event (a player message, entering the world, a
@@ -167,8 +161,8 @@ graph completion still does not block game time.
 
 - The default suite, `cargo xtask quality`, and clippy for the server, the WASM library and xtask.
 - After step 2: `rg -w` finds none of the old identifiers in src or in queries; old words remain
-  only in model-facing strings. After step 3: none in src, prompts.toml or design.md either, apart
-  from migrations before the rename migration.
+  only in model-facing strings. After step 3: the same, and the strings no model reads are renamed
+  too. The model-facing words are left for agent tuning.
 - Audit remaining case-insensitive `branch` matches across source, SQL, config,
   scripts and maintained docs. Every match must be an explicit old-to-new mapping,
   historical record, Git/control-flow term or quoted external API; no active chat
@@ -183,5 +177,5 @@ graph completion still does not block game time.
   Browser checks select current and previous GM chats, page history and open
   message deep links using the new response fields and URL parameters. Exercise
   the reverse lookup under its final names when the inspector index is added.
-- Step 3's two real-model runs, read in full.
+- Step 3: the recorded model inputs of the scripted tests are identical before and after, apart from random sampling.
 - Self-review against the AGENTS.md checklist before each commit.

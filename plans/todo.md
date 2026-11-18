@@ -12,7 +12,8 @@ there yet". Remove and archive only verified completions.
   the shared renames. Must be completed, verified and committed before parallel
   inspector work starts. Before game time, which writes much new
   character, group and turn code that would otherwise need renaming straight away.
-  Model-facing wording is chosen and verified separately from code identifiers.
+  Model-facing wording is deferred to Agent tuning (user, 2026-11-17); what remains here is
+  the strings no model reads (routes, UI text, developer messages).
   The `character_group` table is renamed like everything else (to
   `character_interaction_group`) until the Character builder below removes it.
 - [Character builder](character-builder.md): character creation works on a
@@ -57,7 +58,8 @@ there yet". Remove and archive only verified completions.
 - [Agent tuning](agent-tuning.md): measured failures of agent behaviour (GM privacy after a
   merge, the GM's blindness to other groups when splitting and merging, NPC chatter with
   three or more NPCs and after the entrance narration) to tune once the features they
-  depend on exist.
+  depend on exist, and the model-facing "group" wording (tool names, arguments, prompts) with one
+  round of real-model testing.
 - [Campaign completion](campaign-completion.md): event-driven ending,
   talk-only epilogue choices, final account and closed play.
 - [Bounded parallel player actions](parallel-player-actions.md): allow players
