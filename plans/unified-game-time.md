@@ -41,8 +41,9 @@ do not reopen them as undecided requirements:
   resource does not make it idle before its activity ends; perceived events can still offer a
   response or a choice to stop. See the latest timing clarification in
   [user_exerpts.md](../user_exerpts.md#2026-11-15-action-driven-time-and-activity-responses).
-- Initiative is an individual DEX roll when interaction group members first begin short
-  actions. The declaration explicitly replaces the DEX-save approach with this
+- Initiative is an individual DEX roll, nullable per character. It is reset when the
+  character starts a long non-combat action and rolled implicitly in code whenever
+  ordering is ambiguous and it is null (never by an LLM tool call). The declaration explicitly replaces the DEX-save approach with this
   roll; success/failure-first ordering is not an alternative still to select.
 - For generic Look/Investigate/Open/Ask/Gesture requests, the GM decides the
   applicable time/action cost, may require a save, or rejects with a reason and
@@ -67,9 +68,16 @@ do not reopen them as undecided requirements:
 
 Implement the declared per-group next-idle calculation, specifying initial state
 and how it admits responses before an activity completes.
-Detail initiative roll/ranking, ties, lifetime and membership changes, and
-ordering when an action, activity end and effect expiry share a timestamp.
-These details still need concrete design; they are not evidence that the
+Initiative ranking, ties and same-timestamp ordering are settled in the design's
+remaining timing list. A character's starting time is set by the Storyteller only when the character is
+alone in its group (time zero is midnight); a character joining a group is set to the
+earliest character time in the group it joins, even if that moves it backwards. A
+busy character keeps its remaining activity time: the activity ends at that earliest
+time plus the time remaining before joining. This is a starting policy to revise
+after playtesting. How the Storyteller's creation tools expose it belongs to
+[Storyteller initialization](storyteller-worlds.md) and
+[Storyteller gameplay](storyteller-gameplay.md) creation approvals, with this plan
+supplying the field. Membership changes while a character has initiative still need concrete design; they are not evidence that the
 established rules above are missing. Check the
 algorithm with concrete timelines and update design before coding. Ask the user
 only for remaining gameplay choices that the declarations do not determine,
@@ -81,7 +89,8 @@ at time 0 and next becoming eligible at 10; a long activity interrupted before i
 end; a compatible response leaving it unchanged; and an idle player blocking the
 next decision. Use paper/scripted timelines to settle policy, not speculative
 GPU prompt changes. Keep the ten-second short interval, EndTurn's `max(existing,
-turn_time + 10)` update and immediate tool-call order as declared constraints.
+character_time + 10)` update (character_time is the acting character's own time when it
+starts the action; there is no world "now") and immediate tool-call order as declared constraints.
 
 | Implementation approach | Benefit | Cost and decision |
 | --- | --- | --- |
@@ -108,7 +117,7 @@ turn_time + 10)` update and immediate tool-call order as declared constraints.
   with its approved action effect in the same transaction. Rejected actions
   retain existing error semantics; no automatic retry or guessed action.
 - Add EndTurn to character tools. It advances every short resource to at least
-  the turn timestamp plus ten seconds, preserving any later ready time. It
+  the acting character's own time plus ten seconds, preserving any later ready time. It
   ends the short opportunity without an extra forced move/action; it does not
   replace a long activity merely to close an LLM inference. Apply immediate
   actions in call order, not as a simultaneous outcome batch.
@@ -162,7 +171,7 @@ turn_time + 10)` update and immediate tool-call order as declared constraints.
   existing earliest-deadline wake-up. Do not add per-character polling loops.
 - Include NPC interaction groups in the same character eligibility/activity processing. As
   action-driven time progresses, NPCs can act and interact under their own GM.
-  When time crosses a daylight boundary, give the interaction group's GM the changed
+  Daylight is based on each character's own time. When that time crosses a daylight boundary, give the interaction group's GM the changed
   conditions for current context and ordinary narration to its characters.
 
 ## Batched interaction group splits

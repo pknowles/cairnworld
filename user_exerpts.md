@@ -1738,3 +1738,45 @@ Asked whether models should also stop writing the group name (three tool argumen
 Result: `chat_participant` holds the character IDs of a closed chat; the group name stays stored
 and written by the model for Developer Mode, and models are not shown it. On the privacy filter
 that cut a merged history by character name: "this is something for you to fix, not report".
+
+## 2026-11-17: There is no "now"; time belongs to the character
+
+Correcting the agent's use of an undefined "turn time" and a world "now" while reviewing
+plans/unified-game-time.md:
+
+> correct; there is no now or global time. read user declarations to see how it works. characters
+> have implicit time when they start actions
+
+> time - daylight etc. is based on character time
+
+> game time is happening in parallel with the other items
+
+Agent reading, not said by the user: a character's "now" is the time at which it starts the action
+(its own ready time); EndTurn's "ten seconds from now" is from that time; daylight, effect expiry and
+activity ends are compared against the character's own time. The todo order is not to be changed for
+game time.
+
+On the starting time of day:
+
+> zero is midnight I guess. characters don't haev to start at zero
+
+On initiative lifetime:
+
+> must re-roll. initiative can be null. it gets reset when you make a long non combat action. when
+> there is any ambiguity about who goes first, we must implicitly roll initiative for the character
+> (in code; not with a llm tool call)
+
+On a new character's starting time:
+
+> set by the storyteller
+
+Then corrected (2026-11-17), as a starting idea to revise after playtesting:
+
+> actually it should only be set by the storyteller if a character is the only one in a group. when
+> a character joins a group, times probably need to be synced to the group they join (e.g. set to
+> the earliest character time in the existing group). this is just an idea to get us started. we
+> might need to change it after play testing
+
+> yes, acceptable for now. actually in your example we probably don't want to change the duration so
+> we might adjust things so that they carry over their busy time. if currenty available it syncs;
+> otherwise add their remaining activity time before joining
