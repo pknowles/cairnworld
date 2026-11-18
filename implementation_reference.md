@@ -774,7 +774,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   worker without the browser.
   Not built yet: the extended summary and detail phases.
 - NPC speech responses (design.md: Character perceptions and NPC responses; migrations
-  0005-0006; `src/store/npc.rs`, `src/game/npc.rs`). Committing speech
+  0005-0006; `src/store/npc_responses.rs`, `src/game/npc.rs`). Committing speech
   (`commit_speech`) opens an `npc_response_collection` whose candidates are the NPCs who heard
   it. The world worker runs one `NpcResponseStep` at a time at lowest priority
   (`Store::next_npc_step`, none while draining): Refresh (stale
