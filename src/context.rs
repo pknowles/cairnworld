@@ -200,7 +200,7 @@ pub struct Completion {
     pub inference_id: i64,
 }
 
-/// Everything required to record one inference from already assembled prompt parts.
+/// Everything needed to send and record one inference from already assembled prompt parts.
 pub struct StoredRequest<'a> {
     pub events: broadcast::Sender<DevEvent>,
     pub agent_id: i64,

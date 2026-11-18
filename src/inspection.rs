@@ -223,6 +223,9 @@ pub struct Usage {
 
 // --- Chat history prompt parts (moved from store.rs, which re-exports these) ----
 
+/// One stored piece of a model's input: static text, a range of chat messages, a summary or
+/// interaction group provenance. An inference stores an ordered list of them and its request is
+/// rebuilt from that list.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum PromptPart {
@@ -485,6 +488,8 @@ pub struct ChatSource {
     pub through_position: i64,
 }
 
+/// An interaction group's id and name, shown by Developer Mode on a chat it uses or used. The name is
+/// for developers; models read which characters were in the group instead.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct InteractionGroupLabel {
     pub interaction_group_id: i64,

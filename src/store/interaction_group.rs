@@ -83,7 +83,7 @@ impl Store {
             .pool
             .acquire()
             .await
-            .context("acquiring group-resolution connection")?;
+            .context("acquiring interaction-interaction group-resolution connection")?;
         let (world_id, agent_id, chat_id): (i64, i64, i64) = sqlx::query!(
             "SELECT agent.world_id, agent.id, history_entry.chat_id FROM inference \
              JOIN agent ON agent.id = inference.agent_id \
@@ -95,7 +95,7 @@ impl Store {
         .map(|row| (row.world_id, row.id, row.chat_id))
         .fetch_optional(&mut *connection)
         .await
-        .context("resolving topology invocation authority")?
+        .context("resolving membership agent turn authority")?
         .with_context(|| format!("inference {inference_id} does not belong to a Game Master"))?;
         let mut resolved = Vec::with_capacity(changes.len());
         for (call_id, execution_id, change) in changes {
@@ -142,9 +142,11 @@ impl Store {
             .map(|row| (row.chat_id, row.agent_id))
             .fetch_optional(&mut *connection)
             .await
-            .with_context(|| format!("resolving group {id} in world {world_id}"))?;
+            .with_context(|| format!("resolving interaction interaction group {id} in world {world_id}"))?;
             let Some((chat_id, agent_id)) = chat else {
-                return reject(format!("group {id} is unavailable in this world"));
+                return reject(format!(
+                    "interaction group {id} is unavailable in this world"
+                ));
             };
             interaction_groups.push(WorldInteractionGroup {
                 id,
@@ -176,7 +178,7 @@ impl Store {
             .pool
             .begin()
             .await
-            .context("starting group proposal transaction")?;
+            .context("starting interaction interaction group proposal transaction")?;
         for (tool_call_id, tool_execution_id, change) in changes {
             let checked = match change {
                 Ok(change) => {
@@ -210,7 +212,7 @@ impl Store {
         transaction
             .commit()
             .await
-            .context("committing group proposal results")
+            .context("committing interaction interaction group proposal results")
     }
 
     /// Apply the proposals a finished turn accepted, together, in call order. The chats of the
@@ -226,7 +228,7 @@ impl Store {
             .pool
             .begin()
             .await
-            .context("starting topology change transaction")?;
+            .context("starting membership change transaction")?;
         for change in accepted.changes {
             Self::apply_change(&mut transaction, change, presence_seconds).await?;
         }
@@ -234,7 +236,7 @@ impl Store {
         transaction
             .commit()
             .await
-            .context("committing topology changes")
+            .context("committing membership changes")
     }
 
     /// Whether a proposal could apply to the interaction groups as they are now; nothing is written, and a
@@ -296,7 +298,7 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("completing topology change tool_execution {tool_execution_id}"))?;
+        .with_context(|| format!("completing membership change tool_execution {tool_execution_id}"))?;
         ensure!(
             updated.rows_affected() == 1,
             "tool_execution {tool_execution_id} is missing or already finished"
@@ -317,7 +319,9 @@ impl Store {
         )
         .fetch_one(&mut **transaction)
         .await
-        .with_context(|| format!("creating an agent for an group chat in world {world_id}"))?;
+        .with_context(|| {
+            format!("creating an agent for an interaction group chat in world {world_id}")
+        })?;
         let chat_id = Self::create_agent_history(transaction, agent_id).await?;
         for (ordinal, (source_chat_id, through_position)) in sources.iter().enumerate() {
             let ordinal = i64::try_from(ordinal).expect("parent ordinal fits in i64");
@@ -349,7 +353,9 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("giving chat {chat_id} to group {interaction_group_id}"))?;
+        .with_context(|| {
+            format!("giving chat {chat_id} to interaction group {interaction_group_id}")
+        })?;
         Ok(())
     }
 
@@ -373,7 +379,7 @@ impl Store {
         )
         .fetch_one(&mut **transaction)
         .await
-        .context("creating new group")?;
+        .context("creating new interaction interaction group")?;
         Self::attach_chat(transaction, chat_id, interaction_group_id).await?;
         Ok((interaction_group_id, chat_id))
     }
@@ -388,7 +394,9 @@ impl Store {
         )
         .fetch_one(&mut **transaction)
         .await
-        .with_context(|| format!("loading group {interaction_group_id}'s chat"))
+        .with_context(|| {
+            format!("loading interaction interaction group {interaction_group_id}'s chat")
+        })
     }
 
     /// The interaction group's characters are about to change, so its GM agent and chat are closed and a new
@@ -420,7 +428,9 @@ impl Store {
         .map(|row| (row.world_id, row.chat_id))
         .fetch_one(&mut **transaction)
         .await
-        .with_context(|| format!("loading group {interaction_group_id}'s chat"))?;
+        .with_context(|| {
+            format!("loading interaction interaction group {interaction_group_id}'s chat")
+        })?;
         Self::record_chat_label(transaction, interaction_group_id).await?;
         let through = Self::settled_position(transaction, closed).await?;
         let sources: Vec<(i64, i64)> = std::iter::once((closed, through))
@@ -434,7 +444,9 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("giving group {interaction_group_id} its new chat"))?;
+        .with_context(|| {
+            format!("giving interaction interaction group {interaction_group_id} its new chat")
+        })?;
         Self::attach_chat(transaction, new_chat, interaction_group_id).await
     }
 
@@ -449,14 +461,14 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("recording group {interaction_group_id}'s chat name"))?;
+        .with_context(|| format!("recording interaction interaction group {interaction_group_id}'s chat name"))?;
         sqlx::query!(
             "INSERT INTO chat_participant (chat_id, character_id)              SELECT interaction_group.chat_id, character_interaction_group.character_id FROM interaction_group              JOIN character_interaction_group ON character_interaction_group.interaction_group_id = interaction_group.id              WHERE interaction_group.id = ?",
             interaction_group_id,
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("recording group {interaction_group_id}'s chat participants"))?;
+        .with_context(|| format!("recording interaction interaction group {interaction_group_id}'s chat participants"))?;
         Ok(())
     }
 
@@ -559,7 +571,9 @@ impl Store {
         .map(|row| (row.location_id, row.retired_at))
         .fetch_one(&mut **transaction)
         .await
-        .with_context(|| format!("loading group {interaction_group_id} for {action}"))?;
+        .with_context(|| {
+            format!("loading interaction group {interaction_group_id} for {action}")
+        })?;
         if retired_at.is_some() {
             return reject(format!("group {interaction_group_id} is already retired"));
         }
@@ -605,7 +619,7 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("moving character {character_id} into group {interaction_group_id}"))?;
+        .with_context(|| format!("moving character {character_id} into interaction group {interaction_group_id}"))?;
         Ok(())
     }
 
@@ -621,7 +635,7 @@ impl Store {
         )
         .fetch_all(&mut **transaction)
         .await
-        .context("finding groups with no characters")?;
+        .context("finding interaction groups with no characters")?;
         for interaction_group_id in empty {
             Self::retire_interaction_group(transaction, interaction_group_id).await?;
         }
@@ -642,7 +656,7 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("retiring group {interaction_group_id}"))?;
+        .with_context(|| format!("retiring interaction group {interaction_group_id}"))?;
         Ok(())
     }
 
@@ -669,7 +683,7 @@ impl Store {
             )
             .fetch_one(&mut **transaction)
             .await
-            .context("checking a group name")?;
+            .context("checking an interaction group name")?;
             if taken == 0 {
                 return Ok(candidate);
             }
@@ -698,7 +712,7 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("renaming group {interaction_group_id}"))?;
+        .with_context(|| format!("renaming interaction group {interaction_group_id}"))?;
         Ok(())
     }
 
@@ -735,7 +749,7 @@ impl Store {
             )
             .fetch_all(&mut **transaction)
             .await
-            .context("loading resulting group membership")?;
+            .context("loading resulting interaction group membership")?;
             let online = Self::ready_online_characters(transaction, *interaction_group_id).await?;
             let announced: Vec<i64> = announced
                 .iter()
@@ -759,7 +773,7 @@ impl Store {
                 presence_seconds,
                 waiting_for_return,
             )
-                .execute(&mut **transaction).await.context("transferring group presence")?;
+                .execute(&mut **transaction).await.context("transferring interaction group presence")?;
         }
         let retiring: Vec<i64> = sources
             .iter()
@@ -840,7 +854,7 @@ impl SplitPlan {
         )
         .fetch_all(&mut **transaction)
         .await
-        .with_context(|| format!("loading group {interaction_group_id}'s current membership"))?;
+        .with_context(|| format!("loading interaction group {interaction_group_id}'s current membership"))?;
         let (leaving, remaining) = split_members(
             interaction_group_id,
             &current,
@@ -877,7 +891,7 @@ impl SplitPlan {
         )
         .fetch_one(&mut **transaction)
         .await
-        .with_context(|| format!("loading target group {target_id}"))?;
+        .with_context(|| format!("loading target interaction group {target_id}"))?;
         if target_id == interaction_group_id || target_location != location_id {
             return reject(format!(
                 "target_group_id must be another group at this location, not {target_id}"
@@ -1021,7 +1035,7 @@ fn scope_change(
     tools::MembershipChange {
         interaction_group_id: interaction_groups
             .next()
-            .expect("a proposal resolves its own group"),
+            .expect("a proposal resolves its own interaction group"),
         target_interaction_group_id: interaction_groups.next(),
         split: change.split,
     }

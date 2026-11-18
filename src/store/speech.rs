@@ -206,7 +206,7 @@ impl Store {
         )
         .fetch_all(&mut **transaction)
         .await
-        .context("loading the speaker's group")?;
+        .context("loading the speaker's interaction interaction group")?;
         Ok(rows
             .into_iter()
             .map(|row| Member {
@@ -339,8 +339,8 @@ impl Store {
         )
         .fetch_optional(&mut **transaction)
         .await
-        .context("loading speaker's group")?
-        .with_context(|| format!("character {character_id} has no group"))
+        .context("loading speaker's interaction interaction group")?
+        .with_context(|| format!("character {character_id} has no interaction interaction group"))
     }
 
     /// Decide the hearers of an approved speak action. `Err` is a typed

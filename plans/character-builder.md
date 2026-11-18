@@ -1,7 +1,7 @@
 # Character builder
 
 Pending implementation and verification. Comes after the
-[chat, interaction-group and turn renames](chat-interaction-group-and-turn-names.md),
+[chat, interaction-group and turn renames](archive/chat-interaction-group-and-turn-names.md),
 so it is written with the new names, and before
 [Typed object operations](typed-object-operations.md).
 
@@ -17,9 +17,9 @@ The user (2026-11-16): "it must always be in exactly one group".
 
 Today an Adventurer's `character` row is created when the player joins, and holds the sheet as it
 is rolled during character creation. The world owner joins when the world is created, before there
-are any groups: `join_world_unplaced` creates their Adventurer in no group, and
-`place_waiting_adventurers` (marked TEMPORARY) puts it in the first group when generation completes. This is why a character's group and position live
-in a separate `character_group` table: as columns on `character`, they would be empty until the
+are any interaction groups: `join_world_unplaced` creates their Adventurer in no interaction group, and
+`place_waiting_adventurers` (marked TEMPORARY) puts it in the first interaction group when generation completes. This is why a character's interaction group and position live
+in a separate `character_interaction_group` table: as columns on `character`, they would be empty until the
 character is placed. Coding standards: complete at initialization, no optional values, no delayed
 initialization.
 
@@ -45,14 +45,14 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
   transaction that creates the character.
 - **`character`** is created complete, when `ready_to_begin` succeeds, from the builder plus where
   the character enters. Its interacting set and its position become required columns
-  (`group_id` and `position`, renamed by the naming plan), and the `character_group` table goes.
+  (`interaction_group_id` and `position`), and the `character_interaction_group` table goes.
   NPCs are already always created inside a set, so they keep working the same way, now through the
   columns.
 - **Where the character enters** comes from the world, not from another character. Today
   `owner_start` reads the set and position of the owner's own character, which cannot place the
   owner's first character once characters are created only at `ready_to_begin`. The world records
   its start instead: a set and a position. For an installed scenario these are its
-  `starting_group` and `starting_position`. For a generated world, it's the first set, as
+  `starting_interaction_group` and `starting_position`. For a generated world, it's the first set, as
   `place_waiting_adventurers` chooses today, when generation completes. This replaces
   `world_starting_location`, which is written at install and read nowhere. Scenario export reads
   the world's start in place of `owner_start`. This holds until the Storyteller's entry placement
@@ -102,7 +102,7 @@ offered once the world is complete, as now.
 
 ## Steps
 
-1. **Audit**: list every read and write of `character_group`, `player_character`,
+1. **Audit**: list every read and write of `character_interaction_group`, `player_character`,
    `PlayerAgent::character_id`, the Adventurer sheet (`player_sheet`, `store_sheet`), and the
    character-creation tools (`roll_hit_protection`, `roll_attributes`, `ready_to_begin`,
    `is_ready_to_begin`). Write the list into this plan with what each becomes under the two-state
@@ -111,11 +111,11 @@ offered once the world is complete, as now.
    `world_starting_location`, filled from each existing world's owner start. Rebuild
    `player_character` with its own `id` (member, agent), and create `player_character_in_game` from
    the old rows and `character_builder`. Add the set and position columns to `character`, copied
-   from `character_group`, then drop `character_group`. Move each Adventurer whose sheet is not yet
+   from `character_interaction_group`, then drop `character_interaction_group`. Move each Adventurer whose sheet is not yet
    `ready` (including an owner's unplaced one in a world still being created) into a builder, with no
    in-game row, and delete its character row. Then `cargo sqlx prepare`.
 3. **Code**: the creation tools work on the builder. `ready_to_begin` creates the character. Every
-   `character_group` query uses the columns.
+   `character_interaction_group` query uses the columns.
 4. **Tests**: the existing character-creation and joining tests (`ready_to_begin` tests in
    game.rs, the owner joining a world being created) pass unchanged in what they assert. Add one
    test that a joining player has a builder and no character until `ready_to_begin`, and that the
@@ -129,10 +129,10 @@ offered once the world is complete, as now.
 ## Verification
 
 - The default suite, `cargo xtask quality`, and clippy for the server, the WASM library and xtask.
-- `grep` finds no `character_group`, `place_waiting_adventurers`, `join_world_unplaced`,
+- `grep` finds no `character_interaction_group`, `place_waiting_adventurers`, `join_world_unplaced`,
   `owner_start` or `world_starting_location`.
 - Scenario install then export keeps the start: `the_checked_in_bread_thief_scenario_installs_and_exports_unchanged`
-  (game.rs) passes unchanged. `starting_group_lookup_sees_uncommitted_topology_and_preserves_rollback`
+  (game.rs) passes unchanged. `starting_interaction_group_lookup_sees_uncommitted_topology_and_preserves_rollback`
   (store.rs) tests `owner_start` itself, so it is rewritten to test the world's start.
 - One real-model run of the character-creation path alone on the GPU, the ignored test covering
   `ready_to_begin` (step 1 names it), completes, with the opening narration delivered.

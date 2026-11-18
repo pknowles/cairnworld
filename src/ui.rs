@@ -131,7 +131,7 @@ pub struct ChatEntry {
 /// history view, and the world object/agent navigator.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InspectSelection {
-    ChatTurnRecord {
+    ChatTurn {
         id: i64,
         entry_id: Option<i64>,
     },
@@ -188,7 +188,7 @@ impl InspectSelection {
                 .map_err(|_| format!("inspect={kind} has an invalid {name}"))
         };
         Ok(Some(match kind.as_str() {
-            "turn" => Self::ChatTurnRecord {
+            "chat_turn" => Self::ChatTurn {
                 id: required("id")?,
                 entry_id: optional("entry")?,
             },
@@ -234,8 +234,8 @@ impl InspectSelection {
     /// Put the selection into the parameters.
     fn set_query(self, query: &web_sys::UrlSearchParams) {
         match self {
-            Self::ChatTurnRecord { id, entry_id } => {
-                query.set("inspect", "turn");
+            Self::ChatTurn { id, entry_id } => {
+                query.set("inspect", "chat_turn");
                 query.set("id", &id.to_string());
                 if let Some(entry_id) = entry_id {
                     query.set("entry", &entry_id.to_string());
@@ -353,7 +353,7 @@ struct ChatSection {
 #[cfg(feature = "hydrate")]
 #[derive(Clone, Debug)]
 enum InspectData {
-    ChatTurnRecord {
+    ChatTurn {
         id: i64,
         trigger: String,
         caused_by: Vec<i64>,
@@ -589,13 +589,13 @@ fn fetch_selection(
         }
     };
     match selected {
-        InspectSelection::ChatTurnRecord {
+        InspectSelection::ChatTurn {
             id: chat_turn_id, ..
         } => fetch_json(
-            format!("/world/{world_id}/inspect/sequences/{chat_turn_id}"),
+            format!("/world/{world_id}/inspect/chat_turns/{chat_turn_id}"),
             "turn view",
             move |inspection: ChatTurnInspection| {
-                apply(InspectData::ChatTurnRecord {
+                apply(InspectData::ChatTurn {
                     id: chat_turn_id,
                     trigger: inspection.trigger,
                     caused_by: inspection.caused_by,
@@ -727,7 +727,7 @@ fn changed_matches(
     inference_id: Option<i64>,
 ) -> bool {
     match data {
-        InspectData::ChatTurnRecord { nodes, .. } => {
+        InspectData::ChatTurn { nodes, .. } => {
             chat_turn_id.is_some_and(|id| {
                 nodes
                     .iter()
@@ -823,7 +823,7 @@ impl LiveInspector {
             self.refetch(selected);
             return;
         }
-        let Some(InspectSelection::ChatTurnRecord {
+        let Some(InspectSelection::ChatTurn {
             id: open_chat_turn_id,
             ..
         }) = self.selection.get_untracked()
@@ -834,7 +834,7 @@ impl LiveInspector {
             return;
         }
         self.fetch.data.update(|data| {
-            if let Some(InspectData::ChatTurnRecord { nodes, .. }) = data
+            if let Some(InspectData::ChatTurn { nodes, .. }) = data
                 && !nodes.iter().any(|node| node.inference.id == inference_id)
             {
                 nodes.push(running_chat_turn_node(
@@ -859,9 +859,9 @@ impl LiveInspector {
         // completion refreshes either a selected turn or that
         // standalone inference").
         match self.selection.get_untracked() {
-            Some(InspectSelection::ChatTurnRecord {
+            Some(InspectSelection::ChatTurn {
                 id: chat_turn_id, ..
-            }) => self.refetch(InspectSelection::ChatTurnRecord {
+            }) => self.refetch(InspectSelection::ChatTurn {
                 id: chat_turn_id,
                 entry_id: None,
             }),
@@ -1171,7 +1171,7 @@ fn inspect_pane(
                 {
                     (move || match data.get() {
                         None => ().into_any(),
-                        Some(InspectData::ChatTurnRecord { id, trigger, caused_by, nodes }) => {
+                        Some(InspectData::ChatTurn { id, trigger, caused_by, nodes }) => {
                             // Each inference appears once in this list (one
                             // Chat turnNode per inference id), so summing
                             // it directly counts every inference exactly
@@ -1195,13 +1195,13 @@ fn inspect_pane(
                             view! {
                                 <div class=move || format!(
                                     "flex flex-col gap-2 {}",
-                                    if matches!(selection.get(), Some(InspectSelection::ChatTurnRecord { entry_id: Some(_), .. })) {
+                                    if matches!(selection.get(), Some(InspectSelection::ChatTurn { entry_id: Some(_), .. })) {
                                         "rounded ring-2 ring-primary"
                                     } else {
                                         ""
                                     },
                                 )>
-                                    <h3 class="text-sm font-semibold">"Turn"</h3>
+                                    <h3 class="text-sm font-semibold">"Chat turn"</h3>
                                     <details class="text-xs text-base-content/60">
                                         <summary class="cursor-pointer select-none">"Technical details"</summary>
                                         <div class="mt-1 flex flex-wrap gap-2">
@@ -1215,7 +1215,7 @@ fn inspect_pane(
                                             <div class="mt-1 flex flex-wrap items-center gap-1">
                                                 <span>"Caused by"</span>
                                                 {caused_by.into_iter().map(|cause| view! {
-                                                    <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::ChatTurnRecord { id: cause, entry_id: None }))>
+                                                    <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::ChatTurn { id: cause, entry_id: None }))>
                                                         {format!("turn {cause}")}
                                                     </button>
                                                 }).collect_view()}
@@ -1557,7 +1557,7 @@ fn ChatTurnNodeCard(
     view! {
         <div class=move || format!(
             "card {}",
-            if matches!(selection.get(), Some(InspectSelection::ChatTurnRecord { entry_id: Some(entry_id), .. }) if produced_ids.contains(&entry_id)) {
+            if matches!(selection.get(), Some(InspectSelection::ChatTurn { entry_id: Some(entry_id), .. }) if produced_ids.contains(&entry_id)) {
                 "bg-primary/20 ring-2 ring-primary"
             } else {
                 "bg-base-200"
@@ -1804,7 +1804,7 @@ fn InferenceHeader(
                 </button>
             })}
             {chat_turn_id.map(|chat_turn_id| view! {
-                <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::ChatTurnRecord { id: chat_turn_id, entry_id: None }))>
+                <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::ChatTurn { id: chat_turn_id, entry_id: None }))>
                     "View turn"
                 </button>
             })}
@@ -2771,7 +2771,7 @@ fn NarrowPaneTabs(
 
 /// A single delegated click listener on the chat container: `#chat`'s live
 /// entries and its opaque, non-reactive SSR history (see `ChatTranscript`)
-/// both render a plain `data-inspect-sequence` attribute, so one listener
+/// both render a plain `data-inspect-chat-turn` attribute, so one listener
 /// covers both without the static history needing its own reactivity.
 #[cfg(feature = "hydrate")]
 fn watch_inspect_clicks(
@@ -2784,7 +2784,7 @@ fn watch_inspect_clicks(
         let Some(chat) = chat.get() else { return };
         let chat: HtmlElement = chat.unchecked_into();
         let on_click = Closure::<dyn Fn(Event)>::new(move |event: Event| {
-            // The static SSR history's data-inspect-sequence attributes do
+            // The static SSR history's data-inspect-chat-turn attributes do
             // not repaint on a live mode toggle (see PlayerChat's doc
             // comment); this check is what actually makes a live-disabled
             // page stop honoring them, not just hide the pane chrome.
@@ -2797,11 +2797,11 @@ fn watch_inspect_clicks(
             else {
                 return;
             };
-            let Some(entry) = target.closest("[data-inspect-sequence]").ok().flatten() else {
+            let Some(entry) = target.closest("[data-inspect-chat-turn]").ok().flatten() else {
                 return;
             };
             let Some(chat_turn_id) = entry
-                .get_attribute("data-inspect-sequence")
+                .get_attribute("data-inspect-chat-turn")
                 .and_then(|id| id.parse().ok())
             else {
                 return;
@@ -2809,7 +2809,7 @@ fn watch_inspect_clicks(
             let entry_id = entry
                 .get_attribute("data-inspect-entry")
                 .and_then(|id| id.parse().ok());
-            inspecting.set(Some(InspectSelection::ChatTurnRecord {
+            inspecting.set(Some(InspectSelection::ChatTurn {
                 id: chat_turn_id,
                 entry_id,
             }));
@@ -3096,7 +3096,7 @@ fn ChatEntryView(entry: ChatEntry, #[prop(default = false)] developer_mode: bool
         class.to_string()
     };
     view! {
-        <li class=class data-role=chat_role_name(entry.role) data-speaker=entry.speaker data-inspect-sequence=inspect.map(|id| id.to_string()) data-inspect-entry=entry.id.map(|id| id.to_string())>
+        <li class=class data-role=chat_role_name(entry.role) data-speaker=entry.speaker data-inspect-chat-turn=inspect.map(|id| id.to_string()) data-inspect-entry=entry.id.map(|id| id.to_string())>
             {gm.then(|| view! { <span class="badge badge-outline badge-sm mb-2">"GM"</span> })}
             {header.map(|header| view! { <div class="chat-header text-xs opacity-70">{header}</div> })}
             <div class=bubble>{entry.text}</div>

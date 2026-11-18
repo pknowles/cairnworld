@@ -84,7 +84,7 @@ impl Store {
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("listing where the groups of world {world_id} are"))?;
+        .with_context(|| format!("listing where the interaction interaction groups of world {world_id} are"))?;
         Ok(rows
             .into_iter()
             .map(|row| {
@@ -270,7 +270,7 @@ impl Store {
         )
         .fetch_one(&mut *transaction)
         .await
-        .context("reading a group")?;
+        .context("reading an interaction interaction group")?;
         let members: Vec<String> = sqlx::query_scalar!(
             "SELECT character.name FROM character_interaction_group \
              JOIN character ON character.id = character_interaction_group.character_id \
@@ -279,7 +279,7 @@ impl Store {
         )
         .fetch_all(&mut *transaction)
         .await
-        .context("reading a group's members")?;
+        .context("reading an interaction interaction group's members")?;
         Ok(serde_json::json!({
             "name": row.name, "location": row.location, "members": members,
         }))
@@ -447,7 +447,7 @@ impl Store {
         )
         .fetch_one(&mut *connection)
         .await
-        .context("counting groups")?;
+        .context("counting interaction interaction groups")?;
         if interaction_groups == 0 {
             problems.push("The world has no groups.".to_string());
         }
@@ -490,7 +490,7 @@ impl Store {
         )
         .fetch_one(&mut **transaction)
         .await
-        .with_context(|| format!("finding the first group with members in world {world_id}"))?;
+        .with_context(|| format!("finding the first interaction interaction group with members in world {world_id}"))?;
         let waiting = sqlx::query_scalar!(
             "SELECT character.id FROM character              LEFT JOIN character_interaction_group ON character_interaction_group.character_id = character.id              WHERE character.world_id = ? AND character.role = 'pc'                AND character_interaction_group.character_id IS NULL",
             world_id,

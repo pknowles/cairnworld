@@ -240,14 +240,16 @@ where
                 .character_interaction_group_id(character_id)
                 .await;
             log_failure(world_id, &interaction_group, || {
-                format!("resolving the group of character {character_id} whose presence changed")
+                format!(
+                    "resolving the interaction group of character {character_id} whose presence changed"
+                )
             });
             interaction_groups.extend(interaction_group);
         }
         for interaction_group_id in interaction_groups {
             let result = self.handle_presence_changed(interaction_group_id).await;
             log_failure(world_id, &result, || {
-                format!("handling the presence change of group {interaction_group_id}")
+                format!("handling the presence change of interaction group {interaction_group_id}")
             });
         }
     }
@@ -283,7 +285,7 @@ where
                     .await;
                 log_failure(world_id, &result, || {
                     format!(
-                        "handling presence deadline {generation} of group {interaction_group_id}"
+                        "handling presence deadline {generation} of interaction group {interaction_group_id}"
                     )
                 });
             }

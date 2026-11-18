@@ -115,19 +115,19 @@ checkBrowser(server, async (tab, port) => {
   const input = tab.locator('input[name="text"]');
   await input.fill("I listen while inspecting.");
   // Fetch and authorization use the actual Rust route and database record.
-  const response = tab.waitForResponse(r => r.url().endsWith(`/inspect/sequences/${fixture.chat_turn_id}`));
-  await tab.locator(`[data-inspect-sequence="${fixture.chat_turn_id}"]`).click();
+  const response = tab.waitForResponse(r => r.url().endsWith(`/inspect/chat_turns/${fixture.chat_turn_id}`));
+  await tab.locator(`[data-inspect-chat-turn="${fixture.chat_turn_id}"]`).click();
   await tab.locator("aside").getByText("Tool call: ready_to_begin", { exact: true }).waitFor();
   await tab.locator("aside").getByText("Result", { exact: true }).waitFor();
   assert.equal(await tab.locator("aside").getByText('ready_to_begin({}) -> {"ready":true}', { exact: true }).count(), 0, "a tool execution is nested under its model call instead of repeated as a second summary");
   assert.equal((await response).status(), 200);
-  const selectedEntry = await tab.locator(`[data-inspect-sequence="${fixture.chat_turn_id}"]`).first().getAttribute("data-inspect-entry");
-  assert.equal(tab.url(), `http://127.0.0.1:${port}/?inspect=turn&id=${fixture.chat_turn_id}&entry=${selectedEntry}`, "an entry link keeps its exact durable entry in the turn URL");
+  const selectedEntry = await tab.locator(`[data-inspect-chat-turn="${fixture.chat_turn_id}"]`).first().getAttribute("data-inspect-entry");
+  assert.equal(tab.url(), `http://127.0.0.1:${port}/?inspect=chat_turn&id=${fixture.chat_turn_id}&entry=${selectedEntry}`, "an entry link keeps its exact durable entry in the turn URL");
   assert.equal(await tab.locator("aside .ring-2").count() > 0, true, "the turn visibly retains the selected entry context");
   await tab.locator("aside").getByText("In the dim light of the weak fire", { exact: false }).waitFor();
   // Cumulative totals count every inference caused by this action once. The
   // tool call, the scene and entrance narrations, the deferred compaction and
-  // the follow-up reply are all tied to the triggering sequence; the saved
+  // the follow-up reply are all tied to the triggering chat turn; the saved
   // responses contribute 2,026 input and 827 output tokens. Duration is measured wall time, so it must be displayed but has
   // no fixture-specific value.
   await tab.locator("aside details summary").getByText("Technical details", { exact: true }).first().click();
@@ -246,10 +246,10 @@ checkBrowser(server, async (tab, port) => {
 
   // A chat entry opens an explicitly titled Turn. It summarizes execution
   // without muddling the detailed inference input into the turn itself.
-  const sequenceResponse = tab.waitForResponse(r => r.url().endsWith(`/inspect/sequences/${fixture.chat_turn_id}`));
-  await tab.locator(`[data-inspect-sequence="${fixture.chat_turn_id}"]`).click();
-  await sequenceResponse;
-  await tab.locator("aside h3").getByText("Turn", { exact: true }).waitFor();
+  const chatTurnResponse = tab.waitForResponse(r => r.url().endsWith(`/inspect/chat_turns/${fixture.chat_turn_id}`));
+  await tab.locator(`[data-inspect-chat-turn="${fixture.chat_turn_id}"]`).click();
+  await chatTurnResponse;
+  await tab.locator("aside h3").getByText("Chat turn", { exact: true }).waitFor();
   assert.equal(await tab.locator("aside h4").getByText("Input", { exact: true }).count(), 0, "a Turn summarizes execution rather than repeating inference input");
   const inferenceResponse = tab.waitForResponse(r => r.url().endsWith(`/inspect/inferences/${fixture.inference_id}`));
   await tab.locator("aside button").getByText("Inspect inference", { exact: true }).first().click();
@@ -299,21 +299,21 @@ checkBrowser(server, async (tab, port) => {
   await tab.locator("#inspect-strip").click();
   await tab.locator("aside").waitFor({ state: "visible" });
   await tab.locator("aside").getByText("Close", { exact: true }).click();
-  const liveSequenceResponse = tab.waitForResponse(r => r.url().endsWith(`/inspect/sequences/${fixture.live_chat_turn_id}`));
-  await tab.locator(`[data-inspect-sequence="${fixture.live_chat_turn_id}"]`).click();
-  assert.equal((await liveSequenceResponse).status(), 200);
+  const liveChatTurnResponse = tab.waitForResponse(r => r.url().endsWith(`/inspect/chat_turns/${fixture.live_chat_turn_id}`));
+  await tab.locator(`[data-inspect-chat-turn="${fixture.live_chat_turn_id}"]`).click();
+  assert.equal((await liveChatTurnResponse).status(), 200);
   const liveInferenceId = await startLiveInference();
   await tab.locator("aside").getByText("Running…", { exact: true }).waitFor();
   await sendLiveToken(liveInferenceId, 0, "You reach for your ");
   await sendLiveToken(liveInferenceId, 19, "pack.");
   await tab.locator("aside").getByText("You reach for your pack.", { exact: false }).waitFor();
   await tab.locator("aside").getByText("Streaming…", { exact: true }).waitFor();
-  const completionRefetch = tab.waitForResponse(r => r.url().endsWith(`/inspect/sequences/${fixture.live_chat_turn_id}`));
+  const completionRefetch = tab.waitForResponse(r => r.url().endsWith(`/inspect/chat_turns/${fixture.live_chat_turn_id}`));
   await finishLiveInference(liveInferenceId);
   assert.equal((await completionRefetch).status(), 200, "completion re-fetches the turn for the durable recorded text");
   await tab.locator("aside").getByText("Live reply.", { exact: true }).first().waitFor();
   const silentInferenceId = await startLiveInference();
-  const silentCompletionRefetch = tab.waitForResponse(r => r.url().endsWith(`/inspect/sequences/${fixture.live_chat_turn_id}`));
+  const silentCompletionRefetch = tab.waitForResponse(r => r.url().endsWith(`/inspect/chat_turns/${fixture.live_chat_turn_id}`));
   await finishLiveInference(silentInferenceId, "");
   assert.equal((await silentCompletionRefetch).status(), 200, "a silent completion still refreshes the durable turn");
   await tab.locator("aside").getByText("No player-facing response.", { exact: true }).waitFor();
@@ -327,8 +327,8 @@ checkBrowser(server, async (tab, port) => {
   // the just-loaded snapshot was invalidated".
   await tab.locator("aside").getByText("Close", { exact: true }).click();
   const raceInferenceId = await startLiveInference();
-  const snapshotDuringLoad = tab.waitForResponse(r => r.url().endsWith(`/inspect/sequences/${fixture.live_chat_turn_id}`));
-  await tab.locator(`[data-inspect-sequence="${fixture.live_chat_turn_id}"]`).click();
+  const snapshotDuringLoad = tab.waitForResponse(r => r.url().endsWith(`/inspect/chat_turns/${fixture.live_chat_turn_id}`));
+  await tab.locator(`[data-inspect-chat-turn="${fixture.live_chat_turn_id}"]`).click();
   await snapshotDuringLoad;
   // The fetch above already returned the running inference (finish has not
   // been called yet); finishing now fires Changed while - or just after -
@@ -340,7 +340,7 @@ checkBrowser(server, async (tab, port) => {
   // inference whose first token arrives with a nonzero offset (as if an
   // earlier chunk were lost to broadcast lag) shows the loss inline.
   await tab.locator("aside").getByText("Close", { exact: true }).click();
-  await tab.locator(`[data-inspect-sequence="${fixture.live_chat_turn_id}"]`).click();
+  await tab.locator(`[data-inspect-chat-turn="${fixture.live_chat_turn_id}"]`).click();
   await tab.locator("aside").getByText("Live reply.", { exact: true }).first().waitFor();
   const gappedInferenceId = await startLiveInference();
   await tab.locator("aside").getByText("Running…", { exact: true }).waitFor();
@@ -353,7 +353,7 @@ checkBrowser(server, async (tab, port) => {
   // Disabling mode mid-stream must suppress the rest of that inference's
   // tokens: a frame already authorized (this token) can still land, but no
   // further private frame may follow disable until mode is re-enabled.
-  await tab.locator(`[data-inspect-sequence="${fixture.live_chat_turn_id}"]`).click();
+  await tab.locator(`[data-inspect-chat-turn="${fixture.live_chat_turn_id}"]`).click();
   await tab.locator("aside").getByText("Live reply.", { exact: true }).first().waitFor();
   const queuedInferenceId = await startLiveInference();
   await tab.locator("aside").getByText("Running…", { exact: true }).waitFor();
@@ -368,7 +368,7 @@ checkBrowser(server, async (tab, port) => {
   await finishLiveInference(queuedInferenceId);
   await setDeveloperMode(true);
   await tab.waitForFunction(() => document.body.textContent.includes("Developer Mode"));
-  await tab.locator(`[data-inspect-sequence="${fixture.live_chat_turn_id}"]`).click();
+  await tab.locator(`[data-inspect-chat-turn="${fixture.live_chat_turn_id}"]`).click();
   assert.equal(
     await tab.locator("aside").getByText("Hidden while disabled.", { exact: false }).count(),
     0,
@@ -399,11 +399,11 @@ checkBrowser(server, async (tab, port) => {
   // without a reload, and reappear the same way when re-enabled.
   await setDeveloperMode(false);
   await tab.waitForFunction(() => !document.querySelector("aside") && !document.body.textContent.includes("Developer Mode"));
-  // The static SSR history's data-inspect-sequence attributes are baked in
+  // The static SSR history's data-inspect-chat-turn attributes are baked in
   // at first render (the island's static children are deliberately
   // non-reactive) and are not expected to disappear from the DOM; what must
   // actually stop working is the click itself opening the (now-closed) pane.
-  await tab.locator(`[data-inspect-sequence="${fixture.chat_turn_id}"]`).click();
+  await tab.locator(`[data-inspect-chat-turn="${fixture.chat_turn_id}"]`).click();
   assert.equal(await tab.locator("aside").count(), 0, "a stale inspect link does nothing once the mode is live-disabled");
   assert.equal(await tab.locator("#chat").getByText("I prepare for adventure.").count(), 1, "the chat transcript survives the live mode toggle");
   await setDeveloperMode(true);
@@ -415,7 +415,7 @@ checkBrowser(server, async (tab, port) => {
   // Open the turn view so live progress is visible again, then sever the
   // live channel from the browser side - the client's own onclose handling,
   // not a simulated server event, must report this.
-  await tab.locator(`[data-inspect-sequence="${fixture.live_chat_turn_id}"]`).click();
+  await tab.locator(`[data-inspect-chat-turn="${fixture.live_chat_turn_id}"]`).click();
   await tab.locator("aside").getByText("Live reply.", { exact: true }).first().waitFor();
   await tab.evaluate(() => new Promise(resolve => {
     // The live inspection socket is the one open WebSocket whose URL
@@ -435,7 +435,7 @@ checkBrowser(server, async (tab, port) => {
   await reconnectButton.click();
   await tab.waitForFunction(() => !document.querySelector("aside").textContent.includes("Live updates connection closed."));
   // Reconnecting repeats the subscribe/snapshot handshake: a fresh live
-  // inference on the same sequence must appear again without a reload.
+  // inference on the same chat turn must appear again without a reload.
   const afterReconnectId = await startLiveInference();
   await tab.locator("aside").getByText("Running…", { exact: true }).waitFor();
   await finishLiveInference(afterReconnectId);

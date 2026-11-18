@@ -72,6 +72,10 @@ pub struct Connection {
     pub notes: Notes,
 }
 
+/// The characters who can currently interact with one another, the chat they share and the coarse
+/// location that bounds them. It is named for what they can do, not for what they are: models read
+/// "group" as a faction. (The scenario file still calls it `groups` until the model-facing wording
+/// is chosen.)
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct InteractionGroup {

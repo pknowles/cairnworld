@@ -1,8 +1,7 @@
-//! The lifecycle shared by every foreground turn of a world (a player's
-//! message, entering the world, a reply deadline, a presence transition): its
-//! chat turn, the inference budget and call context everything it triggers
-//! shares, and what ends it (design.md: "Finish chat turn on foreground
-//! agent turn return").
+//! The lifecycle shared by every foreground chat turn of a world (a player's message, entering the
+//! world, a reply deadline, a presence transition): its stored record, the inference budget and call
+//! context everything it triggers shares, and what ends it (design.md: "Finish chat turn on
+//! foreground agent turn return").
 
 use std::sync::Arc;
 
@@ -15,8 +14,8 @@ use crate::{
     world::{ChatChange, World},
 };
 
-/// A turn that has begun its chat turn and must be finished on every exit,
-/// including a failure in setup before any agent runs.
+/// A chat turn (everything one external event triggers, across all agents) that has begun and
+/// must be finished on every exit, including a failure in setup before any agent runs.
 pub(super) struct ChatTurn {
     store: Store,
     pub(super) world: Arc<World>,
@@ -64,7 +63,7 @@ impl ChatTurn {
                 chat_turn_id = self.chat_turn.id,
                 trigger = %self.chat_turn.trigger,
                 error = %format!("{finish_error:#}"),
-                "failed to finish a root turn's sequence"
+                "failed to finish a chat turn"
             );
         }
         let _no_live_viewers = self.world.broadcasts.send(if error.is_none() {

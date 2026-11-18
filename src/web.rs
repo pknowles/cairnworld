@@ -260,11 +260,11 @@ fn router(app: App, sessions: SqliteStore, secure_cookies: bool) -> Router {
         .route("/world/{world_id}/progress/ws", get(progress_socket))
         .route("/world/{world_id}/developer-mode", post(set_developer_mode))
         .route(
-            "/world/{world_id}/inspect/sequences",
+            "/world/{world_id}/inspect/chat_turns",
             get(inspect_chat_turns),
         )
         .route(
-            "/world/{world_id}/inspect/sequences/{chat_turn_id}",
+            "/world/{world_id}/inspect/chat_turns/{chat_turn_id}",
             get(inspect_chat_turn),
         )
         .route(
@@ -3100,7 +3100,7 @@ mod tests {
                             if text.starts_with("A player character has just begun play here."))
                 })
             })
-            .expect("the real creation sequence must include the GM opening instruction");
+            .expect("the real creation chat turn must include the GM opening instruction");
         let inference_id = nodes
             .iter()
             .find(|node| {
@@ -3112,7 +3112,7 @@ mod tests {
                 )
             })
             .unwrap_or_else(|| {
-                panic!("creation sequence did not record ready_to_begin: {nodes:#?}")
+                panic!("creation chat turn did not record ready_to_begin: {nodes:#?}")
             })
             .inference
             .id;
@@ -3170,14 +3170,14 @@ mod tests {
                 &app,
                 "GET",
                 &format!(
-                    "/world/{}/inspect/sequences/{}",
+                    "/world/{}/inspect/chat_turns/{}",
                     installed.world_id, chat_turn.id
                 ),
                 Some(&cookie),
             )
             .await,
             StatusCode::OK,
-            "the browser must be able to load the real tool sequence"
+            "the browser must be able to load the real tool chat turn"
         );
         assert_eq!(
             request(
@@ -3550,7 +3550,7 @@ mod tests {
             authorization_fixture(&app, &store).await;
 
         let inspect_paths = [
-            format!("/world/{world_id}/inspect/sequences"),
+            format!("/world/{world_id}/inspect/chat_turns"),
             format!("/world/{world_id}/inspect/agents"),
             format!("/world/{world_id}/inspect/objects"),
         ];
@@ -3656,8 +3656,8 @@ mod tests {
         assert!(html.contains("data-role=\"user\""));
         assert!(html.contains("data-role=\"narration\""));
         assert!(
-            !html.contains("data-inspect-sequence"),
-            "an ordinary player's page must never carry a sequence id"
+            !html.contains("data-inspect-chat-turn"),
+            "an ordinary player's page must never carry a chat turn id"
         );
         assert!(!html.contains("Developer Mode"));
     }
@@ -3712,16 +3712,16 @@ mod tests {
             "the indicator badge is shown"
         );
         assert!(
-            html.contains("data-inspect-sequence=\"42\""),
-            "the entry with a resolved sequence carries an inspect link"
+            html.contains("data-inspect-chat-turn=\"42\""),
+            "the entry with a resolved chat turn carries an inspect link"
         );
         // The narration entry has no chat turn, so it gets no inspect link -
         // its role's presence confirms it still rendered otherwise.
         assert!(html.contains("data-role=\"narration\""));
         assert_eq!(
-            html.matches("data-inspect-sequence=\"").count(),
+            html.matches("data-inspect-chat-turn=\"").count(),
             1,
-            "only the entry with a real sequence id is inspectable"
+            "only the entry with a real chat turn id is inspectable"
         );
     }
 

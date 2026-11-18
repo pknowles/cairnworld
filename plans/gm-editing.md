@@ -28,7 +28,7 @@ Do not build item creation, a virtual filesystem, RAG or Cairn rule lookup here.
 
 ## Existing data and selected approach
 
-`character_group.description` already holds a character's relative placement; a group has
+`character_interaction_group.description` already holds a character's relative placement; an interaction group has
 no description of its own. Existing
 objects have descriptions and GM/Storyteller note columns, currently JSON-backed.
 Reuse those fields and existing object relationships. Do not introduce a second
@@ -87,7 +87,7 @@ first version; the second checkpoint extends this measurement to retrieval.
   GM/Storyteller categories. Keep existing single-object note fields; a shared
   subnote is an explicit choice, not a mandatory migration of every subnote. Store
   each shared body once. Link it to existing typed object references (World,
-  Character, Group, Location, Connection, ItemType, Item and supported SpellType
+  Character, Interaction group, Location, Connection, ItemType, Item and supported SpellType
   references), reusing their world checks. Enforce endpoint existence and unique
   subnote/object pairs in storage; do not accept dangling arbitrary table/ID pairs.
 - Extend the same authorized read/write/exact-edit operations to shared-subnote
@@ -125,7 +125,7 @@ first version; the second checkpoint extends this measurement to retrieval.
   GM contexts show the situation remains available. Verify this through the real
   game path; do not count matching tool names as proof of preserved knowledge.
 - Define a small typed set of writable fields on existing object references:
-  character placement within its current group, group placement, relevant public
+  character placement within its current interaction group, interaction group placement, relevant public
   descriptions and named GM note values. Reuse existing object IDs/types where
   appropriate, but not unrestricted Developer Mode query access. Preserve
   arbitrary note keys; only text values accept exact-text edits. Never accept
@@ -148,14 +148,14 @@ first version; the second checkpoint extends this measurement to retrieval.
   persisted values. Editing tools return the committed change and resulting
   size/budget information as ordinary tool results, ready for the next inference;
   no separate review agent, undo stage or mandatory verification inference.
-- Resolve authority from the calling GM's world and group chat. It may edit
-  current group members' placement and authorized local descriptions/GM notes,
+- Resolve authority from the calling GM's world and interaction group chat. It may edit
+  current interaction group members' placement and authorized local descriptions/GM notes,
   and read applicable local Storyteller notes. Storyteller notes are read-only
   to the GM. World-level GM notes are accessible through the world reference;
   broader remote-object access must follow declared authority, not arbitrary IDs.
   Fields for health, inventories, membership, activity lifecycle, resource
   ready-times and timed effects stay behind their action operations. Descriptive edits do
-  not transfer an item, change group membership or authorize an extra action.
+  not transfer an item, change interaction group membership or authorize an extra action.
 - Use existing recorded tool executions, shared errors and object inspection to
   retain who changed which field and the real result. Perform validation and the
   write in a short transaction, then advance affected scene revisions so pending
@@ -188,7 +188,7 @@ first version; the second checkpoint extends this measurement to retrieval.
 ## Second checkpoint: hierarchical lookup, search and bounded notes
 
 - List existing child objects from actual relationships: world locations and
-  ItemTypes, location groups/items/connections, group characters and an object's available
+  ItemTypes, location interaction groups/items/connections, interaction group characters and an object's available
   fields/note keys. Return IDs, names and bounded orientation data; do not dump
   every body or fabricate a directory tree. Returned references are usable in
   subsequent read/edit calls. Keep World notes in this same object/field model.
@@ -244,7 +244,7 @@ Store/Game/tool paths; no new mock world engine or repeated full GPU suite.
 
 | Case | Required outcome and verification |
 | --- | --- |
-| Movement and next-turn consistency | Exercise CombatMove's immediate placement/resource use and Move's activity start plus completion or interruption. Inspect state, histories and captured GM inputs before/after arrival; the destination is not applied prematurely and later narration uses persisted progress after reconnect/restart. Group/location IDs do not change. Repeated edits cannot bypass ready-times or grant completion. |
+| Movement and next-turn consistency | Exercise CombatMove's immediate placement/resource use and Move's activity start plus completion or interruption. Inspect state, histories and captured GM inputs before/after arrival; the destination is not applied prematurely and later narration uses persisted progress after reconnect/restart. Interaction group/location IDs do not change. Repeated edits cannot bypass ready-times or grant completion. |
 | Short and long edits | Scripted calls replace a whole short value and one passage in a large value, then create and remove an incidental named note. Unrelated passages/keys remain intact; a chair remains location text/notes without a new Item. Missing/ambiguous text fails visibly without mutation. No game object is created/deleted by note operations. |
 | Newly invented incidental detail | GM reads existing relevant detail before adding it to descriptions/GM notes, then narrates only after its write result. A subsequent read finds the detail. No forced object creation and no extra after-narration inference. |
 | Permissions and mechanical state | Foreign-world/local-scope violations, GM writes to Storyteller notes and edits to mechanical fields fail without mutation or search leakage. Valid private notes stay out of player/NPC perception histories. |
