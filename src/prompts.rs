@@ -107,6 +107,7 @@ pub struct Gm {
     pub scene_request: String,
     pub entrance_request: String,
     pub presence_request: String,
+    pub activity_request: String,
     pub arrival_request: String,
     pub intervention_request: String,
     pub waiting_for: String,

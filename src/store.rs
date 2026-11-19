@@ -13,6 +13,7 @@ mod review;
 mod speech;
 use authoring::Holder;
 pub use authoring::{Fields, ObjectKind};
+pub use character_time::game_clock;
 pub use editing::ObjectChange;
 pub use generation::{FinishedStep, Generation, GenerationStage};
 use history::EntryKind;
@@ -3242,6 +3243,9 @@ impl Store {
             Self::character_may_act(transaction, character_id).await?,
             "character {character_id} has no active player and cannot act"
         );
+        if tool != "speak" {
+            Self::refuse_while_busy(transaction, character_id).await?;
+        }
         let chat_turn_matches: Option<i64> = sqlx::query_scalar!(
             "SELECT id FROM chat_turn WHERE id = ? AND world_id = ?",
             chat_turn_id,

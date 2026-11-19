@@ -241,6 +241,18 @@ time. Left open: the scenario stays an ignored requirement.
 Runnable check: `cargo test the_gm_answers_a_question_and_rejects_any_other_ask -- --ignored`
 (`CAIRNWORLD_REPEATS=N` for seeds).
 
+## The GM narrates nothing when a long activity ends
+
+Measured 2026-11-18 with `the_gm_narrates_the_end_of_an_activity` (`CAIRNWORLD_REPEATS=8`, an hour of
+resting inserted for a player in the Bread Thief standoff). The GM's request is "{character}'s
+activity ({activity}) ran from {from} until {until} and is over. Narrate what came of it, with a
+narrate tool." It called `narrate_nothing` in 3 of 8 runs and `narrate_group` in 5, which narrated
+the passing time and the scene. The declaration says the GM narrates a finished wait (for example
+what the character saw), so `narrate_nothing` is probably the wrong answer. The wording "Narrate how
+it went" gave 2 of 8: no measurable difference, so it was not adopted. Next to try, one at a time,
+with more seeds: what the request says the GM may do (effects, partial results), and whether a
+real `wait` description from the character changes the rate.
+
 ## NPC chatter with three or more NPCs, and NPC reactions to the entrance narration
 
 Measured only for two NPCs in one scene (experiments/0005-npc-chatter.md): with the

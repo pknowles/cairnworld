@@ -27,6 +27,8 @@ use crate::{
 /// step the same way, after any NPC response.
 enum Automatic {
     Npc(NpcResponseStep),
+    /// The end of a character's long activity has come: this character's.
+    ActivityEnds(i64),
     Generation(Generation),
 }
 
@@ -64,6 +66,10 @@ impl NextWork {
             .next_npc_step(world_id, &world.held_interaction_groups())
             .await
             .context("looking for NPC work")?;
+        let activity_ends = store
+            .next_due_activity(world_id, &world.held_interaction_groups())
+            .await
+            .context("looking for an activity that has ended")?;
         let generation = store
             .next_generation(world_id)
             .await
@@ -79,6 +85,7 @@ impl NextWork {
                 .context("reading the reply schedule")?,
             automatic: npc_step
                 .map(Automatic::Npc)
+                .or(activity_ends.map(Automatic::ActivityEnds))
                 .or(generation.map(Automatic::Generation)),
         })
     }
@@ -222,6 +229,12 @@ where
             Work::PresenceChanged => self.handle_changed_presence(state).await,
             Work::Event(event) => self.handle_event(state.id, event).await,
             Work::Automatic(Automatic::Npc(step)) => self.run_npc_step_logged(state, step).await,
+            Work::Automatic(Automatic::ActivityEnds(character_id)) => {
+                let result = self.resolve_activity(state.id, character_id).await;
+                log_failure(state.id, &result, || {
+                    format!("resolving the end of character {character_id}'s activity")
+                });
+            }
             Work::Automatic(Automatic::Generation(generation)) => {
                 return self.run_generation_step(state, generation).await;
             }

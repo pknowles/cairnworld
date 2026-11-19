@@ -3,6 +3,7 @@ use std::sync::{
     atomic::{AtomicI64, Ordering},
 };
 
+mod activity;
 mod arbitration;
 mod chat_turn;
 mod generation;
@@ -5742,6 +5743,12 @@ mod tests {
         )
         .await;
         scenario(
+            "activity ends",
+            120,
+            real_model_gm_narrates_the_end_of_an_activity(&model),
+        )
+        .await;
+        scenario(
             "intervention check",
             120,
             real_model_gm_asks_a_character_before_deciding_a_take(&model),
@@ -6398,6 +6405,94 @@ mod tests {
         assert!(failures.is_empty(), "{failures:#?}");
         assert_no_rejected_output(&store).await;
         game.shutdown().await.unwrap();
+    }
+
+    /// The real GM narrates what came of a long activity that has run its course, as the world
+    /// worker presents it. No tool starts an activity yet, so it is inserted directly.
+    /// `CAIRNWORLD_REPEATS` runs it again with another seed each time, to measure which narrate
+    /// tool the GM chooses.
+    async fn real_model_gm_narrates_the_end_of_an_activity(model: &DeviceModel) {
+        let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
+        let (_, _, _, limits) = model.parts();
+        let mut chose = Vec::new();
+        for repeat in 0..repeats {
+            chose.push(run_activity_end_case(model, limits, repeat).await);
+        }
+        let nothing = chose
+            .iter()
+            .filter(|tool| *tool == "narrate_nothing")
+            .count();
+        println!("GM ACTIVITY runs={repeats} narrate_nothing={nothing} chose={chose:?}");
+    }
+
+    /// Alone, to measure with `CAIRNWORLD_REPEATS`.
+    #[tokio::test]
+    #[ignore = "needs a CUDA GPU"]
+    async fn the_gm_narrates_the_end_of_an_activity() {
+        let model = DeviceModel::load().await;
+        real_model_gm_narrates_the_end_of_an_activity(&model).await;
+    }
+
+    /// One ended activity on the real GM: the narrate tool it called.
+    async fn run_activity_end_case(model: &DeviceModel, limits: Limits, repeat: u64) -> String {
+        let sampling = Sampling {
+            seed: model.sampling.seed.map(|seed| seed + repeat),
+            ..model.sampling.clone()
+        };
+        let (game, store, _db, first, second) =
+            named_two_player_game(SharedModel(Arc::clone(&model.backend)), limits, sampling).await;
+        let resting = store.player_actor(&first).await.unwrap().character_id();
+        let other = store.player_actor(&second).await.unwrap().character_id();
+        insert_activity(&store, resting, 0, 3600).await;
+        set_ready_times(&store, other, 3600).await;
+        let_presence_handlers_run(&game, &first).await;
+        let mut finished = 0;
+        for _ in 0..2400 {
+            finished = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM chat_turn WHERE trigger = 'activity ends' AND finished_at IS NOT NULL",
+            )
+            .fetch_one(&store.pool())
+            .await
+            .unwrap();
+            if finished == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(finished, 1, "the GM turn for the ended activity finished");
+        let failed: Vec<String> =
+            sqlx::query_scalar("SELECT error FROM chat_turn WHERE error IS NOT NULL")
+                .fetch_all(&store.pool())
+                .await
+                .unwrap();
+        assert!(failed.is_empty(), "no turn failed: {failed:?}");
+        let inference: i64 = sqlx::query_scalar(
+            "SELECT inference.id FROM inference \
+             JOIN chat_turn ON chat_turn.id = inference.chat_turn_id \
+             WHERE chat_turn.trigger = 'activity ends' ORDER BY inference.id LIMIT 1",
+        )
+        .fetch_one(&store.pool())
+        .await
+        .unwrap();
+        let recorded = store.reconstruct_inference(inference).await.unwrap();
+        let answered = format!("{:?}", recorded.outcome);
+        println!("GM ACTIVITY #{repeat}: {answered}");
+        let tool = [
+            "narrate_nothing",
+            "narrate_group",
+            "narrate_actor_and_others",
+            "narrate_characters",
+        ]
+        .into_iter()
+        .find(|name| answered.contains(name))
+        .unwrap_or("none")
+        .to_string();
+        assert_no_rejected_output(&store).await;
+        game.shutdown().await.unwrap();
+        tool
     }
 
     /// The real GM keeps the interaction groups right as a character moves. From its own known start each
@@ -7831,6 +7926,157 @@ mod tests {
         assert!(
             failed_chat_turns(&scene).await.is_empty(),
             "ending the turn is a complete decision, not a failure"
+        );
+    }
+
+    /// Start an activity for `character_id` directly, as no tool does yet.
+    async fn insert_activity(store: &Store, character_id: i64, started: i64, ends: i64) {
+        sqlx::query(
+            "INSERT INTO character_activity (character_id, description, started, ends) \
+             VALUES (?, 'resting', ?, ?)",
+        )
+        .bind(character_id)
+        .bind(started)
+        .bind(ends)
+        .execute(&store.pool())
+        .await
+        .unwrap();
+    }
+
+    async fn set_ready_times(store: &Store, character_id: i64, seconds: i64) {
+        sqlx::query("UPDATE character SET move_ready = ?1, action_ready = ?1 WHERE id = ?2")
+            .bind(seconds)
+            .bind(character_id)
+            .execute(&store.pool())
+            .await
+            .unwrap();
+    }
+
+    /// Wake the world's worker so it looks for its next step, then wait for any "activity ends"
+    /// turn to finish and for the NPC responses it opened.
+    async fn let_activities_end(scene: &SpeechScene) {
+        let_presence_handlers_run(&scene.game, &scene.first).await;
+        for _ in 0..400 {
+            let unfinished: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM chat_turn WHERE trigger = 'activity ends' AND finished_at IS NULL",
+            )
+            .fetch_one(&scene.store.pool())
+            .await
+            .unwrap();
+            let ended: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM character_activity")
+                .fetch_one(&scene.store.pool())
+                .await
+                .unwrap();
+            if unfinished == 0 && ended == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        wait_for_npc_work(scene).await;
+    }
+
+    #[tokio::test]
+    async fn an_activity_ends_when_no_idle_player_is_earlier_and_the_gm_narrates_it() {
+        let scene = speech_scene().await;
+        let busy = scene
+            .store
+            .player_actor(&scene.first)
+            .await
+            .unwrap()
+            .character_id();
+        let other = scene
+            .store
+            .player_actor(&scene.second)
+            .await
+            .unwrap()
+            .character_id();
+        insert_activity(&scene.store, busy, 0, 60).await;
+        set_ready_times(&scene.store, other, 60).await;
+        // Mara and Toma then hear the narration and have nothing to add.
+        scene.responses.lock().unwrap().extend([
+            narrate("The rest is over."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+
+        let_activities_end(&scene).await;
+
+        assert_eq!(
+            ready_times(&scene.store, busy).await,
+            (60, 60),
+            "the character acts again from the end of its activity"
+        );
+        assert!(
+            narrated_to_npc(&scene.store, "Toma")
+                .await
+                .iter()
+                .any(|text| text.contains("The rest is over.")),
+            "the GM's narration reaches the characters in the interaction group"
+        );
+        let asked = format!("{:?}", scene.requests.lock().unwrap()[0].messages);
+        assert!(
+            asked.contains("ran from 00:00:00 until 00:01:00"),
+            "the GM is told which activity ended and when: {asked}"
+        );
+        assert!(failed_chat_turns(&scene).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_activity_waits_while_an_idle_player_is_earlier() {
+        let scene = speech_scene().await;
+        let busy = scene
+            .store
+            .player_actor(&scene.first)
+            .await
+            .unwrap()
+            .character_id();
+        insert_activity(&scene.store, busy, 0, 60).await;
+        // The other player is idle at time 0, earlier than the end of the activity.
+
+        let_presence_handlers_run(&scene.game, &scene.first).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM character_activity")
+            .fetch_one(&scene.store.pool())
+            .await
+            .unwrap();
+        assert_eq!(remaining, 1, "the activity is still running");
+        assert_eq!(requests_made(&scene), 0, "nothing was asked of the GM");
+    }
+
+    #[tokio::test]
+    async fn a_busy_character_can_only_speak() {
+        let scene = speech_scene().await;
+        let busy = scene
+            .store
+            .player_actor(&scene.first)
+            .await
+            .unwrap()
+            .character_id();
+        insert_activity(&scene.store, busy, 0, 60).await;
+        scene.responses.lock().unwrap().extend([
+            tool_call(
+                "attempt",
+                serde_json::json!({"kind": "look", "description": "I look around."}),
+            ),
+            response(Content::Text(String::new())),
+        ]);
+
+        scene
+            .game
+            .player_message(scene.first.clone(), "Look around.")
+            .await
+            .unwrap();
+
+        let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pending_action")
+            .fetch_one(&scene.store.pool())
+            .await
+            .unwrap();
+        assert_eq!(pending, 0, "the action never reached the GM");
+        let told = format!("{:?}", scene.requests.lock().unwrap()[1].messages);
+        assert!(
+            told.contains("You are busy until 00:01:00 (resting). Until then you can only speak."),
+            "the character is told why and until when: {told}"
         );
     }
 
