@@ -106,25 +106,25 @@ model-facing changes. A slice must be observable end to end, so nothing is added
 something reads it.
 
 1. Done: Move/Action ready times and `end_turn` for players and NPCs.
-2. Activities, durations and completion, one commit because the pieces cannot work apart: a
-   `wait` that never ends strands its character, and the build rejects unused code.
-   - An activity table (a row exists only while busy); a character's time is its activity
-     end while busy, the earlier of its ready times otherwise.
-   - `wait` with an explicit duration longer than ten seconds, through GM approval.
-   - GM-assigned durations: `attempt` (look, investigate, open, ask) and `move` are approved
-     with a duration, as declared ("require the GM to return how much time"; "for Move, the
-     GM adds the duration"). Without this nothing advances time, because speech and `take`
-     cost no time yet. The tool shape (a separate approval tool or a duration argument) is
-     chosen by measuring the real GM, since the approve tool is where optional arguments
-     were measured risky.
-   - A busy character's actions other than speech are refused with the time it is busy until.
-   - Completion in the world worker: an activity is due when its end is no later than every
-     idle player's time and every other activity end in its interaction group. It is consumed
-     before inference so a failure cannot replay it; a GM turn then narrates what happened.
-     Idle NPCs do not hold time back until step 3.
-   - Known interim limit: speech and `take` still cost no time (dialogue initiation is
-     shelved; the time of `take` is not declared), so a player who only talks does not
-     advance time.
+2. Activities and completion. Three commits, in this order so nothing that can strand a
+   character is ever offered to a model before its completion exists:
+   a. The activity table (a row exists only while busy); a character's time is its activity
+      end while busy, the earlier of its ready times otherwise; a busy character's actions
+      other than speech are refused with the time it is busy until; completion in the world
+      worker. An activity is due when its end is no later than every idle player's time and
+      every other activity end in its interaction group. It is consumed before inference so
+      a failure cannot replay it; a GM turn then narrates what happened. Idle NPCs do not
+      hold time back until step 3. Tested with activities inserted directly, because no tool
+      starts one yet.
+   b. `wait` with an explicit duration longer than ten seconds, through GM approval.
+   c. GM-assigned durations: `attempt` (look, investigate, open, ask), `move` and `take` are
+      approved with a duration chosen by the GM, as declared ("require the GM to return how
+      much time"; "for Move, the GM adds the duration"; the user added `take`, 2026-11-18).
+      The tool shape (a separate approval tool or a duration argument) is chosen by
+      measuring the real GM, since the approve tool is where optional arguments were
+      measured risky.
+   Speech still costs no time (dialogue initiation is shelved), so a player who only talks
+   does not advance time.
 3. NPC turns in the same ordering. Decided by the user (2026-11-18): NPC responses to what
    they observe stay as they are, and an NPC gets a turn of its own when it is next in time
    order and no response is pending. An idle NPC then holds time back like an idle player;
