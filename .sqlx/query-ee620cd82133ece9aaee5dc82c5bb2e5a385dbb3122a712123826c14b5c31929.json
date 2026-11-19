@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM character_next_activity WHERE character_id = ? RETURNING description, seconds",
+  "describe": {
+    "columns": [
+      {
+        "name": "description",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "seconds",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "ee620cd82133ece9aaee5dc82c5bb2e5a385dbb3122a712123826c14b5c31929"
+}

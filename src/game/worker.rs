@@ -29,6 +29,9 @@ enum Automatic {
     Npc(NpcResponseStep),
     /// The end of a character's long activity has come: this character's.
     ActivityEnds(i64),
+    /// The GM replaced a running activity of this character: it is resolved and the
+    /// replacement begins.
+    ActivityReplaced(i64),
     Generation(Generation),
 }
 
@@ -66,6 +69,10 @@ impl NextWork {
             .next_npc_step(world_id, &world.held_interaction_groups())
             .await
             .context("looking for NPC work")?;
+        let activity_replaced = store
+            .next_queued_replacement(world_id, &world.held_interaction_groups())
+            .await
+            .context("looking for a replaced activity")?;
         let activity_ends = store
             .next_due_activity(world_id, &world.held_interaction_groups())
             .await
@@ -85,6 +92,7 @@ impl NextWork {
                 .context("reading the reply schedule")?,
             automatic: npc_step
                 .map(Automatic::Npc)
+                .or(activity_replaced.map(Automatic::ActivityReplaced))
                 .or(activity_ends.map(Automatic::ActivityEnds))
                 .or(generation.map(Automatic::Generation)),
         })
@@ -233,6 +241,12 @@ where
                 let result = self.resolve_activity(state.id, character_id).await;
                 log_failure(state.id, &result, || {
                     format!("resolving the end of character {character_id}'s activity")
+                });
+            }
+            Work::Automatic(Automatic::ActivityReplaced(character_id)) => {
+                let result = self.resolve_replaced_activity(state.id, character_id).await;
+                log_failure(state.id, &result, || {
+                    format!("resolving the replaced activity of character {character_id}")
                 });
             }
             Work::Automatic(Automatic::Generation(generation)) => {

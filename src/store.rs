@@ -13,7 +13,7 @@ mod review;
 mod speech;
 use authoring::Holder;
 pub use authoring::{Fields, ObjectKind};
-pub use character_time::game_clock;
+pub use character_time::{Activity, Replacement, game_clock};
 pub use editing::ObjectChange;
 pub use generation::{FinishedStep, Generation, GenerationStage};
 use history::EntryKind;

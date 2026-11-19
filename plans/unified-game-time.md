@@ -125,10 +125,10 @@ something reads it.
    b. Two ways to start an activity, both writing the same activity row (user, 2026-11-19:
       both are wanted): the player's `wait` with an explicit duration longer than ten
       seconds, through GM approval, with the GM narrating what was seen once it ends; and
-      the GM's `replace_activity` (ReplaceActivity: knocked out, paralysed, forced travel),
-      which replaces any current activity (done; it discards the replaced activity without
-      asking the GM what it achieved, which design.md ReplaceActivity says it must: that is
-      interruption, step 5). A busy NPC must not fail its discussion by
+      the GM's `replace_activity` (ReplaceActivity: knocked out, paralysed, forced travel).
+      On a character with a current activity it queues the replacement in one slot, and after
+      the GM turn two more GM turns run: the result of the interrupted activity, then the
+      replacement beginning (user, 2026-11-19; done). A busy NPC must not fail its discussion by
       proposing an action (the busy refusal is a tool rejection, which an NPC proposal
       never goes through): while busy an NPC is offered only speech, `ask_gm` and `end_turn`
       (done).
@@ -149,7 +149,9 @@ something reads it.
    ties go to activity ends, then players, then NPCs.
 4. AddEffect/RemoveEffect, expiry through the same due-time step.
 5. Eligibility published to the browser, and interruption: the voluntary stop of an activity,
-   and a replaced or interrupted activity going to the GM for what it achieved.
+   and a combat-length action interrupting a long one, both through the queued-replacement
+   path of `replace_activity`. A replacement begins where the interrupted activity did, because
+   the GM has no clock to say when it was interrupted; revisit this here.
 6. Shared combat data and saves, then the straightforward single-attack rules
    below. Reuse the current character/item constructors and holder checks.
    Inspection, scenario installation and the shared Save operation consume the

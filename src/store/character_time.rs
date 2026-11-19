@@ -19,6 +19,14 @@ pub struct Activity {
     pub ends: i64,
 }
 
+/// What the GM's ReplaceActivity did.
+pub enum Replacement {
+    /// The character was idle and is busy now, until `ends`.
+    Started { ends: i64 },
+    /// The character is busy, so the new activity waits for the current one to be resolved.
+    Queued,
+}
+
 /// An approved `wait`: what the character does while waiting, and for how long.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -103,9 +111,9 @@ impl Store {
             .is_some())
     }
 
-    /// Make the character busy for `seconds` from its own time, replacing any activity it has.
-    /// Its ready times stay where they were until the activity ends, so they still say when the
-    /// activity began. Returns when it ends.
+    /// Make an idle character busy for `seconds` from its own time. Its ready times stay where
+    /// they were until the activity ends, so they still say when the activity began. Returns when
+    /// it ends.
     pub(super) async fn start_activity<'e>(
         executor: impl Executor<'e, Database = Sqlite>,
         character_id: i64,
@@ -120,8 +128,6 @@ impl Store {
             "INSERT INTO character_activity (character_id, description, started, ends) \
              SELECT id, ?2, MIN(move_ready, action_ready), MIN(move_ready, action_ready) + ?3 \
              FROM character WHERE id = ?1 \
-             ON CONFLICT (character_id) DO UPDATE SET description = excluded.description, \
-                 started = excluded.started, ends = excluded.ends \
              RETURNING ends",
             character_id,
             description,
@@ -133,14 +139,121 @@ impl Store {
         .with_context(|| format!("character {character_id} does not exist"))
     }
 
-    /// The GM's ReplaceActivity: the character's activity becomes this one.
+    /// The GM's ReplaceActivity. An idle character starts the activity now. A busy one has it
+    /// queued, replacing any activity already queued, until the world worker has resolved the
+    /// current activity (`begin_queued_activity`).
     pub async fn replace_activity(
         &self,
         character_id: i64,
         description: &str,
         seconds: i64,
-    ) -> Result<i64> {
-        Self::start_activity(&self.pool, character_id, description, seconds).await
+    ) -> Result<Replacement> {
+        let mut transaction = self.pool.begin().await.context("replacing an activity")?;
+        let replacement = if Self::current_activity(&mut *transaction, character_id)
+            .await?
+            .is_some()
+        {
+            ensure!(
+                seconds > SHORT_TURN_SECONDS,
+                "an activity lasts longer than {SHORT_TURN_SECONDS} seconds"
+            );
+            sqlx::query!(
+                "INSERT INTO character_next_activity (character_id, description, seconds) \
+                 VALUES (?1, ?2, ?3) \
+                 ON CONFLICT (character_id) DO UPDATE SET description = excluded.description, \
+                     seconds = excluded.seconds",
+                character_id,
+                description,
+                seconds,
+            )
+            .execute(&mut *transaction)
+            .await
+            .with_context(|| format!("queueing an activity for character {character_id}"))?;
+            Replacement::Queued
+        } else {
+            Replacement::Started {
+                ends: Self::start_activity(&mut *transaction, character_id, description, seconds)
+                    .await?,
+            }
+        };
+        transaction
+            .commit()
+            .await
+            .context("committing a replaced activity")?;
+        Ok(replacement)
+    }
+
+    /// The next character in a world, outside the interaction groups where a player has a hand
+    /// raised, whose current activity has a replacement waiting. It is due as soon as the turn
+    /// that queued it is over.
+    pub async fn next_queued_replacement(
+        &self,
+        world_id: i64,
+        held_interaction_groups: &[i64],
+    ) -> Result<Option<i64>> {
+        let held = serde_json::to_string(held_interaction_groups)
+            .context("encoding held interaction groups")?;
+        sqlx::query_scalar!(
+            "SELECT queued.character_id AS \"character_id!: i64\" \
+             FROM character_next_activity AS queued \
+             JOIN character ON character.id = queued.character_id \
+             JOIN character_interaction_group AS member ON member.character_id = queued.character_id \
+             JOIN interaction_group AS grp ON grp.id = member.interaction_group_id \
+             WHERE grp.world_id = ?1 AND grp.retired_at IS NULL AND character.deleted = 0 \
+               AND grp.id NOT IN (SELECT value FROM json_each(?2)) \
+             ORDER BY queued.character_id LIMIT 1",
+            world_id,
+            held,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .context("looking for a replaced activity")
+    }
+
+    /// The character's current activity is interrupted by the one queued behind it: the queued
+    /// one becomes current, starting where the interrupted one did, and both are returned
+    /// (interrupted, then new). Taken before anything is narrated, so a failure while narrating
+    /// cannot do it twice. The interrupted activity grants no completion and its ready times do
+    /// not move.
+    pub async fn begin_queued_activity(&self, character_id: i64) -> Result<(Activity, Activity)> {
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .context("starting a queued activity")?;
+        let queued = sqlx::query!(
+            "DELETE FROM character_next_activity WHERE character_id = ? RETURNING description, seconds",
+            character_id,
+        )
+        .fetch_optional(&mut *transaction)
+        .await
+        .with_context(|| format!("taking the queued activity of character {character_id}"))?
+        .with_context(|| format!("character {character_id} has no queued activity"))?;
+        let interrupted = sqlx::query_as!(
+            Activity,
+            "DELETE FROM character_activity WHERE character_id = ? RETURNING description, started, ends",
+            character_id,
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .with_context(|| format!("interrupting the activity of character {character_id}"))?;
+        let ends = Self::start_activity(
+            &mut *transaction,
+            character_id,
+            &queued.description,
+            queued.seconds,
+        )
+        .await?;
+        transaction
+            .commit()
+            .await
+            .context("committing a queued activity")?;
+        let started = Activity {
+            description: queued.description,
+            started: interrupted.started,
+            ends,
+        };
+        Ok((interrupted, started))
     }
 
     /// The next activity whose end has come, in a world, outside the interaction groups where a

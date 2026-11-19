@@ -1058,10 +1058,12 @@ forming a superset of rules but trying to keep things simple and intuitive.
   which implies an end time. They begin and are observable immediately but only
   complete once the end time is reached. They are also interruptable. When they
   end, or when interrupted, we run GM inference, asking it to apply the effects
-  (fully, partially or none at its descretion). We special case groups with all
-  characters having an identical activity with the same end time and have the GM
-  apply effects to them all - this is largely to handle whole-group travel
-  through Connections.
+  (fully, partially or none at its descretion, with whatever consequences made
+  using tools available to it). Note that when the GM changes the activity we
+  might need to queue inference for the results of the current activity and the
+  start of the next. We special case groups with all characters having an
+  identical activity with the same end time and have the GM apply effects to
+  them all - this is largely to handle whole-group travel through Connections.
 - Characters have combat action resources that may be done in parallel. These
   include the standard Cairn one combat move and one combat action per turn. It
   is 10 seconds, the shortest increment of time; the above intent action must be
@@ -1395,7 +1397,13 @@ the case may be.
   failed your WIL save and must flee combat."
 - ReplaceActivity - sets a character's intended long form action. This could be
   used by the GM to mark a player as being knocked out or paralyzed for some
-  time. The GM can then reject attemts by the player to do other actions.
+  time. The GM can then reject attemts by the player to do other actions. If
+  there is already an activity running, its end may need resolving first. To
+  avoid agent invocation recursion I'm thinking we have the tool queue the
+  replacment and tell the GM that it is queued behind resolution of the existing
+  activity; that it will have two follow-up instructions/inferences/turns to
+  first resolve and then another to narrate (unless NarrateNothing) the next
+  action starting.
 - AddEffect - appends a GM written effect to the player with a duration and
   implied end time; this is the same as a GM note except it automatically gets
   removed when time advances to the end time. Useful for example when a player
