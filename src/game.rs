@@ -6368,7 +6368,7 @@ mod tests {
     }
 
     /// The real GM resolves a look and a spoken line, each as the product presents them.
-    /// The speech comes last: it starts NPC replies, which would otherwise compete for the
+    /// The speech comes last: it starts NPC responses, which would otherwise compete for the
     /// model with the action still to be judged.
     async fn real_model_gm_resolves_a_look_and_a_spoken_line(model: &DeviceModel) {
         let (_, _, _, limits) = model.parts();
@@ -9373,7 +9373,7 @@ mod tests {
             // Mara, then Toma, each decide for themselves.
             tool_call("do_nothing", serde_json::json!({})),
             propose("In the hut.", &speaker, 2),
-            // The GM judges Toma's reply.
+            // The GM judges Toma's response.
             approve(2),
             narrate("The hut is quiet."),
             // Mara hears Toma and has nothing to add: the talk ends.
@@ -9480,7 +9480,7 @@ mod tests {
                 // Only the winner reaches the GM.
                 approve(2),
                 narrate("The hut is quiet."),
-                // Mara heard Toma and reconsiders instead of playing her stale reply.
+                // Mara heard Toma and reconsiders instead of playing her stale response.
                 do_nothing(),
             ],
         )
@@ -9618,7 +9618,7 @@ mod tests {
                 !narrated_to_npc(&store, npc).await.is_empty(),
                 "{npc} has the narration"
             );
-            assert_eq!(asked(npc).await, 0, "{npc} replied before the turn ended");
+            assert_eq!(asked(npc).await, 0, "{npc} responded before the turn ended");
         }
         assert_eq!(requests.lock().unwrap().len(), 4);
         release.notify_one();
@@ -9667,7 +9667,7 @@ mod tests {
             assert_eq!(
                 decisions_asked(&scene, npc).await,
                 0,
-                "{npc} replied to a failed turn"
+                "{npc} responded to a failed turn"
             );
         }
         let inferences: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM inference")
@@ -9820,7 +9820,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tied_replies_are_approved_one_at_a_time_before_anyone_reconsiders() {
+    async fn tied_responses_are_approved_one_at_a_time_before_anyone_reconsiders() {
         let scene = speech_scene().await;
         let speaker = scene.names[0].clone();
         talk(
@@ -9855,8 +9855,8 @@ mod tests {
         // Each approval was a separate GM turn that knew the replies overlapped,
         // and each reconsideration came after both were said.
         let requests = scene.requests.lock().unwrap();
-        // The tied replies were composed at the same moment: neither NPC's
-        // first decision shows the other's reply, and both saw the same
+        // The tied responses were composed at the same moment: neither NPC's
+        // first decision shows the other's response, and both saw the same
         // history after their own role and situation.
         let decisions: Vec<_> = requests
             .iter()
@@ -9876,7 +9876,7 @@ mod tests {
         for decision in &decisions {
             assert!(
                 !format!("{:?}", decision.messages).contains("It is in the hut."),
-                "a first decision already showed another NPC's reply"
+                "a first decision already showed another NPC's response"
             );
         }
         let gm_requests = requests
@@ -9898,7 +9898,7 @@ mod tests {
         assert_eq!(requests.len(), 11);
     }
 
-    /// The scripted answers of a talk where Toma replies and Mara has nothing to
+    /// The scripted answers of a talk where Toma responds and Mara has nothing to
     /// add, after the player's own turn.
     fn toma_replies_then_the_talk_ends(speaker: &str) -> Vec<Response> {
         let mut script = say_to_toma("Where is the flour?");
@@ -9913,7 +9913,7 @@ mod tests {
     }
 
     /// Prints what each agent's request is made of, from the requests the
-    /// production path sent in one player turn and the NPC replies to it
+    /// production path sent in one player turn and the NPC responds to it
     /// (plans/llm-context-size.md). Run with `--ignored --nocapture`.
     #[tokio::test]
     #[ignore = "prints a measurement table; run with --nocapture"]
@@ -10338,14 +10338,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_clean_stop_between_tied_replies_resumes_with_only_the_remaining_one() {
+    async fn a_clean_stop_between_tied_responses_resumes_with_only_the_remaining_one() {
         let scene = speech_scene().await;
         let speaker = scene.names[0].clone();
         let (reached, release) = (
             Arc::new(tokio::sync::Notify::new()),
             Arc::new(tokio::sync::Notify::new()),
         );
-        // Request 7 is the GM narrating Mara's approved reply.
+        // Request 7 is the GM narrating Mara's approved response.
         *scene.gate.lock().unwrap() = Some(Gate {
             request: 7,
             reached: Arc::clone(&reached),
@@ -10439,14 +10439,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn human_input_between_tied_replies_replaces_the_unsaid_one() {
+    async fn human_input_between_tied_responses_replaces_the_unsaid_one() {
         let scene = speech_scene().await;
         let speaker = scene.names[0].clone();
         let (reached, release) = (
             Arc::new(tokio::sync::Notify::new()),
             Arc::new(tokio::sync::Notify::new()),
         );
-        // Request 7 is the GM narrating Mara's approved reply.
+        // Request 7 is the GM narrating Mara's approved response.
         *scene.gate.lock().unwrap() = Some(Gate {
             request: 7,
             reached: Arc::clone(&reached),
@@ -10462,7 +10462,7 @@ mod tests {
             propose("It is in the hut.", &speaker, 2),
             approve(2),
             narrate("Mara speaks."),
-            // The other player interrupts before Toma's reply is taken to the GM.
+            // The other player interrupts before Toma's response is taken to the GM.
             tool_call("speak", serde_json::json!({"words": "Hold on."})),
             approve(3),
             narrate("The room stills."),
@@ -10622,7 +10622,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn developer_mode_links_an_npc_reply_to_the_speech_that_caused_it() {
+    async fn developer_mode_links_an_npc_response_to_the_speech_that_caused_it() {
         let scene = speech_scene().await;
         let speaker = scene.names[0].clone();
         talk(
@@ -10739,7 +10739,7 @@ mod tests {
             propose("It is in the hut.", &speaker, 2),
             approve(2),
             narrate("Mara speaks."),
-            // While Toma's chosen reply waits, the other player splits the interaction group.
+            // While Toma's chosen response waits, the other player splits the interaction group.
             tool_call(
                 "move",
                 serde_json::json!({"description": "the room"}),
@@ -10796,7 +10796,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_player_who_loses_access_between_tied_replies_does_not_hear_the_second() {
+    async fn a_player_who_loses_access_between_tied_responses_does_not_hear_the_second() {
         let scene = speech_scene().await;
         let speaker = scene.names[0].clone();
         // A guest who has joined the interaction group, and will be removed from the world.
@@ -10937,7 +10937,7 @@ mod tests {
             Arc::new(tokio::sync::Notify::new()),
         );
         // Three requests for the speech turn, two decisions, then the GM turn
-        // approving and narrating Mara's reply.
+        // approving and narrating Mara's response.
         let held = scene.requests.lock().unwrap().len() + 7;
         *scene.gate.lock().unwrap() = Some(Gate {
             request: held,
@@ -13423,7 +13423,7 @@ mod tests {
     /// A scripted player puts a question to Toma through `player_message`; the
     /// NPCs are the real model and the GM is scripted (it has its own real-model
     /// scenario). Delivery of the words is scripted too (other tests cover it). The scenario is one where answering makes sense,
-    /// and the player must hear an NPC's reply: NPCs only whispering to each
+    /// and the player must hear an NPC's response: NPCs only whispering to each
     /// other fails. This is one behavioural sample, not a guarantee, and the
     /// conversation is cut off at the first reply that reaches the player.
     async fn real_model_npc_answers_a_question_put_to_it(model: &DeviceModel) {
@@ -13486,7 +13486,7 @@ mod tests {
                 .await
                 .unwrap();
         println!(
-            "NPC utterances after the first reply or the wait: {utterances:?}; the player heard {:?}",
+            "NPC utterances after the first response or the wait: {utterances:?}; the player heard {:?}",
             heard(&store, &first).await
         );
         assert_no_rejected_output(&store).await;

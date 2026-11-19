@@ -21,10 +21,10 @@ use crate::{
 };
 
 /// The finite step of automatic work a world takes when nothing else is due.
-/// NPC replies are finite steps that wait their turn: foreground input and
+/// NPC responses are finite steps that wait their turn: foreground input and
 /// presence handling take priority, and none start in an interaction group where a player
 /// has a hand raised. A world still being initialized takes its next finite
-/// step the same way, after any NPC reply.
+/// step the same way, after any NPC response.
 enum Automatic {
     Npc(NpcResponseStep),
     Generation(Generation),

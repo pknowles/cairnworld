@@ -66,7 +66,7 @@ narrate_reminder = "End your turn by calling one of: {tools}."
 # {actor} {action_id} {tool} {arguments}; {note} is empty or a space and a note.
 action_request = "{actor} takes action {action_id}: a `{tool}` request with arguments {arguments}.{note}"
 
-# Added to an NPC reply's request when others were chosen at the same moment.
+# Added to an NPC response's request when others were chosen at the same moment.
 tied_note = """\
     This reply was composed at the same moment as others from the characters \
     present, before anyone heard the others; they will be presented to you \

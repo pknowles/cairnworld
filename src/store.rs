@@ -5529,8 +5529,8 @@ impl Store {
         .fetch_all(&self.pool)
         .await
         .with_context(|| format!("loading what caused chat turn {chat_turn_id}"))?;
-        // An NPC's spoken reply is the GM's approval of what the NPC decided to
-        // say, so the turn a reader opens from the reply starts with that
+        // An NPC's spoken response is the GM's approval of what the NPC decided to
+        // say, so the turn a reader opens from the response starts with that
         // decision, where the words and the NPC's own input are.
         let mut nodes = Vec::new();
         if trigger == "npc speech" {
