@@ -616,8 +616,9 @@ fn fetch_selection(
     state.invalidated_during_fetch.set(false);
     state.in_flight.set(true);
     let apply = move |result: InspectData| {
-        // Stale: the pane has since moved to a different selection.
-        if state.generation.get_untracked() != for_generation {
+        // Stale: the pane has since moved to a different selection, or is gone (Developer Mode
+        // switched off) and its signals with it, which reads as `None`.
+        if state.generation.try_get_untracked() != Some(for_generation) {
             return;
         }
         state.in_flight.set(false);
