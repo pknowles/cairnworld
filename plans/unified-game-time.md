@@ -121,7 +121,10 @@ something reads it.
       a failure cannot replay it; a GM turn then narrates what happened. Idle NPCs do not
       hold time back until step 3. Tested with activities inserted directly, because no tool
       starts one yet.
-   b. `wait` with an explicit duration longer than ten seconds, through GM approval.
+   b. `wait` with an explicit duration longer than ten seconds, through GM approval. A busy
+      NPC must not fail its discussion by proposing an action (the busy refusal is a tool
+      rejection, which an NPC proposal never goes through): while busy an NPC is offered only
+      speech and `end_turn`.
    c. GM-assigned durations: `attempt` (look, investigate, open, ask), `move` and `take` are
       approved with a duration chosen by the GM, as declared ("require the GM to return how
       much time"; "for Move, the GM adds the duration"; the user added `take`, 2026-11-18).
