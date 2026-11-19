@@ -1828,3 +1828,15 @@ project has no combat mode, this environmental-damage operation behaves the
 same during a fight and while exploring. Cairn's ordinary attribute loss is
 recoverable, usually with a week's rest and appropriate expertise; it is not
 an automatic permanent reduction.
+
+## 2026-11-18: Recovery is applied by the GM after rest or treatment
+
+After agreeing that environmental damage reduces a recoverable attribute:
+
+> sounds good. we need to add a recovery mechanism then, probably a RecoverDamage call that the GM can allow after the long action like resting or healing
+
+Agent design, not said by the user: use the existing activity resolution and a
+GM RecoverDamage tool to restore current HP or a named attribute up to its
+recorded maximum. The rest/treatment and its source action explain the recovery;
+starting the activity does not pre-apply its benefit. Existing interruption
+rules still let the GM determine full, partial or absent effects.
