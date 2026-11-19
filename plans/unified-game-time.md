@@ -268,7 +268,11 @@ Rules and travel and GM editing reuse it.
 - Preserve immediate tool-call order, individual initiative and the existing
   ready resources. There is no begin/end combat mode, second turn scheduler or
   action queue. Independent movement and action allowances still belong to the
-  same character's short turn.
+  same character's short turn. Each approved attack applies its damage separately,
+  including armor and consequences, before the next attack resolves. Two attacks
+  rolling 4 and 6 against an unarmored target therefore apply 4 then 6, not a
+  combined 6. The user confirmed this on 2026-11-18: keep the declarations;
+  Cairn's multiple-attacker aggregation is outside the current implementation.
 
 ### Actions and consequences moved from Rules and travel
 
@@ -327,7 +331,6 @@ pending case as permission to omit it from the completed combat feature.
 
 | Case | Example and point to settle |
 | --- | --- |
-| Multiple attackers | Two characters attack the same unarmored guard, rolling 4 and 6. Cairn combines these into 6; independent immediate attacks normally apply 10. Preserve declared immediate actions while deciding whether any combined-damage rule remains. |
 | Environmental harm | A spike trap can strike while a duel is happening or while exploring. Cairn distinguishes combat HP from direct attribute harm outside combat; specify the TakeDamage target/protection policy without introducing a combat-mode flag. |
 | Equipment changes | Toma's axe is on the floor, then held, then dropped; carrying a shield in a pack differs from using it. Specify drawing/equipping costs through existing GM action-cost/duration decisions, including hands occupied by the flour sack. |
 | Full inventory and HP | A character with HP remaining fills slot ten, then drops an item. Specify the HP transition and subsequent recovery; filling inventory is not an attack and does not itself trigger a scar. Include Fatigue filling the final slot and a required item drop. |
@@ -335,8 +338,8 @@ pending case as permission to omit it from the completed combat feature.
 
 Dual-wield dice selection and Blast use the same damage operation: two weapon
 dice keep the highest (not their sum); Blast resolves each affected target.
-Check their interaction with impairment/enhancement and the multiple-attacker
-answer before exposing those combinations. MoraleCheck already has declared
+Check their interaction with impairment/enhancement before exposing those
+combinations; attacks by different characters still resolve separately. MoraleCheck already has declared
 NPC-only handling: the GM names the relevant NPCs, Rust rolls their saves and
 adds the flee instruction before their next turn. An InteractionGroup is not a
 combat side, so do not infer allied morale groups from its membership.
