@@ -1851,3 +1851,14 @@ for attempt, move and take:
 
 Agent design, not said by the user: the clamp lives in the one place that turns an
 approval's duration into time, so every duration-taking tool shares it.
+
+## 2026-11-19: TakeDamage explicitly selects whether armor applies
+
+After checking Cairn's trap rule that armor reduces damage only when applicable:
+
+> yes - takedamage could have a flag for whether armor applies with the cairn rule instruction
+
+Agent design, not said by the user: make `armor_applies` an explicit required
+boolean on TakeDamage. Give the GM Cairn's applicability rule; Rust subtracts
+applicable armor once when true, flooring damage at zero, then reduces the named
+attribute. The supplied damage roll is before armor, so it is not subtracted twice.

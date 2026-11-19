@@ -246,8 +246,9 @@ derived from them (the earliest ready time, or the activity end when busy) come 
 
 Authority: Character actions (Attack/Retreat/Move), GM tools (Save, TakeDamage,
 MoraleCheck), Game state, and the bundled [Cairn second-edition core rules](../cairn/second-edition/players-guide/core-rules.md),
-[Inventory](../cairn/second-edition/players-guide/character-creation.md#inventory)
-and [Marketplace](../cairn/second-edition/players-guide/marketplace.md).
+[Inventory](../cairn/second-edition/players-guide/character-creation.md#inventory),
+[Marketplace](../cairn/second-edition/players-guide/marketplace.md), and
+[trap procedures](../cairn/second-edition/players-guide/procedures.md#traps).
 The user moved combat here on 2026-11-18 so real combat and turn-taking are
 implemented together. This is the sole combat implementation schedule;
 Rules and travel and GM editing reuse it.
@@ -307,8 +308,15 @@ narrates without giving bystanders the numbers. Attack damage must not be
 applied again through GM TakeDamage or note/field edits. TakeDamage stays
 environmental harm: name the affected attribute (usually STR), apply the GM's
 declared damage roll/possible save once, and reduce the current attribute
-directly without consuming HP or lowering the maximum. This rule applies
-whether or not a fight is happening. Share rolling, attribute mutation and
+directly without consuming HP or lowering the maximum. Require an explicit
+`armor_applies` boolean in the tool arguments. The tool's Cairn instruction is:
+armor reduces trap damage only when it protects against that hazard; a shield
+does not protect against noxious gas. The GM supplies the unreduced damage roll
+and judges applicability. With the flag true, Rust subtracts the character's
+current applicable armor through the shared equipment/armor calculation, capped
+at 3, flooring damage at zero; with false, it applies the roll without armor
+subtraction. Subtract armor once, before reducing the named attribute. This rule
+applies whether or not a fight is happening. Share rolling, attribute mutation and
 zero-attribute consequences with combat where applicable, without routing this
 through attack HP absorption or giving the GM control over attack results.
 Attribute zero has Cairn's STR/death, DEX/paralysis and WIL/incapacity outcomes.
@@ -386,7 +394,6 @@ pending case as permission to omit it from the completed combat feature.
 
 | Case | Example and point to settle |
 | --- | --- |
-| Environmental protection | TakeDamage's named-attribute damage and recoverable current/max values are settled above. For a spike trap versus poison gas, settle whether protective equipment changes the damage roll or save; do not silently reuse attack armor subtraction. |
 | Equipment changes | Toma's axe is on the floor, then held, then dropped; carrying a shield in a pack differs from using it. Specify drawing/equipping costs through existing GM action-cost/duration decisions, including hands occupied by the flour sack. |
 | Full inventory and HP | A character with HP remaining fills slot ten, then drops an item. Specify the HP transition and subsequent recovery; filling inventory is not an attack and does not itself trigger a scar. Include Fatigue filling the final slot and a required item drop. |
 | Injury and recovery | A PC reaches exactly zero HP, another takes STR damage and fails the save, and an NPC suffers critical damage. Apply their different Cairn outcomes, treatment, lasting scars and recovery through shared activity/effect timing; settle any intended departures from the Warden's NPC discretion. |
@@ -456,6 +463,7 @@ world or count an inference as proof that the intended outcome happened.
 | Combat admission and effects | A player and NPC fight and retreat through actual tools. Movement/action costs commit with approved effects; second actions are refused; duplicate approval cannot roll or damage twice. A response, Interrupt or unused resource cannot bypass readiness. |
 | RecoverDamage | Complete a rest/treatment activity through the real GM tool path and restore the named HP/attribute up to its unchanged maximum. Verify no benefit at activity start, a healer treating someone else, blocked recovery while deprived, interruption with only the GM-awarded benefit, and no duplicate benefit after repeated execution/restart. Restoration alone does not remove a lasting injury or revive the dead; restrictions caused solely by a depleted attribute reflect its restored value. |
 | Inventory, treatment and morale | Exercise the agreed slot-ten/Fatigue policy, stabilization, blocked and successful recovery, elapsed game-time death deadlines and scar recovery consequences. Failed NPC morale reaches its next inference; PCs get no morale roll/effect. |
+| Environmental armor | With 2 armor, a trap rolling 4 and `armor_applies=true` causes 2 damage to the named attribute; the same roll with false (such as gas against ordinary armor) causes 4. Damage fully absorbed by applicable armor causes no attribute loss. Preserve HP and attribute maxima, and exercise both flag choices through the real GM tool path with Cairn's applicability instruction. |
 | Combat compatibility | Verify the recorded answers for multiple attackers, environmental harm and equipment changes, including interruption of an incompatible activity. TakeDamage changes the named current attribute while preserving HP and the attribute maximum, both during a fight and while exploring; recovery restores the current attribute up to its maximum and is blocked by deprivation. No stock side-round or combat-mode rule is imported implicitly. |
 | Batched splits | PC and NPC followers catch up to the first mover's timestamp and join one pending interaction group. It resolves without an extra short turn, preserves departure perception and rejects stale requests appropriately. |
 | NPC progression and daylight | NPC interaction groups use the shared timing path. Crossing a daylight boundary updates GM conditions and produces the declared narration, rather than merely updating an inspection field. |
