@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO character_activity (character_id, description, started, ends) SELECT id, ?2, MIN(move_ready, action_ready), MIN(move_ready, action_ready) + ?3 FROM character WHERE id = ?1 RETURNING ends",
+  "describe": {
+    "columns": [
+      {
+        "name": "ends",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f7dd791115c182510355e3ed9ceb7daebf87bdef7c979d4e5716d3173119f3bc"
+}

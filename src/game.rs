@@ -5804,6 +5804,12 @@ mod tests {
         )
         .await;
         scenario(
+            "activity replaced",
+            120,
+            real_model_gm_resolves_a_replaced_activity(&model),
+        )
+        .await;
+        scenario(
             "intervention check",
             120,
             real_model_gm_asks_a_character_before_deciding_a_take(&model),
@@ -6463,7 +6469,7 @@ mod tests {
     }
 
     /// The real GM narrates what came of a long activity that has run its course, as the world
-    /// worker presents it. No tool starts an activity yet, so it is inserted directly.
+    /// worker presents it, with the activity inserted directly.
     /// `CAIRNWORLD_REPEATS` runs it again with another seed each time, to measure which narrate
     /// tool the GM chooses.
     async fn real_model_gm_narrates_the_end_of_an_activity(model: &DeviceModel) {
@@ -6548,6 +6554,83 @@ mod tests {
         assert_no_rejected_output(&store).await;
         game.shutdown().await.unwrap();
         tool
+    }
+
+    /// The real GM resolves an activity the GM replaced while it ran: first the result of the
+    /// interrupted one, then the replacement beginning, each in a turn of its own. The
+    /// replacement is queued as the GM's `replace_activity` would, and what the GM narrates in
+    /// each turn is printed to be read.
+    async fn real_model_gm_resolves_a_replaced_activity(model: &DeviceModel) {
+        let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
+        let (_, _, _, limits) = model.parts();
+        for repeat in 0..repeats {
+            run_replaced_activity_case(model, limits, repeat).await;
+        }
+    }
+
+    async fn run_replaced_activity_case(model: &DeviceModel, limits: Limits, repeat: u64) {
+        let sampling = Sampling {
+            seed: model.sampling.seed.map(|seed| seed + repeat),
+            ..model.sampling.clone()
+        };
+        let (game, store, _db, first, _second) =
+            named_two_player_game(SharedModel(Arc::clone(&model.backend)), limits, sampling).await;
+        let searching = store.player_actor(&first).await.unwrap().character_id();
+        store
+            .replace_activity(searching, "searching the hut for a key", 3600)
+            .await
+            .unwrap();
+        store
+            .replace_activity(searching, "knocked unconscious by a falling roof beam", 600)
+            .await
+            .unwrap();
+        let_presence_handlers_run(&game, &first).await;
+        let mut finished = 0;
+        for _ in 0..2400 {
+            finished = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM chat_turn WHERE trigger = 'activity begins' AND finished_at IS NOT NULL",
+            )
+            .fetch_one(&store.pool())
+            .await
+            .unwrap();
+            if finished == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(finished, 1, "the replacement's beginning was narrated");
+        let failed: Vec<String> =
+            sqlx::query_scalar("SELECT error FROM chat_turn WHERE error IS NOT NULL")
+                .fetch_all(&store.pool())
+                .await
+                .unwrap();
+        assert!(failed.is_empty(), "no turn failed: {failed:?}");
+        for trigger in ["activity interrupted", "activity begins"] {
+            let inference: i64 = sqlx::query_scalar(
+                "SELECT inference.id FROM inference \
+                 JOIN chat_turn ON chat_turn.id = inference.chat_turn_id \
+                 WHERE chat_turn.trigger = ? ORDER BY inference.id LIMIT 1",
+            )
+            .bind(trigger)
+            .fetch_one(&store.pool())
+            .await
+            .unwrap();
+            let recorded = store.reconstruct_inference(inference).await.unwrap();
+            println!("GM #{repeat} {trigger}: {:?}", recorded.outcome);
+        }
+        assert_no_rejected_output(&store).await;
+        game.shutdown().await.unwrap();
+    }
+
+    /// Alone, to read what the GM narrates.
+    #[tokio::test]
+    #[ignore = "needs a CUDA GPU"]
+    async fn the_gm_resolves_a_replaced_activity() {
+        let model = DeviceModel::load().await;
+        real_model_gm_resolves_a_replaced_activity(&model).await;
     }
 
     /// The real GM keeps the interaction groups right as a character moves. From its own known start each
@@ -8208,6 +8291,110 @@ mod tests {
         .await
         .expect("the GM made the character busy");
         assert_eq!(activity, ("unconscious".to_string(), 0, 120));
+        assert!(failed_chat_turns(&scene).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn replacing_a_running_activity_resolves_it_then_narrates_the_replacement_beginning() {
+        let scene = speech_scene().await;
+        let other = scene
+            .store
+            .player_actor(&scene.second)
+            .await
+            .unwrap()
+            .character_id();
+        insert_activity(&scene.store, other, 0, 600).await;
+        let replace = |description: &str, seconds: i64| {
+            tool_call(
+                "replace_activity",
+                serde_json::json!({
+                    "character_id": other,
+                    "description": description,
+                    "seconds": seconds,
+                }),
+            )
+        };
+        // The second replacement overwrites the first, which has not begun.
+        scene.responses.lock().unwrap().extend([
+            tool_call(
+                "attempt",
+                serde_json::json!({"kind": "look", "description": "I look at the hut."}),
+            ),
+            approve(1),
+            replace("dazed", 30),
+            replace("unconscious", 120),
+            narrate("A beam falls from the roof."),
+            do_nothing(),
+            do_nothing(),
+            narrate("The rest was barely begun."),
+            narrate("The sleeper slumps unconscious."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+        scene
+            .game
+            .player_message(scene.first.clone(), "Look at the hut.")
+            .await
+            .unwrap();
+        for _ in 0..400 {
+            let begun: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM chat_turn WHERE trigger = 'activity begins' AND finished_at IS NOT NULL",
+            )
+            .fetch_one(&scene.store.pool())
+            .await
+            .unwrap();
+            if begun == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        wait_for_npc_work(&scene).await;
+
+        let activity: (String, i64, i64) = sqlx::query_as(
+            "SELECT description, started, ends FROM character_activity WHERE character_id = ?",
+        )
+        .bind(other)
+        .fetch_one(&scene.store.pool())
+        .await
+        .expect("the replacement is current");
+        assert_eq!(
+            activity,
+            ("unconscious".to_string(), 0, 120),
+            "the replacement begins where the interrupted activity did, and the last one queued wins"
+        );
+        assert_eq!(ready_times(&scene.store, other).await, (0, 0));
+        let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM character_next_activity")
+            .fetch_one(&scene.store.pool())
+            .await
+            .unwrap();
+        assert_eq!(queued, 0);
+        let name = scene.store.character_name(other).await.unwrap();
+        let told = format!(
+            "{:?}",
+            scene
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|request| &request.messages)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            told.contains("is resolved first, then dazed begins"),
+            "the GM is told the replacement is queued: {told}"
+        );
+        assert!(
+            told.contains(&format!(
+                "{name}'s activity (resting) began at 00:00:00 and was interrupted before its planned end at 00:10:00. Narrate the result"
+            )),
+            "the GM is asked for the result of the interrupted activity: {told}"
+        );
+        assert!(
+            told.contains(&format!(
+                "{name} is now unconscious, from 00:00:00 until 00:02:00. Narrate it beginning"
+            )),
+            "the GM is then asked to narrate the replacement beginning: {told}"
+        );
         assert!(failed_chat_turns(&scene).await.is_empty());
     }
 

@@ -102,6 +102,15 @@ presence_request = "{change} Narrate this to the characters present, with a narr
 # A character's long activity has run its course. {character} {activity} {from} {until}.
 activity_request = "{character}'s activity ({activity}) ran from {from} until {until} and is over. Narrate what came of it, with a narrate tool."
 
+# A character's activity was replaced before it ended. {character} {activity} {from} {until}.
+activity_interrupted_request = "{character}'s activity ({activity}) began at {from} and was interrupted before its planned end at {until}. Narrate the result of the activity, with a narrate tool."
+
+# The replacement of an interrupted activity has begun. {character} {activity} {from} {until}.
+activity_start_request = "{character} is now {activity}, from {from} until {until}. Narrate it beginning, with a narrate tool."
+
+# The result of the GM's replace_activity on a character that is already busy. {character} {activity}.
+activity_queued = "{character}'s current activity is resolved first, then {activity} begins. You narrate each in its own turn, so leave them out of this narration."
+
 # Asked of each character an intervention check names, in a player's chat or an NPC's
 # history. {actor} {tool} {arguments}.
 intervention_request = """\
@@ -211,7 +220,8 @@ description = """\
     Make a character of this group busy from now for a stretch of time, replacing \
     whatever it was doing: knocked out, paralysed, held, or forced to travel. It \
     can only speak or ask the GM until the time passes, and you are asked what \
-    happened when it ends.\
+    happened when it ends. If it is already busy, that activity is resolved \
+    first and this one begins afterwards.\
     """
 
 [gm.tools.replace_activity.arguments]

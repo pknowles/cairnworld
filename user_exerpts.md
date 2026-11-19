@@ -1852,6 +1852,28 @@ for attempt, move and take:
 Agent design, not said by the user: the clamp lives in the one place that turns an
 approval's duration into time, so every duration-taking tool shares it.
 
+## 2026-11-19: Replacing a running activity queues it, and two GM turns follow
+
+Asked how the GM should settle an interrupted activity before replacing it, without a
+second agent invocation inside one chat turn. The user rejected a required text argument
+holding the old activity's result ("the result is not text. it may be more tool calls. for
+example ... healing some attribute damage. or learning a spell"), and prefers wording
+"result" over "what it achieved" because "local models are very sensitive to word choice".
+Then, on the proposal of a single next-activity slot:
+
+> two replacements clobber the first since the first hasn't started yet
+>
+> what about delaying narration for activity replacement if there is a current activity. i.e. the tool result can explain that it is queued and the GM will then have two follow-up inferences: one to resolve the current activity and the next to narrate the start of the new activity (or narrate_nothing).
+
+Alternatives weighed: instructions only in the replacement tool; a required result text
+argument (rejected above); refusing the first replacement call and asking again (extra call
+every time, relies on retry); the queue (chosen: one job per GM turn). Agent decisions, not
+said by the user: the replacement begins where the interrupted activity did, since the GM has
+no clock to say when it was interrupted; the narrate-only follow-up turn has no tools to
+apply a result yet, which arrive with AddEffect and combat recovery. Measured on the real
+model over three seeds: telling the first turn what the character "is now" made it narrate the
+new activity too (twice in three); leaving that out gave the result only, three of three.
+
 ## 2026-11-19: TakeDamage explicitly selects whether armor applies
 
 After checking Cairn's trap rule that armor reduces damage only when applicable:

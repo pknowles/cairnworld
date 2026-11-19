@@ -22,7 +22,7 @@ use crate::{
     prompts::{self, Prompts},
     store::{
         ActionOutcome, AgentChat, Decision, Hearing, InvalidHearing, MAX_PREFIX_CHARS, Narration,
-        PendingAction, ResolvedAction, game_clock,
+        PendingAction, Replacement, ResolvedAction, game_clock,
     },
     tools::{self, MembershipChange, Tool, ToolOutcome, reject, rejection},
     world::ChatChange,
@@ -791,15 +791,21 @@ where
             return reject("an activity lasts more than 10 seconds");
         }
         let store = &self.game.store;
-        let ends = store
+        let name = store.character_name(id).await?;
+        let started = store
             .replace_activity(id, &replacement.description, replacement.seconds)
             .await?;
-        Ok(ToolOutcome::Completed(format!(
-            "{} is busy until {} ({})",
-            store.character_name(id).await?,
-            game_clock(ends),
-            replacement.description
-        )))
+        Ok(ToolOutcome::Completed(match started {
+            Replacement::Started { ends } => format!(
+                "{name} is busy until {} ({})",
+                game_clock(ends),
+                replacement.description
+            ),
+            Replacement::Queued => prompts::fill(
+                &prompts::current()?.gm.activity_queued,
+                &[("character", &name), ("activity", &replacement.description)],
+            )?,
+        }))
     }
 
     async fn split(&self, split: SplitInteractionGroup) -> Result<ToolOutcome> {

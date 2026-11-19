@@ -827,10 +827,16 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `Game::resolve_activity` begins an "activity ends" chat turn, consumes the activity first
   (`Store::finish_activity`, raising ready times to its end, so a failure cannot resolve it twice),
   and has the group's GM narrate it (`gm.activity_request`). Two things start one, both through
-  `Store::start_activity` (an upsert from the character's own time): the shared `wait` action
+  `Store::start_activity` (from the character's own time): the shared `wait` action
   (`description`, `seconds` over 10), which becomes an activity when the GM approves it
   (`execute_approved_action`, refused if the character became busy meanwhile), and the GM's
-  `replace_activity` (`Arbitration::replace_activity`, characters of its group only). A busy NPC's
+  `replace_activity` (`Arbitration::replace_activity`, characters of its group only). On a busy
+  character `Store::replace_activity` queues it in `character_next_activity` (migration 0034, one
+  row per character); `Automatic::ActivityReplaced` (`Store::next_queued_replacement`) then runs
+  `Game::resolve_replaced_activity`: `Store::begin_queued_activity` swaps the activity in one
+  transaction, then an "activity interrupted" turn narrates the result of the old one
+  (`gm.activity_interrupted_request`) and an "activity begins" turn the new one
+  (`gm.activity_start_request`); the tool result is `gm.activity_queued`. A busy NPC's
   decision (`Game::ask_npc`, `Store::is_busy`) offers only `speak`, `ask_gm`, `end_turn` and
   `do_nothing`. GM-assigned durations, NPC turns and initiative are the rest of
   plans/unified-game-time.md.
