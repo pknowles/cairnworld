@@ -126,7 +126,8 @@ where
     }
 
     /// Ask an NPC for one decision from its own history: exactly one
-    /// `do_nothing` or `speak`. `inference_id` is set as soon as the
+    /// `do_nothing`, `end_turn` or action. `end_turn` takes effect here, once, as the
+    /// decision is made; an action is only proposed. `inference_id` is set as soon as the
     /// model has answered, so a caller can close a call that then fails.
     pub(super) async fn ask_npc(
         self: &Arc<Self>,
@@ -151,6 +152,9 @@ where
                 .npc
                 .tools
                 .tool("do_nothing", prompts::no_arguments())?,
+            prompts
+                .shared_tools
+                .tool("end_turn", prompts::no_arguments())?,
         ];
         for kind in &kinds {
             let mut definition = kind.definition.clone();
@@ -180,6 +184,9 @@ where
         .context("running the NPC's decision inference")?;
         *inference_id = Some(completion.inference_id);
         let (call, decision) = Decision::parse(&completion.response.content)?;
+        if matches!(decision, Decision::EndTurn) {
+            self.store.end_turn(character_id).await?;
+        }
         if let Decision::Propose(proposal) = &decision {
             let kind = kinds
                 .iter()
@@ -273,6 +280,7 @@ where
 pub(super) fn decision_result(decision: &Decision) -> &'static str {
     match decision {
         Decision::Nothing => "You stay silent.",
+        Decision::EndTurn => super::TURN_ENDED,
         Decision::Propose(_) => {
             "Your words are recorded. They are said only if the GM allows it and nobody wants to act more."
         }

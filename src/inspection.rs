@@ -576,7 +576,6 @@ pub struct GameObject {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct WorldObjects {
     pub name: String,
-    pub time: i64,
     pub initial_prompt: String,
     pub storyteller_summary: String,
     pub gm_notes: String,

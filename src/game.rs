@@ -62,6 +62,9 @@ pub struct Game<B> {
     next_connection_id: AtomicI64,
 }
 
+/// What a character is told once it has ended its ten-second turn, player or NPC.
+const TURN_ENDED: &str = "Your turn is over.";
+
 /// What a player's character can do on their next turn.
 #[derive(Clone, Copy, PartialEq)]
 enum PlayerInterface {
@@ -1275,7 +1278,29 @@ where
                 }) as ToolFuture
             },
         );
-        let mut tools = vec![party_presence];
+        let game = Arc::clone(self);
+        let end_turn_member = member.clone();
+        // Not an action for the GM to judge: it only moves the character's own ready times.
+        let end_turn = Tool::ending(
+            prompts
+                .shared_tools
+                .tool("end_turn", prompts::no_arguments())?,
+            move |context| {
+                let arguments = context.arguments.to_string();
+                let game = Arc::clone(&game);
+                let member = end_turn_member.clone();
+                Box::pin(async move {
+                    if let Err(error) = parse_no_arguments(&arguments) {
+                        return Ok(ToolOutcome::rejected(error));
+                    }
+                    // The membership is checked now, so a removed player cannot act.
+                    let actor = game.store.player_actor(&member).await?;
+                    game.store.end_turn(actor.character_id()).await?;
+                    Ok(ToolOutcome::Completed(TURN_ENDED.to_string()))
+                }) as ToolFuture
+            },
+        );
+        let mut tools = vec![party_presence, end_turn];
         for ActionKind {
             definition,
             validate,
@@ -7707,6 +7732,108 @@ mod tests {
         );
     }
 
+    /// A character's Move and Action ready times, in seconds.
+    async fn ready_times(store: &Store, character_id: i64) -> (i64, i64) {
+        sqlx::query_as("SELECT move_ready, action_ready FROM character WHERE id = ?")
+            .bind(character_id)
+            .fetch_one(&store.pool())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn ending_the_turn_waits_ten_seconds_without_moving_a_later_ready_time_back() {
+        let scene = speech_scene().await;
+        let character = scene
+            .store
+            .player_actor(&scene.first)
+            .await
+            .unwrap()
+            .character_id();
+        assert_eq!(ready_times(&scene.store, character).await, (0, 0));
+
+        scene
+            .responses
+            .lock()
+            .unwrap()
+            .push_back(tool_call("end_turn", serde_json::json!({})));
+        scene
+            .game
+            .player_message(scene.first.clone(), "I wait.")
+            .await
+            .unwrap();
+        assert_eq!(
+            ready_times(&scene.store, character).await,
+            (10, 10),
+            "an unused turn is a ten second wait"
+        );
+        assert_eq!(
+            scene.requests.lock().unwrap().len(),
+            1,
+            "ending the turn needs no GM and no closing inference"
+        );
+
+        // The action resource is ready later than ten seconds after the character's own time.
+        sqlx::query("UPDATE character SET action_ready = 100 WHERE id = ?")
+            .bind(character)
+            .execute(&scene.store.pool())
+            .await
+            .unwrap();
+        scene
+            .responses
+            .lock()
+            .unwrap()
+            .push_back(tool_call("end_turn", serde_json::json!({})));
+        scene
+            .game
+            .player_message(scene.first.clone(), "Still waiting.")
+            .await
+            .unwrap();
+        assert_eq!(
+            ready_times(&scene.store, character).await,
+            (20, 100),
+            "the character's time is its earliest ready time, and a later ready time is kept"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_npc_that_ends_its_turn_waits_ten_seconds_and_one_that_does_nothing_does_not() {
+        let scene = speech_scene().await;
+        // Mara ends her turn; Toma hears the same words and does nothing.
+        talk(
+            &scene,
+            [tool_call("end_turn", serde_json::json!({})), do_nothing()],
+        )
+        .await;
+        let times: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT name, move_ready, action_ready FROM character WHERE role = 'npc' ORDER BY name",
+        )
+        .fetch_all(&scene.store.pool())
+        .await
+        .unwrap();
+        let waiting: Vec<&str> = times
+            .iter()
+            .filter(|(_, move_ready, action_ready)| (*move_ready, *action_ready) == (10, 10))
+            .map(|(name, _, _)| name.as_str())
+            .collect();
+        assert_eq!(
+            waiting.len(),
+            1,
+            "exactly one NPC ended its turn: {times:?}"
+        );
+        assert!(
+            times
+                .iter()
+                .filter(|(name, _, _)| name != waiting[0])
+                .all(|(_, move_ready, action_ready)| (*move_ready, *action_ready) == (0, 0)),
+            "an NPC that did nothing keeps its ready times: {times:?}"
+        );
+        assert!(
+            failed_chat_turns(&scene).await.is_empty(),
+            "ending the turn is a complete decision, not a failure"
+        );
+    }
+
     #[tokio::test]
     async fn a_recorded_inference_keeps_the_tool_definitions_the_agent_was_given() {
         let scene = speech_scene().await;
@@ -12990,9 +13117,10 @@ mod tests {
         let every_tool = std::env::var_os("CAIRNWORLD_ALL_TOOLS").is_some();
         for (kind, base) in &kinds {
             for tool in &base.tools {
-                // The same tool in another agent's context is covered by that agent's scenarios,
-                // and a tool with a scenario of its own is called there.
-                if !tried.insert(tool.name.clone())
+                // Each kind of agent is asked for its own tools, since a tool read next to a
+                // different set of tools (`end_turn` beside an NPC's `do_nothing`) may be called
+                // differently. A tool with a scenario of its own is called there.
+                if !tried.insert((*kind, tool.name.clone()))
                     || (!every_tool && TOOLS_WITH_THEIR_OWN_SCENARIOS.contains(&tool.name.as_str()))
                 {
                     continue;
@@ -13078,7 +13206,7 @@ mod tests {
             .collect();
         assert_eq!(
             counts,
-            [("GM", 11), ("player", 5), ("asked player", 5), ("NPC", 5)]
+            [("GM", 11), ("player", 6), ("asked player", 5), ("NPC", 6)]
         );
     }
 
