@@ -99,6 +99,32 @@ starts the action; there is no world "now") and immediate tool-call order as dec
 | Character-owned activities/resources through existing world execution | Matches the declared state and reuses action/perception/lifecycle code | Requires an agreed next-opportunity calculation and completion handling. Selected. |
 | General scheduled-event engine or replayable action workflow | Could represent arbitrary future operations | Adds a framework and replay state beyond the activity data needed here. Avoid. |
 
+## Implementation order
+
+Each slice is committed only after AGENTS.md's checklist, with real-model checks for
+model-facing changes. A slice must be observable end to end, so nothing is added before
+something reads it.
+
+1. Done: Move/Action ready times and `end_turn` for players and NPCs.
+2. Activity and `wait`: an activity table (a row exists only while busy), a shared `wait`
+   action whose GM approval starts the activity (start is the character's own time), a
+   character's time is its activity end while busy, and a busy character's actions are
+   refused with the time they are busy until.
+3. Time-ordered turns and completion, in the world worker: the character with the earliest
+   time in its interaction group is next. A busy one has its activity resolved by a GM turn;
+   an idle NPC takes a turn of its own; an idle player is waited for under the existing
+   response deadline. Blocked on the NPC question below.
+4. AddEffect/RemoveEffect, expiry through the same due-time step.
+5. Eligibility published to the browser, and the voluntary stop of an activity.
+6. Batched splits, then daylight narration.
+
+Open question for the user: NPCs currently answer what they hear right away, highest
+eagerness first (response rounds). Slice 3 adds a turn of their own when an NPC is next in
+time order. Recommended: keep response rounds unchanged and give an NPC its own turn only
+when it is next in time order and no round is pending, because it keeps tested behaviour and
+adds one step type to the worker. The alternative replaces response rounds by turns, which
+rewrites NPC interaction.
+
 ## Checkpoint: time state and short-action admission
 
 Shelved by the user (2026-11-17) until they have decided it: dialogue initiation as a
