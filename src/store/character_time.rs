@@ -3,7 +3,8 @@
 //! earliest of its short-action ready times.
 
 use anyhow::{Context, Result, ensure};
-use sqlx::{Sqlite, Transaction};
+use serde::Deserialize;
+use sqlx::{Executor, Sqlite, Transaction};
 
 use super::Store;
 use crate::tools::reject;
@@ -16,6 +17,14 @@ pub struct Activity {
     pub description: String,
     pub started: i64,
     pub ends: i64,
+}
+
+/// An approved `wait`: what the character does while waiting, and for how long.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WaitArguments {
+    pub description: String,
+    pub seconds: i64,
 }
 
 /// A time on a character's own clock, whose zero is midnight: `00:01:30`, or `day 2 03:00:00`
@@ -63,14 +72,7 @@ impl Store {
         transaction: &mut Transaction<'_, Sqlite>,
         character_id: i64,
     ) -> Result<()> {
-        let busy = sqlx::query!(
-            "SELECT description, ends FROM character_activity WHERE character_id = ?",
-            character_id,
-        )
-        .fetch_optional(&mut **transaction)
-        .await
-        .with_context(|| format!("checking whether character {character_id} is busy"))?;
-        match busy {
+        match Self::current_activity(&mut **transaction, character_id).await? {
             Some(busy) => reject(format!(
                 "You are busy until {} ({}). Until then you can only speak or ask the GM.",
                 game_clock(busy.ends),
@@ -78,6 +80,67 @@ impl Store {
             )),
             None => Ok(()),
         }
+    }
+
+    /// What the character is busy with, if anything.
+    pub(super) async fn current_activity<'e>(
+        executor: impl Executor<'e, Database = Sqlite>,
+        character_id: i64,
+    ) -> Result<Option<Activity>> {
+        sqlx::query_as!(
+            Activity,
+            "SELECT description, started, ends FROM character_activity WHERE character_id = ?",
+            character_id,
+        )
+        .fetch_optional(executor)
+        .await
+        .with_context(|| format!("checking whether character {character_id} is busy"))
+    }
+
+    pub async fn is_busy(&self, character_id: i64) -> Result<bool> {
+        Ok(Self::current_activity(&self.pool, character_id)
+            .await?
+            .is_some())
+    }
+
+    /// Make the character busy for `seconds` from its own time, replacing any activity it has.
+    /// Its ready times stay where they were until the activity ends, so they still say when the
+    /// activity began. Returns when it ends.
+    pub(super) async fn start_activity<'e>(
+        executor: impl Executor<'e, Database = Sqlite>,
+        character_id: i64,
+        description: &str,
+        seconds: i64,
+    ) -> Result<i64> {
+        ensure!(
+            seconds > SHORT_TURN_SECONDS,
+            "an activity lasts longer than {SHORT_TURN_SECONDS} seconds"
+        );
+        sqlx::query_scalar!(
+            "INSERT INTO character_activity (character_id, description, started, ends) \
+             SELECT id, ?2, MIN(move_ready, action_ready), MIN(move_ready, action_ready) + ?3 \
+             FROM character WHERE id = ?1 \
+             ON CONFLICT (character_id) DO UPDATE SET description = excluded.description, \
+                 started = excluded.started, ends = excluded.ends \
+             RETURNING ends",
+            character_id,
+            description,
+            seconds,
+        )
+        .fetch_optional(executor)
+        .await
+        .with_context(|| format!("starting an activity for character {character_id}"))?
+        .with_context(|| format!("character {character_id} does not exist"))
+    }
+
+    /// The GM's ReplaceActivity: the character's activity becomes this one.
+    pub async fn replace_activity(
+        &self,
+        character_id: i64,
+        description: &str,
+        seconds: i64,
+    ) -> Result<i64> {
+        Self::start_activity(&self.pool, character_id, description, seconds).await
     }
 
     /// The next activity whose end has come, in a world, outside the interaction groups where a

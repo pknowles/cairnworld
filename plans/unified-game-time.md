@@ -126,9 +126,12 @@ something reads it.
       both are wanted): the player's `wait` with an explicit duration longer than ten
       seconds, through GM approval, with the GM narrating what was seen once it ends; and
       the GM's `replace_activity` (ReplaceActivity: knocked out, paralysed, forced travel),
-      which replaces any current activity. A busy NPC must not fail its discussion by
+      which replaces any current activity (done; it discards the replaced activity without
+      asking the GM what it achieved, which design.md ReplaceActivity says it must: that is
+      interruption, step 5). A busy NPC must not fail its discussion by
       proposing an action (the busy refusal is a tool rejection, which an NPC proposal
-      never goes through): while busy an NPC is offered only speech, `ask_gm` and `end_turn`.
+      never goes through): while busy an NPC is offered only speech, `ask_gm` and `end_turn`
+      (done).
    c. GM-assigned durations: `attempt` (look, investigate, open), `move` and `take` are
       approved with a duration chosen by the GM, as declared ("require the GM to return how
       much time"; "for Move, the GM adds the duration"; the user added `take`, 2026-11-18).
@@ -145,7 +148,8 @@ something reads it.
    order and no response is pending. An idle NPC then holds time back like an idle player;
    ties go to activity ends, then players, then NPCs.
 4. AddEffect/RemoveEffect, expiry through the same due-time step.
-5. Eligibility published to the browser, and the voluntary stop of an activity.
+5. Eligibility published to the browser, and interruption: the voluntary stop of an activity,
+   and a replaced or interrupted activity going to the GM for what it achieved.
 6. Shared combat data and saves, then the straightforward single-attack rules
    below. Reuse the current character/item constructors and holder checks.
    Inspection, scenario installation and the shared Save operation consume the

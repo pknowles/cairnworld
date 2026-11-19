@@ -3583,6 +3583,28 @@ impl Store {
                 .context("transferring item to acting character")?;
                 Ok(Ok(format!("approved: {} transferred", arguments.item)))
             }
+            "wait" => {
+                let wait: character_time::WaitArguments = serde_json::from_str(&action.args)
+                    .context("parsing stored wait action arguments")?;
+                // Something else may have made the character busy since it asked.
+                if let Some(busy) =
+                    Self::current_activity(&mut **transaction, action.character_id).await?
+                {
+                    return Ok(Err(format!(
+                        "the character is already busy until {} ({})",
+                        game_clock(busy.ends),
+                        busy.description
+                    )));
+                }
+                let ends = Self::start_activity(
+                    &mut **transaction,
+                    action.character_id,
+                    &wait.description,
+                    wait.seconds,
+                )
+                .await?;
+                Ok(Ok(format!("approved: busy until {}", game_clock(ends))))
+            }
             tool => anyhow::bail!("approved action has unsupported tool `{tool}`"),
         }
     }

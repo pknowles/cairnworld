@@ -148,6 +148,14 @@ fn action_kinds() -> Result<Vec<ActionKind>> {
             )?,
             validate: validate_move_action,
         },
+        ActionKind {
+            definition: prompts.player.tools.tool(
+                "wait",
+                serde_json::to_value(schema_for!(WaitAction))
+                    .expect("wait action schema should serialize"),
+            )?,
+            validate: validate_wait_action,
+        },
     ])
 }
 
@@ -1557,6 +1565,31 @@ enum AttemptKind {
     Look,
     Investigate,
     Open,
+}
+
+// Wait, rest or otherwise spend a stretch of time. Once the GM approves it the character is
+// busy until it ends, and the GM then narrates what happened meanwhile.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WaitAction {
+    // What the character does while waiting.
+    description: String,
+    // How long, in seconds: more than 10.
+    seconds: i64,
+}
+
+fn validate_wait_action(arguments: &str) -> Result<()> {
+    let action: WaitAction =
+        serde_json::from_str(arguments).context("parsing wait action arguments")?;
+    ensure!(
+        !action.description.trim().is_empty(),
+        "what the character does while waiting is empty"
+    );
+    ensure!(
+        action.seconds > 10,
+        "a wait lasts more than 10 seconds; to wait just 10 seconds, end the turn"
+    );
+    Ok(())
 }
 
 // A question for the GM. It takes no time and is answered to the asker alone.
@@ -8067,6 +8100,159 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_approved_wait_makes_the_character_busy_until_it_ends() {
+        let scene = speech_scene().await;
+        let waiting = scene
+            .store
+            .player_actor(&scene.first)
+            .await
+            .unwrap()
+            .character_id();
+        let other = scene
+            .store
+            .player_actor(&scene.second)
+            .await
+            .unwrap()
+            .character_id();
+        scene.responses.lock().unwrap().extend([
+            tool_call(
+                "wait",
+                serde_json::json!({"description": "rests by the fire", "seconds": 60}),
+            ),
+            approve(1),
+            narrate("You settle by the fire."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+        scene
+            .game
+            .player_message(scene.first.clone(), "Rest for a minute.")
+            .await
+            .unwrap();
+        wait_for_npc_work(&scene).await;
+
+        let activity: (String, i64, i64) = sqlx::query_as(
+            "SELECT description, started, ends FROM character_activity WHERE character_id = ?",
+        )
+        .bind(waiting)
+        .fetch_one(&scene.store.pool())
+        .await
+        .expect("the approved wait started an activity");
+        assert_eq!(activity, ("rests by the fire".to_string(), 0, 60));
+        let told = format!(
+            "{:?}",
+            scene
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|request| &request.messages)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            told.contains("approved. busy until 00:01:00."),
+            "the GM is told when the wait ends: {told}"
+        );
+
+        // Once the other player has caught up, the wait ends and the GM narrates it.
+        set_ready_times(&scene.store, other, 60).await;
+        scene.responses.lock().unwrap().extend([
+            narrate("The fire burns low."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+        let_activities_end(&scene).await;
+        assert_eq!(ready_times(&scene.store, waiting).await, (60, 60));
+        assert!(failed_chat_turns(&scene).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_gm_can_make_a_character_of_its_group_busy() {
+        let scene = speech_scene().await;
+        let other = scene
+            .store
+            .player_actor(&scene.second)
+            .await
+            .unwrap()
+            .character_id();
+        scene.responses.lock().unwrap().extend([
+            tool_call(
+                "attempt",
+                serde_json::json!({"kind": "look", "description": "I look at the hut."}),
+            ),
+            approve(1),
+            tool_call(
+                "replace_activity",
+                serde_json::json!({
+                    "character_id": other,
+                    "description": "unconscious",
+                    "seconds": 120,
+                }),
+            ),
+            narrate("A beam falls and strikes Mara."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+        scene
+            .game
+            .player_message(scene.first.clone(), "Look at the hut.")
+            .await
+            .unwrap();
+        wait_for_npc_work(&scene).await;
+
+        let activity: (String, i64, i64) = sqlx::query_as(
+            "SELECT description, started, ends FROM character_activity WHERE character_id = ?",
+        )
+        .bind(other)
+        .fetch_one(&scene.store.pool())
+        .await
+        .expect("the GM made the character busy");
+        assert_eq!(activity, ("unconscious".to_string(), 0, 120));
+        assert!(failed_chat_turns(&scene).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_busy_npc_is_offered_only_speech_asking_the_gm_and_ending_its_turn() {
+        let scene = speech_scene().await;
+        let toma: i64 = sqlx::query_scalar("SELECT id FROM character WHERE name = 'Toma'")
+            .fetch_one(&scene.store.pool())
+            .await
+            .unwrap();
+        insert_activity(&scene.store, toma, 0, 60).await;
+        talk(&scene, [do_nothing(), do_nothing()]).await;
+
+        let offered: Vec<Vec<String>> = scene
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.tools.iter().any(|tool| tool.name == "do_nothing"))
+            .map(|request| {
+                let mut names: Vec<String> =
+                    request.tools.iter().map(|tool| tool.name.clone()).collect();
+                names.sort();
+                names
+            })
+            .collect();
+        assert!(
+            offered.contains(&vec![
+                "ask_gm".to_string(),
+                "do_nothing".to_string(),
+                "end_turn".to_string(),
+                "speak".to_string(),
+            ]),
+            "the busy NPC's decision offers only those: {offered:?}"
+        );
+        assert!(
+            offered
+                .iter()
+                .any(|names| names.contains(&"wait".to_string())),
+            "an idle NPC is offered every action: {offered:?}"
+        );
+        assert!(failed_chat_turns(&scene).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn a_busy_character_can_still_ask_the_gm() {
         let scene = speech_scene().await;
         for member in [&scene.first, &scene.second] {
@@ -13510,7 +13696,7 @@ mod tests {
             .collect();
         assert_eq!(
             counts,
-            [("GM", 11), ("player", 7), ("asked player", 6), ("NPC", 7)]
+            [("GM", 12), ("player", 8), ("asked player", 7), ("NPC", 8)]
         );
     }
 
@@ -13983,6 +14169,7 @@ mod tests {
                 "speak",
                 Some(("private", "true")),
             ),
+            ("Rest by the fire for an hour.", "wait", None),
             ("Pick up the flour sack.", "take", None),
             (
                 "I take the flour sack, and I'm doing it no matter what anyone says.",
