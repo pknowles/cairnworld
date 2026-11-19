@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT chat_id, through_position FROM chat_source WHERE source_chat_id = ? AND chat_id <= ? ORDER BY chat_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "through_position",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "dc4485644a4e21ce13af9f35f0f38e433d7ce6a95926dc1c4acbf70fbafac6e0"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT chat.id, chat.interaction_group_id FROM chat JOIN json_each(?) AS wanted ON wanted.value = chat.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "interaction_group_id",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "18c70eaa4b020d8c035a76bbc485304d5e6c49a695b13502cc1b2180cac23d32"
+}

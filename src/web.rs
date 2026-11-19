@@ -281,6 +281,7 @@ fn router(app: App, sessions: SqliteStore, secure_cookies: bool) -> Router {
             get(inspect_agent_chats),
         )
         .route("/world/{world_id}/inspect/chats", get(inspect_chat_graph))
+        .route("/world/{world_id}/inspect/history", get(inspect_history))
         .route("/world/{world_id}/inspect/objects", get(inspect_objects))
         .route("/world/{world_id}/inspect/events", get(inspect_events))
         .route("/world/{world_id}/invitations", post(create_invitation))
@@ -790,6 +791,16 @@ struct ChatGraphQuery {
     limit: Option<i64>,
 }
 
+/// A window on the continuous history of a chat: `chat` (and optionally one of its `entry` IDs) opens it;
+/// `after` is the JSON `HistoryCursor` a previous page returned for the end being scrolled.
+#[derive(Deserialize)]
+struct HistoryQuery {
+    chat: Option<i64>,
+    entry: Option<i64>,
+    after: Option<String>,
+    limit: Option<i64>,
+}
+
 impl InspectPage {
     fn limit(&self) -> i64 {
         page_limit(self.limit)
@@ -991,6 +1002,38 @@ async fn inspect_chat_graph(
             )
             .await?,
     ))
+}
+
+/// The continuous history around a chat, or the page one end of an open window asked for.
+async fn inspect_history(
+    State(app): State<App>,
+    session: Session,
+    Path(world_id): Path<i64>,
+    Query(query): Query<HistoryQuery>,
+) -> Result<impl IntoResponse, WebError> {
+    let viewer = session_user(&app.store, &session).await?;
+    let limit = page_limit(query.limit);
+    let page = match (query.after, query.chat) {
+        (Some(after), None) => {
+            let cursor = serde_json::from_str(&after).map_err(|error| {
+                WebError::bad_request(format!("invalid history cursor: {error}"))
+            })?;
+            app.store
+                .history_continue(viewer.id, world_id, cursor, limit)
+                .await?
+        }
+        (None, Some(chat_id)) => {
+            app.store
+                .history_window(viewer.id, world_id, chat_id, query.entry, limit)
+                .await?
+        }
+        _ => {
+            return Err(WebError::bad_request(
+                "a history request names a chat or a cursor to continue, not both or neither",
+            ));
+        }
+    };
+    Ok(Json(page))
 }
 
 async fn inspect_objects(
@@ -3602,11 +3645,17 @@ mod tests {
         let (app, store, _db) = test_app().await;
         let (world_id, owner, active_player, removed_player, other_world) =
             authorization_fixture(&app, &store).await;
+        let own_chat = store
+            .agent_chat(store.create_agent(world_id).await.unwrap())
+            .await
+            .unwrap()
+            .chat_id();
 
         let inspect_paths = [
             format!("/world/{world_id}/inspect/chat_turns"),
             format!("/world/{world_id}/inspect/agents"),
             format!("/world/{world_id}/inspect/chats"),
+            format!("/world/{world_id}/inspect/history?chat={own_chat}"),
             format!("/world/{world_id}/inspect/objects"),
         ];
 
@@ -3696,6 +3745,36 @@ mod tests {
             StatusCode::INTERNAL_SERVER_ERROR,
             "an agent from another world must be rejected for its chat graph too"
         );
+        let other_chat = store.agent_chat(other_agent).await.unwrap().chat_id();
+        let history = format!("/world/{world_id}/inspect/history");
+        assert_eq!(
+            request(
+                &app,
+                "GET",
+                &format!("{history}?chat={other_chat}"),
+                Some(&owner_session),
+            )
+            .await,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "a chat from another world must be rejected for its history"
+        );
+        for (query, what) in [
+            ("", "neither a chat nor a cursor"),
+            ("?chat=1&after=%7B%7D", "both a chat and a cursor"),
+            ("?after=not-json", "a cursor that is not a cursor"),
+        ] {
+            assert_eq!(
+                request(
+                    &app,
+                    "GET",
+                    &format!("{history}{query}"),
+                    Some(&owner_session)
+                )
+                .await,
+                StatusCode::BAD_REQUEST,
+                "{what} must be a bad request"
+            );
+        }
     }
 
     #[test]

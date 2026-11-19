@@ -41,8 +41,7 @@ impl Store {
 
         let ids: Vec<i64> = chats.iter().map(|chat| chat.id).collect();
         let mut sources = self.sources_of(&ids).await?;
-        let closed = self.closed_chat_participants(&ids).await?;
-        let live = self.current_chat_participants(&ids).await?;
+        let participants = self.participants_by_chat(&ids).await?;
         let mut group_ids: Vec<i64> = chats.iter().map(|chat| chat.interaction_group_id).collect();
         group_ids.sort_unstable();
         group_ids.dedup();
@@ -50,18 +49,13 @@ impl Store {
 
         let nodes = chats
             .into_iter()
-            .map(|chat| {
-                // A closed chat's characters were recorded when it closed; a current chat's are the
-                // group's own. A chat with none recorded is empty, not unknown.
-                let counts = if chat.closed { &closed } else { &live };
-                ChatGraphNode {
-                    chat_id: chat.id,
-                    agent_id: chat.agent_id,
-                    interaction_group_id: chat.interaction_group_id,
-                    current: !chat.closed,
-                    sources: sources.remove(&chat.id).unwrap_or_default(),
-                    participants: counts.get(&chat.id).copied().unwrap_or_default(),
-                }
+            .map(|chat| ChatGraphNode {
+                chat_id: chat.id,
+                agent_id: chat.agent_id,
+                interaction_group_id: chat.interaction_group_id,
+                current: !chat.closed,
+                sources: sources.remove(&chat.id).unwrap_or_default(),
+                participants: participants.get(&chat.id).copied().unwrap_or_default(),
             })
             .collect();
         Ok(ChatGraphPage {
@@ -129,6 +123,17 @@ impl Store {
             });
         }
         Ok(sources)
+    }
+
+    /// Who was in each of `chat_ids`: the characters recorded when a chat closed, or, for a chat its group
+    /// still uses, the group's own. A chat with none is empty, not unknown.
+    pub(super) async fn participants_by_chat(
+        &self,
+        chat_ids: &[i64],
+    ) -> Result<HashMap<i64, Participants>> {
+        let mut counts = self.current_chat_participants(chat_ids).await?;
+        counts.extend(self.closed_chat_participants(chat_ids).await?);
+        Ok(counts)
     }
 
     /// The characters recorded on chats that have closed.
@@ -229,32 +234,7 @@ struct GmChatRow {
 mod tests {
     use super::*;
     use crate::scenario::Scenario;
-    use crate::store::TestWorld;
-
-    async fn location(store: &Store, world_id: i64) -> i64 {
-        sqlx::query_scalar("SELECT id FROM location WHERE world_id = ? ORDER BY id LIMIT 1")
-            .bind(world_id)
-            .fetch_one(&store.pool())
-            .await
-            .unwrap()
-    }
-
-    /// A new interaction group with its own chat continuing `sources`, as `(chat, position)`.
-    async fn add_chat(store: &Store, world_id: i64, name: &str, sources: &[(i64, i64)]) -> i64 {
-        let location_id = location(store, world_id).await;
-        let mut transaction = store.pool().begin().await.unwrap();
-        let (_, chat_id) = Store::spawn_interaction_group_chat(
-            &mut transaction,
-            world_id,
-            location_id,
-            name,
-            sources,
-        )
-        .await
-        .unwrap();
-        transaction.commit().await.unwrap();
-        chat_id
-    }
+    use crate::store::{TestWorld, add_test_chat as add_chat};
 
     async fn newest_chat(store: &Store, world_id: i64) -> i64 {
         sqlx::query_scalar(

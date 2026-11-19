@@ -86,7 +86,7 @@ impl EntryKind {
         }
     }
 
-    fn parse(value: &str) -> Result<Self> {
+    pub(super) fn parse(value: &str) -> Result<Self> {
         Ok(match value {
             "message" => EntryKind::Message,
             "inference" => EntryKind::Inference,

@@ -532,6 +532,83 @@ pub struct InteractionGroupLabel {
     pub interaction_group_name: String,
 }
 
+/// How far a history path may read: the newest chat and history entry when its window opened. Every
+/// later request carries them back, so chats and entries made since do not move the pages.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct PathBounds {
+    pub upper_chat_id: i64,
+    pub upper_entry_id: i64,
+}
+
+/// Which way a continuation reads along a history path, and what it has already decided.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathWay {
+    /// Towards newer entries. The chat the path leaves into was chosen when the path entered this chat
+    /// and is kept so the path does not change between requests; a path with none reads to the end of
+    /// the chat.
+    Later { exit_chat_id: Option<i64> },
+    /// Towards older entries; the chat it continues into is chosen on reaching the start of this one.
+    Earlier,
+}
+
+/// Where one end of a history window resumes: the chat, and the position to read next in `Later`
+/// (or the highest position still to read in `Earlier`; -1 once this chat's entries are used up).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct HistoryCursor {
+    pub chat_id: i64,
+    pub position: i64,
+    pub bounds: PathBounds,
+    pub way: PathWay,
+}
+
+/// How a chat next to a crossing relates to the path.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatRelation {
+    /// An older chat the later chat of the crossing also continues (a merge).
+    Source,
+    /// Another chat that continues the earlier chat of the crossing (a split).
+    Successor,
+}
+
+/// A chat the path did not follow, which a developer can open instead.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ChatLink {
+    pub chat_id: i64,
+    pub relation: ChatRelation,
+    pub interaction_group_id: Option<i64>,
+    pub participants: Participants,
+}
+
+/// The place in a history where it passes from one chat to the next: the path's own two chats and the
+/// other chats around them.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Crossing {
+    pub earlier_chat_id: i64,
+    pub later_chat_id: i64,
+    pub alternatives: Vec<ChatLink>,
+}
+
+/// One row of a continuous history: an entry of a chat, or a crossing between two chats.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub enum HistoryRow {
+    Entry {
+        chat_id: i64,
+        entry: RawHistoryEntry,
+    },
+    Crossing(Crossing),
+}
+
+/// Rows of a history path in reading order, oldest first, with where each end continues. Opening a
+/// window returns both; a continuation returns the end it was asked for.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct HistoryPage {
+    pub rows: Vec<HistoryRow>,
+    pub earlier: Option<HistoryCursor>,
+    pub later: Option<HistoryCursor>,
+}
+
 /// A stable object kind. Together with the database id this identifies one
 /// current game object and makes a relationship navigable without guessing
 /// from its display name.
