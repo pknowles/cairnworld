@@ -106,24 +106,32 @@ model-facing changes. A slice must be observable end to end, so nothing is added
 something reads it.
 
 1. Done: Move/Action ready times and `end_turn` for players and NPCs.
-2. Activity and `wait`: an activity table (a row exists only while busy), a shared `wait`
-   action whose GM approval starts the activity (start is the character's own time), a
-   character's time is its activity end while busy, and a busy character's actions are
-   refused with the time they are busy until.
-3. Time-ordered turns and completion, in the world worker: the character with the earliest
-   time in its interaction group is next. A busy one has its activity resolved by a GM turn;
-   an idle NPC takes a turn of its own; an idle player is waited for under the existing
-   response deadline. Blocked on the NPC question below.
+2. Activities, durations and completion, one commit because the pieces cannot work apart: a
+   `wait` that never ends strands its character, and the build rejects unused code.
+   - An activity table (a row exists only while busy); a character's time is its activity
+     end while busy, the earlier of its ready times otherwise.
+   - `wait` with an explicit duration longer than ten seconds, through GM approval.
+   - GM-assigned durations: `attempt` (look, investigate, open, ask) and `move` are approved
+     with a duration, as declared ("require the GM to return how much time"; "for Move, the
+     GM adds the duration"). Without this nothing advances time, because speech and `take`
+     cost no time yet. The tool shape (a separate approval tool or a duration argument) is
+     chosen by measuring the real GM, since the approve tool is where optional arguments
+     were measured risky.
+   - A busy character's actions other than speech are refused with the time it is busy until.
+   - Completion in the world worker: an activity is due when its end is no later than every
+     idle player's time and every other activity end in its interaction group. It is consumed
+     before inference so a failure cannot replay it; a GM turn then narrates what happened.
+     Idle NPCs do not hold time back until step 3.
+   - Known interim limit: speech and `take` still cost no time (dialogue initiation is
+     shelved; the time of `take` is not declared), so a player who only talks does not
+     advance time.
+3. NPC turns in the same ordering. Decided by the user (2026-11-18): NPC responses to what
+   they observe stay as they are, and an NPC gets a turn of its own when it is next in time
+   order and no response is pending. An idle NPC then holds time back like an idle player;
+   ties go to activity ends, then players, then NPCs.
 4. AddEffect/RemoveEffect, expiry through the same due-time step.
 5. Eligibility published to the browser, and the voluntary stop of an activity.
 6. Batched splits, then daylight narration.
-
-Open question for the user: NPCs currently answer what they hear right away, highest
-eagerness first (response rounds). Slice 3 adds a turn of their own when an NPC is next in
-time order. Recommended: keep response rounds unchanged and give an NPC its own turn only
-when it is next in time order and no round is pending, because it keeps tested behaviour and
-adds one step type to the worker. The alternative replaces response rounds by turns, which
-rewrites NPC interaction.
 
 ## Checkpoint: time state and short-action admission
 
