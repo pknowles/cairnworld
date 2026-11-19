@@ -380,6 +380,19 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   chats' exact sources with no line left over; `scripts/check_chat_graph.cjs` repeats that trace from the
   page's own SVG against the server's real sources, checks each label is level with its dot, and saves
   `target/tmp/chat-graph.png`.
+  `store/history_path.rs` serves the continuous history Developer Mode will scroll (`GET
+  /world/{id}/inspect/history?chat=&entry=` opens a window, `?after=<HistoryCursor json>` continues one end):
+  `HistoryPage{rows, earlier, later}` where a row is a chat's entry or a `Crossing{earlier_chat_id,
+  later_chat_id, alternatives}` linking the chats the path did not follow. At a split or merge the path takes
+  the chat with the most recorded player characters, then the most characters (`chat_participant`, or the
+  group's own for a chat still in use), then the lowest chat ID (`choose`); a source's cut
+  (`through_position`) bounds the rows read from it. A cursor records the exit chosen on entering a chat and
+  the newest chat and entry when the window opened, so later requests neither change path nor reach newer
+  data; a page holds at most its limit of rows plus the crossing that ends it, so a chain of empty chats
+  still ends a page. Every request rechecks Developer Mode, membership and that the cursor's chat is in
+  the world, and an exit must be a real edge. `chat_source_by_source` (migration 0032) serves the forward
+  lookup. The old per-agent raw history (`raw_history_window`) still serves the pane until the browser
+  switches over.
   `Store::gm_chat_graph(viewer_id, world_id, agent_id)` (D6)
   returns the agent's chat (`ChatNode{chat_id, sources:
   Vec<ChatSource{chat_id, through_position}>, head:

@@ -4,6 +4,7 @@ mod content;
 mod editing;
 mod generation;
 mod history;
+mod history_path;
 mod interaction_group;
 mod interruption;
 mod npc_responses;
@@ -257,6 +258,30 @@ impl TestWorld {
             installed,
         }
     }
+}
+
+/// A new interaction group in the world's first location, with its own chat continuing `sources`
+/// (each a chat and the last position of it that this chat continues). Returns the new chat's ID.
+#[cfg(test)]
+pub(crate) async fn add_test_chat(
+    store: &Store,
+    world_id: i64,
+    name: &str,
+    sources: &[(i64, i64)],
+) -> i64 {
+    let location_id: i64 =
+        sqlx::query_scalar("SELECT id FROM location WHERE world_id = ? ORDER BY id LIMIT 1")
+            .bind(world_id)
+            .fetch_one(&store.pool())
+            .await
+            .unwrap();
+    let mut transaction = store.pool().begin().await.unwrap();
+    let (_, chat_id) =
+        Store::spawn_interaction_group_chat(&mut transaction, world_id, location_id, name, sources)
+            .await
+            .unwrap();
+    transaction.commit().await.unwrap();
+    chat_id
 }
 
 #[derive(Clone, Debug, FromRow, PartialEq)]
