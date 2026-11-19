@@ -134,8 +134,10 @@ something reads it.
       much time"; "for Move, the GM adds the duration"; the user added `take`, 2026-11-18).
       The tool shape (a separate approval tool or a duration argument) is chosen by
       measuring the real GM, since the approve tool is where optional arguments were
-      measured risky. What a duration under ten seconds does is an open question for the
-      user; `ask_gm` never takes one.
+      measured risky. A GM duration under ten seconds is invalid and is clamped to ten
+      (user, 2026-11-19): the result shown to the GM says it was clamped, and the GM's
+      system prompt says every time in the game is at least ten seconds. `ask_gm` never
+      takes a duration.
    Speech still costs no time (dialogue initiation is shelved), so a player who only talks
    does not advance time.
 3. NPC turns in the same ordering. Decided by the user (2026-11-18): NPC responses to what

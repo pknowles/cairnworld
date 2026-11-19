@@ -1840,3 +1840,14 @@ GM RecoverDamage tool to restore current HP or a named attribute up to its
 recorded maximum. The rest/treatment and its source action explain the recovery;
 starting the activity does not pre-apply its benefit. Existing interruption
 rules still let the GM determine full, partial or absent effects.
+
+## 2026-11-19: A GM duration under ten seconds is clamped, and AskGM takes no time
+
+The user moved Ask out of `attempt` into its own AskGM tool in `user_declarations.md`
+("it does not consume time"). Asked what a GM-given duration under ten seconds should do
+for attempt, move and take:
+
+> is invalid; clamp it. the result shown to the GM should say it was clamped. the gm should also be aware in its system prompt that all times for everything are at least 10 seconds
+
+Agent design, not said by the user: the clamp lives in the one place that turns an
+approval's duration into time, so every duration-taking tool shares it.
