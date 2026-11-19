@@ -141,7 +141,7 @@ something reads it.
    Inspection, scenario installation and the shared Save operation consume the
    data in this slice; do not build unused tables or a second inventory.
 7. Real combat actions and consequences through those same timing/activity
-   owners: CombatMove, Attack, Retreat, TakeDamage, morale, recovery and death.
+   owners: CombatMove, Attack, Retreat, TakeDamage, RecoverDamage, morale and death.
    Settle each affected compatibility case below before exposing that behavior;
    implement the already-defined cases first without temporary guessed rules.
 8. Batched splits, then daylight narration.
@@ -332,6 +332,36 @@ activity work above: approval records departure, completion/interruption resolve
 actual progress. GM editing later demonstrates its editing tools using these
 same operations; combat must not wait for the general note/search interface.
 
+### RecoverDamage after rest or treatment
+
+Add the GM's `RecoverDamage` operation here, using the existing activity-resolution path
+and shared character stats already introduced above. Arguments identify the
+beneficiary character, the value to restore (HP, STR, DEX or WIL), a positive
+amount and the source activity's recorded action ID. A healer's activity may
+benefit another character. The GM determines the appropriate recovery from the
+rest/treatment performed and Cairn's rules; Rust applies the approved amount,
+capped at the missing amount, and returns the actual change and current/maximum
+values. Retain the maximum. Enforce deprivation and the agreed inventory/HP
+restriction through the shared mechanical state.
+
+Starting the activity grants no recovery. When it is due, its existing GM
+resolution can call RecoverDamage; interruption instead permits whatever full,
+partial or absent benefit the GM determines under the existing activity rules.
+Keep the source action available in that resolution even though the busy-activity
+row has been consumed. Record the recovery with its source and apply it once
+through the existing tool/action recording; duplicate execution or restart must
+not award the same operation twice. Use the existing failure behavior rather
+than a separate recovery timer, queue or automatic replay. In a shared group
+rest resolution the GM can recover each affected character through this same
+operation.
+
+RecoverDamage restores depleted values; recompute restrictions caused solely by
+those depleted values from the updated stats. Stabilization, removing an effect,
+lasting injuries, changes to maxima and resurrection retain their separate
+rules; increasing a value does not silently perform those operations. Exercise
+the operation through the real GM activity-resolution chat before marking this
+slice complete, following prompt_standards.md and AGENTS.md.
+
 ### Compatibility cases to discuss with the user, one at a time
 
 These are not settled by moving the schedule. Port the straightforward rules
@@ -410,6 +440,7 @@ world or count an inference as proof that the intended outcome happened.
 | Response during an activity | Hearing something offers a response or voluntary-stop choice. DoNothing or a conversational reply preserves the activity; agreeing to another action does not perform it. Combat movement, a combat action or conversation initiation interrupts the actor's long activity, while the recipient may ignore or reply. An imposed interruption can happen regardless of the character's choice. |
 | Combat calculations and item identity | Through real store/action paths, cover fully absorbed damage, HP loss, exact-zero PC scars, STR overflow and reduced-STR saves; verify equipped armor and cap, unarmed damage, and the actual weapon item becoming unavailable. Historical inputs remain reconstructable. |
 | Combat admission and effects | A player and NPC fight and retreat through actual tools. Movement/action costs commit with approved effects; second actions are refused; duplicate approval cannot roll or damage twice. A response, Interrupt or unused resource cannot bypass readiness. |
+| RecoverDamage | Complete a rest/treatment activity through the real GM tool path and restore the named HP/attribute up to its unchanged maximum. Verify no benefit at activity start, a healer treating someone else, blocked recovery while deprived, interruption with only the GM-awarded benefit, and no duplicate benefit after repeated execution/restart. Restoration alone does not remove a lasting injury or revive the dead; restrictions caused solely by a depleted attribute reflect its restored value. |
 | Inventory, treatment and morale | Exercise the agreed slot-ten/Fatigue policy, stabilization, blocked and successful recovery, elapsed game-time death deadlines and scar recovery consequences. Failed NPC morale reaches its next inference; PCs get no morale roll/effect. |
 | Combat compatibility | Verify the recorded answers for multiple attackers, environmental harm and equipment changes, including interruption of an incompatible activity. TakeDamage changes the named current attribute while preserving HP and the attribute maximum, both during a fight and while exploring; recovery restores the current attribute up to its maximum and is blocked by deprivation. No stock side-round or combat-mode rule is imported implicitly. |
 | Batched splits | PC and NPC followers catch up to the first mover's timestamp and join one pending interaction group. It resolves without an extra short turn, preserves departure perception and rejects stale requests appropriately. |
