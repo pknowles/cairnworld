@@ -1,7 +1,10 @@
-# Unified game time, activities and short actions
+# Unified game time, activities and combat
 
 In progress. Built so far: character ready-time columns and the `end_turn` tool for players and NPCs
-(see implementation_reference.md, Character time). Not complete.
+(see implementation_reference.md, Character time). Activities are being implemented.
+Combat scope was moved here by the user on 2026-11-18; it is not implemented or
+verified by this plan update. Preserve completed work and finish the activity
+slice already underway; do not restart it. Not complete.
 
 ## Goal and authority
 
@@ -21,10 +24,12 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
 
 The preceding NPC interaction supplies real action approval, delivered messages,
 responses and world execution. Extend those owners rather than building another
-scheduler, event-message model or combat subsystem. This plan supplies timing
-before GM editing's movement example; full damage/item rules and cross-location
-travel remain in Rules and travel. Do not expose dummy attacks/travel to exercise
-cooldowns. Use real supported speech, timed activities, Wait and EndTurn.
+scheduler, event-message model or combat subsystem. This plan now also owns core
+combat, the equipment data it consumes, shared saves, damage and recovery. It
+supplies real Attack/CombatMove/Retreat paths alongside turns. Broader creation,
+item transfers/crafting, persuasion and cross-location travel remain in
+[Rules and travel](playable-rules.md). Do not expose dummy attacks or travel to
+exercise cooldowns. Combat extends the same PC/NPC admission and activity path.
 
 ## Established rules and remaining implementation design
 
@@ -131,7 +136,15 @@ something reads it.
    ties go to activity ends, then players, then NPCs.
 4. AddEffect/RemoveEffect, expiry through the same due-time step.
 5. Eligibility published to the browser, and the voluntary stop of an activity.
-6. Batched splits, then daylight narration.
+6. Shared combat data and saves, then the straightforward single-attack rules
+   below. Reuse the current character/item constructors and holder checks.
+   Inspection, scenario installation and the shared Save operation consume the
+   data in this slice; do not build unused tables or a second inventory.
+7. Real combat actions and consequences through those same timing/activity
+   owners: CombatMove, Attack, Retreat, TakeDamage, morale, recovery and death.
+   Settle each affected compatibility case below before exposing that behavior;
+   implement the already-defined cases first without temporary guessed rules.
+8. Batched splits, then daylight narration.
 
 ## Checkpoint: time state and short-action admission
 
@@ -215,6 +228,119 @@ derived from them (the earliest ready time, or the activity end when busy) come 
   Daylight is based on each character's own time. When that time crosses a daylight boundary, give the interaction group's GM the changed
   conditions for current context and ordinary narration to its characters.
 
+## Combat, equipment and recovery
+
+Authority: Character actions (Attack/Retreat/Move), GM tools (Save, TakeDamage,
+MoraleCheck), Game state, and the bundled [Cairn second-edition core rules](../cairn/second-edition/players-guide/core-rules.md),
+[Inventory](../cairn/second-edition/players-guide/character-creation.md#inventory)
+and [Marketplace](../cairn/second-edition/players-guide/marketplace.md).
+The user moved combat here on 2026-11-18 so real combat and turn-taking are
+implemented together. This is the sole combat implementation schedule;
+Rules and travel and GM editing reuse it.
+
+### Straightforward rules first
+
+- Introduce checked mechanical character state (current/max HP and STR/DEX/WIL)
+  and typed weapon, armor and slot data before their action consumers. Creation
+  later extends these same types. Derive an equipped weapon's damage from its
+  ItemType and check the actual item's holder/use state. Carrying armor is not
+  wearing it; shields contribute only while used. Natural armor/innate attacks
+  belong to the creature. Preserve ordinary items and descriptive notes.
+  Consolidate Bread Thief's axe, currently duplicated in Toma's sheet and item
+  notes, into one authoritative mechanical definition. Do not introduce a new
+  item-rule scripting language or hard-code that scenario's weapon.
+- Put the shared Rust Save operation here, before damage and Retreat: character,
+  attribute, reason and applicable modifier; d20 at or below the relevant value
+  succeeds, with 1 always succeeding and 20 always failing. Record the roll once.
+  Initiative remains the already-declared ordering calculation, not this save.
+- First port the single-attacker/single-target calculation: no separate hit roll;
+  weapon damage less applicable armor, floored at zero; HP absorbs damage and
+  only the excess reduces STR. Armor is capped at 3. Impaired/enhanced attacks
+  use d4/d12 as specified by Cairn; unarmed damage is d4. A reduced-STR save and
+  an attack reducing positive HP exactly to zero are distinct branches of the
+  rules (critical damage versus the PC scar table). STR zero is death. Keep
+  dice rolls and state changes in Rust, with the declared GM approval/modifiers.
+- Track ordinary/bulky/petty slot costs (1/2/0) and actual equipment usage in the
+  existing inventory path. Port capacity enforcement, Fatigue and recovery with
+  the agreed full-inventory/HP policy below; these affect combat rather than
+  being a later cosmetic inventory feature. Never infer that an item is equipped
+  merely because it is owned, or turn every bulky object into a two-handed weapon.
+- Preserve immediate tool-call order, individual initiative and the existing
+  ready resources. There is no begin/end combat mode, second turn scheduler or
+  action queue. Independent movement and action allowances still belong to the
+  same character's short turn.
+
+### Actions and consequences moved from Rules and travel
+
+Extend the shared Rust saves with damage, critical damage/scars, death, armor and recovery
+from the bundled core rules. Add actual attack, retreat and take_damage through
+unified timing's admission/resources and GM approval. Attack consumes the short
+action resource with its approved effect. GM approval supplies the Cairn
+weakness/advantage flags and applicable modifiers; Rust calculates and rolls
+damage and applies armor, HP/STR loss, critical-damage saves and resulting
+conditions/death. Return the result to the GM and damaged character; the GM
+narrates without giving bystanders the numbers. Attack damage must not be
+applied again through GM TakeDamage or note/field edits. TakeDamage stays
+environmental harm, sharing the underlying damage calculations without giving
+the GM control over attack results. Repeated approval must not roll or damage
+twice. Use the agreed resource costs for
+other operations; do not add begin_combat/end_combat or reimplement EndTurn,
+Wait, ReplaceActivity or timed effects. Compute can_act at the shared boundary
+and publish it; a disabled button is not enforcement. No intervention,
+Interrupt/Never mind or unused resource grants extra permission.
+Retreat uses the shared DEX save before the GM permits the described safe
+Move/run; failure does not grant a consequence-free escape. Apply any allowed
+movement through the existing movement/timing path.
+Extend NPC interaction's tentative/committed intervention to physical contests:
+committed intent does not bypass a shopkeeper's actual obstruction, initiative
+or consumed allowance. Resolve checks and approved reaction effects before
+deciding the original action, without re-entering an active GM. Exercise the
+declared shopkeeper example; ConditionalApprove and dynamic executable rules
+remain unimplemented ideas pending playtesting, not prerequisites here.
+Reuse GM editing's placement and movement, and timing's activity interruption
+when damage makes continuing impossible. Verify second-action rejection,
+skipped resources after EndTurn, optional versus forced activity interruption,
+repeated Interrupt/Never mind, armor/STR damage, death and environmental harm.
+Add the GM's MoraleCheck using the shared WIL save and Cairn's morale triggers.
+Record each NPC result for that NPC and the GM. A failed NPC gets the declared
+flee instruction before its next ordinary turn; keep this internal instruction
+out of perceived-event delivery. PCs have no roll or effect. NPC-only handling
+belongs in Rust, not extra GM instructions about the exception. Test successful
+and failed NPC checks and a mixed PC/NPC request, including the failed NPC's
+next actual inference input. Do not build another response scheduler for morale.
+NPC turns use the shared derived-time policy. Delay remains a future idea.
+
+Implement CombatMove and the canonical position updates here, through shared
+character submission and GM arbitration. Its approved displacement and movement
+resource consumption are immediate and atomic. Long Move is already in the
+activity work above: approval records departure, completion/interruption resolves
+actual progress. GM editing later demonstrates its editing tools using these
+same operations; combat must not wait for the general note/search interface.
+
+### Compatibility cases to discuss with the user, one at a time
+
+These are not settled by moving the schedule. Port the straightforward rules
+above first. Record each answer in the desired design and this plan before its
+affected integration; only the user edits user_declarations.md. Do not silently
+choose a house rule, reopen already-declared immediate action order, or treat a
+pending case as permission to omit it from the completed combat feature.
+
+| Case | Example and point to settle |
+| --- | --- |
+| Multiple attackers | Two characters attack the same unarmored guard, rolling 4 and 6. Cairn combines these into 6; independent immediate attacks normally apply 10. Preserve declared immediate actions while deciding whether any combined-damage rule remains. |
+| Environmental harm | A spike trap can strike while a duel is happening or while exploring. Cairn distinguishes combat HP from direct attribute harm outside combat; specify the TakeDamage target/protection policy without introducing a combat-mode flag. |
+| Equipment changes | Toma's axe is on the floor, then held, then dropped; carrying a shield in a pack differs from using it. Specify drawing/equipping costs through existing GM action-cost/duration decisions, including hands occupied by the flour sack. |
+| Full inventory and HP | A character with HP remaining fills slot ten, then drops an item. Specify the HP transition and subsequent recovery; filling inventory is not an attack and does not itself trigger a scar. Include Fatigue filling the final slot and a required item drop. |
+| Injury and recovery | A PC reaches exactly zero HP, another takes STR damage and fails the save, and an NPC suffers critical damage. Apply their different Cairn outcomes, treatment, lasting scars and recovery through shared activity/effect timing; settle any intended departures from the Warden's NPC discretion. |
+
+Dual-wield dice selection and Blast use the same damage operation: two weapon
+dice keep the highest (not their sum); Blast resolves each affected target.
+Check their interaction with impairment/enhancement and the multiple-attacker
+answer before exposing those combinations. MoraleCheck already has declared
+NPC-only handling: the GM names the relevant NPCs, Rust rolls their saves and
+adds the flee instruction before their next turn. An InteractionGroup is not a
+combat side, so do not infer allied morale groups from its membership.
+
 ## Batched interaction group splits
 
 Follow the current MoveToGroup/SplitGroup declaration: characters following the
@@ -230,10 +356,11 @@ time-ordering algorithm. Preserve departure perception before the split resolves
 
 ## Dependent features and explicit exclusions
 
-- [GM editing](gm-editing.md) adds actual within-location Move/CombatMove using
-  this timing and canonical placement state; it does not add another clock.
-- [Rules and travel](playable-rules.md) adds actual attacks/damage and timed
-  Travel/Follow through the same resources/activity resolution and interaction group history.
+- [GM editing](gm-editing.md) adds general field/note editing and lookup, reusing
+  this plan's Move/CombatMove and canonical placement rather than implementing them.
+- [Rules and travel](playable-rules.md) adds broader creation, transfers/crafting,
+  persuasion and timed Travel/Follow. It reuses the combat stats, saves, damage,
+  morale and recovery implemented here.
   Approval starts the travel activity; GroupTravel moves the interaction group only after
   its end time, as the current declaration specifies.
   Cross-group synchronization and mid-travel placement need explicit policy;
@@ -267,6 +394,10 @@ world or count an inference as proof that the intended outcome happened.
 | Timed effects and current context | A real effect reaches GM state immediately, remains before expiry and leaves active context at expiry/explicit removal, with its recorded evidence intact. Same-time effects/completion follow the agreed order. |
 | Ordering and scope | Within each interaction group, next idle time accounts for current action completion and resource readiness; the oldest eligible time generally acts first. Verify initiative against the specified ranking/tie policy. An unused resource on a busy character does not stall progression. Activity ends and effects are processed as action-driven time reaches them, including an NPC choosing a response before its previous activity ends. Unrelated interaction groups do not receive private content or invented actions. |
 | Response during an activity | Hearing something offers a response or voluntary-stop choice. DoNothing or a conversational reply preserves the activity; agreeing to another action does not perform it. Combat movement, a combat action or conversation initiation interrupts the actor's long activity, while the recipient may ignore or reply. An imposed interruption can happen regardless of the character's choice. |
+| Combat calculations and item identity | Through real store/action paths, cover fully absorbed damage, HP loss, exact-zero PC scars, STR overflow and reduced-STR saves; verify equipped armor and cap, unarmed damage, and the actual weapon item becoming unavailable. Historical inputs remain reconstructable. |
+| Combat admission and effects | A player and NPC fight and retreat through actual tools. Movement/action costs commit with approved effects; second actions are refused; duplicate approval cannot roll or damage twice. A response, Interrupt or unused resource cannot bypass readiness. |
+| Inventory, treatment and morale | Exercise the agreed slot-ten/Fatigue policy, stabilization, blocked and successful recovery, elapsed game-time death deadlines and scar recovery consequences. Failed NPC morale reaches its next inference; PCs get no morale roll/effect. |
+| Combat compatibility | Verify the recorded answers for multiple attackers, environmental harm and equipment changes, including interruption of an incompatible activity. No stock side-round or combat-mode rule is imported implicitly. |
 | Batched splits | PC and NPC followers catch up to the first mover's timestamp and join one pending interaction group. It resolves without an extra short turn, preserves departure perception and rejects stale requests appropriately. |
 | NPC progression and daylight | NPC interaction groups use the shared timing path. Crossing a daylight boundary updates GM conditions and produces the declared narration, rather than merely updating an inspection field. |
 
@@ -275,5 +406,6 @@ real chat for activity/response interpretation; do not run speculative repeated
 GPU scenarios while policy is unresolved. Follow the five-minute testing budget.
 Update implementation_reference.md only after implementation, run the relevant
 Rust/SQL/browser checks, re-read both standards and complete AGENTS.md self-review.
-Do not mark complete until both checkpoints, batched interaction group splits and every
-applicable verification case pass.
+Do not mark complete until both timing checkpoints, combat/equipment/recovery,
+resolved compatibility cases, batched interaction group splits and every applicable
+verification case pass. No combat item is completed by this scheduling change.
