@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE character SET move_ready = MAX(move_ready, ?1), action_ready = MAX(action_ready, ?1) WHERE id = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "3189a5a7920707aea8548644370fdc739d3d10c2d9a028dc211beeb6d374fb21"
+}

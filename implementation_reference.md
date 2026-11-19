@@ -810,15 +810,24 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   say/whisper that was not delivered reaches only its speaker. Startup recovery
   (`fail_interrupted_discussions`) fails a discussion with an interrupted step
   instead of replaying it.
-- Character time (design.md: Unified game time and activities; migration 0032,
-  `src/store/character_time.rs`). There is no world clock: `character.move_ready` and
-  `action_ready` are a character's short-action ready times in whole seconds (0 is midnight) and its
-  own time is the earlier of the two. `end_turn` (`[shared_tools.end_turn]`,
-  not a GM-judged action) calls `Store::end_turn`, which moves both ready times to at least ten
-  seconds after the character's time and never earlier. A player agent calls it in
-  `Game::action_tools`; an NPC offers it as one of its decisions (`Decision::EndTurn`), applied once
-  in `Game::ask_npc`. Nothing consumes the ready times yet; activities, admission and initiative are
-  the rest of plans/unified-game-time.md.
+- Character time (design.md: Unified game time and activities; migrations 0032 and 0033,
+  `src/store/character_time.rs`, `src/game/activity.rs`). There is no world clock:
+  `character.move_ready` and `action_ready` are a character's short-action ready times in whole
+  seconds (0 is midnight), and `character_activity` has a row only while the character is busy
+  with a long activity. A character's own time is its activity end while busy, otherwise the earlier
+  ready time. `end_turn` (`[shared_tools.end_turn]`, not a GM-judged action) calls
+  `Store::end_turn`, which moves both ready times to at least ten seconds after the character's time
+  and never earlier. A player agent calls it in `Game::action_tools`; an NPC offers it as one of its
+  decisions (`Decision::EndTurn`), applied once in `Game::ask_npc`. A busy character's actions other
+  than `speak` are refused in `create_pending_action_in` with the time it is busy until
+  (`refuse_while_busy`). The world worker's `Automatic::ActivityEnds` runs when
+  `Store::next_due_activity` finds an activity whose end is no later than every idle player's time
+  and every other activity end in its interaction group (idle NPCs do not hold time back yet);
+  `Game::resolve_activity` begins an "activity ends" chat turn, consumes the activity first
+  (`Store::finish_activity`, raising ready times to its end, so a failure cannot resolve it twice),
+  and has the group's GM narrate it (`gm.activity_request`). No tool starts an activity yet (tests
+  insert them); `wait`, GM-assigned durations, NPC turns and initiative are the rest of
+  plans/unified-game-time.md.
 - Prompts (`prompts.toml`, `src/prompts.rs`). All model-facing roles,
   per-event request templates, tool descriptions and tool-argument descriptions
   are in `prompts.toml`, grouped by agent (`[gm]`, `[player]`, `[npc]`,

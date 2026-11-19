@@ -99,6 +99,9 @@ arrival_request = """\
 # Characters arrived or left. {change} states who.
 presence_request = "{change} Narrate this to the characters present, with a narrate tool."
 
+# A character's long activity has run its course. {character} {activity} {from} {until}.
+activity_request = "{character}'s activity ({activity}) ran from {from} until {until} and is over. Narrate what came of it, with a narrate tool."
+
 # Asked of each character an intervention check names, in a player's chat or an NPC's
 # history. {actor} {tool} {arguments}.
 intervention_request = """\

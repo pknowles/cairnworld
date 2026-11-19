@@ -1,0 +1,32 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM character_activity WHERE character_id = ? RETURNING description, started, ends",
+  "describe": {
+    "columns": [
+      {
+        "name": "description",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "started",
+        "ordinal": 1,
+        "type_info": "Integer"
+      },
+      {
+        "name": "ends",
+        "ordinal": 2,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "920ed9e9e7944b8a2a3354fb40c92d5a2ae9586122f33586009d982fcf39b6e8"
+}
