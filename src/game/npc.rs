@@ -156,11 +156,8 @@ where
                 .shared_tools
                 .tool("end_turn", prompts::no_arguments())?,
         ];
-        for kind in &kinds {
-            let mut definition = kind.definition.clone();
-            definition.schema = with_eagerness(definition.schema, &prompts.npc.eagerness);
-            tools.push(definition);
-        }
+        let busy = self.store.is_busy(character_id).await?;
+        tools.extend(offered_actions(&kinds, busy, &prompts.npc.eagerness));
         let completion = context::complete_recorded(
             &self.store,
             &self.backend,
@@ -277,6 +274,24 @@ where
 }
 
 /// What an NPC is told once its decision is recorded.
+/// The actions an NPC is offered, each with its eagerness. A busy NPC can only speak or ask the
+/// GM, so it is not offered what it would be refused.
+fn offered_actions(
+    kinds: &[super::ActionKind],
+    busy: bool,
+    eagerness: &str,
+) -> Vec<crate::llm::ToolDefinition> {
+    kinds
+        .iter()
+        .filter(|kind| !busy || matches!(kind.definition.name.as_str(), "speak" | "ask_gm"))
+        .map(|kind| {
+            let mut definition = kind.definition.clone();
+            definition.schema = with_eagerness(definition.schema, eagerness);
+            definition
+        })
+        .collect()
+}
+
 pub(super) fn decision_result(decision: &Decision) -> &'static str {
     match decision {
         Decision::Nothing => "You stay silent.",

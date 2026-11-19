@@ -826,8 +826,13 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   and every other activity end in its interaction group (idle NPCs do not hold time back yet);
   `Game::resolve_activity` begins an "activity ends" chat turn, consumes the activity first
   (`Store::finish_activity`, raising ready times to its end, so a failure cannot resolve it twice),
-  and has the group's GM narrate it (`gm.activity_request`). No tool starts an activity yet (tests
-  insert them); `wait`, GM-assigned durations, NPC turns and initiative are the rest of
+  and has the group's GM narrate it (`gm.activity_request`). Two things start one, both through
+  `Store::start_activity` (an upsert from the character's own time): the shared `wait` action
+  (`description`, `seconds` over 10), which becomes an activity when the GM approves it
+  (`execute_approved_action`, refused if the character became busy meanwhile), and the GM's
+  `replace_activity` (`Arbitration::replace_activity`, characters of its group only). A busy NPC's
+  decision (`Game::ask_npc`, `Store::is_busy`) offers only `speak`, `ask_gm`, `end_turn` and
+  `do_nothing`. GM-assigned durations, NPC turns and initiative are the rest of
   plans/unified-game-time.md.
 - Prompts (`prompts.toml`, `src/prompts.rs`). All model-facing roles,
   per-event request templates, tool descriptions and tool-argument descriptions

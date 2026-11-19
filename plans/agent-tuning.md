@@ -253,6 +253,15 @@ it went" gave 2 of 8: no measurable difference, so it was not adopted. Next to t
 with more seeds: what the request says the GM may do (effects, partial results), and whether a
 real `wait` description from the character changes the rate.
 
+## An asked player who does not mind called `take` (fixed)
+
+Found 2026-11-19 when adding `wait` made the device suite's "asked player who does not mind" check
+fail. That check is one sample with a fixed seed, so it had been passing by luck: over 8 seeds
+("I don't mind. Let him take it.") the asked player called `take` 6 of 8 times even with neither
+`wait` nor `ask_gm` offered, and 8 of 8 with every tool. The model read "let him take it" as an
+instruction to take. `do_nothing` now says what it is for ("Use it when the player does not object or
+says to let it happen"): `do_nothing` 8 of 8 with every tool, and with `wait` and `ask_gm` removed.
+
 ## NPC chatter with three or more NPCs, and NPC reactions to the entrance narration
 
 Measured only for two NPCs in one scene (experiments/0005-npc-chatter.md): with the

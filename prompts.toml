@@ -206,6 +206,19 @@ description = """\
 action_id = "The visible action id they may intervene in."
 character_ids = "The characters of this group to ask. Not the character taking the action."
 
+[gm.tools.replace_activity]
+description = """\
+    Make a character of this group busy from now for a stretch of time, replacing \
+    whatever it was doing: knocked out, paralysed, held, or forced to travel. It \
+    can only speak or ask the GM until the time passes, and you are asked what \
+    happened when it ends.\
+    """
+
+[gm.tools.replace_activity.arguments]
+character_id = "The character who is busy."
+description = "What the character is busy with, such as unconscious or paralysed."
+seconds = "How long, in seconds, more than 10: 60 is a minute, 3600 an hour."
+
 [gm.tools.split_group]
 description = """\
     Form a new group from the listed characters when they go off where no other \
@@ -279,7 +292,7 @@ action_waiting = """\
 reply_sent = "Your answer is with the GM, who decides what happens."
 
 [player.tools.do_nothing]
-description = "Do not intervene."
+description = "Do not intervene. Use it when the player does not object or says to let it happen."
 
 [player.tools.roll_hit_protection]
 description = "Roll the Adventurer's starting 1d6 Hit Protection."
@@ -316,6 +329,16 @@ description = """\
 
 [player.tools.ask_gm.arguments]
 question = "The question for the GM."
+
+[player.tools.wait]
+description = """\
+    Spend time doing nothing else, such as waiting, resting, keeping watch or \
+    sleeping. You cannot act again until it ends, only speak or ask the GM.\
+    """
+
+[player.tools.wait.arguments]
+description = "What the character does while waiting."
+seconds = "How long, in seconds, more than 10: 60 is a minute, 3600 an hour."
 
 [player.tools.move]
 description = "Go somewhere else. The GM decides where you end up."
