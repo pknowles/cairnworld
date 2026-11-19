@@ -68,6 +68,8 @@ impl ChatGraphLayout {
 /// The size of one cell in the drawing's own units; the browser scales it.
 pub const CELL_WIDTH: u32 = 16;
 pub const CELL_HEIGHT: u32 = 24;
+/// How far a lane stops short of a line crossing it, either side of the crossing's centre.
+const CROSSING_GAP: f64 = 3.0;
 
 /// What one lane column of a line connects, as separate joins between the sides of its square. A cell
 /// can hold several at once: a lane passing straight down with another chat's fork joining it is
@@ -169,7 +171,12 @@ impl Cell {
         if self.stub_down {
             line(format!("M{cx} {cy}V{h}"));
         }
-        if self.vertical {
+        if self.vertical && self.horizontal {
+            // Another chat's line passes over this lane without joining it. The lane is broken around
+            // the crossing, as Sapling's own drawing does, so the two do not look like a junction.
+            line(format!("M{cx} 0V{}", cy - CROSSING_GAP));
+            line(format!("M{cx} {}V{h}", cy + CROSSING_GAP));
+        } else if self.vertical {
             line(format!("M{cx} 0V{h}"));
         }
         if self.horizontal {
@@ -231,6 +238,54 @@ pub fn grid(rows: &[ChatGraphRow]) -> Vec<Vec<Cell>> {
         cells[y][x].stub_down = below;
     }
     cells
+}
+
+/// A group's container in the drawing: a bar down the lines from its newest chat to its oldest loaded
+/// chat. A group persists while it has characters, so its chats can be separated by other groups' chats
+/// and the bar still spans them; a name belongs to the group, shown once, not on every chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroupBar {
+    pub group: i64,
+    pub from_line: usize,
+    pub to_line: usize,
+    /// Which side-by-side track the bar sits in. Bars whose lines overlap take different tracks; bars
+    /// that do not overlap share one, which keeps the strip narrow.
+    pub track: usize,
+}
+
+/// The containers of the groups whose chats are drawn: `chats` gives each chat's group and the line of its
+/// node, in drawing order.
+pub fn group_bars(chats: &[(i64, usize)]) -> Vec<GroupBar> {
+    let mut spans: Vec<(i64, usize, usize)> = Vec::new();
+    for &(group, line) in chats {
+        match spans.iter_mut().find(|span| span.0 == group) {
+            Some(span) => span.2 = span.2.max(line),
+            None => spans.push((group, line, line)),
+        }
+    }
+    spans.sort_by_key(|&(group, from, _)| (from, group));
+    // The last line each track is occupied to.
+    let mut occupied_to: Vec<usize> = Vec::new();
+    spans
+        .into_iter()
+        .map(|(group, from_line, to_line)| {
+            let track = occupied_to
+                .iter()
+                .position(|&end| end < from_line)
+                .unwrap_or(occupied_to.len());
+            if track == occupied_to.len() {
+                occupied_to.push(to_line);
+            } else {
+                occupied_to[track] = to_line;
+            }
+            GroupBar {
+                group,
+                from_line,
+                to_line,
+                track,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -562,6 +617,78 @@ o"
         };
         assert_eq!(cell.joins(), vec!["vertical", "fork_right"]);
         assert_eq!(cell.svg_path(), "M8 0V24 M16 12Q8 12 8 24");
+    }
+
+    #[test]
+    fn a_group_container_spans_its_chats_across_other_groups_chats() {
+        // Groups 1 and 2 are interleaved: group 1's chats are on lines 0 and 4, group 2's on line 2.
+        // Group 3 comes later, after group 1's bar has ended, so it can use group 1's track.
+        let bars = group_bars(&[(1, 0), (2, 2), (1, 4), (3, 6), (4, 8), (3, 9)]);
+        let bar = |group| *bars.iter().find(|bar| bar.group == group).unwrap();
+        assert_eq!((bar(1).from_line, bar(1).to_line, bar(1).track), (0, 4, 0));
+        assert_eq!(
+            (bar(2).from_line, bar(2).to_line, bar(2).track),
+            (2, 2, 1),
+            "overlaps group 1, so a second track"
+        );
+        assert_eq!(
+            (bar(3).from_line, bar(3).to_line, bar(3).track),
+            (6, 9, 0),
+            "starts after group 1's bar ended"
+        );
+        assert_eq!(
+            (bar(4).from_line, bar(4).to_line, bar(4).track),
+            (8, 8, 1),
+            "inside group 3's span, so not its track"
+        );
+        assert_eq!(
+            bars.len(),
+            4,
+            "one bar for each group, however many chats it has"
+        );
+    }
+
+    #[test]
+    fn a_group_with_one_chat_still_has_a_container() {
+        assert_eq!(
+            group_bars(&[(7, 3)]),
+            vec![GroupBar {
+                group: 7,
+                from_line: 3,
+                to_line: 3,
+                track: 0
+            }]
+        );
+    }
+
+    #[test]
+    fn a_line_passing_over_a_lane_breaks_the_lane_instead_of_looking_like_a_junction() {
+        // Both lines are present, but they are two edges: the lane has a gap where the other crosses.
+        let crossing = Cell {
+            vertical: true,
+            horizontal: true,
+            ..Cell::default()
+        };
+        assert_eq!(crossing.svg_path(), "M8 0V9 M8 15V24 M0 12H16");
+        // A lane that a fork joins is one connected shape, with no gap.
+        let junction = Cell {
+            vertical: true,
+            fork_right: true,
+            ..Cell::default()
+        };
+        assert!(junction.svg_path().starts_with("M8 0V24"));
+    }
+
+    #[test]
+    fn a_crossing_occurs_in_graphs_whose_lanes_the_tracer_follows() {
+        // The tracer keeps a crossing's two lines apart; this checks that the random graphs really
+        // contain crossings, so the gap above is exercised by drawings and not only by a hand-made cell.
+        let crossings = (1..=60u64)
+            .flat_map(|seed| grid(&drawn(&random_dag(seed, 45), 45)))
+            .flatten()
+            .filter(|cell| cell.vertical && cell.horizontal)
+            .count();
+        assert!(crossings > 0, "no random graph drew a crossing");
     }
 
     #[test]

@@ -179,12 +179,26 @@ wide graph shows a need.
   An emptied interaction group is retired, not deleted: its row keeps its name and identity, and its
   chats keep `interaction_group_id`.
 - The browser keeps the loaded nodes and one `GraphRowRenderer`, and feeds each arriving page to it
-  newest first. A source whose node has not loaded leaves its lane open until the node arrives. The
-  rows the renderer returns are drawn as SVG next to clickable chat rows. Nothing about the layout is
-  stored on the server.
+  newest first. A source whose node has not loaded leaves its lane open until the node arrives. Nothing
+  about the layout is stored on the server.
+- Draw from the renderer's structured lane data (`node_line`, `link_line`, `pad_lines`), never from its
+  text output: the text glyphs can lose a line that the lane data keeps (a four-chat graph in
+  `chat_graph_layout.rs`'s tests shows a lane drawn as if it stopped). Each column of a row becomes a cell
+  that holds its joins separately: a lane passing straight through, a line passing across, a fork (from a
+  side to the bottom) and a merge (from the top to a side). Each join is an SVG path, straight for a lane
+  or a crossing line and a curve through the cell's centre for a fork or a merge, as in Sapling's own
+  interface (`facebook/sapling`, `addons/isl`: `linkLineToEdges` turns the link flags into edges and
+  `TileInner` draws them). Where a line crosses a lane, the lane is broken around the crossing, which
+  Sapling draws the same way, so two edges are not mistaken for a junction. Every cell writes its joins
+  onto its SVG group, so the lanes can be traced from the page itself.
 - Group containers are computed from the loaded nodes' group IDs, so they continue across page edges even
-  if their chats are interleaved. A name belongs only to the object storing it; do not repeat a group name
-  on every chat.
+  if their chats are interleaved: one bar for each group in a strip beside the drawing, from the group's
+  newest loaded chat to its oldest, in the group's colour; bars whose lines overlap take different tracks.
+  The chats' dots and the group's entry in the list of groups use the same colour. A name belongs only to
+  the object storing it: it is listed once with the group, not repeated on every chat.
+- A page response is drawn only if no refresh happened since it was asked for. Each refresh counts a
+  generation, so an older page still in flight when the developer refreshes cannot be drawn into the new
+  graph.
 - Preserve the visible row's ID and pixel offset when rows are added or content expands. Graph and
   message lists have separate loading state. Discard late responses for a replaced selection or snapshot
   and prevent duplicate requests per direction.
