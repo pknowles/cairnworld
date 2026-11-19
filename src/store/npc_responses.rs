@@ -26,6 +26,8 @@ pub struct ActionProposal {
 /// The one terminal decision an NPC returns.
 pub enum Decision {
     Nothing,
+    /// The NPC is done with its ten-second turn (`Store::end_turn`).
+    EndTurn,
     Propose(ActionProposal),
 }
 
@@ -46,27 +48,31 @@ pub fn with_eagerness(mut schema: serde_json::Value, description: &str) -> serde
 
 impl Decision {
     /// The decision a model's whole response makes, or why it breaks the
-    /// protocol: exactly one call, `do_nothing` or an action. Whether the action
-    /// is one the NPC was offered is checked where the tools are known.
+    /// protocol: exactly one call, `do_nothing`, `end_turn` or an action. Whether
+    /// the action is one the NPC was offered is checked where the tools are known.
     pub fn parse(content: &Content) -> Result<(ToolCall, Self)> {
         let Content::ToolCalls(calls) = content else {
-            bail!("the NPC replied with text instead of calling do_nothing or an action");
+            bail!("the NPC replied with text instead of calling do_nothing, end_turn or an action");
         };
         let [call] = calls.as_slice() else {
             bail!(
-                "the NPC made {} tool calls; exactly one, do_nothing or an action, is required",
+                "the NPC made {} tool calls; exactly one, do_nothing, end_turn or an action, is required",
                 calls.len()
             );
         };
         let decision = match call.name.as_str() {
-            "do_nothing" => {
+            name @ ("do_nothing" | "end_turn") => {
                 let arguments: serde_json::Value = serde_json::from_str(&call.arguments)
-                    .context("parsing do_nothing arguments")?;
+                    .with_context(|| format!("parsing {name} arguments"))?;
                 ensure!(
                     arguments.as_object().is_some_and(serde_json::Map::is_empty),
-                    "do_nothing takes no arguments"
+                    "{name} takes no arguments"
                 );
-                Self::Nothing
+                if name == "end_turn" {
+                    Self::EndTurn
+                } else {
+                    Self::Nothing
+                }
             }
             action => {
                 let mut arguments: serde_json::Map<String, serde_json::Value> =
@@ -1079,7 +1085,7 @@ impl Store {
             .iter()
             .filter_map(|candidate| match &candidate.decision {
                 Decision::Propose(proposal) => Some(proposal.eagerness),
-                Decision::Nothing => None,
+                Decision::Nothing | Decision::EndTurn => None,
             })
             .max();
         let tied: Vec<(i64, bool)> = decided

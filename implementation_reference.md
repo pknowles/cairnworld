@@ -810,6 +810,15 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   say/whisper that was not delivered reaches only its speaker. Startup recovery
   (`fail_interrupted_discussions`) fails a discussion with an interrupted step
   instead of replaying it.
+- Character time (design.md: Unified game time and activities; migration 0032,
+  `src/store/character_time.rs`). There is no world clock: `character.move_ready` and
+  `action_ready` are a character's short-action ready times in whole seconds (0 is midnight) and its
+  own time is the earlier of the two. `end_turn` (`[shared_tools.end_turn]`,
+  not a GM-judged action) calls `Store::end_turn`, which moves both ready times to at least ten
+  seconds after the character's time and never earlier. A player agent calls it in
+  `Game::action_tools`; an NPC offers it as one of its decisions (`Decision::EndTurn`), applied once
+  in `Game::ask_npc`. Nothing consumes the ready times yet; activities, admission and initiative are
+  the rest of plans/unified-game-time.md.
 - Prompts (`prompts.toml`, `src/prompts.rs`). All model-facing roles,
   per-event request templates, tool descriptions and tool-argument descriptions
   are in `prompts.toml`, grouped by agent (`[gm]`, `[player]`, `[npc]`,

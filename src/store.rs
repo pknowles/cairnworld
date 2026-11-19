@@ -1,4 +1,5 @@
 mod authoring;
+mod character_time;
 mod content;
 mod editing;
 mod generation;
@@ -890,7 +891,6 @@ struct RawSummaryRow {
 #[derive(Debug, FromRow)]
 struct WorldObjectRow {
     name: String,
-    time: i64,
     initial_prompt: String,
     storyteller_summary: String,
     gm_notes: String,
@@ -5871,7 +5871,7 @@ impl Store {
         self.inspecting(viewer_id, world_id).await?;
         let world: WorldObjectRow = sqlx::query_as!(
             WorldObjectRow,
-            "SELECT name, time, initial_prompt, storyteller_summary, gm_notes, storyteller_notes \
+            "SELECT name, initial_prompt, storyteller_summary, gm_notes, storyteller_notes \
              FROM world WHERE id = ?",
             world_id,
         )
@@ -5957,7 +5957,6 @@ impl Store {
         }
         Ok(WorldObjects {
             name: world.name,
-            time: world.time,
             initial_prompt: world.initial_prompt,
             storyteller_summary: world.storyteller_summary,
             gm_notes: world.gm_notes,
@@ -10769,10 +10768,6 @@ mod tests {
             (second.objects[0].object_type, second.objects[0].id),
             "the next cursor advances the stable type/id index"
         );
-        // The world's current time is present state, distinct from any turn's
-        // recorded prompt parts. `WorldObjects` is not a `PromptPart`, so the type
-        // system already prevents `request_for_prompt_parts` from consuming it.
-        assert_eq!(objects.time, 0, "a fresh world starts at time 0");
     }
 
     #[tokio::test]

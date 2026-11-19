@@ -359,7 +359,7 @@ enum InspectData {
         caused_by: Vec<i64>,
         nodes: Vec<ChatTurnNode>,
     },
-    Inference(RecordedInference),
+    Inference(Box<RecordedInference>),
     /// `chats` is never empty: a plain player/NPC/Storyteller agent has
     /// exactly one section here, with no parents and no head, rendered
     /// exactly as the single linear view always has been.
@@ -607,7 +607,7 @@ fn fetch_selection(
         InspectSelection::Inference(inference_id) => fetch_json(
             format!("/world/{world_id}/inspect/inferences/{inference_id}"),
             "inference view",
-            move |inference| apply(InspectData::Inference(inference)),
+            move |inference| apply(InspectData::Inference(Box::new(inference))),
             state.error,
         ),
         InspectSelection::AgentHistory {
@@ -1229,7 +1229,7 @@ fn inspect_pane(
                             }
                         }.into_any(),
                         Some(InspectData::Inference(inference)) => view! {
-                            <InferenceCard inference selection agents live_tokens/>
+                            <InferenceCard inference=*inference selection agents live_tokens/>
                         }.into_any(),
                         Some(InspectData::AgentHistory { agent_id, chats }) => view! {
                             <AgentHistoryView world_id agent_id chats agents selection/>
@@ -2286,7 +2286,7 @@ fn ObjectsView(
     initial: WorldObjects,
     selection: RwSignal<Option<InspectSelection>>,
 ) -> impl IntoView {
-    let world_title = format!("{} (time {})", initial.name, initial.time);
+    let world_title = initial.name.clone();
     let storyteller_summary = initial.storyteller_summary.clone();
     let initial_prompt = initial.initial_prompt.clone();
     let gm_notes = initial.gm_notes.clone();

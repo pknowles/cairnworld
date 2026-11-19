@@ -1540,6 +1540,9 @@ reject it.
 
 ## Unified game time and activities
 
+Dialogue initiation as a short resource is shelved until the user decides how an
+initiating speech differs from a reply; everything below about it waits for that.
+
 Authority: Game turns and time, Character game objects, Move/CombatMove, Wait,
 EndTurn, Attack, ReplaceActivity and AddEffect/RemoveEffect. These rules govern
 players and NPCs through the same action admission. There is no combat-mode

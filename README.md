@@ -44,8 +44,10 @@ $env:HF_HOME = "$PWD/models/huggingface"
 cargo build --locked --bin cairnworld -j 4
 ```
 
-The first build compiles CUDA kernels and can take tens of minutes. Cargo reuses
-those artifacts on subsequent builds.
+The first build compiles CUDA kernels and takes about an hour on this machine, nearly
+all of it one single-threaded file, `gdn.cu` in mistral.rs (measured: every other
+kernel finishes in under a minute). Cargo reuses those artifacts on subsequent builds,
+but each worktree has its own `target`, so a new worktree pays the hour again.
 
 `HF_HOME` above reuses the downloaded model metadata. CUDA headers, compiler,
 ARM64 import libraries, and runtime DLLs must come from the same toolkit.
@@ -81,7 +83,10 @@ git -c protocol.file.allow=always \
     submodule update --init
 ```
 
-Then build as above, in PowerShell with `CUDAFORGE_HOME` set.
+Then build as above, in PowerShell with `CUDAFORGE_HOME` set. nvcc takes an hour for
+one file, `gdn.cu`. To skip it, copy the compiled `gdn-*.o` from an existing
+worktree's `target/debug/build/mistralrs-core-*/out/` into the new worktree's
+matching directory (it appears once the build starts). Untested.
 
 ## Browser development
 

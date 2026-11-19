@@ -1,6 +1,7 @@
 # Unified game time, activities and short actions
 
-Pending design clarification, implementation and verification.
+In progress. Built so far: character ready-time columns and the `end_turn` tool for players and NPCs
+(see implementation_reference.md, Character time). Not complete.
 
 ## Goal and authority
 
@@ -99,6 +100,12 @@ starts the action; there is no world "now") and immediate tool-call order as dec
 | General scheduled-event engine or replayable action workflow | Could represent arbitrary future operations | Adds a framework and replay state beyond the activity data needed here. Avoid. |
 
 ## Checkpoint: time state and short-action admission
+
+Shelved by the user (2026-11-17) until they have decided it: dialogue initiation as a
+short resource, i.e. how to tell an initiating speech from a reply. Until then there
+is no dialogue-initiation ready time, speech is not admitted by readiness and does not
+interrupt activities. Move and Action ready times, EndTurn and character time
+derived from them (the earliest ready time, or the activity end when busy) come first.
 
 - Inspect current world/character time columns and constructor defaults. Migrate
   necessary values into the agreed activity/resource representation and update

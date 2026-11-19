@@ -385,6 +385,9 @@ summary_request = """\
 # Shared by the player agent and NPCs, so the two always read the same.
 # NPCs also get an eagerness argument, described under [npc].
 # ---------------------------------------------------------------------------
+[shared_tools.end_turn]
+description = "Do nothing more this turn: wait ten seconds before you can act again."
+
 [shared_tools.speak]
 description = """\
     Speak. A public speech is heard by everyone present, even when you address one \
