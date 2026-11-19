@@ -115,22 +115,27 @@ something reads it.
    character is ever offered to a model before its completion exists:
    a. The activity table (a row exists only while busy); a character's time is its activity
       end while busy, the earlier of its ready times otherwise; a busy character's actions
-      other than speech are refused with the time it is busy until; completion in the world
+      other than speech and `ask_gm` (which take no time) are refused with the time it is busy
+      until; completion in the world
       worker. An activity is due when its end is no later than every idle player's time and
       every other activity end in its interaction group. It is consumed before inference so
       a failure cannot replay it; a GM turn then narrates what happened. Idle NPCs do not
       hold time back until step 3. Tested with activities inserted directly, because no tool
       starts one yet.
-   b. `wait` with an explicit duration longer than ten seconds, through GM approval. A busy
-      NPC must not fail its discussion by proposing an action (the busy refusal is a tool
-      rejection, which an NPC proposal never goes through): while busy an NPC is offered only
-      speech and `end_turn`.
-   c. GM-assigned durations: `attempt` (look, investigate, open, ask), `move` and `take` are
+   b. Two ways to start an activity, both writing the same activity row (user, 2026-11-19:
+      both are wanted): the player's `wait` with an explicit duration longer than ten
+      seconds, through GM approval, with the GM narrating what was seen once it ends; and
+      the GM's `replace_activity` (ReplaceActivity: knocked out, paralysed, forced travel),
+      which replaces any current activity. A busy NPC must not fail its discussion by
+      proposing an action (the busy refusal is a tool rejection, which an NPC proposal
+      never goes through): while busy an NPC is offered only speech, `ask_gm` and `end_turn`.
+   c. GM-assigned durations: `attempt` (look, investigate, open), `move` and `take` are
       approved with a duration chosen by the GM, as declared ("require the GM to return how
       much time"; "for Move, the GM adds the duration"; the user added `take`, 2026-11-18).
       The tool shape (a separate approval tool or a duration argument) is chosen by
       measuring the real GM, since the approve tool is where optional arguments were
-      measured risky.
+      measured risky. What a duration under ten seconds does is an open question for the
+      user; `ask_gm` never takes one.
    Speech still costs no time (dialogue initiation is shelved), so a player who only talks
    does not advance time.
 3. NPC turns in the same ordering. Decided by the user (2026-11-18): NPC responses to what

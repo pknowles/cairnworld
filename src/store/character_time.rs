@@ -56,8 +56,9 @@ impl Store {
         Ok(())
     }
 
-    /// A busy character may only speak: any other action would interrupt its activity, and
-    /// until it ends, is interrupted or is stopped it cannot do two things at once.
+    /// A busy character may only speak or ask the GM, which take no time: any other action would
+    /// interrupt its activity, and until it ends, is interrupted or is stopped it cannot do two
+    /// things at once.
     pub(super) async fn refuse_while_busy(
         transaction: &mut Transaction<'_, Sqlite>,
         character_id: i64,
@@ -71,7 +72,7 @@ impl Store {
         .with_context(|| format!("checking whether character {character_id} is busy"))?;
         match busy {
             Some(busy) => reject(format!(
-                "You are busy until {} ({}). Until then you can only speak.",
+                "You are busy until {} ({}). Until then you can only speak or ask the GM.",
                 game_clock(busy.ends),
                 busy.description
             )),

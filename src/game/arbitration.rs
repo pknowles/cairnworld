@@ -190,7 +190,7 @@ struct Arbitration<B> {
     presented: PresentedActions,
     budget: Budget,
     chat: AgentChat,
-    /// The question, when the action is an `ask` of the GM: it is answered to
+    /// The question, when the action is an `ask_gm` of the GM: it is answered to
     /// the asker or rejected, nothing else.
     question: Option<String>,
     narrate: NarrationTools,

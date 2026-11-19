@@ -1088,7 +1088,7 @@ unless the chosen response is incompatible with it, the character abandons it,
 or circumstances make continuing impossible. Being knocked unconscious, for
 example, interrupts an activity regardless of the character’s preference.
 
-Many actions, such as Look/Investigate/Open/Ask, require the GM to return how
+Many actions, such as Look/Investigate/Open, require the GM to return how
 much time until that action would end.
 
 There is no explicit global game time. The code instead keeps track of the next
@@ -1266,8 +1266,8 @@ indirectly explains why this happened to connect the character with the story.
 - Accept - a character's agent must approve an item being given to them or taken
   from them. If it's a player character, the agent would ask the player if they
   accept and make the returning call appropriately.
-- Look/Investigate/Open/Ask/Gesture - more of a catch-all chat-with-the-gm where
-  the GM may update world state as a result. The character agent may want more
+- Look/Investigate/Open/Gesture - more of a catch-all chat-with-the-gm where the
+  GM may update world state as a result. The character agent may want more
   information about their surroundings from the GM, to clarification something
   previously said or to actually spend time searching for something. The GM may
   additionally require a save or advance time. The GM may reject the request
@@ -1282,6 +1282,13 @@ indirectly explains why this happened to connect the character with the story.
   the player agent's prompt suggests to include the text "risk
   aside/nevertheless, spending the action to...". An alternative would be a
   separate confirmation dialog.
+- AskGM - a call to ask the GM a question about the game rules or the situation,
+  such as "what time is it?" or "how many enemies do we see?". Not used to
+  interact with other characters (that's Say, evnen when asking questions to
+  other characters). Generally the GM should reply only to the asking player.
+  However, the question may trigger the GM to make some declaration about the
+  situation which may need to be narrated to other characters. E.g. saying to
+  the player party how many enemies they see.
 - Wait - waits a given amount of time. EndTurn is the combat version. This could
   default to waiting to catch up to world time (e.g. waiting for another PC to
   finish doing something). Once complete, the GM should narrate the wait, e.g.

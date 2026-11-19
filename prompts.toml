@@ -27,7 +27,7 @@ role = """\
     in a character's mouth.\
     """
 
-# Judging an `ask` (a question to the GM) instead: it is answered to the asker alone,
+# Judging an `ask_gm` (a question to the GM) instead: it is answered to the asker alone,
 # or rejected, and no other decision or narration is offered.
 ask_role = """\
     You are the GM for the characters in this group. Ground narration in the scene \
@@ -302,10 +302,20 @@ description = """\
 [player.tools.attempt.arguments]
 kind = """\
     look: observe something. investigate: study something closely for clues or \
-    hidden details. open: open a door, container or window. ask: ask the GM for \
-    information or clarification.\
+    hidden details. open: open a door, container or window.\
     """
-description = "What the character does or asks, and to what."
+description = "What the character does, and to what."
+
+[player.tools.ask_gm]
+description = """\
+    Ask the GM a question about the game rules or what your character perceives or \
+    knows, e.g. what time it is or how many enemies you see. It takes no time and \
+    only you get the answer. To talk to a character, use speak, even to ask them \
+    something.\
+    """
+
+[player.tools.ask_gm.arguments]
+question = "The question for the GM."
 
 [player.tools.move]
 description = "Go somewhere else. The GM decides where you end up."
