@@ -1541,7 +1541,8 @@ reject it.
 ## Unified game time and activities
 
 Dialogue initiation as a short resource is shelved until the user decides how an
-initiating speech differs from a reply; everything below about it waits for that.
+initiating speech differs from speech given in response to something observed;
+everything below about it waits for that.
 
 Authority: Game turns and time, Character game objects, Move/CombatMove, Wait,
 EndTurn, Attack, ReplaceActivity and AddEffect/RemoveEffect. These rules govern
@@ -1569,8 +1570,8 @@ opportunity, keeping characters together. Next idle time is the earliest ready
 time after current actions complete. An active long activity does not become idle
 merely because a short resource is unused. The calculation must still admit responses and
 voluntary stopping before completion: a response or stop request to a perceived event
-is offered when the event is delivered, outside the ready-time ordering, because a reply
-is not an action and uses no resource.
+is offered when the event is delivered, outside the ready-time ordering, and uses no
+resource. What the character then chooses, speech or an action, is admitted like any other.
 
 Long activities begin observably on approval, with GM-assigned duration greater
 than the short interval. They are intentions, not pre-applied completed outcomes.
@@ -1590,11 +1591,11 @@ action, voluntary abandonment or circumstances making continuation impossible
 interrupts it. GM can impose a replacement such
 as unconsciousness. Responses still obey resource readiness and character
 capability: being invited to respond is not permission for another attack.
-Dialogue initiation is an action with a short resource cost; a conversational
-reply is not itself another action. Discussing or promising an action does not
+Dialogue initiation is an action with a short resource cost; responding in
+conversation is not itself another action. Discussing or promising an action does not
 perform it or replace the current activity. Combat moves, combat actions and
 dialogue initiation interrupt the actor's long activity as declared; the
-recipient's reply does not itself interrupt theirs. Compatibility with an activity
+recipient's response does not itself interrupt theirs. Compatibility with an activity
 is the GM's case-by-case judgment, not a fixed speech/activity classification that
 must be designed first. This timing mechanism does not promise conversations
 terminate.
@@ -1634,7 +1635,7 @@ delivery as other observable events, including NPC recipients.
   implicitly (DEX roll in Rust, never an LLM tool call) and keeps it until the next reset.
 - Implement GM-assigned duration/action costs for generic attempts through the
   shared activity/resource path; a fixed classification of every request is not
-  a prerequisite. Preserve response opportunities and the initiation/reply distinction.
+  a prerequisite. Preserve response opportunities and the initiation/response distinction.
 - Use explicit-duration Wait. Catch-up waiting is an optional future default.
 - Travel approval starts an activity; GroupTravel performs the transition after
   its end time. Reuse this lifecycle when implementing travel.
@@ -1774,7 +1775,7 @@ chat-turn completes successfully and its agent call stack unwinds. This follows
 in [NPC Interaction](user_declarations.md#npc-interaction). For narration inside a
 player action, the GM's terminal narration ends the child GM call; the player
 agent can still continue after that narration is delivered. It is completion of
-the enclosing player turn, not merely that GM call, that admits automatic replies.
+the enclosing player turn, not merely that GM call, that admits automatic NPC responses.
 Standalone presence work has its own originating turn. InterventionCheck's
 explicit child decisions are different: they run inside the turn to help resolve
 its action, not as automatic follow-up discussion.
@@ -1830,7 +1831,7 @@ overlap through each utterance's prefix, only to its actual hearers. Otherwise
 choose one tied proposal randomly and record the selection.
 Unselected proposals are superseded, not failed or executed tools. After a
 committed event, NPCs reconsider against the new history instead of executing
-stale replies. All-DoNothing consumes the pending sources; unchanged history does not trigger
+stale responses. All-DoNothing consumes the pending sources; unchanged history does not trigger
 another check. Recheck actor eligibility, hearers and interaction group membership before
 executing any selected action through the ordinary shared character action path.
 Collect each NPC decision with one recorded inference and exactly one terminal
@@ -1845,7 +1846,7 @@ After the originating stack unwinds, each selected utterance uses a fresh GM
 agent turn and ordinary approve_action/reject_action for its presented action ID.
 Each approval commits its own utterance and hearing adjustments independently;
 a later rejection or failure does not undo earlier speech. Yield to the world
-worker between utterances; NPC reply collection waits until the selected set
+worker between utterances; NPC response collection waits until the selected set
 finishes, but human input can supersede stale remaining intentions. There is no
 batch approval tool or all-or-nothing multi-utterance transaction. Repeated resolution
 returns that action's recorded outcome without another delivery. GM approval is

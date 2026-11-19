@@ -27,7 +27,7 @@ pub enum ClientEvent {
     Message {
         text: String,
     },
-    /// Raise a hand: NPC replies in the character's interaction group wait for the player.
+    /// Raise a hand: NPC responses in the character's interaction group wait for the player.
     Interrupt,
     /// Lower this player's own hand; does nothing without one.
     NeverMind,

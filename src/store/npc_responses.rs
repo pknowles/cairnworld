@@ -168,7 +168,7 @@ pub struct ExecutionClaim {
     pub root_chat_turn_id: i64,
     pub chat_turn_id: i64,
     pub pending: PendingAction,
-    /// Other replies were chosen alongside this one, composed without hearing it.
+    /// Other responses were chosen alongside this one, composed without hearing it.
     pub tied: bool,
 }
 
@@ -1178,15 +1178,15 @@ impl Store {
         )
         .fetch_all(&mut *transaction)
         .await
-        .context("listing the selected replies")?;
+        .context("listing the selected responses")?;
         let character_id = sqlx::query_scalar!(
             "SELECT character_id FROM npc_candidate              WHERE collection_id = ? AND selected = 1 AND execution_chat_turn_id IS NULL              ORDER BY character_id LIMIT 1",
             collection.id,
         )
         .fetch_optional(&mut *transaction)
         .await
-        .context("finding the next selected reply")?
-        .with_context(|| format!("collection {} has no selected reply left", collection.id))?;
+        .context("finding the next selected response")?
+        .with_context(|| format!("collection {} has no selected response left", collection.id))?;
         let Some(Decision::Propose(proposal)) = decided
             .into_iter()
             .find(|candidate| candidate.character_id == character_id)
@@ -1244,7 +1244,7 @@ impl Store {
 
     /// The GM has dealt with this utterance: end the step with the
     /// discussion's budget checkpoint. The collection stays selected while chosen
-    /// replies remain.
+    /// responses remain.
     pub async fn finish_npc_execution(&self, claim: &ExecutionClaim, spent: u32) -> Result<()> {
         let mut transaction = self
             .pool

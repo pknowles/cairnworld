@@ -2368,7 +2368,7 @@ mod tests {
                 .unwrap();
         // The captured opening had both NPCs listening. This fixture split
         // Toma into another interaction group, so only Mara answers the opening here.
-        responses.pop().expect("the captured Toma reply");
+        responses.pop().expect("the captured Toma response");
         // The third recorded response answered the compaction summary request.
         let summary = responses.remove(2);
         let (backend, captured_requests) = ScriptedBackend::new(responses);

@@ -784,7 +784,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   piece lets others act), Select (highest
   eagerness; a tie of speech all win, any other tie is picked at random), Execute (one selected utterance per step:
   a pending action for that NPC and an ordinary single-action GM turn through
-  `arbitrate`, so tied replies are approved one at a time and the round stays
+  `arbitrate`, so tied responses are approved one at a time and the round stays
   selected until all are done; the selected set's own speech does not
   supersede it, human input or other speech does, and the follow-up round
   waits for the set to finish). Discussions share the root turn's `Budget`
