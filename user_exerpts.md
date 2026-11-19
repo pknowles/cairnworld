@@ -1780,3 +1780,25 @@ Then corrected (2026-11-17), as a starting idea to revise after playtesting:
 > yes, acceptable for now. actually in your example we probably don't want to change the duration so
 > we might adjust things so that they carry over their busy time. if currenty available it syncs;
 > otherwise add their remaining activity time before joining
+
+## 2026-11-18: NPCs take turns, and a response to something observed is not a "reply"
+
+Asked whether NPC responses to what they observe stay as they are with NPC turns added when an
+NPC is next in time order, or are replaced by turns:
+
+> 1. add turns
+
+> but make sure you (and the code) does not call responses to things happening a "reply";
+> characters have a chance to respond to things they observe in general. they may speak but they
+> may act. it is not a "reply"
+
+On NPCs and EndTurn, correcting the agent's claim that NPCs only decide in response to something
+they heard:
+
+> NPCs absolutely have an end_turn; how else would they end their turn in combat. "NPCs only decide
+> in response to something they heard" is something you are hallucinating - I am the designer of
+> this game; not you.
+
+Agent note, not said by the user: `reply` remains in the code for a model's output and for a
+player's answer to the GM's intervention question (`pending_reply`, `reply_deadline`); whether those
+are renamed is for the user to decide.
