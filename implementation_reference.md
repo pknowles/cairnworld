@@ -654,9 +654,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   actor: they receive the scene, everyone else is told they arrive.
   Subsequent player messages expose creation or location-action tools
   according to durable character state. `attempt` (`kind` of
-  look, investigate, open or ask, plus a description) goes through the shared
+  look, investigate or open, plus a description) goes through the shared
   action path (`action_tools`); the GM reads the kind in the request and, once
-  approved, it changes no state: the GM's narration is the result. An `ask` is
+  approved, it changes no state: the GM's narration is the result. `ask_gm`
+  (`question`; takes no time, allowed while busy) is
   routed by `Game::arbitrate` (`asked_question`) to a request with `gm.ask_role` and
   only the `answer` tool (`NarrationTools::asking`) and `reject_action`; both end the
   turn and reach the asker alone. `take` and `speak` have their own arguments.
@@ -819,7 +820,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `Store::end_turn`, which moves both ready times to at least ten seconds after the character's time
   and never earlier. A player agent calls it in `Game::action_tools`; an NPC offers it as one of its
   decisions (`Decision::EndTurn`), applied once in `Game::ask_npc`. A busy character's actions other
-  than `speak` are refused in `create_pending_action_in` with the time it is busy until
+  than `speak` and `ask_gm` are refused in `create_pending_action_in` with the time it is busy until
   (`refuse_while_busy`). The world worker's `Automatic::ActivityEnds` runs when
   `Store::next_due_activity` finds an activity whose end is no later than every idle player's time
   and every other activity end in its interaction group (idle NPCs do not hold time back yet);

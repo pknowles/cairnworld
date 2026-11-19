@@ -1519,19 +1519,21 @@ no fractional inventory system or general crafting/recipe framework.
 | SpawnItem/SpawnNPC | GM submits a typed proposal to Storyteller; its approval creates the object through the same validated constructors and records the source. |
 | Edit notes | Whole-value and exact-text edits on authorized object fields/note values; Storyteller reads its own notes, GM reads authorized notes from both roles but edits only GM notes. |
 
-Expose `look`, `investigate`, `open`, `ask` and `gesture` as one `attempt` character tool: a
-`kind` selecting observe, examine/search, attempt to open, or ask the GM for
-information/clarification, or gesture, plus a description. One tool keeps
-the model-facing tool definitions small (four near-identical definitions were
-44% of a player agent's tool text). Preserve the chosen kind and description in
-the recorded request and GM context. Shared submission, authorization and
-arbitration do not imply identical fictional effects or separate executors. Ask
-addresses the GM; spoken questions to characters still use Speak. An ask is judged in a
-request of its own that offers the GM only `answer` (delivered to the asker alone, and it
-approves the ask) and `reject_action` (its reason is delivered to the asker alone); the GM's
-other decisions and narration are not offered, so an ask cannot be approved and narrated
-to the interaction group. Existing action rules and world-state operations determine what
-can actually happen; a new tool name does not itself implement missing mechanics.
+Expose `look`, `investigate`, `open` and `gesture` as one `attempt` character tool: a
+`kind` selecting observe, examine/search, attempt to open, or gesture, plus a
+description. One tool keeps the model-facing tool definitions small (four
+near-identical definitions were 44% of a player agent's tool text). Preserve the
+chosen kind and description in the recorded request and GM context. Shared
+submission, authorization and arbitration do not imply identical fictional effects
+or separate executors. Asking the GM is its own `ask_gm(question)` tool
+(user_declarations.md: AskGM): it consumes no time, so it is never given a duration
+or an activity, and a busy character may still ask. Spoken questions to characters
+still use Speak. An ask is judged in a request of its own that offers the GM only
+`answer` (delivered to the asker alone, and it approves the ask) and `reject_action`
+(its reason is delivered to the asker alone); the GM's other decisions and narration
+are not offered, so an ask cannot be approved and narrated to the interaction group.
+Existing action rules and world-state operations determine what can actually happen;
+a new tool name does not itself implement missing mechanics.
 
 Likewise expose take, give, drop and place as one `transfer` tool: a `kind`, the
 `item`, `to` (the receiving character for give, where within the location for

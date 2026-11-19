@@ -118,6 +118,14 @@ fn action_kinds() -> Result<Vec<ActionKind>> {
         },
         ActionKind {
             definition: prompts.player.tools.tool(
+                "ask_gm",
+                serde_json::to_value(schema_for!(AskGmAction))
+                    .expect("ask_gm action schema should serialize"),
+            )?,
+            validate: validate_ask_gm_action,
+        },
+        ActionKind {
+            definition: prompts.player.tools.tool(
                 "attempt",
                 serde_json::to_value(schema_for!(AttemptAction))
                     .expect("attempt action schema should serialize"),
@@ -1534,21 +1542,28 @@ where
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AttemptAction {
-    // The GM reads it in the request; Rust only routes an `ask`.
-    kind: AttemptKind,
+    // The GM reads it in the request; Rust does not act on it.
+    #[serde(rename = "kind")]
+    _kind: AttemptKind,
     // What the character does, and to what.
     description: String,
 }
 
 // The ways to attempt something; they differ only in the intent the GM reads.
-#[derive(Deserialize, JsonSchema, PartialEq)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 #[schemars(inline)]
 enum AttemptKind {
     Look,
     Investigate,
     Open,
-    Ask,
+}
+
+// A question for the GM. It takes no time and is answered to the asker alone.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AskGmAction {
+    question: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1569,13 +1584,20 @@ struct TakeAction {
     _committed: bool,
 }
 
-/// The question, when this action is an `ask` of the GM.
+/// The question, when this action is an `ask_gm`.
 fn asked_question(pending: &PendingAction) -> Option<String> {
-    if pending.tool != "attempt" {
+    if pending.tool != "ask_gm" {
         return None;
     }
-    let action: AttemptAction = serde_json::from_str(&pending.args).ok()?;
-    (action.kind == AttemptKind::Ask).then_some(action.description)
+    let action: AskGmAction = serde_json::from_str(&pending.args).ok()?;
+    Some(action.question)
+}
+
+fn validate_ask_gm_action(arguments: &str) -> Result<()> {
+    let action: AskGmAction =
+        serde_json::from_str(arguments).context("parsing ask_gm action arguments")?;
+    ensure!(!action.question.trim().is_empty(), "the question is empty");
+    Ok(())
 }
 
 fn validate_attempt_action(arguments: &str) -> Result<()> {
@@ -5082,14 +5104,14 @@ mod tests {
                 .begin_chat_turn(member.world_id, "real GM privacy test")
                 .await
                 .unwrap();
-            let arguments = serde_json::json!({"kind": "ask", "description": question}).to_string();
+            let arguments = serde_json::json!({"question": question}).to_string();
             let pending = if asker == "player" {
                 let requesting = crate::store::record_tool_call_for_test(
                     &store,
                     store.agent_chat(member.agent_id).await.unwrap(),
                     Some(chat_turn.id),
                     "ask-1",
-                    "attempt",
+                    "ask_gm",
                     &arguments,
                 )
                 .await;
@@ -5098,7 +5120,7 @@ mod tests {
                         &store.player_actor(&member).await.unwrap(),
                         chat_turn.id,
                         requesting,
-                        "attempt",
+                        "ask_gm",
                         &arguments,
                     )
                     .await
@@ -5109,7 +5131,7 @@ mod tests {
                     store.npc_chat(toma_id).await.unwrap(),
                     Some(chat_turn.id),
                     "ask-1",
-                    "attempt",
+                    "ask_gm",
                     &arguments,
                 )
                 .await;
@@ -5119,7 +5141,7 @@ mod tests {
                         toma_id,
                         chat_turn.id,
                         requesting,
-                        ("attempt", &arguments),
+                        ("ask_gm", &arguments),
                         None,
                     )
                     .await
@@ -6189,18 +6211,18 @@ mod tests {
                 .begin_chat_turn(first.world_id, "real GM ask")
                 .await
                 .unwrap();
-            let arguments = serde_json::json!({"kind": "ask", "description": question}).to_string();
+            let arguments = serde_json::json!({"question": question}).to_string();
             let requesting = crate::store::record_tool_call_for_test(
                 &store,
                 chat,
                 Some(chat_turn.id),
-                "attempt-ask",
-                "attempt",
+                "ask-gm",
+                "ask_gm",
                 &arguments,
             )
             .await;
             let pending = store
-                .create_pending_action(&actor, chat_turn.id, requesting, "attempt", &arguments)
+                .create_pending_action(&actor, chat_turn.id, requesting, "ask_gm", &arguments)
                 .await
                 .unwrap();
             let narration = game
@@ -8045,7 +8067,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_busy_character_can_only_speak() {
+    async fn a_busy_character_can_still_ask_the_gm() {
+        let scene = speech_scene().await;
+        for member in [&scene.first, &scene.second] {
+            scene
+                .store
+                .mark_character_present(member.character_id)
+                .await
+                .unwrap();
+        }
+        let busy = scene
+            .store
+            .player_actor(&scene.first)
+            .await
+            .unwrap()
+            .character_id();
+        insert_activity(&scene.store, busy, 0, 60).await;
+        scene.responses.lock().unwrap().extend([
+            tool_call(
+                "ask_gm",
+                serde_json::json!({"question": "What is the hut built from?"}),
+            ),
+            tool_call(
+                "answer",
+                serde_json::json!({"action_id": 1, "answer": "Warped boards."}),
+            ),
+        ]);
+
+        scene
+            .game
+            .player_message(scene.first.clone(), "What is the hut built from?")
+            .await
+            .unwrap();
+        wait_for_npc_work(&scene).await;
+
+        assert_eq!(
+            narrations(&scene.store, &scene.first).await,
+            ["Warped boards."]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_busy_character_can_only_speak_or_ask_the_gm() {
         let scene = speech_scene().await;
         let busy = scene
             .store
@@ -8075,7 +8138,7 @@ mod tests {
         assert_eq!(pending, 0, "the action never reached the GM");
         let told = format!("{:?}", scene.requests.lock().unwrap()[1].messages);
         assert!(
-            told.contains("You are busy until 00:01:00 (resting). Until then you can only speak."),
+            told.contains("You are busy until 00:01:00 (resting). Until then you can only speak or ask the GM."),
             "the character is told why and until when: {told}"
         );
     }
@@ -8613,7 +8676,7 @@ mod tests {
         assert_eq!(narrations(&scene.store, &scene.first).await.len(), 1);
     }
 
-    /// An `ask` is a question to the GM: it offers only `answer` and
+    /// An `ask_gm` is a question to the GM: it offers only `answer` and
     /// `reject_action`, and the answer reaches the asker alone.
     #[tokio::test]
     async fn the_gm_answers_an_ask_to_the_asker_alone_or_rejects_it() {
@@ -8625,12 +8688,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let ask = |question: &str| {
-            tool_call(
-                "attempt",
-                serde_json::json!({"kind": "ask", "description": question}),
-            )
-        };
+        let ask = |question: &str| tool_call("ask_gm", serde_json::json!({"question": question}));
         scene.responses.lock().unwrap().extend([
             ask("What is the hut built from?"),
             tool_call(
@@ -13452,7 +13510,7 @@ mod tests {
             .collect();
         assert_eq!(
             counts,
-            [("GM", 11), ("player", 6), ("asked player", 5), ("NPC", 6)]
+            [("GM", 11), ("player", 7), ("asked player", 6), ("NPC", 7)]
         );
     }
 
@@ -13771,14 +13829,10 @@ mod tests {
         );
     }
 
-    /// Whether any decision was `attempt` of kind `ask`, the question for the GM.
+    /// Whether any decision was `ask_gm`, the question for the GM.
     fn asked_the_gm(decisions: &[Content]) -> bool {
         decisions.iter().any(|decision| match decision {
-            Content::ToolCalls(calls) => calls.iter().any(|call| {
-                call.name == "attempt"
-                    && serde_json::from_str::<serde_json::Value>(&call.arguments)
-                        .is_ok_and(|arguments| arguments["kind"] == "ask")
-            }),
+            Content::ToolCalls(calls) => calls.iter().any(|call| call.name == "ask_gm"),
             Content::Text(_) => false,
         })
     }
@@ -13802,8 +13856,8 @@ mod tests {
         decisions
     }
 
-    /// The live game started with Toma calling `attempt` (kind `ask`) with his
-    /// words in the description, and the GM then narrated those words as
+    /// The live game started with Toma calling `attempt` (kind `ask`, now the
+    /// `ask_gm` tool) with his words in the description, and the GM then narrated those words as
     /// speech, which Toma kept imitating. Everything is the real model here, from
     /// character creation through the scene narration to the NPCs' first
     /// decisions.
@@ -13923,11 +13977,7 @@ mod tests {
                 Some(("kind", "investigate")),
             ),
             ("Open the rear window.", "attempt", Some(("kind", "open"))),
-            (
-                "Ask the GM what the hut is built from.",
-                "attempt",
-                Some(("kind", "ask")),
-            ),
+            ("Ask the GM what the hut is built from.", "ask_gm", None),
             (
                 "Quietly tell Toma only that I will help him.",
                 "speak",

@@ -223,7 +223,7 @@ impl NarrationTools {
         })
     }
 
-    /// The tools for judging an `ask`, a question to the GM: its one answer
+    /// The tools for judging an `ask_gm`, a question to the GM: its one answer
     /// approves the question and reaches only the asker.
     pub fn asking<B>(game: &Arc<Game<B>>, scope: NarrationScope) -> Result<Self>
     where

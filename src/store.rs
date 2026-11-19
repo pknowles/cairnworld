@@ -3243,7 +3243,7 @@ impl Store {
             Self::character_may_act(transaction, character_id).await?,
             "character {character_id} has no active player and cannot act"
         );
-        if tool != "speak" {
+        if !matches!(tool, "speak" | "ask_gm") {
             Self::refuse_while_busy(transaction, character_id).await?;
         }
         let chat_turn_matches: Option<i64> = sqlx::query_scalar!(
@@ -3537,9 +3537,9 @@ impl Store {
         action: &PendingAction,
     ) -> Result<std::result::Result<String, String>> {
         match action.tool.as_str() {
-            // These requests only carry the character's intent to the GM; the
-            // GM's narration is their result.
-            "attempt" | "move" => Ok(Ok("approved".to_string())),
+            // These requests only carry the character's intent or question to the GM;
+            // the GM's narration is their result.
+            "attempt" | "move" | "ask_gm" => Ok(Ok("approved".to_string())),
             "take" => {
                 let arguments: TakeItemArguments = serde_json::from_str(&action.args)
                     .context("parsing stored take action arguments")?;
