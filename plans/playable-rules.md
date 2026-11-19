@@ -2,8 +2,11 @@
 
 ## Deliverable and trace
 
-Rust enforces the declared creation, character/NPC actions, inventory, damage
-and travel rules through the existing agent tools. Required history/group,
+Rust enforces the remaining creation, inventory/transfer, persuasion and travel
+rules through the existing agent tools. Core combat, equipment mechanics, shared
+saves, damage, morale and recovery are implemented by the preceding
+[Unified game time and combat](unified-game-time.md#combat-equipment-and-recovery)
+(user scope change, 2026-11-18), and are reused here. Required history/group,
 inspection, membership and presence data already exists. The preceding
 [NPC interaction](archive/npc-interaction.md) feature supplies speech delivery, response
 rounds, interruption and GM-selected intervention; extend those paths here.
@@ -11,14 +14,14 @@ rounds, interruption and GM-selected intervention; extend those paths here.
 | Slice | Declaration | Design |
 | --- | --- | --- |
 | Creation and item state | [Character creation actions](../user_declarations.md#character-creation-actions), [Game state](../user_declarations.md#game-state) | Rules and action execution |
-| SplitItem/CombineItems and morale | [Character actions](../user_declarations.md#character-actions), [GM tools](../user_declarations.md#gm-tools) | Rules and action execution |
+| SplitItem/CombineItems | [Character actions](../user_declarations.md#character-actions), [GM tools](../user_declarations.md#gm-tools) | Rules and action execution |
 | Persuasion and notes | [Character actions](../user_declarations.md#character-actions), [NPC actions](../user_declarations.md#npc-character-actions), [GM tools](../user_declarations.md#gm-tools) | Rules and action execution |
 | Player replies and travel | [Character actions](../user_declarations.md#character-actions), [GM tools](../user_declarations.md#gm-tools) | Player replies and coordinated travel |
-| Damage and timed travel | [Game turns and time](../user_declarations.md#game-turns-and-time) | Unified game time and activities; Rules and action execution |
+| Timed travel (combat moved to Unified game time) | [Game turns and time](../user_declarations.md#game-turns-and-time) | Unified game time and activities; Rules and action execution |
 
 The preceding [Unified game time](unified-game-time.md) feature supplies activity
-lifecycle, resource readiness, EndTurn, initiative, timed effects and generic
-human-response deadlines. Its unresolved timing choices and the remaining travel
+lifecycle, resource readiness, EndTurn, initiative, timed effects, generic
+human-response deadlines, shared combat stats/saves, damage, morale and recovery. Its unresolved timing choices and the remaining travel
 choices under [Product decisions](../design.md#product-decisions) must be settled
 before their dependent steps. Do not implement combat modes, turn flags or a
 global time/lead-window system alongside it.
@@ -26,14 +29,16 @@ World authoring tools already come from [Storyteller initialization](storyteller
 Creation and encounter approval integration is wired in the following
 [Storyteller gameplay](storyteller-gameplay.md) feature, not stubbed with
 unconditional approval here.
-The preceding [GM editing](gm-editing.md) feature supplies persisted relative
-placement and within-location Move/CombatMove. Extend those operations for damage
-and travel rather than implementing movement or scheduling again.
+The preceding Unified game time feature supplies within-location Move/CombatMove
+and combat; [GM editing](gm-editing.md) supplies general field/note access.
+Travel extends those operations rather than implementing movement, damage or
+scheduling again.
 
 ## Ordered changes
 
-1. In the existing character/store code, replace untyped mechanical sheet access
-   with CharacterSheet and Creating/Ready progress from design.md. Add typed
+1. Reuse the checked mechanical character/item types from Unified game time;
+   extend the character/store code with the creation fields and Creating/Ready
+   progress from design.md instead of defining another combat sheet. Add typed
    checked-in tables for backgrounds, traits, bonds, age and their starting items
    from the bundled Cairn SRD. Extend creation tools with choose/roll_background,
    choose_name, roll_traits, roll_bonds and roll_age; retain existing HP/attribute
@@ -57,17 +62,17 @@ and travel rather than implementing movement or scheduling again.
    per-membership timeout count/reset and AFK departure behaviour. Test two real player
    chats, a player who intervenes, one who answers do_nothing, a timeout, three
    timeouts in a row ending the connection, disconnect, restart with an overdue reply, and a mixed NPC and player check.
-3. Consolidate item holders as specified in design.md. Introduce typed item stats
-   for slots, armor, weapon dice and spell references; preserve separate object
-   notes. Replace the `take` tool with the `transfer` tool (`kind` take, give,
+3. Consolidate item holders as specified in design.md, reusing existing holder
+   validation and the combat plan's typed slot/armor/weapon stats, equipment state
+   and capacity rules. Add spell references as needed; preserve separate notes. Replace the `take` tool with the `transfer` tool (`kind` take, give,
    drop or place; design.md) and make all four kinds one transactional holder
    change checking current ownership and consumed approval. `approve_action`
    gains an optional location description, required for drop and place and
    stored as the item's description at its new location. `committed` and
    InterventionCheck apply to every kind. There is no acceptance step: a clear
    refusal by the receiver arrives as an intervention and the GM rejects. A
-   committed drop need not be rejected. The ten-slot capacity check may be added
-   here or later; it is not required for this step. Render the resulting
+   committed drop need not be rejected. The combat plan supplies the ten-slot capacity check;
+   apply its shared validation here. Render the resulting
    action via existing history entries. Test concurrent attempts to take one
    item, give to an NPC who objects and one who does not, drop and place with
    and without a description, committed drop, and repeated approval: exactly one
@@ -98,10 +103,10 @@ and travel rather than implementing movement or scheduling again.
    result holder, and consumed input IDs still reconstructing in old history.
    No new crafting framework
    or arbitrary fractional item ledger.
-4. Implement the shared Rust attribute-save operation before its callers: GM Save
-   takes a character, attribute, short reason and applicable difficulty modifier,
-   and returns the recorded roll/outcome. Characters do not invent or resolve the
-   roll. Use it for Bread Thief's DEX stealth check before approving the theft:
+4. Reuse the shared Rust Save operation implemented with combat (character,
+   attribute, reason and modifier, with its recorded roll/outcome). Characters
+   do not invent or resolve the roll. Use it for Bread Thief's DEX stealth check
+   before approving the theft:
    success permits feasible quiet removal; failure alerts Toma through narration
    and leaves his response to his agent. Then extend the shared speech path with
    lie's declared WIL/suspicion outcomes and BePersuaded as an NPC-owned save tool,
@@ -116,45 +121,7 @@ and travel rather than implementing movement or scheduling again.
    alternatives flow. Test heard/unheard/private conversation, persuasion,
    the existing intervention and no-response paths without a GM
    recursion cycle; inspect actual supplied context, not prose alone.
-5. Extend the shared Rust saves with damage, critical damage/scars, death, armor and recovery
-   from the bundled core rules. Add actual attack, retreat and take_damage through
-   unified timing's admission/resources and GM approval. Attack consumes the short
-   action resource with its approved effect. GM approval supplies the Cairn
-   weakness/advantage flags and applicable modifiers; Rust calculates and rolls
-   damage and applies armor, HP/STR loss, critical-damage saves and resulting
-   conditions/death. Return the result to the GM and damaged character; the GM
-   narrates without giving bystanders the numbers. Attack damage must not be
-   applied again through GM TakeDamage or note/field edits. TakeDamage stays
-   environmental harm, sharing the underlying damage calculations without giving
-   the GM control over attack results. Repeated approval must not roll or damage
-   twice. Use the agreed resource costs for
-   other operations; do not add begin_combat/end_combat or reimplement EndTurn,
-   Wait, ReplaceActivity or timed effects. Compute can_act at the shared boundary
-   and publish it; a disabled button is not enforcement. No intervention,
-   Interrupt/Never mind or unused resource grants extra permission.
-   Retreat uses the shared DEX save before the GM permits the described safe
-   Move/run; failure does not grant a consequence-free escape. Apply any allowed
-   movement through the existing movement/timing path.
-   Extend NPC interaction's tentative/committed intervention to physical contests:
-   committed intent does not bypass a shopkeeper's actual obstruction, initiative
-   or consumed allowance. Resolve checks and approved reaction effects before
-   deciding the original action, without re-entering an active GM. Exercise the
-   declared shopkeeper example; ConditionalApprove and dynamic executable rules
-   remain unimplemented ideas pending playtesting, not prerequisites here.
-   Reuse GM editing's placement and movement, and timing's activity interruption
-   when damage makes continuing impossible. Verify second-action rejection,
-   skipped resources after EndTurn, optional versus forced activity interruption,
-   repeated Interrupt/Never mind, armor/STR damage, death and environmental harm.
-   Add the GM's MoraleCheck using the shared WIL save and Cairn's morale triggers.
-   Record each NPC result for that NPC and the GM. A failed NPC gets the declared
-   flee instruction before its next ordinary turn; keep this internal instruction
-   out of perceived-event delivery. PCs have no roll or effect. NPC-only handling
-   belongs in Rust, not extra GM instructions about the exception. Test successful
-   and failed NPC checks and a mixed PC/NPC request, including the failed NPC's
-   next actual inference input. Do not build another response scheduler for morale.
-   Distant NPC opportunities use the agreed derived-time policy; do not restore
-   hourly processing from a global maximum clock. Delay remains a future idea.
-6. Add Travel/Follow(Connection/action references) using the waiting-for-replies
+5. Add Travel/Follow(Connection/action references) using the waiting-for-replies
    machinery from the second step with `Travel` replies. Collect
    PC/NPC responses, apply the approved stay/join/object policy and ask the GM
    for final arbitration with all responses visible, as with InterventionCheck.
@@ -186,6 +153,7 @@ attempt followed by harder negotiation, and confrontation that can end in combat
 or retreat. Use scripted Store/Game paths for dice/state boundaries and captured
 real-model chats for tool use and perception; do not prescribe either NPC's deal
 or treat recovering all flour as the only valid ending. Combat checks must show
-that Rust, not GM prose, determines damage and that morale failures reach the
-NPC's next turn as instructions. These are acceptance cases for the existing
+the preceding combat implementation still works with these operations: Rust
+resolves damage and morale failures reach the NPC's next turn as instructions.
+These are acceptance cases for the existing
 steps, not a separate scenario-specific tool suite.

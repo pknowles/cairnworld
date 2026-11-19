@@ -1472,8 +1472,9 @@ Consolidate item_location/item_character into `item_holder(item_id PRIMARY KEY,
 location_id, character_id, description)` with exactly one holder FK set.
 A transfer validates current holder and visibility, then changes that row with its
 recorded action in one transaction. Capacity (ten slots, bulky two, petty zero)
-and the Cairn HP restriction for a full inventory are later additions to the
-same validation. A drop or place gives the item a location description, which
+and the Cairn HP restriction for a full inventory use the same validation;
+their interaction with recovery is specified before combat integration. A drop
+or place gives the item a location description, which
 the GM supplies with its approval. Typed item
 stats hold damage dice, armor, slots and spell references; object notes hold
 fiction rather than substituting for mechanical state.

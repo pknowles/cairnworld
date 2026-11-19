@@ -4,7 +4,8 @@ Pending implementation. First deliverable: a character moves within its existing
 location, the GM edits persistent placement and relevant notes, and the next
 inference/turn reads that state before producing consistent narration. Both
 whole-value replacement and exact-text editing are required from the outset.
-The movement example uses the preceding unified timing feature: CombatMove
+The movement example reuses Move/CombatMove supplied by the preceding
+[Unified game time and combat](unified-game-time.md#combat-equipment-and-recovery): CombatMove
 updates placement immediately, while Move starts an activity whose completion
 or interruption resolves actual progress. Read/edit tools do not own another clock.
 
@@ -171,7 +172,7 @@ first version; the second checkpoint extends this measurement to retrieval.
   representation chosen above; do not automatically expand all linked bodies or
   silently omit facts needed for the current decision. Editing a shared body
   invalidates affected current scenes just as edits to local note values do.
-- Add the declared Move/CombatMove through shared character submission and GM
+- Reuse the declared Move/CombatMove from Unified game time through shared character submission and GM
   arbitration. Both use the canonical relative-placement field. CombatMove checks
   and consumes its ready resource and applies its approved short displacement
   immediately. Move starts a longer activity with GM-assigned duration; approval
@@ -182,8 +183,8 @@ first version; the second checkpoint extends this measurement to retrieval.
   edits consistent with actual progress, sees the results and ends its invocation
   with the appropriate narration tool. Later requests use persisted placement.
   Neither bookkeeping edits nor repeated field writes authorize another move or
-  complete an activity early. Reuse this movement code in Rules and travel;
-  cross-location Travel and damage/attack rules remain there.
+  complete an activity early. Combat/damage already belongs to Unified game
+  time; Rules and travel later adds cross-location Travel.
 
 ## Second checkpoint: hierarchical lookup, search and bounded notes
 
