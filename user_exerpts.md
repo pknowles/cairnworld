@@ -1802,3 +1802,16 @@ they heard:
 Agent note, not said by the user: `reply` remains in the code for a model's output and for a
 player's answer to the GM's intervention question (`pending_reply`, `reply_deadline`); whether those
 are renamed is for the user to decide.
+
+## 2026-11-18: Keep immediate attacks while considering Cairn's combined damage later
+
+On whether two attackers rolling 4 and 6 against one unarmored target should
+apply damage separately or use Cairn's single highest result:
+
+> lets go with the user declarations for now. we may want to change it later. it would encourage different gameplay, spreading damage rather than trying to target down individuals. not sure which would be better
+>
+> the only difference is that we would have to wait and resolve the round after all characters have given a response. honestly this sounds quite possible too. I might try implementing this later. for now, stick to user declarations
+
+Agent reading, not said by the user: implement immediate, separate attacks as
+already declared. Combined damage and waiting for round-wide declarations are
+possible future experiments, not part of the current combat scope.
