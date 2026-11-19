@@ -26,6 +26,22 @@ chatSockets.on("connection", socket => {
   socket.send(JSON.stringify({ type: "can_act", value: true }));
 });
 
+checkBrowser(server, async (tab, port) => {
+  const page = await realChats();
+  await tab.goto(`http://127.0.0.1:${port}/?inspect=chats`);
+  const graph = tab.locator("[data-chat-graph]");
+  await appears(tab, graph);
+  await showsEveryChat(tab, page);
+  const drawing = await readDrawing(graph);
+  checkLanes(drawing, page);
+  await checkAlignment(tab, graph, page);
+  await checkContainers(tab, graph, page, drawing);
+  // Kept for looking at: the drawing is easier to judge as a picture than in assertions.
+  await tab.locator("aside").screenshot({ path: "target/tmp/chat-graph.png" });
+  await checkNavigation(tab, port, page);
+  await checkRefreshRace(tab, port, page);
+});
+
 // Waits for `locator`, and when it never appears says what the page showed instead.
 async function appears(tab, locator) {
   try {
@@ -39,28 +55,29 @@ page: ${(await tab.content()).slice(0, 4000)}`);
   }
 }
 
-checkBrowser(server, async (tab, port) => {
-  // What the graph must show, from the real route and independent of how the page draws it.
+// What the graph must show, from the real route and independent of how the page draws it.
+async function realChats() {
   const response = await fetch(`${fixture.base}/world/${fixture.world_id}/inspect/chats`, { headers: { cookie: fixture.cookie } });
   assert.equal(response.status, 200, await response.clone().text());
   const page = await response.json();
   assert.ok(page.nodes.length >= 3, `the fixture's split leaves a source chat and two new ones: ${JSON.stringify(page.nodes)}`);
   const joined = page.nodes.filter(node => node.sources.length > 0);
   assert.ok(joined.length >= 2, "two chats continue the chat that was split");
+  return page;
+}
 
-  await tab.goto(`http://127.0.0.1:${port}/?inspect=chats`);
-  const graph = tab.locator("[data-chat-graph]");
-  await appears(tab, graph);
+// Every chat has one label, saying which group it is in, and none is repeated.
+async function showsEveryChat(tab, page) {
   for (const node of page.nodes) await appears(tab, tab.locator(`[data-chat="${node.chat_id}"]`));
   assert.equal(await tab.locator("[data-chat]").count(), page.nodes.length, "one row for each chat, none repeated");
   for (const node of page.nodes) {
     assert.match(await tab.locator(`[data-chat="${node.chat_id}"]`).innerText(), new RegExp(`chat ${node.chat_id}  group ${node.interaction_group_id}`));
   }
+}
 
-  // The drawing is real SVG, and its lanes lead exactly where the server says the chats continue. The
-  // lanes are traced here from the joins each cell of the page's own SVG declares, not from the Rust
-  // that drew them, and compared with the chats' real sources.
-  const drawing = await graph.locator("svg").evaluate(svg => {
+// The page's own SVG: its size, its shapes and the joins each cell declares.
+function readDrawing(graph) {
+  return graph.locator("svg").evaluate(svg => {
     const [, , width, height] = svg.getAttribute("viewBox").split(" ").map(Number);
     return {
       width, height,
@@ -75,6 +92,12 @@ checkBrowser(server, async (tab, port) => {
       })),
     };
   });
+}
+
+// The drawing is real SVG, and its lanes lead exactly where the server says the chats continue. The lanes
+// are traced here from the joins each cell of the page's own SVG declares, not from the Rust that drew
+// them, and compared with the chats' real sources.
+function checkLanes(drawing, page) {
   assert.equal(drawing.text, 0, "the graph is drawn with shapes, not characters");
   assert.equal(drawing.circles, page.nodes.length, "one dot for each chat");
   assert.ok(drawing.paths >= page.nodes.length, "lines are drawn as paths");
@@ -86,34 +109,107 @@ checkBrowser(server, async (tab, port) => {
   }
   assert.equal(traced.open, 0, "no lane runs off the bottom of a graph that is fully loaded");
   assert.deepEqual(traced.unused, [], "every line drawn belongs to a real edge");
+}
 
-  // Each label is level with the dot of its chat.
+// Each label is level with the dot of its chat.
+async function checkAlignment(tab, graph, page) {
   for (const node of page.nodes) {
     const dot = await graph.locator(`g[data-node-chat="${node.chat_id}"] circle`).boundingBox();
     const label = await tab.locator(`[data-chat="${node.chat_id}"]`).boundingBox();
     const middle = dot.y + dot.height / 2;
     assert.ok(middle > label.y && middle < label.y + label.height, `chat ${node.chat_id}: the dot at ${middle} is not level with its label ${label.y}..${label.y + label.height}`);
   }
+}
 
-  // Kept for looking at: the drawing is easier to judge as a picture than in assertions.
-  await tab.locator("aside").screenshot({ path: "target/tmp/chat-graph.png" });
-  // A group's name is listed once, on the group that stores it, not on each of its chats.
+// Group containers: one bar for each group, spanning exactly the lines of its chats, in the colour of the
+// group's entry in the list and of its chats' dots. A group's name is listed once, with the group, and is
+// not repeated on its chats.
+async function checkContainers(tab, graph, page, drawing) {
+  const nodeLine = new Map(drawing.cells.filter(cell => cell.chat !== null).map(cell => [cell.chat, cell.y]));
+  const bars = await graph.locator("rect[data-group-bar]").evaluateAll(rects => rects.map(rect => ({
+    group: Number(rect.dataset.groupBar), from: Number(rect.dataset.fromLine), to: Number(rect.dataset.toLine),
+  })));
+  assert.equal(bars.length, page.groups.length, "one container for each group");
   for (const group of page.groups) {
-    assert.equal(await tab.locator("aside li", { hasText: `group ${group.interaction_group_id}: ${group.interaction_group_name}` }).count(), 1);
+    const id = group.interaction_group_id;
+    const chats = page.nodes.filter(node => node.interaction_group_id === id);
+    const lines = chats.map(node => nodeLine.get(node.chat_id));
+    const bar = bars.find(candidate => candidate.group === id);
+    assert.deepEqual([bar.from, bar.to], [Math.min(...lines), Math.max(...lines)], `group ${id}'s container spans exactly its chats`);
+    const swatch = await tab.locator(`[data-group-swatch="${id}"]`).evaluate(element => getComputedStyle(element).backgroundColor);
+    for (const node of chats) {
+      const dot = await graph.locator(`g[data-node-chat="${node.chat_id}"] circle`).evaluate(circle => getComputedStyle(circle).fill);
+      assert.equal(dot, swatch, `chat ${node.chat_id}'s dot is its group's colour`);
+      assert.doesNotMatch(await tab.locator(`[data-chat="${node.chat_id}"]`).innerText(), new RegExp(group.interaction_group_name), "a group's name is not repeated on its chats");
+    }
+    const listed = tab.locator("aside li", { hasText: `group ${id}: ${group.interaction_group_name}` });
+    assert.equal(await listed.count(), 1, `group ${id} is listed once`);
   }
+}
 
-  // Selecting a chat opens that chat's own history.
+// Selecting a chat opens that chat's own history, and the graph can be opened again and refreshed.
+async function checkNavigation(tab, port, page) {
   const newest = page.nodes[0];
   await tab.locator(`[data-chat="${newest.chat_id}"]`).click();
   await tab.waitForURL(`http://127.0.0.1:${port}/?inspect=history&agent=${newest.agent_id}&chat=${newest.chat_id}`);
-
-  // Refreshing starts a new snapshot and draws the same graph again, without repeating a chat.
   await tab.locator("aside").getByRole("button", { name: "Chats", exact: true }).click();
   await tab.locator("[data-chat-graph]").waitFor();
   await tab.getByRole("button", { name: "Refresh" }).click();
   await tab.waitForFunction(count => document.querySelectorAll("[data-chat]").length === count, page.nodes.length);
-  assert.equal(await tab.locator("[data-chat]").count(), page.nodes.length);
-});
+  assert.equal(await tab.locator("[data-chat]").count(), page.nodes.length, "a refresh draws each chat once");
+}
+
+// A refresh while an older page is still on its way must not draw that page into the new graph. The pages
+// are made one chat each, and older-page requests are held until released, so the order is ours.
+async function checkRefreshRace(tab, port, page) {
+  const held = [];
+  const waiting = [];
+  let holding = true;
+  await tab.route(url => url.pathname.endsWith("/inspect/chats"), async route => {
+    const url = new URL(route.request().url());
+    url.searchParams.set("limit", "1");
+    if (holding && url.searchParams.has("before")) {
+      held.push({ route, url: url.toString() });
+      for (const wake of waiting.splice(0)) wake();
+      return;
+    }
+    await route.continue({ url: url.toString() });
+  });
+  const heldAtLeast = async count => {
+    const deadline = Date.now() + 10000;
+    while (held.length < count) {
+      assert.ok(Date.now() < deadline, `expected ${count} older-page requests held, saw ${held.length}`);
+      await Promise.race([new Promise(resolve => waiting.push(resolve)), new Promise(resolve => setTimeout(resolve, 500))]);
+    }
+  };
+  const chatsDrawn = () => tab.evaluate(() => [...document.querySelectorAll("[data-chat]")].map(button => button.dataset.chat));
+  const settle = () => tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const newest = [String(page.nodes[0].chat_id)];
+
+  await tab.goto(`http://127.0.0.1:${port}/?inspect=chats`);
+  await appears(tab, tab.locator("[data-chat-graph]"));
+  await heldAtLeast(1);
+  assert.deepEqual(await chatsDrawn(), newest, "the first page holds the newest chat only");
+
+  // Refresh: the page starts over, and asks for its own older page, which is held as well.
+  await tab.getByRole("button", { name: "Refresh" }).click();
+  await heldAtLeast(2);
+  assert.deepEqual(await chatsDrawn(), newest, "the refreshed graph starts with the newest chat");
+
+  // The answer to the page asked for before the refresh arrives now. It belongs to a graph that was replaced.
+  const [stale] = held.splice(0, 1);
+  const staleArrived = tab.waitForResponse(response => response.url() === stale.url);
+  await stale.route.continue({ url: stale.url });
+  await staleArrived;
+  await settle();
+  assert.deepEqual(await chatsDrawn(), newest, "a page asked for before the refresh is not drawn into the new graph");
+
+  // Release everything else: the graph fills in, each chat once and in order.
+  holding = false;
+  for (const { route, url } of held.splice(0)) await route.continue({ url });
+  await tab.waitForFunction(count => document.querySelectorAll("[data-chat]").length === count, page.nodes.length);
+  assert.deepEqual(await chatsDrawn(), page.nodes.map(node => String(node.chat_id)), "every chat once, newest first");
+}
 
 // The joins of `cell` that carry a line which came in from `entered`, and where each goes next. A merge
 // runs from the top of a cell to a side, a fork from a side to the bottom, and a line never goes up.

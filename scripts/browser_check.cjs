@@ -67,7 +67,10 @@ function forwardWebSocket(errorServer, path, upstreamPath = path) {
             upstream.on("message", (message, isBinary) => {
                 downstream.send(isBinary ? message : message.toString(), { binary: isBinary });
             });
-            downstream.on("close", () => upstream.close());
+            // Terminate rather than close: a graceful close waits for the server's reply, and `ws`
+            // gives up on a missing reply only after 30 seconds, which kept every script that
+            // proxies a socket running that long after its check had finished.
+            downstream.on("close", () => upstream.terminate());
             upstream.on("close", () => downstream.close());
             downstream.on("error", error => errorServer.emit("error", error));
             upstream.on("error", error => errorServer.emit("error", error));

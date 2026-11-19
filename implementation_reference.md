@@ -367,8 +367,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   Vec<ChatGraphNode{chat_id, agent_id, interaction_group_id, sources, participants}>, groups:
   Vec<InteractionGroupLabel>, next_before}`. It keeps no layout state; the browser keeps the loaded
   pages. Closed chats count their recorded `chat_participant` characters, current chats their group's.
-  `ui/chat_graph.rs`'s `ChatGraphView` (the pane's `Chats` selection, `?inspect=chats`) keeps the loaded pages and one
-  `chat_graph_layout::ChatGraphLayout`, which streams each chat to `sapling-renderdag`'s `GraphRowRenderer` and
+  `ui/chat_graph.rs`'s `ChatGraphView` (the pane's `Chats` selection, `?inspect=chats`) draws a
+  `chat_graph_state::ChatGraphState`: plain data holding the loaded pages, the snapshot, the group list and one
+  `chat_graph_layout::ChatGraphLayout`, with the rule that a response asked for before a Refresh is dropped
+  (`add_older`/`begin_refresh`/`finish_refresh`; unit-tested on the host). The layout streams each chat to `sapling-renderdag`'s `GraphRowRenderer` and
   reads that library's lane data (not its text output, whose glyphs can lose a line) into a grid of `Cell`s. A
   cell holds separate joins (`vertical`, `horizontal`, `fork_left/right`, `merge_left/right`); the view draws
   each as an SVG path next to the chat's label, and writes the joins onto the cell's `<g data-joins>`.
@@ -1042,7 +1044,9 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   initializes the island hydrator before the generated loader invokes each
   island. `npm run test:hydration` builds the frontend and explicitly runs
   `web::tests::browser_checks` (excluded from ordinary unit-test runs because it
-  requires the built package and Chrome). Rust supplies the production `GamePage`,
+  requires the built package and Chrome). Each script is timed and limited to 90
+  seconds; `CAIRNWORLD_BROWSER_ONLY=check_a.cjs,check_b.cjs` runs just those scripts.
+  Rust supplies the production `GamePage`,
   `GameLoading`, page shell, loader and assets, plus a real store/session/router
   for inspection. `scripts/browser_check.cjs` shares browser startup and error
   handling across the loading, player-chat, Developer Mode and world-detail

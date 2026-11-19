@@ -1076,6 +1076,11 @@ impl Store {
             .create_if_missing(true)
             .foreign_keys(true)
             .journal_mode(SqliteJournalMode::Wal);
+        // A test's database lives only as long as the test, so flushing every commit to disk
+        // buys nothing. Each test runs every migration, and those flushes, queued behind one
+        // another across parallel tests, made the suite twice as slow.
+        #[cfg(test)]
+        let options = options.synchronous(sqlx::sqlite::SqliteSynchronous::Off);
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(options)

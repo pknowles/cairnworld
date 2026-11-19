@@ -2957,12 +2957,28 @@ mod tests {
             // Last: it stops the fixture's chat sockets for good.
             "check_shutdown_chat.cjs",
         ] {
-            let output = node_command(&format!("scripts/{script}"))
-                .env("CAIRNWORLD_BROWSER_FIXTURE", &fixture)
-                .output()
-                .await
-                .unwrap();
-            println!("{script}: {}", output.status);
+            // Naming scripts in CAIRNWORLD_BROWSER_ONLY (comma separated) runs just those.
+            if std::env::var("CAIRNWORLD_BROWSER_ONLY")
+                .is_ok_and(|only| !only.split(',').any(|name| name == script))
+            {
+                continue;
+            }
+            let started = std::time::Instant::now();
+            // A check that hangs fails by name rather than stalling the whole suite.
+            let output = tokio::time::timeout(
+                std::time::Duration::from_secs(90),
+                node_command(&format!("scripts/{script}"))
+                    .env("CAIRNWORLD_BROWSER_FIXTURE", &fixture)
+                    .output(),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{script} did not finish within 90 seconds"))
+            .unwrap();
+            println!(
+                "{script}: {} in {:.1}s",
+                output.status,
+                started.elapsed().as_secs_f32()
+            );
             if script == "check_presence_chat.cjs" {
                 println!("{}", String::from_utf8_lossy(&output.stdout));
             }
