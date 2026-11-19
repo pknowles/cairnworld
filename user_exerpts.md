@@ -1815,3 +1815,16 @@ apply damage separately or use Cairn's single highest result:
 Agent reading, not said by the user: implement immediate, separate attacks as
 already declared. Combined damage and waiting for round-wide declarations are
 possible future experiments, not part of the current combat scope.
+
+## 2026-11-18: Environmental damage targets an attribute
+
+On Cairn's direct attribute damage outside combat:
+
+> then TakeDamage should be an attribute and not HP to match? Does the character sheet need to record the maximum so it can be healed or is it permanent?
+
+Agent reading, not said by the user: TakeDamage names an attribute, usually STR,
+and reduces its current value directly while retaining its maximum. As the
+project has no combat mode, this environmental-damage operation behaves the
+same during a fight and while exploring. Cairn's ordinary attribute loss is
+recoverable, usually with a week's rest and appropriate expertise; it is not
+an automatic permanent reduction.

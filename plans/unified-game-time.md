@@ -249,6 +249,12 @@ Rules and travel and GM editing reuse it.
   Consolidate Bread Thief's axe, currently duplicated in Toma's sheet and item
   notes, into one authoritative mechanical definition. Do not introduce a new
   item-rule scripting language or hard-code that scenario's weapon.
+- Keep current and maximum values for each attribute as well as HP. Ordinary
+  damage reduces current values, not maxima; for example 12 STR minus 4 becomes
+  8/12 STR. Attribute loss can usually be restored with a week's rest and a
+  healer or other appropriate expertise; deprivation blocks recovery. Use the
+  shared activity/effect timing for treatment and recovery. Lasting changes from
+  explicit rules are distinct from ordinary recoverable damage.
 - Put the shared Rust Save operation here, before damage and Retreat: character,
   attribute, reason and applicable modifier; d20 at or below the relevant value
   succeeds, with 1 always succeeding and 20 always failing. Record the roll once.
@@ -285,9 +291,14 @@ damage and applies armor, HP/STR loss, critical-damage saves and resulting
 conditions/death. Return the result to the GM and damaged character; the GM
 narrates without giving bystanders the numbers. Attack damage must not be
 applied again through GM TakeDamage or note/field edits. TakeDamage stays
-environmental harm, sharing the underlying damage calculations without giving
-the GM control over attack results. Repeated approval must not roll or damage
-twice. Use the agreed resource costs for
+environmental harm: name the affected attribute (usually STR), apply the GM's
+declared damage roll/possible save once, and reduce the current attribute
+directly without consuming HP or lowering the maximum. This rule applies
+whether or not a fight is happening. Share rolling, attribute mutation and
+zero-attribute consequences with combat where applicable, without routing this
+through attack HP absorption or giving the GM control over attack results.
+Attribute zero has Cairn's STR/death, DEX/paralysis and WIL/incapacity outcomes.
+Repeated approval must not roll or damage twice. Use the agreed resource costs for
 other operations; do not add begin_combat/end_combat or reimplement EndTurn,
 Wait, ReplaceActivity or timed effects. Compute can_act at the shared boundary
 and publish it; a disabled button is not enforcement. No intervention,
@@ -331,7 +342,7 @@ pending case as permission to omit it from the completed combat feature.
 
 | Case | Example and point to settle |
 | --- | --- |
-| Environmental harm | A spike trap can strike while a duel is happening or while exploring. Cairn distinguishes combat HP from direct attribute harm outside combat; specify the TakeDamage target/protection policy without introducing a combat-mode flag. |
+| Environmental protection | TakeDamage's named-attribute damage and recoverable current/max values are settled above. For a spike trap versus poison gas, settle whether protective equipment changes the damage roll or save; do not silently reuse attack armor subtraction. |
 | Equipment changes | Toma's axe is on the floor, then held, then dropped; carrying a shield in a pack differs from using it. Specify drawing/equipping costs through existing GM action-cost/duration decisions, including hands occupied by the flour sack. |
 | Full inventory and HP | A character with HP remaining fills slot ten, then drops an item. Specify the HP transition and subsequent recovery; filling inventory is not an attack and does not itself trigger a scar. Include Fatigue filling the final slot and a required item drop. |
 | Injury and recovery | A PC reaches exactly zero HP, another takes STR damage and fails the save, and an NPC suffers critical damage. Apply their different Cairn outcomes, treatment, lasting scars and recovery through shared activity/effect timing; settle any intended departures from the Warden's NPC discretion. |
@@ -400,7 +411,7 @@ world or count an inference as proof that the intended outcome happened.
 | Combat calculations and item identity | Through real store/action paths, cover fully absorbed damage, HP loss, exact-zero PC scars, STR overflow and reduced-STR saves; verify equipped armor and cap, unarmed damage, and the actual weapon item becoming unavailable. Historical inputs remain reconstructable. |
 | Combat admission and effects | A player and NPC fight and retreat through actual tools. Movement/action costs commit with approved effects; second actions are refused; duplicate approval cannot roll or damage twice. A response, Interrupt or unused resource cannot bypass readiness. |
 | Inventory, treatment and morale | Exercise the agreed slot-ten/Fatigue policy, stabilization, blocked and successful recovery, elapsed game-time death deadlines and scar recovery consequences. Failed NPC morale reaches its next inference; PCs get no morale roll/effect. |
-| Combat compatibility | Verify the recorded answers for multiple attackers, environmental harm and equipment changes, including interruption of an incompatible activity. No stock side-round or combat-mode rule is imported implicitly. |
+| Combat compatibility | Verify the recorded answers for multiple attackers, environmental harm and equipment changes, including interruption of an incompatible activity. TakeDamage changes the named current attribute while preserving HP and the attribute maximum, both during a fight and while exploring; recovery restores the current attribute up to its maximum and is blocked by deprivation. No stock side-round or combat-mode rule is imported implicitly. |
 | Batched splits | PC and NPC followers catch up to the first mover's timestamp and join one pending interaction group. It resolves without an extra short turn, preserves departure perception and rejects stale requests appropriately. |
 | NPC progression and daylight | NPC interaction groups use the shared timing path. Crossing a daylight boundary updates GM conditions and produces the declared narration, rather than merely updating an inspection field. |
 
