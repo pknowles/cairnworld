@@ -249,7 +249,9 @@ activity ({activity}) ran from {from} until {until} and is over. Narrate what ca
 narrate tool." It called `narrate_nothing` in 3 of 8 runs and `narrate_group` in 5, which narrated
 the passing time and the scene. The declaration says the GM narrates a finished wait (for example
 what the character saw), so `narrate_nothing` is probably the wrong answer. The wording "Narrate how
-it went" gave 2 of 8: no measurable difference, so it was not adopted. Next to try, one at a time,
+it went" gave 2 of 8: no measurable difference, so it was not adopted. 2026-11-20: the request now
+says "Narrate the result of the activity" (the user asked for "result", matching the interrupted
+activity's request): 1 of 8 narrated nothing. Still open until a larger sample. Next to try, one at a time,
 with more seeds: what the request says the GM may do (effects, partial results), and whether a
 real `wait` description from the character changes the rate.
 

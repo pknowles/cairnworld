@@ -100,7 +100,7 @@ arrival_request = """\
 presence_request = "{change} Narrate this to the characters present, with a narrate tool."
 
 # A character's long activity has run its course. {character} {activity} {from} {until}.
-activity_request = "{character}'s activity ({activity}) ran from {from} until {until} and is over. Narrate what came of it, with a narrate tool."
+activity_request = "{character}'s activity ({activity}) ran from {from} until {until} and is over. Narrate the result of the activity, with a narrate tool."
 
 # A character's activity was replaced before it ended. {character} {activity} {from} {until}.
 activity_interrupted_request = "{character}'s activity ({activity}) began at {from} and was interrupted before its planned end at {until}. Narrate the result of the activity, with a narrate tool."
