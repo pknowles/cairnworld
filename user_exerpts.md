@@ -1869,8 +1869,10 @@ Alternatives weighed: instructions only in the replacement tool; a required resu
 argument (rejected above); refusing the first replacement call and asking again (extra call
 every time, relies on retry); the queue (chosen: one job per GM turn). Agent decisions, not
 said by the user: the replacement begins where the interrupted activity did, since the GM has
-no clock to say when it was interrupted; the narrate-only follow-up turn has no tools to
-apply a result yet, which arrive with AddEffect and combat recovery. Measured on the real
+no clock to say when it was interrupted; the follow-up turn for a result is offered the GM's
+tools besides the narrate tools, as the user described ("it may be more tool calls"). Only
+`replace_activity` exists to offer today, since healing and effects arrive with AddEffect and
+combat recovery and join that turn when they exist. Measured on the real
 model over three seeds: telling the first turn what the character "is now" made it narrate the
 new activity too (twice in three); leaving that out gave the result only, three of three.
 
@@ -1884,3 +1886,15 @@ Agent design, not said by the user: make `armor_applies` an explicit required
 boolean on TakeDamage. Give the GM Cairn's applicability rule; Rust subtracts
 applicable armor once when true, flooring damage at zero, then reduces the named
 attribute. The supplied damage roll is before armor, so it is not subtracted twice.
+
+## 2026-11-20: Full inventory makes HP read as zero without changing stored HP
+
+On Cairn's full-inventory HP restriction and what happens after dropping items:
+
+> we do not need to change the database for this. instead, reading the hp returns zero so that when they drop items they are back. it would be stupid for it not to work this way
+
+Agent design, not said by the user: derive effective HP from occupied slots,
+including Fatigue. Stored current/max HP remain intact. Attack damage uses the
+zero effective HP while full and therefore goes to STR after armor; dropping
+items exposes stored HP without undoing any STR damage. Recovery still updates
+stored depleted values, with the same effective read applied afterward.

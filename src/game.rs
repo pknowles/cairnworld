@@ -792,7 +792,7 @@ where
                         actor: None,
                         presented: PresentedActions::default(),
                     },
-                    request,
+                    (request, &[]),
                     turn.chat_turn.id,
                     &turn.budget,
                     &turn.call,
@@ -1538,7 +1538,7 @@ where
         self.narration_turn(
             interaction_group_id,
             scope,
-            request,
+            (request, &[]),
             chat_turn_id,
             budget,
             call,
@@ -8155,6 +8155,74 @@ mod tests {
         assert!(
             asked.contains("ran from 00:00:00 until 00:01:00"),
             "the GM is told which activity ended and when: {asked}"
+        );
+        assert!(failed_chat_turns(&scene).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_result_of_an_activity_can_be_applied_with_the_gms_tools() {
+        let scene = speech_scene().await;
+        let busy = scene
+            .store
+            .player_actor(&scene.first)
+            .await
+            .unwrap()
+            .character_id();
+        let other = scene
+            .store
+            .player_actor(&scene.second)
+            .await
+            .unwrap()
+            .character_id();
+        insert_activity(&scene.store, busy, 0, 60).await;
+        set_ready_times(&scene.store, other, 60).await;
+        scene.responses.lock().unwrap().extend([
+            tool_call(
+                "replace_activity",
+                serde_json::json!({
+                    "character_id": busy,
+                    "description": "exhausted",
+                    "seconds": 3600,
+                }),
+            ),
+            narrate("The rest leaves a weariness behind."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+
+        let_presence_handlers_run(&scene.game, &scene.first).await;
+        for _ in 0..400 {
+            let finished: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM chat_turn WHERE trigger = 'activity ends' AND finished_at IS NOT NULL",
+            )
+            .fetch_one(&scene.store.pool())
+            .await
+            .unwrap();
+            if finished == 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        wait_for_npc_work(&scene).await;
+
+        let activity: (String, i64, i64) = sqlx::query_as(
+            "SELECT description, started, ends FROM character_activity WHERE character_id = ?",
+        )
+        .bind(busy)
+        .fetch_one(&scene.store.pool())
+        .await
+        .expect("the result applied a new activity");
+        assert_eq!(
+            activity,
+            ("exhausted".to_string(), 60, 3660),
+            "the new activity begins where the ended one finished"
+        );
+        assert!(
+            narrated_to_npc(&scene.store, "Toma")
+                .await
+                .iter()
+                .any(|text| text.contains("a weariness behind")),
+            "the GM then narrates the result"
         );
         assert!(failed_chat_turns(&scene).await.is_empty());
     }

@@ -6,6 +6,8 @@
 use std::sync::Arc;
 
 use anyhow::Result;
+use schemars::{JsonSchema, schema_for};
+use serde::Deserialize;
 
 use super::{
     Game,
@@ -15,10 +17,71 @@ use super::{
 use crate::{
     llm::Backend,
     prompts,
-    store::{Activity, game_clock},
+    store::{Activity, Replacement, game_clock},
+    tools::{Tool, ToolOutcome, reject},
 };
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ReplaceActivity {
+    // The character in this group who is busy from now.
+    character_id: i64,
+    // What the character is busy with, such as "unconscious" or "paralysed".
+    description: String,
+    // How long, in seconds: more than 10.
+    seconds: i64,
+}
+
+/// The GM's tool for making a character of `members` busy, replacing what it was doing.
+pub(super) fn replace_activity_tool<B>(game: &Arc<Game<B>>, members: Vec<i64>) -> Result<Tool>
+where
+    B: Backend + Send + Sync + 'static,
+{
+    let schema = serde_json::to_value(schema_for!(ReplaceActivity))?;
+    let definition = prompts::current()?
+        .gm
+        .tools
+        .tool("replace_activity", schema)?;
+    let game = Arc::clone(game);
+    Ok(Tool::typed(
+        definition,
+        move |replacement: ReplaceActivity, _| {
+            let game = Arc::clone(&game);
+            let members = members.clone();
+            async move {
+                let id = replacement.character_id;
+                if !members.contains(&id) {
+                    return reject(format!("character {id} is not in this group"));
+                }
+                if replacement.description.trim().is_empty() {
+                    return reject("say what the character is busy with");
+                }
+                if replacement.seconds <= 10 {
+                    return reject("an activity lasts more than 10 seconds");
+                }
+                let name = game.store.character_name(id).await?;
+                let started = game
+                    .store
+                    .replace_activity(id, &replacement.description, replacement.seconds)
+                    .await?;
+                Ok(ToolOutcome::Completed(match started {
+                    Replacement::Started { ends } => format!(
+                        "{name} is busy until {} ({})",
+                        game_clock(ends),
+                        replacement.description
+                    ),
+                    Replacement::Queued => prompts::fill(
+                        &prompts::current()?.gm.activity_queued,
+                        &[("character", &name), ("activity", &replacement.description)],
+                    )?,
+                }))
+            }
+        },
+    ))
+}
+
 /// Which moment of an activity the GM is asked to narrate.
+#[derive(Clone, Copy)]
 enum Moment {
     /// Its end came.
     Ended,
@@ -44,7 +107,8 @@ where
             let request = self
                 .activity_request(character_id, &ended, Moment::Ended)
                 .await?;
-            self.narrate_activity(&turn, character_id, request).await
+            self.narrate_activity(&turn, character_id, (request, Moment::Ended))
+                .await
         }
         .await;
         turn.finish(result).await
@@ -69,7 +133,8 @@ where
                 .activity_request(character_id, &interrupted, Moment::Interrupted)
                 .await?;
             started = Some(replacement);
-            self.narrate_activity(&turn, character_id, request).await
+            self.narrate_activity(&turn, character_id, (request, Moment::Interrupted))
+                .await
         }
         .await;
         let interrupted = turn.finish(result).await;
@@ -81,7 +146,8 @@ where
             let request = self
                 .activity_request(character_id, &replacement, Moment::Begun)
                 .await?;
-            self.narrate_activity(&turn, character_id, request).await
+            self.narrate_activity(&turn, character_id, (request, Moment::Begun))
+                .await
         }
         .await;
         interrupted.and(turn.finish(result).await)
@@ -111,18 +177,29 @@ where
         prompts::fill(request, &facts)
     }
 
-    /// One GM turn narrating a character's activity to its interaction group.
+    /// One GM turn narrating a character's activity to its interaction group. The result of an
+    /// activity can change the game, so that turn offers the GM its tools as well.
     async fn narrate_activity(
         self: &Arc<Self>,
         turn: &ChatTurn,
         character_id: i64,
-        request: String,
+        (request, moment): (String, Moment),
     ) -> Result<()> {
         let world_id = turn.world.id;
         let interaction_group_id = self
             .store
             .character_interaction_group_id(character_id)
             .await?;
+        let tools = match moment {
+            Moment::Ended | Moment::Interrupted => {
+                let members = self
+                    .store
+                    .interaction_group_character_ids(interaction_group_id)
+                    .await?;
+                vec![replace_activity_tool(self, members)?]
+            }
+            Moment::Begun => Vec::new(),
+        };
         let narration = self
             .narration_turn(
                 interaction_group_id,
@@ -132,7 +209,7 @@ where
                     actor: Some(character_id),
                     presented: PresentedActions::default(),
                 },
-                request,
+                (request, &tools),
                 turn.chat_turn.id,
                 &turn.budget,
                 &turn.call,

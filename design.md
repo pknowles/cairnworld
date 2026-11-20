@@ -1475,9 +1475,15 @@ a separate arrival narration.
 Consolidate item_location/item_character into `item_holder(item_id PRIMARY KEY,
 location_id, character_id, description)` with exactly one holder FK set.
 A transfer validates current holder and visibility, then changes that row with its
-recorded action in one transaction. Capacity (ten slots, bulky two, petty zero)
-and the Cairn HP restriction for a full inventory use the same validation;
-their interaction with recovery is specified before combat integration. A drop
+recorded action in one transaction. Validate capacity using ten slots, bulky two,
+petty zero and one per Fatigue. Full inventory changes the effective HP read:
+return zero at ten occupied slots, otherwise the stored current HP. Keep stored
+HP and its maximum unchanged by picking up or dropping items; freeing a slot
+immediately exposes the stored HP again. Combat uses effective HP, so while full,
+attack damage after armor goes straight to STR without consuming the stored HP.
+Attribute damage persists after dropping items. RecoverDamage updates stored HP
+normally; reads still return zero while full. This derived rule requires no
+additional database state and filling inventory is not an attack or a scar. A drop
 or place gives the item a location description, which
 the GM supplies with its approval. Typed item
 stats hold damage dice, armor, slots and spell references; object notes hold
@@ -1515,7 +1521,7 @@ no fractional inventory system or general crafting/recipe framework.
 | MoraleCheck | GM requests checks for characters under Cairn's morale rules. Rust rolls WIL for NPCs and records results in their histories and the GM's. Failed NPCs receive the declared flee instruction before their next turn, as an internal instruction rather than a perceived event. PCs receive no roll or effect. Keep NPC-only handling in code rather than adding a GM-facing instruction about the exception. |
 | EndTurn | At the timestamp of the character's short turn, raise every short resource's ready time to at least that timestamp plus ten seconds. Unused resources cannot grant another turn at the same time. This is a character tool, distinct from ending an LLM chat-turn or GM narration. |
 | Wait | The character gives a description and a number of seconds over ten; once the GM approves it the character is busy for that long from its own time, and the GM narrates what happened when it ends. Ten seconds is EndTurn. |
-| ReplaceActivity | GM replaces the named character's long activity, including imposed activities such as unconsciousness. An idle character starts it at once. If the character has a current activity the replacement is queued in a single slot (a later replacement overwrites it) and the tool result says so. Once the GM turn ends, two further GM turns run in the world worker: one asks for the result of the interrupted activity (fully, partially or not at all; replacement is not completion), then the replacement becomes current and another narrates it beginning. The GM never resolves the old activity and replaces it in one turn, so no agent runs twice inside one chat turn. |
+| ReplaceActivity | GM replaces the named character's long activity, including imposed activities such as unconsciousness. An idle character starts it at once. If the character has a current activity the replacement is queued in a single slot (a later replacement overwrites it) and the tool result says so. Once the GM turn ends, two further GM turns run in the world worker: one asks for the result of the interrupted activity (fully, partially or not at all; replacement is not completion; a result may be tool calls such as healing, so that turn offers the GM's tools as well as the narrate tools), then the replacement becomes current and another narrates it beginning. The GM never resolves the old activity and replaces it in one turn, so no agent runs twice inside one chat turn. |
 | AddEffect/RemoveEffect | Store a GM-authored character effect with an expiry time, or end it early by explicit effect reference. Expired/removed effects leave active context but remain in recorded evidence. GM interprets their meaning; no new executable modifier language is implied. |
 | SpawnItem/SpawnNPC | GM submits a typed proposal to Storyteller; its approval creates the object through the same validated constructors and records the source. |
 | Edit notes | Whole-value and exact-text edits on authorized object fields/note values; Storyteller reads its own notes, GM reads authorized notes from both roles but edits only GM notes. |
