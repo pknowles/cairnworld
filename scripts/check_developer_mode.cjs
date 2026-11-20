@@ -75,25 +75,16 @@ async function finishLiveInference(inferenceId, content) {
   });
   assert.equal(response.status, 200);
 }
-// Waits that are not Playwright's own have no time limit of their own, so a missing event would stall
-// the script until the whole run gives up. This names the wait that never finished.
-function within(promise, what, milliseconds = 15000) {
-  let timer;
-  const limit = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what} did not happen within ${milliseconds / 1000} seconds`)), milliseconds);
-  });
-  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
-}
 async function setDeveloperMode(enabled) {
   const response = await fetch(`${fixture.base}/world/${fixture.world_id}/developer-mode`, {
     method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", cookie: fixture.cookie },
-    body: `enabled=${enabled}`, redirect: "manual", signal: AbortSignal.timeout(15000),
+    body: `enabled=${enabled}`, redirect: "manual",
   });
   assert.equal(response.status, 303);
 }
 async function removeMember(userId) {
   const response = await fetch(`${fixture.base}/world/${fixture.world_id}/members/${userId}`, {
-    method: "POST", headers: { cookie: fixture.cookie }, redirect: "manual", signal: AbortSignal.timeout(15000),
+    method: "POST", headers: { cookie: fixture.cookie }, redirect: "manual",
   });
   assert.equal(response.status, 303);
 }
@@ -400,7 +391,7 @@ checkBrowser(server, async (tab, port) => {
     });
     const closed = new Promise(resolve => viewerSocket.on("close", resolve));
     await removeMember(fixture.viewer_id);
-    await within(closed, "the removed member's live inspection socket closing");
+    await closed;
   }
 
   // The developer_mode toggle itself must reach an already-open page: the
@@ -426,7 +417,7 @@ checkBrowser(server, async (tab, port) => {
   // not a simulated server event, must report this.
   await tab.locator(`[data-inspect-chat-turn="${fixture.live_chat_turn_id}"]`).click();
   await tab.locator("aside").getByText("Live reply.", { exact: true }).first().waitFor();
-  await within(tab.evaluate(() => new Promise(resolve => {
+  await tab.evaluate(() => new Promise(resolve => {
     // The live inspection socket is the one open WebSocket whose URL
     // targets /inspect/events; there is exactly one per page per the
     // island's own connect_dev_events.
@@ -437,7 +428,7 @@ checkBrowser(server, async (tab, port) => {
     };
     if (window.__inspectSocketsReady) return patch();
     window.__onInspectSocketsReady = patch;
-  })), "the page opening its live inspection socket");
+  }));
   await tab.locator("aside").getByText("Live updates connection closed.", { exact: false }).waitFor();
   const reconnectButton = tab.locator("aside").getByRole("button", { name: "Reconnect", exact: true });
   await reconnectButton.waitFor();

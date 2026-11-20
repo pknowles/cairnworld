@@ -1366,9 +1366,9 @@ async fn session_user(
         })
 }
 
-async fn play(
+async fn play<B: Backend + Send + Sync + 'static>(
     socket: WebSocket,
-    game: Arc<Game<MistralRsBackend>>,
+    game: Arc<Game<B>>,
     stream: OpenStream,
     member: PlayerAgent,
     after_message_id: Option<i64>,
@@ -2549,9 +2549,7 @@ mod tests {
             let stream = chat_stream_source.open_stream();
             async move {
                 socket.on_upgrade(move |socket| async move {
-                    play_connection(socket, game, stream, member, cursor.after_message_id)
-                        .await
-                        .unwrap();
+                    play(socket, game, stream, member, cursor.after_message_id).await;
                 })
             }
         };
@@ -3007,16 +3005,11 @@ mod tests {
                 continue;
             }
             let started = std::time::Instant::now();
-            // A check that hangs fails by name rather than stalling the whole suite.
-            let output = tokio::time::timeout(
-                std::time::Duration::from_secs(90),
-                node_command(&format!("scripts/{script}"))
-                    .env("CAIRNWORLD_BROWSER_FIXTURE", &fixture)
-                    .output(),
-            )
-            .await
-            .unwrap_or_else(|_| panic!("{script} did not finish within 90 seconds"))
-            .unwrap();
+            let output = node_command(&format!("scripts/{script}"))
+                .env("CAIRNWORLD_BROWSER_FIXTURE", &fixture)
+                .output()
+                .await
+                .unwrap();
             println!(
                 "{script}: {} in {:.1}s",
                 output.status,

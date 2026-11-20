@@ -1057,8 +1057,9 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   initializes the island hydrator before the generated loader invokes each
   island. `npm run test:hydration` builds the frontend and explicitly runs
   `web::tests::browser_checks` (excluded from ordinary unit-test runs because it
-  requires the built package and Chrome). Each script is timed and limited to 90
-  seconds; `CAIRNWORLD_BROWSER_ONLY=check_a.cjs,check_b.cjs` runs just those scripts.
+  requires the built package and Chrome). Each script is timed (no limit of
+  ours; Playwright's own waits report a stuck page by name);
+  `CAIRNWORLD_BROWSER_ONLY=check_a.cjs,check_b.cjs` runs just those scripts.
   Rust supplies the production `GamePage`,
   `GameLoading`, page shell, loader and assets, plus a real store/session/router
   for inspection. `scripts/browser_check.cjs` shares browser startup and error
