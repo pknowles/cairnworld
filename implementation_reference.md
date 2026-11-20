@@ -830,7 +830,9 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `Store::start_activity` (from the character's own time): the shared `wait` action
   (`description`, `seconds` over 10), which becomes an activity when the GM approves it
   (`execute_approved_action`, refused if the character became busy meanwhile), and the GM's
-  `replace_activity` (`Arbitration::replace_activity`, characters of its group only). On a busy
+  `replace_activity` (`replace_activity_tool` in `game/activity.rs`, characters of its group only;
+  the turns for the result of an ended or interrupted activity are offered it too, through
+  `narration_turn`'s extra tools, so a result can be applied by tool calls). On a busy
   character `Store::replace_activity` queues it in `character_next_activity` (migration 0034, one
   row per character); `Automatic::ActivityReplaced` (`Store::next_queued_replacement`) then runs
   `Game::resolve_replaced_activity`: `Store::begin_queued_activity` swaps the activity in one

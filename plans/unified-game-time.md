@@ -119,7 +119,8 @@ something reads it.
       until; completion in the world
       worker. An activity is due when its end is no later than every idle player's time and
       every other activity end in its interaction group. It is consumed before inference so
-      a failure cannot replay it; a GM turn then narrates what happened. Idle NPCs do not
+      a failure cannot replay it; a GM turn then resolves the result, with the GM's tools as well
+      as the narrate tools (RecoverDamage and AddEffect join it when they exist). Idle NPCs do not
       hold time back until step 3. Tested with activities inserted directly, because no tool
       starts one yet.
    b. Two ways to start an activity, both writing the same activity row (user, 2026-11-19:
@@ -285,7 +286,7 @@ Rules and travel and GM editing reuse it.
   dice rolls and state changes in Rust, with the declared GM approval/modifiers.
 - Track ordinary/bulky/petty slot costs (1/2/0) and actual equipment usage in the
   existing inventory path. Port capacity enforcement, Fatigue and recovery with
-  the agreed full-inventory/HP policy below; these affect combat rather than
+  the effective-HP rule below; these affect combat rather than
   being a later cosmetic inventory feature. Never infer that an item is equipped
   merely because it is owned, or turn every bulky object into a two-handed weapon.
 - Preserve immediate tool-call order, individual initiative and the existing
@@ -356,6 +357,21 @@ activity work above: approval records departure, completion/interruption resolve
 actual progress. GM editing later demonstrates its editing tools using these
 same operations; combat must not wait for the general note/search interface.
 
+### Full inventory changes the HP read, not stored HP
+
+Derive effective HP from existing state: at ten occupied slots, including
+Fatigue, read zero; otherwise read stored current HP. Taking or dropping items
+leaves stored current/max HP unchanged. Dropping below ten slots immediately
+exposes stored HP again, with no recovery call needed. Implement this in the
+shared HP read used by combat, current model context, inspection and player
+display; this rule needs no migration, saved pre-encumbrance HP or extra flag.
+
+Damage uses effective HP. With stored HP 6 and a full inventory, 4 attack damage
+after armor goes entirely to STR while stored HP remains 6. Dropping an item
+then exposes 6 HP, retaining the STR injury. Filling inventory is not an attack
+and causes no scar. RecoverDamage restores stored depleted values as usual;
+while inventory remains full, effective HP still reads zero.
+
 ### RecoverDamage after rest or treatment
 
 Add the GM's `RecoverDamage` operation here, using the existing activity-resolution path
@@ -365,8 +381,9 @@ amount and the source activity's recorded action ID. A healer's activity may
 benefit another character. The GM determines the appropriate recovery from the
 rest/treatment performed and Cairn's rules; Rust applies the approved amount,
 capped at the missing amount, and returns the actual change and current/maximum
-values. Retain the maximum. Enforce deprivation and the agreed inventory/HP
-restriction through the shared mechanical state.
+values. Retain the maximum and enforce deprivation. For HP, restore the stored
+current value and report the effective value under the inventory rule above;
+full inventory changes the read, not the stored maximum or recovery amount.
 
 Starting the activity grants no recovery. When it is due, its existing GM
 resolution can call RecoverDamage; interruption instead permits whatever full,
@@ -397,7 +414,6 @@ pending case as permission to omit it from the completed combat feature.
 | Case | Example and point to settle |
 | --- | --- |
 | Equipment changes | Toma's axe is on the floor, then held, then dropped; carrying a shield in a pack differs from using it. Specify drawing/equipping costs through existing GM action-cost/duration decisions, including hands occupied by the flour sack. |
-| Full inventory and HP | A character with HP remaining fills slot ten, then drops an item. Specify the HP transition and subsequent recovery; filling inventory is not an attack and does not itself trigger a scar. Include Fatigue filling the final slot and a required item drop. |
 | Injury and recovery | A PC reaches exactly zero HP, another takes STR damage and fails the save, and an NPC suffers critical damage. Apply their different Cairn outcomes, treatment, lasting scars and recovery through shared activity/effect timing; settle any intended departures from the Warden's NPC discretion. |
 
 Dual-wield dice selection and Blast use the same damage operation: two weapon
@@ -464,7 +480,8 @@ world or count an inference as proof that the intended outcome happened.
 | Combat calculations and item identity | Through real store/action paths, cover fully absorbed damage, HP loss, exact-zero PC scars, STR overflow and reduced-STR saves; verify equipped armor and cap, unarmed damage, and the actual weapon item becoming unavailable. Historical inputs remain reconstructable. |
 | Combat admission and effects | A player and NPC fight and retreat through actual tools. Movement/action costs commit with approved effects; second actions are refused; duplicate approval cannot roll or damage twice. A response, Interrupt or unused resource cannot bypass readiness. |
 | RecoverDamage | Complete a rest/treatment activity through the real GM tool path and restore the named HP/attribute up to its unchanged maximum. Verify no benefit at activity start, a healer treating someone else, blocked recovery while deprived, interruption with only the GM-awarded benefit, and no duplicate benefit after repeated execution/restart. Restoration alone does not remove a lasting injury or revive the dead; restrictions caused solely by a depleted attribute reflect its restored value. |
-| Inventory, treatment and morale | Exercise the agreed slot-ten/Fatigue policy, stabilization, blocked and successful recovery, elapsed game-time death deadlines and scar recovery consequences. Failed NPC morale reaches its next inference; PCs get no morale roll/effect. |
+| Full inventory HP | Start with stored HP 6: filling slot ten (also via Fatigue) makes effective HP 0 without changing stored current/max HP or causing a scar. Freeing a slot immediately exposes 6 HP. Damage while full bypasses stored HP; its STR loss remains after the drop and can recover normally. Recovery updates stored HP while effective HP remains 0 until space is freed. Verify shared combat/context/display reads and the required item drop when Fatigue cannot fit. |
+| Inventory, treatment and morale | Exercise capacity/Fatigue handling, stabilization, blocked and successful recovery, elapsed game-time death deadlines and scar recovery consequences. Failed NPC morale reaches its next inference; PCs get no morale roll/effect. |
 | Environmental armor | With 2 armor, a trap rolling 4 and `armor_applies=true` causes 2 damage to the named attribute; the same roll with false (such as gas against ordinary armor) causes 4. Damage fully absorbed by applicable armor causes no attribute loss. Preserve HP and attribute maxima, and exercise both flag choices through the real GM tool path with Cairn's applicability instruction. |
 | Combat compatibility | Verify the recorded answers for multiple attackers, environmental harm and equipment changes, including interruption of an incompatible activity. TakeDamage changes the named current attribute while preserving HP and the attribute maximum, both during a fight and while exploring; recovery restores the current attribute up to its maximum and is blocked by deprivation. No stock side-round or combat-mode rule is imported implicitly. |
 | Batched splits | PC and NPC followers catch up to the first mover's timestamp and join one pending interaction group. It resolves without an extra short turn, preserves departure perception and rejects stale requests appropriately. |

@@ -462,7 +462,7 @@ where
         self: &Arc<Self>,
         interaction_group_id: i64,
         scope: NarrationScope,
-        request: String,
+        (request, extra_tools): (String, &[Tool]),
         chat_turn_id: i64,
         budget: &Budget,
         call: &CallContext,
@@ -482,6 +482,7 @@ where
         let actor = scope.actor;
         let narrate = NarrationTools::new(self, scope)?;
         let reminder = narrate.reminder()?;
+        let tools: Vec<Tool> = extra_tools.iter().chain(&narrate.tools).cloned().collect();
         self.store
             .append_instruction(chat, &Message::text(Role::User, request), chat_turn_id)
             .await
@@ -495,7 +496,7 @@ where
                     chat,
                     static_messages: &[role],
                     dynamic_context: agent::DynamicContext::Fixed(&[scene_packet.as_str()]),
-                    tools: &narrate.tools,
+                    tools: &tools,
                     terminal_reminder: Some(&reminder),
                     sampling: self.sampling.clone(),
                     model: &self.model,

@@ -22,7 +22,7 @@ use crate::{
     prompts::{self, Prompts},
     store::{
         ActionOutcome, AgentChat, Decision, Hearing, InvalidHearing, MAX_PREFIX_CHARS, Narration,
-        PendingAction, Replacement, ResolvedAction, game_clock,
+        PendingAction, ResolvedAction,
     },
     tools::{self, MembershipChange, Tool, ToolOutcome, reject, rejection},
     world::ChatChange,
@@ -36,17 +36,6 @@ pub(super) enum ArbitrationRequest<'a> {
     /// The answers of the players it asked whether they intervene, completing a
     /// turn that waited for them.
     Answers { answers: &'a str },
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct ReplaceActivity {
-    // The character in this group who is busy from now.
-    character_id: i64,
-    // What the character is busy with, such as "unconscious" or "paralysed".
-    description: String,
-    // How long, in seconds: more than 10.
-    seconds: i64,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -420,7 +409,7 @@ where
                             .then_some(mover.character_id),
                         presented: PresentedActions::default(),
                     },
-                    request,
+                    (request, &[]),
                     mover.chat_turn_id,
                     &self.budget,
                     call,
@@ -556,13 +545,7 @@ where
                     this.move_to_interaction_group(moving).await
                 },
             )?,
-            self.tool(
-                &prompts,
-                "replace_activity",
-                |this, replacement: ReplaceActivity, _| async move {
-                    this.replace_activity(replacement).await
-                },
-            )?,
+            super::activity::replace_activity_tool(&self.game, self.members.clone())?,
             self.tool(
                 &prompts,
                 "intervention_check",
@@ -776,36 +759,6 @@ where
             return Ok(());
         }
         reject("a group changes only after you approve a move with approve_move")
-    }
-
-    /// Make a character of this group busy, replacing what it was doing.
-    async fn replace_activity(&self, replacement: ReplaceActivity) -> Result<ToolOutcome> {
-        let id = replacement.character_id;
-        if !self.members.contains(&id) {
-            return reject(format!("character {id} is not in this group"));
-        }
-        if replacement.description.trim().is_empty() {
-            return reject("say what the character is busy with");
-        }
-        if replacement.seconds <= 10 {
-            return reject("an activity lasts more than 10 seconds");
-        }
-        let store = &self.game.store;
-        let name = store.character_name(id).await?;
-        let started = store
-            .replace_activity(id, &replacement.description, replacement.seconds)
-            .await?;
-        Ok(ToolOutcome::Completed(match started {
-            Replacement::Started { ends } => format!(
-                "{name} is busy until {} ({})",
-                game_clock(ends),
-                replacement.description
-            ),
-            Replacement::Queued => prompts::fill(
-                &prompts::current()?.gm.activity_queued,
-                &[("character", &name), ("activity", &replacement.description)],
-            )?,
-        }))
     }
 
     async fn split(&self, split: SplitInteractionGroup) -> Result<ToolOutcome> {
