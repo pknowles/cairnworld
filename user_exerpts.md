@@ -1876,6 +1876,34 @@ combat recovery and join that turn when they exist. Measured on the real
 model over three seeds: telling the first turn what the character "is now" made it narrate the
 new activity too (twice in three); leaving that out gave the result only, three of three.
 
+## 2026-11-20: GM-assigned durations, and offering only the approval that fits the action
+
+Question: how does the GM give a duration when it approves a timed action? Today `approve_action`
+(id only), `approve_speech` and `approve_move` are all offered every turn. A separate approval
+for timed actions would add roughly 75 tokens (about 55 were measured for the speech split,
+experiments/0008-attempt-misuse.md). The user:
+
+> the approval tool is in the system prompt and not chat history, which means we can change it for every inference right? can we not provide ONLY the approval tool for the current action being requested?? this was my assumption
+
+> clearly it's broken/retarded to think an agent can approve a reaction with only one approve tool that is obviously for a previous action. oh I see; this is still the broken everything-"approve" that does not match what I wanted
+>
+> what about providing an explicit approve_reaction?
+
+> not until we have a need for it. context is VERY tight
+
+> test first. make sure to record the possibility of the per-action approval idea. I think it has promise but I don't know if it's better yet. we may not do this immediately but I don't want to forget about the idea
+
+The idea to keep, not to build yet: re-read the GM's tool list before every inference and offer
+only the approval that fits each presented action (the action itself, and any reactions
+presented to it), instead of every approval always. In the code the tool list is built once per
+agent turn (`AgentTurn::tools`, `definitions` computed in `agent.rs`), so this needs the list to
+be read per inference like `DynamicContext::Fresh`; nothing in mistral.rs fixes it
+(`request_builder` rebuilds it per request). Agent notes, not said by the user: a reaction is an
+ordinary action by another character, so an `approve_reaction` split by whose action it is
+would not remove the need for a duration on timed reactions; a split by kind of action would.
+Evidence needed first: whether the GM misuses a required duration on the shared approvals at
+all (the measured misuse was of optional speech options). Measurements below once made.
+
 ## 2026-11-19: TakeDamage explicitly selects whether armor applies
 
 After checking Cairn's trap rule that armor reduces damage only when applicable:

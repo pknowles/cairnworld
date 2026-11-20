@@ -138,7 +138,10 @@ something reads it.
       much time"; "for Move, the GM adds the duration"; the user added `take`, 2026-11-18).
       The tool shape (a separate approval tool or a duration argument) is chosen by
       measuring the real GM, since the approve tool is where optional arguments were
-      measured risky. A GM duration under ten seconds is invalid and is clamped to ten
+      measured risky. No new approval tool unless measurement shows a need (context is
+      tight, user 2026-11-20); the idea of offering only the approval that fits the presented
+      action is kept, not built, in user_exerpts.md 2026-11-20. Whether the unit is seconds
+      or something larger for hours and days is measured too. A GM duration under ten seconds is invalid and is clamped to ten
       (user, 2026-11-19): the result shown to the GM says it was clamped, and the GM's
       system prompt says every time in the game is at least ten seconds. `ask_gm` never
       takes a duration.
