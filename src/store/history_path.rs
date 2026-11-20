@@ -845,6 +845,26 @@ mod tests {
         assert_eq!(shown(&f.whole(root, 2).await), expected);
     }
 
+    /// A player's or NPC's history is one chat with no sources: a plain scroll with no crossing.
+    #[tokio::test]
+    async fn a_chat_with_no_sources_is_only_its_own_entries_at_any_page_size() {
+        let f = Fixture::new("path-lone").await;
+        let texts = ["n0", "n1", "n2", "n3", "n4"];
+        let lone = f.chat("npc", &[], &texts, &[]).await;
+        let expected: Vec<String> = texts.iter().map(|text| format!("{lone}:{text}")).collect();
+        for limit in [1, 2, 50] {
+            assert_eq!(shown(&f.whole(lone, limit).await), expected, "page size {limit}");
+        }
+        // Opened at its first entry, nothing lies before it; opened at a later one, only its own entries do.
+        let ids = message_ids(&f.whole(lone, 50).await);
+        let at_start = f.open(lone, Some(ids[0]), 2).await.unwrap();
+        assert!(at_start.earlier.is_none());
+        let in_middle = f.open(lone, Some(ids[3]), 2).await.unwrap();
+        let before = f.more(in_middle.earlier.unwrap(), 50).await.unwrap();
+        assert_eq!(shown(&before.rows), expected[..3], "only its own earlier entries");
+        assert!(before.earlier.is_none());
+    }
+
     #[tokio::test]
     async fn a_chain_of_empty_chats_still_makes_progress_a_page_at_a_time() {
         let f = Fixture::new("path-empty").await;
