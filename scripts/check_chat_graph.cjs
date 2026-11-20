@@ -176,11 +176,7 @@ async function checkRefreshRace(tab, port, page) {
     await route.continue({ url: url.toString() });
   });
   const heldAtLeast = async count => {
-    const deadline = Date.now() + 10000;
-    while (held.length < count) {
-      assert.ok(Date.now() < deadline, `expected ${count} older-page requests held, saw ${held.length}`);
-      await Promise.race([new Promise(resolve => waiting.push(resolve)), new Promise(resolve => setTimeout(resolve, 500))]);
-    }
+    while (held.length < count) await new Promise(resolve => waiting.push(resolve));
   };
   const chatsDrawn = () => tab.evaluate(() => [...document.querySelectorAll("[data-chat]")].map(button => button.dataset.chat));
   const settle = () => tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));

@@ -104,15 +104,16 @@ async function checkBrowser(server, check) {
       tab.on("console", message => {
         if (message.type() === "error") fail(new Error(`Browser console: ${message.text()}`));
       });
+      const answeredOk = new WeakSet();
       tab.on("response", response => {
+        if (response.ok()) answeredOk.add(response.request());
         if (response.status() >= 400) fail(new Error(`HTTP ${response.status()}: ${response.url()}`));
       });
-      tab.on("requestfailed", async request => {
+      tab.on("requestfailed", request => {
         const error = request.failure().errorText;
         // Readiness reloads the page as soon as fetch receives its successful
         // headers. Chrome can report that already-successful request as aborted.
-        const response = await request.response();
-        if (error === "net::ERR_ABORTED" && response?.ok()) return;
+        if (error === "net::ERR_ABORTED" && answeredOk.has(request)) return;
         fail(new Error(`${error}: ${request.url()}`));
       });
     });
