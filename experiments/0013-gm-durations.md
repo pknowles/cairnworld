@@ -1,5 +1,10 @@
 # The GM assigning how long an action takes
 
+**INVALID (2026-11-20). Do not rely on the numbers below.** The scenario had no ledger,
+manuscript, purse, key or village and Rowan stood outside the hut, so the GM rightly rejected
+most actions, and the action text stated its own duration, so the model only copied and
+converted a number. An independent reviewer agreed. Replaced by `0014-gm-durations-valid.md`.
+
 Question (user, 2026-11-20): when the GM approves a timed action, can it give the duration on
 the existing approvals, and in which unit? Does a small model get confused by a week in
 seconds? Real model, production sampling, a fresh game per sample (seed plus the sample number,
