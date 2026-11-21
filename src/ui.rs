@@ -6,6 +6,8 @@ use crate::inspection::{DevEvent, ObjectType};
 #[cfg(feature = "hydrate")]
 mod chat_graph;
 #[cfg(feature = "hydrate")]
+mod gm_history;
+#[cfg(feature = "hydrate")]
 mod history;
 #[cfg(feature = "hydrate")]
 mod sentinel;
@@ -1188,7 +1190,7 @@ fn inspect_pane(
                             <InferenceCard inference selection agents live_tokens/>
                         }.into_any(),
                         Some(InspectData::History { chat_id, page }) => view! {
-                            <history::HistoryView world_id chat_id page agents selection/>
+                            <history::ChatHistory world_id chat_id page agents selection/>
                         }.into_any(),
                         Some(InspectData::Agents(agents)) => view! {
                             <AgentsList agents selection/>

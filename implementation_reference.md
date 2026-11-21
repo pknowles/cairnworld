@@ -1113,16 +1113,18 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
     anywhere (turn view, agent history) opens this, matching "messages in the
     debug view should link to an inference view."
   - The chat history view (`InspectSelection::History{chat_id, entry_id}`, URL `?inspect=history&chat=&entry=`;
-    `ui/history.rs`'s `HistoryView`) fetches `/world/{id}/inspect/history?chat=&entry=` and shows one list of the
-    rows the server sends: raw messages with compaction summaries and inference failures inlined where they
-    occurred, and, where a GM chat's path passes into another chat, a crossing row (`data-crossing`) naming
-    both chats' groups with a button (`data-alternative-chat`) opening each chat the path did not follow. A
-    player, NPC or role agent's chat is one chat whose rows are only entries. `ui/sentinel.rs`'s
-    `watch_sentinel` (also used by the chat graph) loads the page above or below when its `IntersectionObserver`
-    sentinel is on screen, with `HistoryCursor` continuations; rows are keyed by chat and entry so a row already
-    shown is kept, a page opened at an entry scrolls that entry into view first, and rows added above keep what
-    was on screen where it was (`scripts/check_history_scroll.cjs` holds that request and measures a row before
-    and after). The pane headline is the chat's agent. A summary entry's heading names every one of its `covered_ranges` as
+    `ChatHistory` in `ui/history.rs`) fetches `/world/{id}/inspect/history?chat=&entry=` and shows the chat by
+    the kind of its agent, in layers. `HistoryList` knows nothing about what a row shows: it loads the page above
+    or below when `ui/sentinel.rs`'s `watch_sentinel` (also used by the chat graph) sees its
+    `IntersectionObserver` sentinel, with `HistoryCursor` continuations; rows are keyed by chat and entry so a row
+    already shown is kept, a page opened at an entry scrolls that entry into view first, and rows added above
+    keep what was on screen where it was (`scripts/check_history_scroll.cjs` holds that request and measures a row
+    before and after). A caller passes the row renderer. A player, NPC or role agent is one chat, shown by
+    `AgentHistoryView` with entries only. A GM chat is shown by `ui/gm_history.rs`'s `GmHistoryView`, which
+    adds a crossing row (`data-crossing`) where the path passes into another chat, naming both chats' groups
+    with a button (`data-alternative-chat`) for each chat the path did not follow. Both share the entry rows
+    (raw messages with compaction summaries and inference failures inlined where they occurred) and the
+    headline, the chat's agent. A summary entry's heading names every one of its `covered_ranges` as
     `chat {id} #{first}-#{last}` - each range's own chat_id and
     first_position, not only its last_position, since a summary made after a
     merge can cover ranges from more than one chat.

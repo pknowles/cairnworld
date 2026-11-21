@@ -1,9 +1,8 @@
-//! Developer Mode's chat history: one list of a chat's entries that scrolls and loads in both
-//! directions along the server's history path (`/inspect/history`), with a deep link scrolled into view.
-//!
-//! The list shows the rows the server sends. A chat of a player, an NPC or a role agent is one chat with
-//! no source or successor chats, so its rows are only entries; a GM chat's path can pass into another chat,
-//! and the server then sends a crossing row, which names the groups and links the alternatives.
+//! Developer Mode's chat history, in layers. `HistoryList` scrolls and loads rows in both directions
+//! along the server's history path (`/inspect/history`) and knows nothing about what a row shows; the
+//! entry rows are shared. A player, NPC or role agent's chat is one linear chat, shown by
+//! `AgentHistoryView` with entries only. A GM chat's path can split and merge, so `gm_history` shows it
+//! with crossing rows; nothing about crossings is here. `ChatHistory` picks between them by the agent.
 
 use std::rc::Rc;
 
@@ -11,25 +10,92 @@ use leptos::prelude::*;
 
 use super::{
     CompactionCard, ContentBlock, EmptyResponse, InspectSelection, agent_by_chat, agent_info_label,
-    fetch_json, message_label, sentinel::watch_sentinel,
+    fetch_json, gm_history::GmHistoryView, message_label, sentinel::watch_sentinel,
 };
-use crate::{
-    chat_graph_state::participants_label,
-    inspection::{
-        AgentInfo, ChatLink, ChatRelation, Crossing, HistoryCursor, HistoryPage, HistoryRow,
-        MessageContent, MessageOrigin, PathWay, RawHistoryEntry, Role,
-    },
+use crate::inspection::{
+    AgentInfo, HistoryCursor, HistoryPage, HistoryRow, MessageContent, MessageOrigin, PathWay,
+    RawHistoryEntry, Role,
 };
 
-/// A chat's history, opened on `page`. Rows added above keep what is on screen where it is.
+/// A chat's history, by the kind of agent it belongs to.
 #[component]
-pub(super) fn HistoryView(
+pub(super) fn ChatHistory(
     world_id: i64,
     chat_id: i64,
     page: HistoryPage,
     agents: RwSignal<Vec<AgentInfo>>,
     selection: RwSignal<Option<InspectSelection>>,
 ) -> impl IntoView {
+    // Only a GM's chat can cross into another; the agent list says whose chat this is.
+    let is_gm = Memo::new(move |_| {
+        agents.with(|agents| agent_by_chat(chat_id, agents).map(|agent| agent.role == "gm"))
+    });
+    move || match is_gm.get() {
+        None => view! { <p class="text-sm text-base-content/60">"Loading agent…"</p> }.into_any(),
+        Some(true) => {
+            view! { <GmHistoryView world_id chat_id page=page.clone() agents selection/> }
+                .into_any()
+        }
+        Some(false) => {
+            view! { <AgentHistoryView world_id chat_id page=page.clone() agents selection/> }
+                .into_any()
+        }
+    }
+}
+
+/// The history of a player, NPC or role agent: one chat, so only entries.
+#[component]
+fn AgentHistoryView(
+    world_id: i64,
+    chat_id: i64,
+    page: HistoryPage,
+    agents: RwSignal<Vec<AgentInfo>>,
+    selection: RwSignal<Option<InspectSelection>>,
+) -> impl IntoView {
+    view! {
+        <div class="flex flex-col gap-3">
+            <ChatHeading chat_id agents/>
+            <HistoryList
+                world_id
+                page
+                selection
+                row=move |row| match row {
+                    HistoryRow::Entry { chat_id, entry } => view! { <EntryRow chat_id entry agents selection/> }.into_any(),
+                    HistoryRow::Crossing(_) => view! {
+                        <li class="alert alert-error text-sm">"A chat with no neighbouring chats has a crossing."</li>
+                    }.into_any(),
+                }
+            />
+        </div>
+    }
+}
+
+/// The headline of a chat's history: its agent.
+#[component]
+pub(super) fn ChatHeading(chat_id: i64, agents: RwSignal<Vec<AgentInfo>>) -> impl IntoView {
+    view! {
+        <h3 class="text-sm font-semibold">
+            {move || agents.with(|agents| format!(
+                "{} chat history",
+                agent_by_chat(chat_id, agents).map_or_else(|| "Loading agent…".to_string(), agent_info_label),
+            ))}
+        </h3>
+    }
+}
+
+/// The rows of a history opened on `page`, each shown by `row`. Rows added above keep what is on screen
+/// where it is.
+#[component]
+pub(super) fn HistoryList<R, V>(
+    world_id: i64,
+    page: HistoryPage,
+    selection: RwSignal<Option<InspectSelection>>,
+    row: R,
+) -> impl IntoView
+where
+    R: Fn(HistoryRow) -> V + Send + Clone + 'static,
+    V: IntoView + 'static,
+{
     let rows = RwSignal::new(page.rows);
     let earlier = RwSignal::new(page.earlier);
     let later = RwSignal::new(page.later);
@@ -47,7 +113,8 @@ pub(super) fn HistoryView(
 
     // The pane that scrolls this list, so rows added above can keep what is on screen where it is.
     let pane = move || {
-        list.get_untracked()
+        list.try_get_untracked()
+            .flatten()
             .and_then(|list| list.closest("aside").ok().flatten())
     };
     // A reply can arrive after the pane shows another view, which drops this view's signals.
@@ -120,28 +187,16 @@ pub(super) fn HistoryView(
     }
 
     view! {
-        <div class="flex flex-col gap-3">
-            <h3 class="text-sm font-semibold">
-                {move || agents.with(|agents| format!(
-                    "{} chat history",
-                    agent_by_chat(chat_id, agents).map_or_else(|| "Loading agent…".to_string(), agent_info_label),
-                ))}
-            </h3>
-            <div class="flex flex-col gap-2">
-                <div node_ref=top class="h-px" aria-hidden="true"></div>
-                <ul node_ref=list class="flex flex-col gap-1 text-sm">
-                    <For
-                        each=move || rows.get()
-                        key=row_key
-                        children=move |row| view! { <HistoryRowView row agents selection/> }
-                    />
-                </ul>
-                <div node_ref=bottom class="h-px" aria-hidden="true"></div>
-                {move || loading.get().then(|| view! { <div class="text-center text-xs text-base-content/60">"Loading…"</div> })}
-                {move || load_error.get().map(|message| view! {
-                    <div class="alert alert-error text-sm">{message}</div>
-                })}
-            </div>
+        <div class="flex flex-col gap-2">
+            <div node_ref=top class="h-px" aria-hidden="true"></div>
+            <ul node_ref=list class="flex flex-col gap-1 text-sm">
+                <For each=move || rows.get() key=row_key children=row/>
+            </ul>
+            <div node_ref=bottom class="h-px" aria-hidden="true"></div>
+            {move || loading.get().then(|| view! { <div class="text-center text-xs text-base-content/60">"Loading…"</div> })}
+            {move || load_error.get().map(|message| view! {
+                <div class="alert alert-error text-sm">{message}</div>
+            })}
         </div>
     }
 }
@@ -163,76 +218,10 @@ fn row_key(row: &HistoryRow) -> String {
     }
 }
 
-#[component]
-fn HistoryRowView(
-    row: HistoryRow,
-    agents: RwSignal<Vec<AgentInfo>>,
-    selection: RwSignal<Option<InspectSelection>>,
-) -> impl IntoView {
-    match row {
-        HistoryRow::Entry { chat_id, entry } => {
-            view! { <EntryRow chat_id entry agents selection/> }.into_any()
-        }
-        HistoryRow::Crossing(crossing) => {
-            view! { <CrossingRow crossing agents selection/> }.into_any()
-        }
-    }
-}
-
-/// Where the path passes from one chat into the next: the two chats' groups, and a link to every other
-/// chat around the crossing, which opens that chat's history.
-#[component]
-fn CrossingRow(
-    crossing: Crossing,
-    agents: RwSignal<Vec<AgentInfo>>,
-    selection: RwSignal<Option<InspectSelection>>,
-) -> impl IntoView {
-    let Crossing {
-        earlier_chat_id,
-        later_chat_id,
-        alternatives,
-    } = crossing;
-    let name = move |chat_id| agents.with(|agents| chat_name(chat_id, agents));
-    view! {
-        <li
-            class="flex flex-col gap-1 rounded border border-dashed border-info p-2 text-xs"
-            data-crossing=format!("{earlier_chat_id}-{later_chat_id}")
-        >
-            <span class="font-semibold">
-                {move || format!("{} continues as {}", name(earlier_chat_id), name(later_chat_id))}
-            </span>
-            {alternatives.into_iter().map(|link| {
-                let ChatLink { chat_id, relation, participants, .. } = link;
-                let how = match relation {
-                    ChatRelation::Source => "Also merged from",
-                    ChatRelation::Successor => "Also split off into",
-                };
-                view! {
-                    <button
-                        class="btn btn-outline btn-xs justify-start"
-                        data-alternative-chat=chat_id
-                        on:click=move |_| selection.set(Some(InspectSelection::History { chat_id, entry_id: None }))
-                    >
-                        {move || format!("{how} {}, {}", name(chat_id), participants_label(&participants))}
-                    </button>
-                }
-            }).collect_view()}
-        </li>
-    }
-}
-
-/// A chat by number, with the group it is the chat of when it has one.
-fn chat_name(chat_id: i64, agents: &[AgentInfo]) -> String {
-    match agent_by_chat(chat_id, agents).and_then(|agent| agent.interaction_group_name.as_ref()) {
-        Some(group) => format!("chat {chat_id} (group {group})"),
-        None => format!("chat {chat_id}"),
-    }
-}
-
 /// An entry of a chat: its raw messages, with compaction summaries and inference failures where they
 /// occurred.
 #[component]
-fn EntryRow(
+pub(super) fn EntryRow(
     chat_id: i64,
     entry: RawHistoryEntry,
     agents: RwSignal<Vec<AgentInfo>>,
