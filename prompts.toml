@@ -156,11 +156,11 @@ exclude = "Characters who must not hear it, by name."
 prefix = "A short phrase every hearer is shown before the words, such as how or why only some of them can hear."
 
 [gm.tools.approve_move]
-description = "Approve the presented move by its id, saying where the character now is and how long it takes."
+description = "Approve the presented move by its id, saying where the character will be once it is over and how long it takes."
 
 [gm.tools.approve_move.arguments]
 action_id = "The visible action id to approve."
-position = "Where the character now is."
+position = "Where the character is once the move is over."
 seconds = "How long it takes, in seconds: 60 is a minute, 3600 an hour, 86400 a day. At least 10."
 
 [gm.tools.reject_action]

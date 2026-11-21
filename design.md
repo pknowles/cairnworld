@@ -518,7 +518,8 @@ does not grant another action allowance or reset the triggering inference budget
 **Moving.** A character changes interaction group only by a `move` action (one of the character actions all
 characters have, players and NPCs alike): where the character goes and how. The GM approves it with
 `approve_move`, which gives the mover's new position text (where in the location the character now
-is) and how long it takes; a move can also leave the character in the same interaction group. A character always has a position: it
+is once it is over) and how long it takes; a move that takes longer than a short turn leaves
+the character where it was until its activity ends, and then at the position the GM gave; a move can also leave the character in the same interaction group. A character always has a position: it
 is part of creating the character, from the scenario, the Storyteller or the owner's position, and
 is never blank. `split_group` and `move_to_group` are
 accepted only in a turn in which a move was approved, so no other action (a look, speech, a take)

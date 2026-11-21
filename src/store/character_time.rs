@@ -228,6 +228,14 @@ impl Store {
         .await
         .with_context(|| format!("taking the queued activity of character {character_id}"))?
         .with_context(|| format!("character {character_id} has no queued activity"))?;
+        // An interrupted move never gets where it was going.
+        sqlx::query!(
+            "DELETE FROM activity_destination WHERE character_id = ?",
+            character_id
+        )
+        .execute(&mut *transaction)
+        .await
+        .with_context(|| format!("dropping the destination of character {character_id}"))?;
         let interrupted = sqlx::query_as!(
             Activity,
             "DELETE FROM character_activity WHERE character_id = ? RETURNING description, started, ends",
@@ -305,6 +313,14 @@ impl Store {
     /// second time. Ready times only move forward.
     pub async fn finish_activity(&self, character_id: i64) -> Result<Activity> {
         let mut transaction = self.pool.begin().await.context("finishing an activity")?;
+        // A move arrives where the GM said it would when it approved it.
+        let destination = sqlx::query_scalar!(
+            "DELETE FROM activity_destination WHERE character_id = ? RETURNING position",
+            character_id,
+        )
+        .fetch_optional(&mut *transaction)
+        .await
+        .with_context(|| format!("taking the destination of character {character_id}"))?;
         let ended = sqlx::query_as!(
             Activity,
             "DELETE FROM character_activity WHERE character_id = ? RETURNING description, started, ends",
@@ -323,6 +339,9 @@ impl Store {
         .execute(&mut *transaction)
         .await
         .with_context(|| format!("letting character {character_id} act after its activity"))?;
+        if let Some(position) = destination {
+            Self::set_position_in(&mut transaction, character_id, &position).await?;
+        }
         transaction
             .commit()
             .await

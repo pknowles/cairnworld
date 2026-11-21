@@ -145,10 +145,15 @@ something reads it.
       action's description, the same row `wait` uses; ten seconds or under is a short action.
       A time under ten is raised to ten and the result says so (user, 2026-11-19); the argument
       already says "at least 10", so the GM's system prompt does not repeat it. `ask_gm` never
-      takes a duration; the GM's time for a `wait` replaces the player's. Not done: the GM
-      underestimates how long long actions take (plans/agent-tuning.md); and a long `move`
-      puts the character at its destination at approval, where design.md says the GM resolves
-      arrival when the activity ends (needs the user's decision on where position changes).
+      takes a duration; the GM's time for a `wait` replaces the player's. A long `move` leaves the
+      character where it was and puts it at the position the GM gave in `approve_move` when the
+      activity ends (`activity_destination`; done, user 2026-11-21). A GM tool for setting a
+      position was tried and dropped: offered on the result turn the real GM used it in 0 of 8
+      runs, and in 4 to 6 of 8 once worded for it, but the GM already gave the position when it
+      approved the move, so code applies it. A tool for how far an interrupted move got is not
+      needed until an interruption knows how much time has passed (step 5). Not done: group changes
+      (`split_group`, `move_to_group`) still happen in the turn that approves a move, not when it
+      ends; the GM's underestimate of long actions is recorded in plans/agent-tuning.md.
    Speech still costs no time (dialogue initiation is shelved), so a player who only talks
    does not advance time.
 3. NPC turns in the same ordering. Decided by the user (2026-11-18): NPC responses to what

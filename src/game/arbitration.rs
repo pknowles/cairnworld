@@ -67,15 +67,7 @@ struct ApproveMove {
     seconds: i64,
 }
 
-/// What an approval decides beyond approving: how long an action takes, how speech is heard,
-/// where a move ends up.
-enum Approving {
-    Action { seconds: i64 },
-    Speech(Hearing),
-    Move { position: String, seconds: i64 },
-}
-
-impl Approving {
+impl Approval {
     /// Whether this kind of approval is for the presented action.
     fn fit(&self, action: &PendingAction) -> Result<()> {
         let id = action.id;
@@ -512,7 +504,7 @@ where
                 &prompts,
                 "approve_action",
                 |this, approval: ApproveAction, id| async move {
-                    let approving = Approving::Action {
+                    let approving = Approval::Action {
                         seconds: approval.seconds,
                     };
                     this.approve(approval.action_id, approving, id).await
@@ -527,7 +519,7 @@ where
                         exclude: approval.exclude,
                         prefix: approval.prefix,
                     };
-                    this.approve(approval.action_id, Approving::Speech(hearing), id)
+                    this.approve(approval.action_id, Approval::Speech(hearing), id)
                         .await
                 },
             )?,
@@ -535,7 +527,7 @@ where
                 &prompts,
                 "approve_move",
                 |this, approval: ApproveMove, id| async move {
-                    let approving = Approving::Move {
+                    let approving = Approval::Move {
                         position: approval.position,
                         seconds: approval.seconds,
                     };
@@ -659,21 +651,20 @@ where
     async fn approve(
         &self,
         action_id: i64,
-        approving: Approving,
+        mut approval: Approval,
         tool_execution_id: i64,
     ) -> Result<ToolOutcome> {
         let pending = self.presented_action(action_id, "approved")?;
-        approving.fit(&pending)?;
-        let (hearing, seconds) = match &approving {
-            Approving::Speech(hearing) => (hearing.clone(), SHORT_TURN_SECONDS),
-            Approving::Action { seconds } | Approving::Move { seconds, .. } => {
-                (Hearing::default(), *seconds)
-            }
-        };
+        approval.fit(&pending)?;
         // Every time in the game is at least one short turn.
-        let approval = Approval {
-            hearing,
-            seconds: seconds.max(SHORT_TURN_SECONDS),
+        let raised = match &mut approval {
+            Approval::Action { seconds } | Approval::Move { seconds, .. }
+                if *seconds < SHORT_TURN_SECONDS =>
+            {
+                *seconds = SHORT_TURN_SECONDS;
+                true
+            }
+            _ => false,
         };
         let resolved = self
             .game
@@ -700,14 +691,8 @@ where
             chat_turn_id: Some(pending.chat_turn_id),
             inference_id: None,
         });
-        let moving = matches!(approving, Approving::Move { .. });
-        if let (Approving::Move { position, .. }, ActionOutcome::Applied(_)) =
-            (&approving, &resolved.outcome)
-        {
-            self.game
-                .store
-                .set_character_position(pending.character_id, position)
-                .await?;
+        let moving = matches!(approval, Approval::Move { .. });
+        if moving && matches!(resolved.outcome, ActionOutcome::Applied(_)) {
             self.moves
                 .lock()
                 .expect("approved moves lock poisoned")
@@ -716,7 +701,7 @@ where
         // The result is a report for the GM's later judgements; the acting
         // player's own call receives its own result.
         let next = self.next_step(moving).await?;
-        let next = if seconds < SHORT_TURN_SECONDS {
+        let next = if raised {
             format!("{} {next}", prompts::current()?.gm.time_raised)
         } else {
             next
