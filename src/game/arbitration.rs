@@ -21,8 +21,8 @@ use crate::{
     llm::{Backend, Message, Role, ToolDefinition},
     prompts::{self, Prompts},
     store::{
-        ActionOutcome, AgentChat, Decision, Hearing, InvalidHearing, MAX_PREFIX_CHARS, Narration,
-        PendingAction, ResolvedAction,
+        ActionOutcome, AgentChat, Approval, Decision, Hearing, InvalidHearing, MAX_PREFIX_CHARS,
+        Narration, PendingAction, ResolvedAction, SHORT_TURN_SECONDS,
     },
     tools::{self, MembershipChange, Tool, ToolOutcome, reject, rejection},
     world::ChatChange,
@@ -52,6 +52,8 @@ struct InterventionCheck {
 struct ApproveAction {
     // The visible action id to approve.
     action_id: i64,
+    // How long it takes, in seconds: 60 is a minute, 3600 an hour, 86400 a day. At least 10.
+    seconds: i64,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -61,13 +63,16 @@ struct ApproveMove {
     action_id: i64,
     // Where in the location the character now is.
     position: String,
+    // How long it takes, in seconds: 60 is a minute, 3600 an hour, 86400 a day. At least 10.
+    seconds: i64,
 }
 
-/// What an approval decides beyond approving: how speech is heard, where a move ends up.
+/// What an approval decides beyond approving: how long an action takes, how speech is heard,
+/// where a move ends up.
 enum Approving {
-    Action,
+    Action { seconds: i64 },
     Speech(Hearing),
-    Move(String),
+    Move { position: String, seconds: i64 },
 }
 
 impl Approving {
@@ -75,16 +80,16 @@ impl Approving {
     fn fit(&self, action: &PendingAction) -> Result<()> {
         let id = action.id;
         match (self, action.tool.as_str()) {
-            (Self::Move(position), _) if position.trim().is_empty() => {
+            (Self::Move { position, .. }, _) if position.trim().is_empty() => {
                 reject("say where the character now is")
             }
             (Self::Speech(_), tool) if tool != "speak" => reject(format!(
                 "approve_speech is for speech, and action {id} is not speech"
             )),
-            (Self::Move(_), tool) if tool != "move" => reject(format!(
+            (Self::Move { .. }, tool) if tool != "move" => reject(format!(
                 "approve_move is for a move, and action {id} is not a move"
             )),
-            (Self::Action | Self::Speech(_), "move") => reject(format!(
+            (Self::Action { .. } | Self::Speech(_), "move") => reject(format!(
                 "action {id} is a move: approve it with approve_move, saying where the character now is"
             )),
             _ => Ok(()),
@@ -507,8 +512,10 @@ where
                 &prompts,
                 "approve_action",
                 |this, approval: ApproveAction, id| async move {
-                    this.approve(approval.action_id, Approving::Action, id)
-                        .await
+                    let approving = Approving::Action {
+                        seconds: approval.seconds,
+                    };
+                    this.approve(approval.action_id, approving, id).await
                 },
             )?,
             self.tool(
@@ -528,8 +535,11 @@ where
                 &prompts,
                 "approve_move",
                 |this, approval: ApproveMove, id| async move {
-                    this.approve(approval.action_id, Approving::Move(approval.position), id)
-                        .await
+                    let approving = Approving::Move {
+                        position: approval.position,
+                        seconds: approval.seconds,
+                    };
+                    this.approve(approval.action_id, approving, id).await
                 },
             )?,
             reject,
@@ -654,10 +664,16 @@ where
     ) -> Result<ToolOutcome> {
         let pending = self.presented_action(action_id, "approved")?;
         approving.fit(&pending)?;
-        let unheard = Hearing::default();
-        let hearing = match &approving {
-            Approving::Speech(hearing) => hearing,
-            Approving::Action | Approving::Move(_) => &unheard,
+        let (hearing, seconds) = match &approving {
+            Approving::Speech(hearing) => (hearing.clone(), SHORT_TURN_SECONDS),
+            Approving::Action { seconds } | Approving::Move { seconds, .. } => {
+                (Hearing::default(), *seconds)
+            }
+        };
+        // Every time in the game is at least one short turn.
+        let approval = Approval {
+            hearing,
+            seconds: seconds.max(SHORT_TURN_SECONDS),
         };
         let resolved = self
             .game
@@ -668,7 +684,7 @@ where
                 action_id,
                 tool_execution_id,
                 "approved",
-                hearing,
+                &approval,
             )
             .await
             // Nothing was resolved for an invalid hearing, so the GM may try again.
@@ -684,8 +700,8 @@ where
             chat_turn_id: Some(pending.chat_turn_id),
             inference_id: None,
         });
-        let moving = matches!(approving, Approving::Move(_));
-        if let (Approving::Move(position), ActionOutcome::Applied(_)) =
+        let moving = matches!(approving, Approving::Move { .. });
+        if let (Approving::Move { position, .. }, ActionOutcome::Applied(_)) =
             (&approving, &resolved.outcome)
         {
             self.game
@@ -699,7 +715,13 @@ where
         }
         // The result is a report for the GM's later judgements; the acting
         // player's own call receives its own result.
-        approval_result(action_id, resolved, self.next_step(moving).await?)
+        let next = self.next_step(moving).await?;
+        let next = if seconds < SHORT_TURN_SECONDS {
+            format!("{} {next}", prompts::current()?.gm.time_raised)
+        } else {
+            next
+        };
+        approval_result(action_id, resolved, next)
     }
 
     async fn reject(&self, rejection: RejectAction, tool_execution_id: i64) -> Result<ToolOutcome> {
@@ -717,7 +739,7 @@ where
                 action_id,
                 tool_execution_id,
                 &format!("rejected: {}", rejection.reason),
-                &Hearing::default(),
+                &Approval::default(),
             )
             .await
             .with_context(|| format!("rejecting action {action_id}"))?;

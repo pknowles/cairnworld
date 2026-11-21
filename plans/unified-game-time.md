@@ -133,26 +133,30 @@ something reads it.
       proposing an action (the busy refusal is a tool rejection, which an NPC proposal
       never goes through): while busy an NPC is offered only speech, `ask_gm` and `end_turn`
       (done).
-   c. GM-assigned durations: `attempt` (look, investigate, open), `move` and `take` are
+   c. GM-assigned durations (done): `attempt` (look, investigate, open), `move` and `take` are
       approved with a duration chosen by the GM, as declared ("require the GM to return how
       much time"; "for Move, the GM adds the duration"; the user added `take`, 2026-11-18).
-      The tool shape (a separate approval tool or a duration argument) is chosen by
-      measuring the real GM, since the approve tool is where optional arguments were
-      measured risky. No new approval tool unless measurement shows a need (context is
-      tight, user 2026-11-20); the idea of offering only the approval that fits the presented
-      action is kept, not built, in user_exerpts.md 2026-11-20. Measured in
-      experiments/0014-gm-durations-valid.md: seconds with a conversion hint reproduced
-      stated lengths exactly; the GM underestimates long unstated actions in every form. A GM duration under ten seconds is invalid and is clamped to ten
-      (user, 2026-11-19): the result shown to the GM says it was clamped, and the GM's
-      system prompt says every time in the game is at least ten seconds. `ask_gm` never
-      takes a duration.
+      `approve_action` and `approve_move` each require `seconds`, described as "60 is a minute,
+      3600 an hour, 86400 a day. At least 10." (no new approval tool and no optional argument,
+      user 2026-11-20; measured in experiments/0014-gm-durations-valid.md: the conversions in
+      the description reproduced stated lengths exactly, the other forms did not). The idea of
+      offering only the approval that fits the presented action is kept, not built, in
+      user_exerpts.md 2026-11-20. Over ten seconds the approval starts an activity named by the
+      action's description, the same row `wait` uses; ten seconds or under is a short action.
+      A time under ten is raised to ten and the result says so (user, 2026-11-19); the argument
+      already says "at least 10", so the GM's system prompt does not repeat it. `ask_gm` never
+      takes a duration; the GM's time for a `wait` replaces the player's. Not done: the GM
+      underestimates how long long actions take (plans/agent-tuning.md); and a long `move`
+      puts the character at its destination at approval, where design.md says the GM resolves
+      arrival when the activity ends (needs the user's decision on where position changes).
    Speech still costs no time (dialogue initiation is shelved), so a player who only talks
    does not advance time.
 3. NPC turns in the same ordering. Decided by the user (2026-11-18): NPC responses to what
    they observe stay as they are, and an NPC gets a turn of its own when it is next in time
    order and no response is pending. An idle NPC then holds time back like an idle player;
    ties go to activity ends, then players, then NPCs.
-4. AddEffect/RemoveEffect, expiry through the same due-time step.
+4. Multiple generic AddEffect/RemoveEffect records, with timed GM resolution through
+   the same due-work step and untimed effects retained until explicitly resolved.
 5. Eligibility published to the browser, and interruption: the voluntary stop of an activity,
    and a combat-length action interrupting a long one, both through the queued-replacement
    path of `replace_activity`. A replacement begins where the interrupted activity did, because
@@ -209,7 +213,7 @@ derived from them (the earliest ready time, or the activity end when busy) come 
   execute a resource-consuming action. No action queue allowing a player to
   pre-submit out-of-turn operations is introduced.
 
-## Checkpoint: long activities, completion and timed effects
+## Checkpoint: long activities, completion and character effects
 
 - Represent a current activity with its description, source action/character,
   start/elapsed-time information and end time. Approval starts it and records
@@ -233,12 +237,19 @@ derived from them (the earliest ready time, or the activity end when busy) come 
   Include a voluntary-stop input so a player can request stopping
   without waiting for an external event or activity completion. Do not turn
   this into general out-of-turn action queuing or automatic cancellation on typing.
-- Add AddEffect/RemoveEffect with character/effect IDs, GM text and a duration/
-  derived expiry. Use the same due-time processing, current-state refresh and
-  recording. At expiry or early removal, exclude the effect from active context
-  while retaining its history. Descriptions are GM guidance, not scripts or a
-  new programmable rules language. Expiry does not by itself require a new NPC
-  response message when nothing observable happened.
+- Add multiple generic character effects alongside the current activity, using
+  explicit character/effect IDs, source and GM-facing description. Support a
+  game-time deadline or persistence until explicitly resolved. At a deadline,
+  reuse activity due-work and ordinary recorded GM execution to present the
+  effect, source and current situation for resolution. The effect does not
+  silently disappear. The GM applies consequences through tools and explicitly
+  resolves/removes/replaces the named effect; unrelated effects remain active.
+  Untimed scars/injuries remain until the GM resolves their recovery condition.
+  Keep active effects in current context and retain their historical evidence.
+  Record each resolution once with the existing failure behavior; do not
+  automatically replay uncertain effects or lose them on inference failure.
+  Descriptions guide GM judgment, not executable text or a second rules engine.
+  Produce character observations only for the actual observable consequences.
 - Resume work already waiting between complete steps using existing shutdown
   handling. A crash during inference fails visibly through current cleanup;
   completion must not automatically replay uncertain GM effects. Game-time due
@@ -361,6 +372,36 @@ activity work above: approval records departure, completion/interruption resolve
 actual progress. GM editing later demonstrates its editing tools using these
 same operations; combat must not wait for the general note/search interface.
 
+### Equipment slots and independent item flags
+
+Use the actual item's character placement for carried, worn, either of two hand
+slots, or both hands. Store one authoritative placement per item; derive the two
+hands' occupancy rather than also storing a separate equipped-weapon reference.
+When held, a two-handed item occupies both hands but remains one inventory item.
+
+Add explicit `two_handed` and `bulky` flags to typed ItemType stats, consumed by
+scenario installation, inspection, equipment operations and attack calculations.
+Weapons and spellbooks declare their required grip; spellbooks require both
+hands. Retain petty classification. Derive slot cost as petty zero, bulky two,
+otherwise one, rejecting contradictory petty/bulky data. Do not store another
+independent slot count. These properties are independent: a spellbook can use
+both hands and one inventory slot; bulky worn armor uses two inventory slots
+and no hands. Count held and worn items as well as carried items, once per actual
+item; add Fatigue slots and apply the shared effective-HP read below.
+
+Provide the character's equipment-change operation through the existing GM
+approval/action-cost path. The GM judges the time/resource cost and situational
+feasibility, including injuries. Rust enforces ownership, exclusive hand-slot
+occupancy and the item's two-handed requirement in the approved mutation and
+again when an attack uses the named weapon(s). The state change and cost commit
+together. A shield cannot stay held alongside an item occupying both hands.
+Dropping/transferring an item clears its old equipped placement in the same
+holder mutation; stale approvals cannot use an item that is no longer held.
+A carried shield gives no armor until in use; armor comes from appropriate
+worn/held items. Reuse the same held-item data for dual wielding, retaining
+Cairn's highest-of-two-dice result. A large sack may occupy both hands even
+though it is not a weapon. Preserve GM adjudication for unusual situations.
+
 ### Full inventory changes the HP read, not stored HP
 
 Derive effective HP from existing state: at ten occupied slots, including
@@ -407,18 +448,36 @@ rules; increasing a value does not silently perform those operations. Exercise
 the operation through the real GM activity-resolution chat before marking this
 slice complete, following prompt_standards.md and AGENTS.md.
 
-### Compatibility cases to discuss with the user, one at a time
+### Injury and recovery through generic effects
 
-These are not settled by moving the schedule. Port the straightforward rules
-above first. Record each answer in the desired design and this plan before its
-affected integration; only the user edits user_declarations.md. Do not silently
-choose a house rule, reopen already-declared immediate action order, or treat a
-pending case as permission to omit it from the completed combat feature.
+User decision (2026-11-21): use generic character effects, resolved by the GM,
+for scars and consequences such as dying in one hour without aid. Reuse the
+multiple-effect lifecycle above, not a separate scar/critical-injury state
+machine. The [recorded clarification](../user_exerpts.md#2026-11-21-generic-character-effects-resolved-by-the-gm)
+supersedes older AddEffect automatic-deletion wording; only the user may update
+user_declarations.md to match.
 
-| Case | Example and point to settle |
-| --- | --- |
-| Equipment changes | Toma's axe is on the floor, then held, then dropped; carrying a shield in a pack differs from using it. Specify drawing/equipping costs through existing GM action-cost/duration decisions, including hands occupied by the flour sack. |
-| Injury and recovery | A PC reaches exactly zero HP, another takes STR damage and fails the save, and an NPC suffers critical damage. Apply their different Cairn outcomes, treatment, lasting scars and recovery through shared activity/effect timing; settle any intended departures from the Warden's NPC discretion. |
+Rust still owns Cairn's original damage, reduced-STR save, scar-table selection
+and required rolls. Put their recorded outcome and relevant rule into the same
+generic effect/context path. Scars that require healing or extraordinary aid
+persist until the GM resolves that condition; any later roll/stat benefit is
+applied through code once when earned. The GM resolves treatment, stabilization
+and NPC survival through explicit tools, without changing the original damage
+result. A dying effect uses a game-time deadline; treating it removes or replaces
+the effect through the same path. Replacing an activity must not discard its
+character's other effects or their deadlines.
+
+Reuse the existing death and replacement-character path, verifying its integration
+rather than implementing another one. RecoverDamage restores values; the GM
+also resolves any injury effects whose conditions have actually been satisfied.
+Moving unconsciousness into effects instead of the current activity remains a
+proposal (the user said 'might'). Record that possibility without implementing
+two authoritative representations or changing ReplaceActivity on that assumption.
+
+The earlier multiple-attacker, environmental-damage, equipment and full-inventory
+cases are specified above. Retain their verification; they are not unanswered
+rule choices. Port straightforward mechanics first and follow AGENTS.md and the
+standards for the entire implementation, including real-model verification.
 
 Dual-wield dice selection and Blast use the same damage operation: two weapon
 dice keep the highest (not their sum); Blast resolves each affected target.
@@ -478,14 +537,15 @@ world or count an inference as proof that the intended outcome happened.
 | Shared activity completion | All members sharing an identical activity and end time receive one GM resolution together, without duplicate individual completion effects. |
 | Optional and forced interruption | Hearing a line and choosing DoNothing/compatible response preserves the activity. The player can request abandonment without an external event. An incompatible action, abandonment or imposed unconsciousness resolves interruption without a later full completion. Actual partial progress remains. |
 | Explicit waiting and idle players | Wait has the agreed duration; EndTurn advances a short opportunity. An inactive human receives the configured deadline and skips without blocking indefinitely; replies reset the AFK count. Wall-clock delay does not alter game duration. |
-| Timed effects and current context | A real effect reaches GM state immediately, remains before expiry and leaves active context at expiry/explicit removal, with its recorded evidence intact. Same-time effects/completion follow the agreed order. |
+| Character effects and resolution | Several effects coexist with the current activity. A timed dying effect requests GM resolution at its game-time deadline; it never merely disappears. Treatment removes/replaces it before the deadline without affecting an unrelated effect. An untimed scar remains until the GM resolves its condition. Verify current context, history, replacement of activities, one-time consequence application and visible failure without silent removal/replay. Same-time due work follows the agreed order. |
 | Ordering and scope | Within each interaction group, next idle time accounts for current action completion and resource readiness; the oldest eligible time generally acts first. Verify initiative against the specified ranking/tie policy. An unused resource on a busy character does not stall progression. Activity ends and effects are processed as action-driven time reaches them, including an NPC choosing a response before its previous activity ends. Unrelated interaction groups do not receive private content or invented actions. |
 | Response during an activity | Hearing something offers a response or voluntary-stop choice. DoNothing or a conversational reply preserves the activity; agreeing to another action does not perform it. Combat movement, a combat action or conversation initiation interrupts the actor's long activity, while the recipient may ignore or reply. An imposed interruption can happen regardless of the character's choice. |
+| Equipment and slot counts | Through real equipment/attack/transfer paths, accept sword plus shield and two one-handed weapons, reject a two-handed weapon or spellbook with another held item, and reject an attack with a dropped/transferred weapon. Test carried versus used shield armor, bulky worn armor using two inventory slots and no hands, a one-slot two-handed spellbook, a sack occupying both hands, and no double-counting of a two-handed item. Exercise the GM's equipment-change cost/approval with the real model, then verify ten occupied slots expose zero HP and freeing one restores the stored HP read. |
 | Combat calculations and item identity | Through real store/action paths, cover fully absorbed damage, HP loss, exact-zero PC scars, STR overflow and reduced-STR saves; verify equipped armor and cap, unarmed damage, and the actual weapon item becoming unavailable. Historical inputs remain reconstructable. |
 | Combat admission and effects | A player and NPC fight and retreat through actual tools. Movement/action costs commit with approved effects; second actions are refused; duplicate approval cannot roll or damage twice. A response, Interrupt or unused resource cannot bypass readiness. |
 | RecoverDamage | Complete a rest/treatment activity through the real GM tool path and restore the named HP/attribute up to its unchanged maximum. Verify no benefit at activity start, a healer treating someone else, blocked recovery while deprived, interruption with only the GM-awarded benefit, and no duplicate benefit after repeated execution/restart. Restoration alone does not remove a lasting injury or revive the dead; restrictions caused solely by a depleted attribute reflect its restored value. |
 | Full inventory HP | Start with stored HP 6: filling slot ten (also via Fatigue) makes effective HP 0 without changing stored current/max HP or causing a scar. Freeing a slot immediately exposes 6 HP. Damage while full bypasses stored HP; its STR loss remains after the drop and can recover normally. Recovery updates stored HP while effective HP remains 0 until space is freed. Verify shared combat/context/display reads and the required item drop when Fatigue cannot fit. |
-| Inventory, treatment and morale | Exercise capacity/Fatigue handling, stabilization, blocked and successful recovery, elapsed game-time death deadlines and scar recovery consequences. Failed NPC morale reaches its next inference; PCs get no morale roll/effect. |
+| Inventory, treatment and morale | Exercise capacity/Fatigue handling, GM-resolved treatment/stabilization through generic effects, blocked and successful stat recovery, a dying effect's game-time resolution through the existing death/replacement path and a scar's recovery benefit applied once. Failed NPC morale reaches its next inference; PCs get no morale roll/effect. |
 | Environmental armor | With 2 armor, a trap rolling 4 and `armor_applies=true` causes 2 damage to the named attribute; the same roll with false (such as gas against ordinary armor) causes 4. Damage fully absorbed by applicable armor causes no attribute loss. Preserve HP and attribute maxima, and exercise both flag choices through the real GM tool path with Cairn's applicability instruction. |
 | Combat compatibility | Verify the recorded answers for multiple attackers, environmental harm and equipment changes, including interruption of an incompatible activity. TakeDamage changes the named current attribute while preserving HP and the attribute maximum, both during a fight and while exploring; recovery restores the current attribute up to its maximum and is blocked by deprivation. No stock side-round or combat-mode rule is imported implicitly. |
 | Batched splits | PC and NPC followers catch up to the first mover's timestamp and join one pending interaction group. It resolves without an extra short turn, preserves departure perception and rejects stale requests appropriately. |

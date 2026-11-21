@@ -13,7 +13,7 @@ mod review;
 mod speech;
 use authoring::Holder;
 pub use authoring::{Fields, ObjectKind};
-pub use character_time::{Activity, Replacement, game_clock};
+pub use character_time::{Activity, Replacement, SHORT_TURN_SECONDS, game_clock};
 pub use editing::ObjectChange;
 pub use generation::{FinishedStep, Generation, GenerationStage};
 use history::EntryKind;
@@ -551,6 +551,23 @@ pub struct PendingAction {
     pub gm_chat_id: i64,
     pub tool: String,
     pub args: String,
+}
+
+/// What the GM decides in approving an action besides approving it: who hears speech, and how
+/// long any other action takes. An action over a short turn makes its character busy for that
+/// long. The default is an ordinary short action heard by everyone.
+pub struct Approval {
+    pub hearing: Hearing,
+    pub seconds: i64,
+}
+
+impl Default for Approval {
+    fn default() -> Self {
+        Self {
+            hearing: Hearing::default(),
+            seconds: SHORT_TURN_SECONDS,
+        }
+    }
 }
 
 /// The persisted, authoritative outcome of resolving one pending action -
@@ -3317,7 +3334,7 @@ impl Store {
         action_id: i64,
         approving_tool_execution_id: i64,
         result: &str,
-        hearing: &Hearing,
+        approval: &Approval,
     ) -> Result<ResolvedAction> {
         let mut owned =
             self.pool.begin().await.with_context(|| {
@@ -3340,7 +3357,8 @@ impl Store {
             return Self::already_resolved_action(transaction, world_id, gm_agent_id, action_id)
                 .await;
         };
-        let (outcome, speech) = Self::decide_outcome(transaction, &action, result, hearing).await?;
+        let (outcome, speech) =
+            Self::decide_outcome(transaction, &action, result, approval).await?;
         if action.tool == "take" && matches!(outcome, ActionOutcome::Applied(_)) {
             let interaction_group_id =
                 Self::character_interaction_group_in(transaction, action.character_id).await?;
@@ -3434,7 +3452,7 @@ impl Store {
         transaction: &mut Transaction<'_, Sqlite>,
         action: &PendingAction,
         result: &str,
-        hearing: &Hearing,
+        approval: &Approval,
     ) -> Result<(ActionOutcome, Option<speech::SpeechPlan>)> {
         if result != "approved" {
             return Ok((ActionOutcome::Rejected(result.to_string()), None));
@@ -3447,14 +3465,14 @@ impl Store {
         }
         if action.tool == "speak" {
             return Ok(
-                match Self::plan_speech(transaction, action, hearing).await? {
+                match Self::plan_speech(transaction, action, &approval.hearing).await? {
                     Ok(plan) => (ActionOutcome::Applied(plan.words().to_string()), Some(plan)),
                     Err(reason) => (ActionOutcome::Failed(reason), None),
                 },
             );
         }
         Ok(
-            match Self::execute_approved_action(transaction, action).await? {
+            match Self::execute_approved_action(transaction, action, approval.seconds).await? {
                 Ok(text) => (ActionOutcome::Applied(text), None),
                 Err(reason) => (ActionOutcome::Failed(reason), None),
             },
@@ -3529,17 +3547,38 @@ impl Store {
     /// Apply the compact set of stateful actions from their stored pending
     /// rows. The GM never supplies an item or character id: the action's
     /// validated arguments and its membership-owned actor are the only input.
-    /// `Ok(Err(reason))` is an action that cannot happen in the current world
-    /// (a game-state outcome reported to the GM and the caller); `Err` is a
+    /// An action that takes longer than a short turn, by the GM's `seconds`, also makes its
+    /// character busy for that long. `Ok(Err(reason))` is an action that cannot happen in the
+    /// current world (a game-state outcome reported to the GM and the caller); `Err` is a
     /// system failure.
     async fn execute_approved_action(
         transaction: &mut Transaction<'_, Sqlite>,
         action: &PendingAction,
+        seconds: i64,
     ) -> Result<std::result::Result<String, String>> {
-        match action.tool.as_str() {
-            // These requests only carry the character's intent or question to the GM;
-            // the GM's narration is their result.
-            "attempt" | "move" | "ask_gm" => Ok(Ok("approved".to_string())),
+        let lasting = seconds > SHORT_TURN_SECONDS;
+        // Something else may have made the character busy since it asked.
+        if lasting
+            && let Some(busy) =
+                Self::current_activity(&mut **transaction, action.character_id).await?
+        {
+            return Ok(Err(format!(
+                "the character is already busy until {} ({})",
+                game_clock(busy.ends),
+                busy.description
+            )));
+        }
+        let (mut effects, doing) = match action.tool.as_str() {
+            // The question is answered by the GM's narration, and takes no time.
+            "ask_gm" => return Ok(Ok("approved".to_string())),
+            // These carry the character's intent to the GM; the GM's narration is their result.
+            "attempt" | "move" | "wait" => {
+                let described: character_time::DescribedArguments =
+                    serde_json::from_str(&action.args).with_context(|| {
+                        format!("parsing stored {} action arguments", action.tool)
+                    })?;
+                (Vec::new(), described.description)
+            }
             "take" => {
                 let arguments: TakeItemArguments = serde_json::from_str(&action.args)
                     .context("parsing stored take action arguments")?;
@@ -3581,32 +3620,24 @@ impl Store {
                 .execute(&mut **transaction)
                 .await
                 .context("transferring item to acting character")?;
-                Ok(Ok(format!("approved: {} transferred", arguments.item)))
-            }
-            "wait" => {
-                let wait: character_time::WaitArguments = serde_json::from_str(&action.args)
-                    .context("parsing stored wait action arguments")?;
-                // Something else may have made the character busy since it asked.
-                if let Some(busy) =
-                    Self::current_activity(&mut **transaction, action.character_id).await?
-                {
-                    return Ok(Err(format!(
-                        "the character is already busy until {} ({})",
-                        game_clock(busy.ends),
-                        busy.description
-                    )));
-                }
-                let ends = Self::start_activity(
-                    &mut **transaction,
-                    action.character_id,
-                    &wait.description,
-                    wait.seconds,
+                (
+                    vec![format!("{} transferred", arguments.item)],
+                    format!("taking {}", arguments.item),
                 )
-                .await?;
-                Ok(Ok(format!("approved: busy until {}", game_clock(ends))))
             }
             tool => anyhow::bail!("approved action has unsupported tool `{tool}`"),
+        };
+        if lasting {
+            let ends =
+                Self::start_activity(&mut **transaction, action.character_id, &doing, seconds)
+                    .await?;
+            effects.push(format!("busy until {}", game_clock(ends)));
         }
+        Ok(Ok(if effects.is_empty() {
+            "approved".to_string()
+        } else {
+            format!("approved: {}", effects.join(", "))
+        }))
     }
 
     /// Where the character now is within its location, as an approved move says.
@@ -7848,7 +7879,7 @@ mod tests {
                 action.id,
                 approving_tool_execution_id,
                 "approved",
-                &Hearing::default(),
+                &Approval::default(),
             )
             .await
             .expect_err("a player agent cannot resolve its own action");
@@ -7860,7 +7891,7 @@ mod tests {
                 action.id,
                 approving_tool_execution_id,
                 "approved",
-                &Hearing::default(),
+                &Approval::default(),
             )
             .await
             .unwrap();
@@ -7891,7 +7922,7 @@ mod tests {
                 action.id,
                 approving_tool_execution_id,
                 "approved",
-                &Hearing::default(),
+                &Approval::default(),
             )
             .await
             .unwrap();
@@ -7975,7 +8006,7 @@ mod tests {
         )
         .await;
 
-        let audience = Hearing::default();
+        let audience = Approval::default();
         let resolve = |decision: &'static str| {
             store.resolve_pending_action(
                 action.gm_agent_id,
@@ -8056,7 +8087,7 @@ mod tests {
                     action.id,
                     approving,
                     "approved",
-                    &Hearing::default(),
+                    &Approval::default(),
                 )
                 .await
                 .unwrap();
@@ -8137,7 +8168,7 @@ mod tests {
                 pending.id,
                 approving,
                 "approved",
-                &Hearing::default(),
+                &Approval::default(),
             )
             .await
             .unwrap();
@@ -8199,7 +8230,7 @@ mod tests {
                 action.id,
                 approving_tool_execution_id,
                 "approved",
-                &Hearing::default(),
+                &Approval::default(),
             )
             .await
             .unwrap();
@@ -8242,7 +8273,7 @@ mod tests {
                 action.id,
                 approving_tool_execution_id,
                 "approved",
-                &Hearing::default(),
+                &Approval::default(),
             )
             .await
             .expect("a repeated resolve must return the recorded outcome, not error");
@@ -8317,7 +8348,7 @@ mod tests {
                 action.id,
                 approving_tool_execution_id,
                 "approved",
-                &Hearing::default(),
+                &Approval::default(),
             )
             .await
             .unwrap();
@@ -8337,7 +8368,7 @@ mod tests {
                 action.id,
                 reject_tool_execution_id,
                 "rejected: changed my mind",
-                &Hearing::default(),
+                &Approval::default(),
             )
             .await
             .expect("a conflicting resolve returns the original decision, it does not error");

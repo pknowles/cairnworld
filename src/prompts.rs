@@ -101,6 +101,7 @@ pub struct Gm {
     pub move_next: String,
     pub decide_next: String,
     pub outcome_untold: String,
+    pub time_raised: String,
     pub speech_conveyed: String,
     pub action_request: String,
     pub tied_note: String,

@@ -666,7 +666,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   against the speaker's interaction group when submitted. On approval
   `Store::resolve_pending_action` plans the hearers in `src/store/speech.rs`
   (everyone in the interaction group for public speech, the listeners for private, adjusted by the
-  GM's `approve_speech` include/exclude (`approve_action` takes only an action id), plus an optional short `prefix` shown to every hearer before the words; an
+  GM's `approve_speech` include/exclude (`approve_action` takes an action id and `seconds`), plus an optional short `prefix` shown to every hearer before the words; an
   unknown or contradictory name, or an overlong prefix, is refused as
   `InvalidHearing` without resolving) and, in the same transaction
   as the action row, records a `speech` row and a `Role::Speech`
@@ -827,9 +827,11 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `Game::resolve_activity` begins an "activity ends" chat turn, consumes the activity first
   (`Store::finish_activity`, raising ready times to its end, so a failure cannot resolve it twice),
   and has the group's GM narrate it (`gm.activity_request`). Two things start one, both through
-  `Store::start_activity` (from the character's own time): the shared `wait` action
-  (`description`, `seconds` over 10), which becomes an activity when the GM approves it
-  (`execute_approved_action`, refused if the character became busy meanwhile), and the GM's
+  `Store::start_activity` (from the character's own time): an approval whose `seconds` is over
+  ten (`approve_action` and `approve_move` both require `seconds`, which the GM gives for `attempt`,
+  `move`, `take` and `wait`; `Approval` carries it to `execute_approved_action`, which refuses if the
+  character became busy meanwhile, and `Game::approve` raises a time under ten to ten and tells
+  the GM, `gm.time_raised`), and the GM's
   `replace_activity` (`replace_activity_tool` in `game/activity.rs`, characters of its group only;
   the turns for the result of an ended or interrupted activity are offered it too, through
   `narration_turn`'s extra tools, so a result can be applied by tool calls). On a busy

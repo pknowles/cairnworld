@@ -2496,12 +2496,12 @@ mod tests {
                 let approval = if regrouping {
                     (
                         "approve_move",
-                        serde_json::json!({"action_id": stage + 1, "position": "by the door"}),
+                        serde_json::json!({"action_id": stage + 1, "position": "by the door", "seconds": 10}),
                     )
                 } else {
                     (
                         "approve_action",
-                        serde_json::json!({"action_id": stage + 1}),
+                        serde_json::json!({"action_id": stage + 1, "seconds": 10}),
                     )
                 };
                 let mut calls = vec![ToolCall {

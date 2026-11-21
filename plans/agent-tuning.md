@@ -241,6 +241,17 @@ time. Left open: the scenario stays an ignored requirement.
 Runnable check: `cargo test the_gm_answers_a_question_and_rejects_any_other_ask -- --ignored`
 (`CAIRNWORLD_REPEATS=N` for seeds).
 
+## The GM underestimates how long long actions take
+
+Measured 2026-11-21 (experiments/0014-gm-durations-valid.md). When the GM approves an action
+that does not state its length, it gives far too short a duration for long ones: reading a three
+hundred page ledger came out at 10 to 60 seconds, reading a four hundred page tome at 1 to 2
+minutes (2 to 6 hours and 4 to 12 hours were the expected ranges, estimated blind by a reviewer).
+Not a unit problem: it happened in all three forms of the argument, and one rejection said the
+tome "would take many hours". Not tried: wording that asks for a realistic estimate, and whether
+the lower bound of "at least 10" pulls answers to the floor. The user chose to record this and
+move on (2026-11-21), shipping seconds with the conversion description.
+
 ## The GM narrates nothing when a long activity ends
 
 Measured 2026-11-18 with `the_gm_narrates_the_end_of_an_activity` (`CAIRNWORLD_REPEATS=8`, an hour of
