@@ -6441,10 +6441,11 @@ mod tests {
         (game, store, db, first, second)
     }
 
-    /// The real GM approves a wait, an attempt whose length the player states and a move, each in
-    /// a fresh game, and says how long each takes: the wait and the stated length must come out
-    /// exactly. The move's time is the GM's own. `CAIRNWORLD_REPEATS` runs them again with
-    /// another seed each time, and every approval's time is printed.
+    /// The real GM approves a wait, an attempt and a move whose length the player states, and a
+    /// move that does not, each in a fresh game, and says how long each takes: the stated lengths
+    /// must come out exactly, and a long move records where it ends. The last move's time is the
+    /// GM's own. `CAIRNWORLD_REPEATS` runs them again with another seed each time, and every
+    /// approval's time is printed.
     async fn real_model_gm_gives_approved_actions_their_time(model: &DeviceModel) {
         let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
             .ok()
@@ -6461,6 +6462,11 @@ mod tests {
                 "attempt",
                 serde_json::json!({"kind": "investigate", "description": "Search the boards under the rear window for a hidden catch, which takes about two minutes."}),
                 Some(120),
+            ),
+            (
+                "move",
+                serde_json::json!({"description": "Walk slowly round the whole hut, which takes about five minutes."}),
+                Some(300),
             ),
             (
                 "move",
@@ -6493,13 +6499,24 @@ mod tests {
                         .fetch_optional(&store.pool())
                         .await
                         .unwrap();
-                println!("ACTION TIME {tool}: approved {approved:?}, busy for {seconds:?} s");
+                let destinations: i64 =
+                    sqlx::query_scalar("SELECT COUNT(*) FROM activity_destination")
+                        .fetch_one(&store.pool())
+                        .await
+                        .unwrap();
+                println!(
+                    "ACTION TIME {tool}: approved {approved:?}, busy for {seconds:?} s, {destinations} destination"
+                );
                 if let Err(error) = outcome {
                     failures.push(format!("{tool}: {error}"));
                 } else if approved != Some(true) {
                     failures.push(format!("{tool} was not approved"));
                 } else if expected.is_some() && seconds != *expected {
                     failures.push(format!("{tool} took {seconds:?} s, not {expected:?}"));
+                } else if *tool == "move" && seconds.is_some() != (destinations == 1) {
+                    failures.push(format!(
+                        "a move of {seconds:?} s left {destinations} destinations"
+                    ));
                 }
                 game.shutdown().await.unwrap();
             }
@@ -8503,8 +8520,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_move_the_gm_says_takes_five_minutes_busies_the_character_there() {
+    async fn a_move_the_gm_says_takes_five_minutes_arrives_when_it_ends() {
         let scene = speech_scene().await;
+        let position = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT description FROM character_interaction_group WHERE character_id = ?",
+            )
+            .bind(scene.first.character_id)
+            .fetch_one(&scene.store.pool())
+            .await
+            .unwrap()
+        };
+        let before = position().await;
         let (activity, _) = approved_action_then_activity(
             &scene,
             tool_call("move", serde_json::json!({"description": "the far wall"})),
@@ -8515,14 +8542,18 @@ mod tests {
         )
         .await;
         assert_eq!(activity, Some(("the far wall".to_string(), 0, 300)));
-        let position: String = sqlx::query_scalar(
-            "SELECT description FROM character_interaction_group WHERE character_id = ?",
-        )
-        .bind(scene.first.character_id)
-        .fetch_one(&scene.store.pool())
-        .await
-        .unwrap();
-        assert_eq!(position, "by the far wall");
+        assert_eq!(position().await, before, "still on the way");
+
+        // Once the other player has caught up, the move ends and the character is there.
+        set_ready_times(&scene.store, scene.second.character_id, 300).await;
+        scene.responses.lock().unwrap().extend([
+            narrate("You arrive."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+        let_activities_end(&scene).await;
+        assert_eq!(position().await, "by the far wall");
+        assert!(failed_chat_turns(&scene).await.is_empty());
     }
 
     #[tokio::test]
@@ -8580,6 +8611,24 @@ mod tests {
             .unwrap()
             .character_id();
         insert_activity(&scene.store, other, 0, 600).await;
+        // The interrupted activity was a move, which never gets where it was going.
+        sqlx::query(
+            "INSERT INTO activity_destination (character_id, position) VALUES (?, 'by the door')",
+        )
+        .bind(other)
+        .execute(&scene.store.pool())
+        .await
+        .unwrap();
+        let position_of = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT description FROM character_interaction_group WHERE character_id = ?",
+            )
+            .bind(other)
+            .fetch_one(&scene.store.pool())
+            .await
+            .unwrap()
+        };
+        let before = position_of().await;
         let replace = |description: &str, seconds: i64| {
             tool_call(
                 "replace_activity",
@@ -8644,6 +8693,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(queued, 0);
+        let destinations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM activity_destination")
+            .fetch_one(&scene.store.pool())
+            .await
+            .unwrap();
+        assert_eq!(destinations, 0);
+        assert_eq!(
+            position_of().await,
+            before,
+            "the interrupted move did not arrive"
+        );
         let name = scene.store.character_name(other).await.unwrap();
         let told = format!(
             "{:?}",

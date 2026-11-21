@@ -553,19 +553,35 @@ pub struct PendingAction {
     pub args: String,
 }
 
-/// What the GM decides in approving an action besides approving it: who hears speech, and how
-/// long any other action takes. An action over a short turn makes its character busy for that
-/// long. The default is an ordinary short action heard by everyone.
-pub struct Approval {
-    pub hearing: Hearing,
-    pub seconds: i64,
+/// What the GM decides in approving an action besides approving it. An action over a short turn
+/// makes its character busy for its `seconds`. The default is an ordinary short action.
+pub enum Approval {
+    /// Speech, heard as the hearing says.
+    Speech(Hearing),
+    Action {
+        seconds: i64,
+    },
+    /// A move that leaves the character at `position` once it is over: at once when it is a
+    /// short turn, otherwise when its activity ends.
+    Move {
+        seconds: i64,
+        position: String,
+    },
 }
 
 impl Default for Approval {
     fn default() -> Self {
-        Self {
-            hearing: Hearing::default(),
+        Self::Action {
             seconds: SHORT_TURN_SECONDS,
+        }
+    }
+}
+
+impl Approval {
+    fn seconds(&self) -> i64 {
+        match self {
+            Self::Speech(_) => SHORT_TURN_SECONDS,
+            Self::Action { seconds } | Self::Move { seconds, .. } => *seconds,
         }
     }
 }
@@ -3464,15 +3480,20 @@ impl Store {
             ));
         }
         if action.tool == "speak" {
+            let unheard = Hearing::default();
+            let hearing = match approval {
+                Approval::Speech(hearing) => hearing,
+                Approval::Action { .. } | Approval::Move { .. } => &unheard,
+            };
             return Ok(
-                match Self::plan_speech(transaction, action, &approval.hearing).await? {
+                match Self::plan_speech(transaction, action, hearing).await? {
                     Ok(plan) => (ActionOutcome::Applied(plan.words().to_string()), Some(plan)),
                     Err(reason) => (ActionOutcome::Failed(reason), None),
                 },
             );
         }
         Ok(
-            match Self::execute_approved_action(transaction, action, approval.seconds).await? {
+            match Self::execute_approved_action(transaction, action, approval).await? {
                 Ok(text) => (ActionOutcome::Applied(text), None),
                 Err(reason) => (ActionOutcome::Failed(reason), None),
             },
@@ -3554,23 +3575,41 @@ impl Store {
     async fn execute_approved_action(
         transaction: &mut Transaction<'_, Sqlite>,
         action: &PendingAction,
-        seconds: i64,
+        approval: &Approval,
     ) -> Result<std::result::Result<String, String>> {
+        let seconds = approval.seconds();
         let lasting = seconds > SHORT_TURN_SECONDS;
-        // Something else may have made the character busy since it asked.
-        if lasting
-            && let Some(busy) =
-                Self::current_activity(&mut **transaction, action.character_id).await?
-        {
-            return Ok(Err(format!(
-                "the character is already busy until {} ({})",
-                game_clock(busy.ends),
-                busy.description
-            )));
+        if let Some(reason) = Self::busy_reason(transaction, action.character_id, seconds).await? {
+            return Ok(Err(reason));
         }
-        let (mut effects, doing) = match action.tool.as_str() {
+        let (mut effects, doing) = match Self::apply_action(transaction, action).await? {
+            Ok(applied) => applied,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        if lasting {
+            let ends =
+                Self::start_activity(&mut **transaction, action.character_id, &doing, seconds)
+                    .await?;
+            effects.push(format!("busy until {}", game_clock(ends)));
+        }
+        if let Approval::Move { position, .. } = approval {
+            Self::place_move(transaction, action.character_id, (position, lasting)).await?;
+        }
+        Ok(Ok(match effects.as_slice() {
+            [] => "approved".to_string(),
+            effects => format!("approved: {}", effects.join(", ")),
+        }))
+    }
+
+    /// What a stored action does to the world, apart from taking time: what it changed, and what
+    /// the character is doing for as long as it takes. Or why it cannot happen.
+    async fn apply_action(
+        transaction: &mut Transaction<'_, Sqlite>,
+        action: &PendingAction,
+    ) -> Result<std::result::Result<(Vec<String>, String), String>> {
+        Ok(Ok(match action.tool.as_str() {
             // The question is answered by the GM's narration, and takes no time.
-            "ask_gm" => return Ok(Ok("approved".to_string())),
+            "ask_gm" => (Vec::new(), String::new()),
             // These carry the character's intent to the GM; the GM's narration is their result.
             "attempt" | "move" | "wait" => {
                 let described: character_time::DescribedArguments =
@@ -3579,89 +3618,126 @@ impl Store {
                     })?;
                 (Vec::new(), described.description)
             }
-            "take" => {
-                let arguments: TakeItemArguments = serde_json::from_str(&action.args)
-                    .context("parsing stored take action arguments")?;
-                ensure!(
-                    !arguments.item.trim().is_empty(),
-                    "stored take action has an empty item name"
-                );
-                let item_ids: Vec<i64> = sqlx::query_scalar!(
-                    "SELECT item.id FROM item \
-                     JOIN item_location ON item_location.item_id = item.id \
-                     JOIN character_interaction_group ON character_interaction_group.character_id = ? \
-                     JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id \
-                        AND interaction_group.location_id = item_location.location_id \
-                     WHERE item.world_id = ? AND item.name = ? AND item.deleted = 0",
-                    action.character_id,
-                    action.world_id,
-                    arguments.item,
-                )
-                .fetch_all(&mut **transaction)
-                .await
-                .context("finding requested item at acting character's location")?;
-                let [item_id] = item_ids[..] else {
-                    return Ok(Err(format!(
-                        "item `{}` is not uniquely available at the acting character's location",
-                        arguments.item
-                    )));
-                };
-                let removed = sqlx::query!("DELETE FROM item_location WHERE item_id = ?", item_id,)
-                    .execute(&mut **transaction)
-                    .await
-                    .context("removing item from its location")?
-                    .rows_affected();
-                ensure!(removed == 1, "item {item_id} changed before transfer");
-                sqlx::query!(
-                    "INSERT INTO item_character (item_id, character_id) VALUES (?, ?)",
-                    item_id,
-                    action.character_id,
-                )
-                .execute(&mut **transaction)
-                .await
-                .context("transferring item to acting character")?;
-                (
-                    vec![format!("{} transferred", arguments.item)],
-                    format!("taking {}", arguments.item),
-                )
-            }
+            "take" => match Self::take_item(transaction, action).await? {
+                Ok(item) => (
+                    vec![format!("{item} transferred")],
+                    format!("taking {item}"),
+                ),
+                Err(reason) => return Ok(Err(reason)),
+            },
             tool => anyhow::bail!("approved action has unsupported tool `{tool}`"),
-        };
-        if lasting {
-            let ends =
-                Self::start_activity(&mut **transaction, action.character_id, &doing, seconds)
-                    .await?;
-            effects.push(format!("busy until {}", game_clock(ends)));
-        }
-        Ok(Ok(if effects.is_empty() {
-            "approved".to_string()
-        } else {
-            format!("approved: {}", effects.join(", "))
         }))
     }
 
-    /// Where the character now is within its location, as an approved move says.
-    pub async fn set_character_position(&self, character_id: i64, position: &str) -> Result<()> {
-        let mut transaction = self
-            .pool
-            .begin()
+    /// Why an action taking `seconds` cannot begin: it is longer than a short turn and something
+    /// else made the character busy since it asked.
+    async fn busy_reason(
+        transaction: &mut Transaction<'_, Sqlite>,
+        character_id: i64,
+        seconds: i64,
+    ) -> Result<Option<String>> {
+        if seconds <= SHORT_TURN_SECONDS {
+            return Ok(None);
+        }
+        Ok(Self::current_activity(&mut **transaction, character_id)
+            .await?
+            .map(|busy| {
+                format!(
+                    "the character is already busy until {} ({})",
+                    game_clock(busy.ends),
+                    busy.description
+                )
+            }))
+    }
+
+    /// The acting character takes the item named in a stored take action from the location it is
+    /// in. Returns the item's name, or why the item cannot be taken.
+    async fn take_item(
+        transaction: &mut Transaction<'_, Sqlite>,
+        action: &PendingAction,
+    ) -> Result<std::result::Result<String, String>> {
+        let arguments: TakeItemArguments =
+            serde_json::from_str(&action.args).context("parsing stored take action arguments")?;
+        ensure!(
+            !arguments.item.trim().is_empty(),
+            "stored take action has an empty item name"
+        );
+        let item_ids: Vec<i64> = sqlx::query_scalar!(
+            "SELECT item.id FROM item \
+             JOIN item_location ON item_location.item_id = item.id \
+             JOIN character_interaction_group ON character_interaction_group.character_id = ? \
+             JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id \
+                AND interaction_group.location_id = item_location.location_id \
+             WHERE item.world_id = ? AND item.name = ? AND item.deleted = 0",
+            action.character_id,
+            action.world_id,
+            arguments.item,
+        )
+        .fetch_all(&mut **transaction)
+        .await
+        .context("finding requested item at acting character's location")?;
+        let [item_id] = item_ids[..] else {
+            return Ok(Err(format!(
+                "item `{}` is not uniquely available at the acting character's location",
+                arguments.item
+            )));
+        };
+        let removed = sqlx::query!("DELETE FROM item_location WHERE item_id = ?", item_id,)
+            .execute(&mut **transaction)
             .await
-            .with_context(|| format!("moving character {character_id}"))?;
+            .context("removing item from its location")?
+            .rows_affected();
+        ensure!(removed == 1, "item {item_id} changed before transfer");
+        sqlx::query!(
+            "INSERT INTO item_character (item_id, character_id) VALUES (?, ?)",
+            item_id,
+            action.character_id,
+        )
+        .execute(&mut **transaction)
+        .await
+        .context("transferring item to acting character")?;
+        Ok(Ok(arguments.item))
+    }
+
+    /// Where an approved move leaves the character: at once when it is a short turn, otherwise
+    /// when its activity ends.
+    async fn place_move(
+        transaction: &mut Transaction<'_, Sqlite>,
+        character_id: i64,
+        (position, lasting): (&str, bool),
+    ) -> Result<()> {
+        if !lasting {
+            return Self::set_position_in(transaction, character_id, position).await;
+        }
+        sqlx::query!(
+            "INSERT INTO activity_destination (character_id, position) VALUES (?, ?)",
+            character_id,
+            position,
+        )
+        .execute(&mut **transaction)
+        .await
+        .context("recording where the move ends")?;
+        Ok(())
+    }
+
+    /// Where the character now is within its location, as the GM said when it approved the move.
+    async fn set_position_in(
+        transaction: &mut Transaction<'_, Sqlite>,
+        character_id: i64,
+        position: &str,
+    ) -> Result<()> {
         sqlx::query!(
             "UPDATE character_interaction_group SET description = ? WHERE character_id = ?",
             position,
             character_id,
         )
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await
         .with_context(|| format!("recording character {character_id}'s position"))?;
         let interaction_group_id =
-            Self::character_interaction_group_in(&mut transaction, character_id).await?;
-        Self::advance_scene_revision(&mut transaction, interaction_group_id).await?;
-        transaction
-            .commit()
-            .await
-            .with_context(|| format!("committing character {character_id}'s position"))
+            Self::character_interaction_group_in(transaction, character_id).await?;
+        Self::advance_scene_revision(transaction, interaction_group_id).await?;
+        Ok(())
     }
 
     pub async fn has_pending_action(&self, world_id: i64, action_id: i64) -> Result<bool> {

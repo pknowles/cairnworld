@@ -829,9 +829,12 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   and has the group's GM narrate it (`gm.activity_request`). Two things start one, both through
   `Store::start_activity` (from the character's own time): an approval whose `seconds` is over
   ten (`approve_action` and `approve_move` both require `seconds`, which the GM gives for `attempt`,
-  `move`, `take` and `wait`; `Approval` carries it to `execute_approved_action`, which refuses if the
-  character became busy meanwhile, and `Game::approve` raises a time under ten to ten and tells
-  the GM, `gm.time_raised`), and the GM's
+  `move`, `take` and `wait`; the `Approval` enum carries it to `execute_approved_action`, which
+  refuses if the character became busy meanwhile, and `Game::approve` raises a time under ten to
+  ten and tells the GM, `gm.time_raised`). `approve_move` also says where the character will be
+  once the move is over: a short move sets it at once, a longer one stores it in
+  `activity_destination` (migration 0035) and `Store::finish_activity` applies it when the
+  activity ends, while an interrupted move drops it (`begin_queued_activity`). The GM's
   `replace_activity` (`replace_activity_tool` in `game/activity.rs`, characters of its group only;
   the turns for the result of an ended or interrupted activity are offered it too, through
   `narration_turn`'s extra tools, so a result can be applied by tool calls). On a busy

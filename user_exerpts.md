@@ -1926,3 +1926,18 @@ including Fatigue. Stored current/max HP remain intact. Attack damage uses the
 zero effective HP while full and therefore goes to STR after armor; dropping
 items exposes stored HP without undoing any STR damage. Recovery still updates
 stored depleted values, with the same effective read applied afterward.
+
+## 2026-11-21: A long move arrives when it ends
+
+Told that a long move put the character at its destination when the GM approved it:
+
+> please fix this. the action changes to moving and the GM should have the ability to update the player position on completion. maybe a new tool to update a character location description? try it first to make sure it works
+
+> make sure you have the right expectation of the GM. use prompt standards
+
+Agent design, not said by the user: a tool for the GM to set a position was tried on the real
+GM; offered alone it was used in 0 of 8 runs, and in 4 to 6 of 8 once the request was worded for
+it. The GM had already said where the character ends up when it approved the move, so code
+applies that when the activity ends (`activity_destination`) and the tool was dropped. A tool for
+how far an interrupted move got is not needed until an interruption knows how much time has
+passed. Group changes (`split_group`, `move_to_group`) still happen when the move is approved.
