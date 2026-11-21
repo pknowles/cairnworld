@@ -853,7 +853,11 @@ mod tests {
         let lone = f.chat("npc", &[], &texts, &[]).await;
         let expected: Vec<String> = texts.iter().map(|text| format!("{lone}:{text}")).collect();
         for limit in [1, 2, 50] {
-            assert_eq!(shown(&f.whole(lone, limit).await), expected, "page size {limit}");
+            assert_eq!(
+                shown(&f.whole(lone, limit).await),
+                expected,
+                "page size {limit}"
+            );
         }
         // Opened at its first entry, nothing lies before it; opened at a later one, only its own entries do.
         let ids = message_ids(&f.whole(lone, 50).await);
@@ -861,7 +865,11 @@ mod tests {
         assert!(at_start.earlier.is_none());
         let in_middle = f.open(lone, Some(ids[3]), 2).await.unwrap();
         let before = f.more(in_middle.earlier.unwrap(), 50).await.unwrap();
-        assert_eq!(shown(&before.rows), expected[..3], "only its own earlier entries");
+        assert_eq!(
+            shown(&before.rows),
+            expected[..3],
+            "only its own earlier entries"
+        );
         assert!(before.earlier.is_none());
     }
 
