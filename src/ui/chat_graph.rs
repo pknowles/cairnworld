@@ -9,10 +9,8 @@
 use std::collections::HashMap;
 
 use leptos::prelude::*;
-use wasm_bindgen::{JsCast, closure::Closure};
-use web_sys::{IntersectionObserver, IntersectionObserverEntry};
 
-use super::{InspectSelection, fetch_json};
+use super::{InspectSelection, fetch_json, sentinel::watch_sentinel};
 use crate::{
     chat_graph_layout::{CELL_HEIGHT, CELL_WIDTH, ChatGraphRow, grid, group_bars},
     chat_graph_state::{ChatGraphState, DrawnChat, group_color},
@@ -80,7 +78,14 @@ pub(super) fn ChatGraphView(
 
     let more = move || state.with(|state| state.next_before);
     let sentinel = NodeRef::<leptos::html::Div>::new();
-    watch_sentinel(sentinel, more, loading, load_older, load_error);
+    watch_sentinel(
+        sentinel,
+        move || more().is_some(),
+        loading,
+        load_older,
+        load_error,
+        "older chats",
+    );
 
     view! {
         <div class="flex flex-col gap-2 text-sm">
@@ -228,7 +233,7 @@ fn ChatGraphLabel(
     drawn: DrawnChat,
     selection: RwSignal<Option<InspectSelection>>,
 ) -> impl IntoView {
-    let DrawnChat { row, agent_id, .. } = drawn;
+    let row = drawn.row;
     let chat_id = row.chat_id;
     let blanks = (1..row.lines.len())
         .map(|_| view! { <div class="h-6"></div> })
@@ -237,9 +242,8 @@ fn ChatGraphLabel(
         <button
             class="block h-6 w-full truncate whitespace-pre text-left leading-6 hover:bg-base-200"
             data-chat=chat_id
-            on:click=move |_| selection.set(Some(InspectSelection::AgentHistory {
-                agent_id,
-                chat_id: Some(chat_id),
+            on:click=move |_| selection.set(Some(InspectSelection::History {
+                chat_id,
                 entry_id: None,
             }))
         >
@@ -247,57 +251,4 @@ fn ChatGraphLabel(
         </button>
         {blanks}
     }
-}
-
-/// Load the next page whenever `sentinel` is on screen. The observer is made again after each page or
-/// refresh, so a sentinel that is still on screen asks for the page after it; `more` must therefore read
-/// the whole state, not a deduplicated value such as a memo, which stays quiet when a refresh leaves the
-/// next page unchanged.
-fn watch_sentinel(
-    sentinel: NodeRef<leptos::html::Div>,
-    more: impl Fn() -> Option<i64> + 'static,
-    loading: RwSignal<bool>,
-    load: impl Fn() + Clone + 'static,
-    error: RwSignal<Option<String>>,
-) {
-    // The browser keeps an observer and its callback alive until it is disconnected, so a view that is
-    // gone must disconnect it: an intersection afterwards would read signals that no longer exist.
-    let observer = StoredValue::new_local(None::<IntersectionObserver>);
-    let disconnect = move || {
-        observer.try_update_value(|observer| {
-            if let Some(observer) = observer.take() {
-                observer.disconnect();
-            }
-        });
-    };
-    on_cleanup(disconnect);
-    Effect::new(move |_| {
-        let (Some(element), Some(_)) = (sentinel.get(), more()) else {
-            return;
-        };
-        disconnect();
-        let load = load.clone();
-        let callback = Closure::<dyn FnMut(js_sys::Array, IntersectionObserver)>::new(
-            move |hits: js_sys::Array, _: IntersectionObserver| {
-                if hits
-                    .iter()
-                    .filter_map(|hit| hit.dyn_into::<IntersectionObserverEntry>().ok())
-                    .any(|hit| hit.is_intersecting())
-                    && !loading.get_untracked()
-                {
-                    load();
-                }
-            },
-        );
-        match IntersectionObserver::new(callback.as_ref().unchecked_ref()) {
-            Ok(created) => {
-                created.observe(&element);
-                callback.forget();
-                observer.set_value(Some(created));
-            }
-            Err(failure) => error.set(Some(format!(
-                "Could not watch for older chats: {failure:?}"
-            ))),
-        }
-    });
 }

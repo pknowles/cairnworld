@@ -1,0 +1,44 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT agent.id, agent_chat.id AS chat_id, CASE WHEN player_character.agent_id IS NOT NULL THEN 'player' WHEN npc_agent.agent_id IS NOT NULL THEN 'npc' WHEN agent_chat.interaction_group_id IS NOT NULL THEN 'gm' WHEN world_role_agent.agent_id IS NOT NULL THEN world_role_agent.role ELSE 'unknown' END AS \"role!: String\", COALESCE(pc.name, npc.name) AS character_name, COALESCE(agent_chat.interaction_group_name, chat_group.name) AS \"interaction_group_name?: String\" FROM agent LEFT JOIN player_character ON player_character.agent_id = agent.id LEFT JOIN character AS pc ON pc.id = player_character.character_id LEFT JOIN npc_agent ON npc_agent.agent_id = agent.id LEFT JOIN character AS npc ON npc.id = npc_agent.character_id JOIN chat AS agent_chat ON agent_chat.agent_id = agent.id LEFT JOIN interaction_group AS chat_group ON chat_group.id = agent_chat.interaction_group_id LEFT JOIN world_role_agent ON world_role_agent.agent_id = agent.id WHERE agent.world_id = ? ORDER BY agent.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "chat_id",
+        "ordinal": 1,
+        "type_info": "Integer"
+      },
+      {
+        "name": "role!: String",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "character_name",
+        "ordinal": 3,
+        "type_info": "Text"
+      },
+      {
+        "name": "interaction_group_name?: String",
+        "ordinal": 4,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "27e52cee22dc93985f06d333f5bb532ac7e66f3fe676659d25c200c9680013e6"
+}

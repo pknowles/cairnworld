@@ -126,7 +126,9 @@ async function checkBrowser(server, check) {
         if (kind === "resource") fetch("/injected-missing-resource");
       }, process.env.CAIRNWORLD_INJECT_BROWSER_ERROR);
     }
-    await Promise.race([check(tab, server.address().port), failure]);
+    // A failing check is reported here, before the browser closes: closing makes every Playwright wait
+    // still in flight reject, and Node would report one of those instead of the failure.
+    await Promise.race([check(tab, server.address().port).catch(fail), failure]);
     assert.deepEqual(failures, []);
   } finally {
     await browser?.close();

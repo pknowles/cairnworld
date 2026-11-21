@@ -487,6 +487,38 @@ impl Store {
     }
 }
 
+#[cfg(test)]
+impl Store {
+    /// A chat's own entries, read the way the browser does: a window, then each later page until the
+    /// chat ends, which is where the path reaches a crossing or its end.
+    pub(crate) async fn chat_entries(
+        &self,
+        viewer_id: i64,
+        world_id: i64,
+        chat_id: i64,
+        page_size: i64,
+    ) -> Result<Vec<crate::inspection::RawHistoryEntry>> {
+        let mut page = self
+            .history_window(viewer_id, world_id, chat_id, None, page_size)
+            .await?;
+        let mut entries = Vec::new();
+        loop {
+            for row in page.rows {
+                match row {
+                    HistoryRow::Entry { entry, .. } => entries.push(entry),
+                    HistoryRow::Crossing(_) => return Ok(entries),
+                }
+            }
+            let Some(cursor) = page.later else {
+                return Ok(entries);
+            };
+            page = self
+                .history_continue(viewer_id, world_id, cursor, page_size)
+                .await?;
+        }
+    }
+}
+
 fn earlier_cursor(chat_id: i64, position: i64, bounds: PathBounds) -> HistoryCursor {
     HistoryCursor {
         chat_id,

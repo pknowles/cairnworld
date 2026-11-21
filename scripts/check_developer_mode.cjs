@@ -196,11 +196,11 @@ checkBrowser(server, async (tab, port) => {
   const agentsResponse = tab.waitForResponse(r => r.url().endsWith("/inspect/agents"));
   await tab.locator("aside").getByText("Agents", { exact: true }).click();
   assert.equal((await agentsResponse).status(), 200);
-  const historyResponse = tab.waitForResponse(r => r.url().includes(`/inspect/agents/${fixture.agent_id}/history`));
+  const historyResponse = tab.waitForResponse(r => r.url().includes(`/inspect/history?chat=${fixture.chat_id}`));
   await tab.locator("aside button").filter({ hasText: "player" }).first().click();
   assert.equal((await historyResponse).status(), 200);
   await tab.locator("aside").getByText("The required rolls are complete. Begin play now.", { exact: true }).first().waitFor();
-  assert.equal(tab.url(), `http://127.0.0.1:${port}/?inspect=history&agent=${fixture.agent_id}`, "browsing the navigator updates the stable inspect URL");
+  assert.equal(tab.url(), `http://127.0.0.1:${port}/?inspect=history&chat=${fixture.chat_id}`, "browsing the navigator updates the stable inspect URL");
   // Back and Forward must restore the previous inspection selection without
   // writing replacement entries. The pane stays mounted throughout.
   await tab.goBack();
@@ -208,19 +208,20 @@ checkBrowser(server, async (tab, port) => {
   assert.equal(tab.url(), `http://127.0.0.1:${port}/?inspect=agents`, "Back restores the prior inspect view");
   await tab.goForward();
   await tab.locator("aside").getByText("The required rolls are complete. Begin play now.", { exact: true }).first().waitFor();
-  assert.equal(tab.url(), `http://127.0.0.1:${port}/?inspect=history&agent=${fixture.agent_id}`, "Forward restores the history view without a replacement entry");
+  assert.equal(tab.url(), `http://127.0.0.1:${port}/?inspect=history&chat=${fixture.chat_id}`, "Forward restores the history view without a replacement entry");
 
   // An open raw history is a live view too: the fixture's otherwise-untyped
   // agent receives a real inference through Store's browser-only driver.
   // Its Changed event must refetch the currently open history without a
   // manual close/reopen.
   await tab.locator("aside").getByText("Agents", { exact: true }).click();
-  const liveHistoryResponse = tab.waitForResponse(r => r.url().includes(`/inspect/agents/${fixture.live_agent_id}/history`));
-  await tab.locator("aside button").filter({ hasText: "Unknown agent role (unknown)" }).click();
+  const liveHistoryResponse = tab.waitForResponse(r => r.url().includes(`/inspect/history?chat=${fixture.live_chat_id}`));
+  // The agents are listed in the order they were made, and the live one was made first.
+  await tab.locator("aside button").filter({ hasText: "Unknown agent role (unknown)" }).first().click();
   assert.equal((await liveHistoryResponse).status(), 200);
   await tab.locator("aside").getByText("I am ready for a live inspection test.", { exact: true }).waitFor();
   const historyInferenceId = await startLiveInference();
-  const liveHistoryRefresh = tab.waitForResponse(r => r.url().includes(`/inspect/agents/${fixture.live_agent_id}/history`));
+  const liveHistoryRefresh = tab.waitForResponse(r => r.url().includes(`/inspect/history?chat=${fixture.live_chat_id}`));
   await finishLiveInference(historyInferenceId);
   assert.equal((await liveHistoryRefresh).status(), 200, "a Changed event refreshes an already-open agent history");
 
@@ -228,7 +229,7 @@ checkBrowser(server, async (tab, port) => {
   // resulting group each have their own chat, listed under the group they are the GM of.
   await tab.locator("aside").getByText("Agents", { exact: true }).click();
   await tab.locator("aside button").getByText("Game Master — player side", { exact: true }).first().waitFor();
-  const chatsResponse = tab.waitForResponse(r => /\/inspect\/agents\/\d+\/chats$/.test(r.url()));
+  const chatsResponse = tab.waitForResponse(r => r.url().includes("/inspect/history?chat="));
   await tab.locator("aside button").getByText("Game Master — Toma side", { exact: true }).click();
   assert.equal((await chatsResponse).status(), 200);
   await tab.locator("aside").getByText("Game Master — Toma side chat history", { exact: true }).waitFor();
@@ -267,11 +268,11 @@ checkBrowser(server, async (tab, port) => {
   await tab.locator("aside").getByText("Model: browser-test", { exact: true }).waitFor();
   assert.equal(await tab.locator("aside").getByText("Rendered model prompt", { exact: true }).count(), 0, "the final backend prompt is concealed in the technical popover rather than duplicated in input");
   assert.ok(await tab.locator("aside").getByText(/^Player agent/).count(), "the actor is named by game role rather than agent ID");
-  const inferenceHistory = tab.waitForResponse(r => r.url().includes(`/inspect/agents/${fixture.agent_id}/history?chat=`) && r.url().includes("&entry="));
+  const inferenceHistory = tab.waitForResponse(r => r.url().includes(`/inspect/history?chat=${fixture.chat_id}&entry=`));
   await tab.locator("aside button").getByText(/^Player agent/).click();
   assert.equal((await inferenceHistory).status(), 200);
   await tab.locator("aside").getByText(/^Player agent.*chat history$/).waitFor();
-  assert.match(tab.url(), new RegExp(`\\?inspect=history&agent=${fixture.agent_id}&chat=\\d+&entry=\\d+$`), "an inference history link keeps its exact durable chat and entry");
+  assert.match(tab.url(), new RegExp(`\\?inspect=history&chat=${fixture.chat_id}&entry=\\d+$`), "an inference history link keeps its exact durable chat and entry");
   // Opening at an entry must not hide what came before it: scrolling up
   // loads the earlier entries, down to the very first message.
   await tab.locator("aside").getByText("The required rolls are complete. Begin play now.", { exact: true }).first().waitFor();

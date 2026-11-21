@@ -3242,12 +3242,8 @@ mod tests {
             .into_iter()
             .find(|agent| agent.role == "storyteller")
             .unwrap();
-        let cursor = store
-            .first_raw_history_cursor(owner.id, member.world_id, storyteller.id, None)
-            .await
-            .unwrap();
-        let (entries, _) = store
-            .agent_raw_history(owner.id, cursor, 100)
+        let entries = store
+            .chat_entries(owner.id, member.world_id, storyteller.chat_id, 100)
             .await
             .unwrap();
         let asides: Vec<String> = entries
@@ -4046,17 +4042,8 @@ mod tests {
             )
             .await
             .unwrap();
-        let gm_cursor = store
-            .first_raw_history_cursor(
-                owner.id,
-                installed.world_id,
-                gm_history.agent_id(),
-                Some(gm_history.chat_id()),
-            )
-            .await
-            .unwrap();
-        let (gm_history, _) = store
-            .agent_raw_history(owner.id, gm_cursor, 100)
+        let gm_history = store
+            .chat_entries(owner.id, installed.world_id, gm_history.chat_id(), 100)
             .await
             .unwrap();
         assert!(
@@ -5437,51 +5424,40 @@ mod tests {
         shown: &mut std::collections::HashSet<i64>,
     ) -> String {
         let mut text = String::new();
-        let mut cursor = store
-            .first_raw_history_cursor(member.user_id, member.world_id, agent.id, None)
+        let entries = store
+            .chat_entries(member.user_id, member.world_id, agent.chat_id, 200)
             .await
             .unwrap();
-        loop {
-            let page = store
-                .raw_history_window(member.user_id, cursor, 200)
-                .await
-                .unwrap();
-            for entry in page.entries {
-                let (id, line) = match entry {
-                    crate::inspection::RawHistoryEntry::Message {
-                        id, role, content, ..
-                    } => (id, format!("{role:?}: {content:?}")),
-                    crate::inspection::RawHistoryEntry::Summary { id, text, .. } => {
-                        (id, format!("SUMMARY: {text}"))
-                    }
-                    crate::inspection::RawHistoryEntry::Inference {
-                        history_entry_id,
-                        error,
-                        aside,
-                        ..
-                    } => (
-                        history_entry_id,
-                        format!("INFERENCE error {error:?} aside {aside:?}"),
-                    ),
-                };
-                if shown.insert(id) {
-                    let line: String = line.chars().take(900).collect();
-                    let who = agent
-                        .character_name
-                        .as_deref()
-                        .or(agent.interaction_group_name.as_deref());
-                    text += &format!(
-                        "[{} {} {who:?}] {line}
-",
-                        agent.role, agent.id
-                    );
+        for entry in entries {
+            let (id, line) = match entry {
+                crate::inspection::RawHistoryEntry::Message {
+                    id, role, content, ..
+                } => (id, format!("{role:?}: {content:?}")),
+                crate::inspection::RawHistoryEntry::Summary { id, text, .. } => {
+                    (id, format!("SUMMARY: {text}"))
                 }
+                crate::inspection::RawHistoryEntry::Inference {
+                    history_entry_id,
+                    error,
+                    aside,
+                    ..
+                } => (
+                    history_entry_id,
+                    format!("INFERENCE error {error:?} aside {aside:?}"),
+                ),
+            };
+            if shown.insert(id) {
+                let line: String = line.chars().take(900).collect();
+                let who = agent
+                    .character_name
+                    .as_deref()
+                    .or(agent.interaction_group_name.as_deref());
+                text += &format!(
+                    "[{} {} {who:?}] {line}
+",
+                    agent.role, agent.id
+                );
             }
-            let Some(next) = page.cursor else { break };
-            cursor = store
-                .resume_raw_history_cursor(member.user_id, member.world_id, agent.id, next)
-                .await
-                .unwrap();
         }
         text
     }
@@ -6896,12 +6872,13 @@ mod tests {
             .set_developer_mode(member.user_id, member.world_id, true)
             .await
             .unwrap();
-        let cursor = store
-            .first_raw_history_cursor(member.user_id, member.world_id, member.agent_id, None)
-            .await
-            .unwrap();
-        let (history, _) = store
-            .agent_raw_history(member.user_id, cursor, 100)
+        let history = store
+            .chat_entries(
+                member.user_id,
+                member.world_id,
+                store.agent_chat(member.agent_id).await.unwrap().chat_id(),
+                100,
+            )
             .await
             .unwrap();
         assert!(
@@ -7987,19 +7964,9 @@ mod tests {
             )
             .await
             .unwrap();
-        let cursor = scene
+        let entries = scene
             .store
-            .first_raw_history_cursor(
-                owner.id,
-                scene.first.world_id,
-                gm_history.agent_id(),
-                Some(gm_history.chat_id()),
-            )
-            .await
-            .unwrap();
-        let (entries, _) = scene
-            .store
-            .agent_raw_history(owner.id, cursor, 200)
+            .chat_entries(owner.id, scene.first.world_id, gm_history.chat_id(), 200)
             .await
             .unwrap();
         let flagged: Vec<_> = entries
