@@ -10,7 +10,7 @@ use super::Store;
 use crate::tools::reject;
 
 /// A short turn, the shortest increment of game time, in seconds.
-const SHORT_TURN_SECONDS: i64 = 10;
+pub const SHORT_TURN_SECONDS: i64 = 10;
 
 /// A character's long activity: what it is doing and the span of its own time it takes.
 pub struct Activity {
@@ -27,12 +27,11 @@ pub enum Replacement {
     Queued,
 }
 
-/// An approved `wait`: what the character does while waiting, and for how long.
+/// What an approved attempt, move or wait is: the character's own words for what it does, which
+/// name the activity when the approval makes it last.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct WaitArguments {
+pub(super) struct DescribedArguments {
     pub description: String,
-    pub seconds: i64,
 }
 
 /// A time on a character's own clock, whose zero is midnight: `00:01:30`, or `day 2 03:00:00`

@@ -15,7 +15,7 @@ use crate::{
     agent::{self, Budget, CallContext},
     llm::{Backend, Message, Role, ToolDefinition},
     prompts,
-    store::{ActionOutcome, Hearing, Narration, NarrationText, PendingAction},
+    store::{ActionOutcome, Approval, Narration, NarrationText, PendingAction},
     tools::{Tool, ToolFuture, ToolOutcome},
 };
 
@@ -274,7 +274,7 @@ impl NarrationTools {
                         pending.id,
                         tool_execution_id,
                         "approved",
-                        &Hearing::default(),
+                        &Approval::default(),
                     )
                     .await
                     .with_context(|| format!("answering action {}", pending.id))?;

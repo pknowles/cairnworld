@@ -3941,7 +3941,7 @@ mod tests {
             response(Content::ToolCalls(vec![ToolCall {
                 id: "approve-1".into(),
                 name: "approve_action".into(),
-                arguments: r#"{"action_id":1}"#.into(),
+                arguments: r#"{"action_id":1,"seconds":10}"#.into(),
             }])),
             narrate("You lift the flour sack while Toma watches."),
             // Mara and Toma each decide about what they were told.
@@ -4266,7 +4266,7 @@ mod tests {
                 ToolCall {
                     id: "approve-1".into(),
                     name: "approve_action".into(),
-                    arguments: r#"{"action_id":1}"#.into(),
+                    arguments: r#"{"action_id":1,"seconds":10}"#.into(),
                 },
                 ToolCall {
                     id: "reject-1".into(),
@@ -4390,7 +4390,7 @@ mod tests {
                 ToolCall {
                     id: "approve-1".into(),
                     name: "approve_move".into(),
-                    arguments: r#"{"action_id":1,"position":"by the door"}"#.into(),
+                    arguments: r#"{"action_id":1,"position":"by the door","seconds":10}"#.into(),
                 },
                 ToolCall {
                     id: "split-1".into(),
@@ -4637,7 +4637,7 @@ mod tests {
                 ToolCall {
                     id: "approve-1".into(),
                     name: "approve_move".into(),
-                    arguments: r#"{"action_id":1,"position":"by the door"}"#.into(),
+                    arguments: r#"{"action_id":1,"position":"by the door","seconds":10}"#.into(),
                 },
                 ToolCall {
                     id: "split-1".into(),
@@ -4751,7 +4751,7 @@ mod tests {
                 ToolCall {
                     id: "approve-2".into(),
                     name: "approve_move".into(),
-                    arguments: r#"{"action_id":2,"position":"by the door"}"#.into(),
+                    arguments: r#"{"action_id":2,"position":"by the door","seconds":10}"#.into(),
                 },
                 ToolCall {
                     id: "merge-1".into(),
@@ -5045,7 +5045,7 @@ mod tests {
         let (backend, requests) = ScriptedBackend::recording([
             tool_call(
                 "approve_action",
-                serde_json::json!({"action_id": pending.id}),
+                serde_json::json!({"action_id": pending.id, "seconds": 10}),
             ),
             narrate("The room is quiet."),
         ]);
@@ -5810,6 +5810,12 @@ mod tests {
         )
         .await;
         scenario(
+            "action times",
+            120,
+            real_model_gm_gives_approved_actions_their_time(&model),
+        )
+        .await;
+        scenario(
             "intervention check",
             120,
             real_model_gm_asks_a_character_before_deciding_a_take(&model),
@@ -5879,7 +5885,7 @@ mod tests {
                         .with_context(|| format!("no action id in the GM request: {text}"))?;
                     tool_call(
                         "approve_action",
-                        serde_json::json!({"action_id": action_id}),
+                        serde_json::json!({"action_id": action_id, "seconds": 10}),
                     )
                 }
                 content
@@ -6435,6 +6441,79 @@ mod tests {
         (game, store, db, first, second)
     }
 
+    /// The real GM approves a wait, an attempt whose length the player states and a move, each in
+    /// a fresh game, and says how long each takes: the wait and the stated length must come out
+    /// exactly. The move's time is the GM's own. `CAIRNWORLD_REPEATS` runs them again with
+    /// another seed each time, and every approval's time is printed.
+    async fn real_model_gm_gives_approved_actions_their_time(model: &DeviceModel) {
+        let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
+        let (_, _, _, limits) = model.parts();
+        let cases = [
+            (
+                "wait",
+                serde_json::json!({"description": "Rest outside the hut beside Mara.", "seconds": 3600}),
+                Some(3600),
+            ),
+            (
+                "attempt",
+                serde_json::json!({"kind": "investigate", "description": "Search the boards under the rear window for a hidden catch, which takes about two minutes."}),
+                Some(120),
+            ),
+            (
+                "move",
+                serde_json::json!({"description": "Walk round the hut to the rear window."}),
+                None,
+            ),
+        ];
+        let mut failures = Vec::new();
+        for repeat in 0..repeats {
+            for (tool, arguments, expected) in &cases {
+                let sampling = Sampling {
+                    seed: model.sampling.seed.map(|seed| seed + repeat),
+                    ..model.sampling.clone()
+                };
+                let (game, store, _db, first, _second) = named_two_player_game(
+                    SharedModel(Arc::clone(&model.backend)),
+                    limits,
+                    sampling,
+                )
+                .await;
+                let outcome =
+                    gm_resolves_action(&game, &store, &first, limits, (tool, arguments.clone()))
+                        .await;
+                let approved: Option<bool> = sqlx::query_scalar("SELECT approved FROM action")
+                    .fetch_optional(&store.pool())
+                    .await
+                    .unwrap();
+                let seconds: Option<i64> =
+                    sqlx::query_scalar("SELECT ends - started FROM character_activity")
+                        .fetch_optional(&store.pool())
+                        .await
+                        .unwrap();
+                println!("ACTION TIME {tool}: approved {approved:?}, busy for {seconds:?} s");
+                if let Err(error) = outcome {
+                    failures.push(format!("{tool}: {error}"));
+                } else if approved != Some(true) {
+                    failures.push(format!("{tool} was not approved"));
+                } else if expected.is_some() && seconds != *expected {
+                    failures.push(format!("{tool} took {seconds:?} s, not {expected:?}"));
+                }
+                game.shutdown().await.unwrap();
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a CUDA GPU and the models/ GGUF from default.toml"]
+    async fn the_gm_gives_approved_actions_their_time() {
+        let model = DeviceModel::load().await;
+        real_model_gm_gives_approved_actions_their_time(&model).await;
+    }
+
     /// The real GM resolves a look and a spoken line, each as the product presents them.
     /// The speech comes last: it starts NPC responses, which would otherwise compete for the
     /// model with the action still to be judged.
@@ -6892,7 +6971,7 @@ mod tests {
                 ToolCall {
                     id: "approve-1".into(),
                     name: "approve_action".into(),
-                    arguments: r#"{"action_id":1}"#.into(),
+                    arguments: r#"{"action_id":1,"seconds":10}"#.into(),
                 },
                 ToolCall {
                     id: "split-1".into(),
@@ -7016,7 +7095,7 @@ mod tests {
                 ToolCall {
                     id: "approve-1".into(),
                     name: "approve_move".into(),
-                    arguments: r#"{"action_id":1,"position":"by the door"}"#.into(),
+                    arguments: r#"{"action_id":1,"position":"by the door","seconds":10}"#.into(),
                 },
                 ToolCall {
                     id: "split-1".into(),
@@ -7553,7 +7632,7 @@ mod tests {
             response(Content::ToolCalls(vec![ToolCall {
                 id: "approve-1".into(),
                 name: "approve_action".into(),
-                arguments: r#"{"action_id":1}"#.into(),
+                arguments: r#"{"action_id":1,"seconds":10}"#.into(),
             }])),
             narrate("The shelf is bare."),
         ]);
@@ -7829,17 +7908,18 @@ mod tests {
         /// `first` speaks as `speech`, the GM approves with `approval`,
         /// and narrates.
         async fn speak(&self, speech: Response, approval: serde_json::Value) {
+            // Hearing options belong to the speech approval.
+            let (approve, approval) = if approval.as_object().is_some_and(|keys| keys.len() > 1) {
+                ("approve_speech", approval)
+            } else {
+                (
+                    "approve_action",
+                    serde_json::json!({"action_id": approval["action_id"], "seconds": 10}),
+                )
+            };
             self.responses.lock().unwrap().extend([
                 speech,
-                // Hearing options belong to the speech approval.
-                tool_call(
-                    if approval.as_object().is_some_and(|keys| keys.len() > 1) {
-                        "approve_speech"
-                    } else {
-                        "approve_action"
-                    },
-                    approval,
-                ),
+                tool_call(approve, approval),
                 narrate("The room goes quiet."),
             ]);
             self.game
@@ -8270,7 +8350,7 @@ mod tests {
                 "wait",
                 serde_json::json!({"description": "rests by the fire", "seconds": 60}),
             ),
-            approve(1),
+            approve_for(1, 60),
             narrate("You settle by the fire."),
             do_nothing(),
             do_nothing(),
@@ -8315,6 +8395,134 @@ mod tests {
         let_activities_end(&scene).await;
         assert_eq!(ready_times(&scene.store, waiting).await, (60, 60));
         assert!(failed_chat_turns(&scene).await.is_empty());
+    }
+
+    /// The first player submits `action`, which the GM approves with `approval`. Returns what
+    /// the first player's character is then busy with (its description, start and end), and
+    /// everything the model was told.
+    async fn approved_action_then_activity(
+        scene: &SpeechScene,
+        action: Response,
+        approval: Response,
+    ) -> (Option<(String, i64, i64)>, String) {
+        scene.responses.lock().unwrap().extend([
+            action,
+            approval,
+            narrate("It is done."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+        scene
+            .game
+            .player_message(scene.first.clone(), "Do it.")
+            .await
+            .unwrap();
+        wait_for_npc_work(scene).await;
+        let character = scene
+            .store
+            .player_actor(&scene.first)
+            .await
+            .unwrap()
+            .character_id();
+        let activity = sqlx::query_as(
+            "SELECT description, started, ends FROM character_activity WHERE character_id = ?",
+        )
+        .bind(character)
+        .fetch_optional(&scene.store.pool())
+        .await
+        .unwrap();
+        let told = format!(
+            "{:?}",
+            scene
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|request| &request.messages)
+                .collect::<Vec<_>>()
+        );
+        assert!(failed_chat_turns(scene).await.is_empty());
+        (activity, told)
+    }
+
+    #[tokio::test]
+    async fn an_attempt_the_gm_says_takes_an_hour_makes_the_character_busy_for_an_hour() {
+        let scene = speech_scene().await;
+        let (activity, told) = approved_action_then_activity(
+            &scene,
+            tool_call(
+                "attempt",
+                serde_json::json!({"kind": "investigate", "description": "Read the ledger."}),
+            ),
+            approve_for(1, 3600),
+        )
+        .await;
+        assert_eq!(activity, Some(("Read the ledger.".to_string(), 0, 3600)));
+        assert!(
+            told.contains("approved. busy until 01:00:00."),
+            "the GM is told when it ends: {told}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_time_under_ten_seconds_is_ten_and_the_gm_is_told_so() {
+        let scene = speech_scene().await;
+        let (activity, told) = approved_action_then_activity(
+            &scene,
+            tool_call(
+                "attempt",
+                serde_json::json!({"kind": "look", "description": "Look at the door."}),
+            ),
+            approve_for(1, 3),
+        )
+        .await;
+        assert_eq!(
+            activity, None,
+            "ten seconds is one short turn, not an activity"
+        );
+        assert!(
+            told.contains("at least 10 seconds"),
+            "the GM is told its time was raised: {told}"
+        );
+    }
+
+    #[tokio::test]
+    async fn taking_an_item_the_gm_says_takes_two_minutes_transfers_it_and_busies_the_character() {
+        let scene = speech_scene().await;
+        let (activity, _) =
+            approved_action_then_activity(&scene, take_flour(true), approve_for(1, 120)).await;
+        assert_eq!(activity, Some(("taking flour sack".to_string(), 0, 120)));
+        let held: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM item_character JOIN item ON item.id = item_character.item_id \
+             WHERE item.name = 'flour sack'",
+        )
+        .fetch_one(&scene.store.pool())
+        .await
+        .unwrap();
+        assert_eq!(held, 1);
+    }
+
+    #[tokio::test]
+    async fn a_move_the_gm_says_takes_five_minutes_busies_the_character_there() {
+        let scene = speech_scene().await;
+        let (activity, _) = approved_action_then_activity(
+            &scene,
+            tool_call("move", serde_json::json!({"description": "the far wall"})),
+            tool_call(
+                "approve_move",
+                serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 300}),
+            ),
+        )
+        .await;
+        assert_eq!(activity, Some(("the far wall".to_string(), 0, 300)));
+        let position: String = sqlx::query_scalar(
+            "SELECT description FROM character_interaction_group WHERE character_id = ?",
+        )
+        .bind(scene.first.character_id)
+        .fetch_one(&scene.store.pool())
+        .await
+        .unwrap();
+        assert_eq!(position, "by the far wall");
     }
 
     #[tokio::test]
@@ -8696,7 +8904,10 @@ mod tests {
                 "approve_speech",
                 serde_json::json!({"action_id": 1, "include": ["Nobody"]}),
             ),
-            tool_call("approve_action", serde_json::json!({"action_id": 1})),
+            tool_call(
+                "approve_action",
+                serde_json::json!({"action_id": 1, "seconds": 10}),
+            ),
             narrate("A greeting."),
         ]);
 
@@ -8735,7 +8946,10 @@ mod tests {
                 "approve_speech",
                 serde_json::json!({"action_id": 1, "exclude": [speaker]}),
             ),
-            tool_call("approve_action", serde_json::json!({"action_id": 1})),
+            tool_call(
+                "approve_action",
+                serde_json::json!({"action_id": 1, "seconds": 10}),
+            ),
             narrate("A greeting."),
         ]);
 
@@ -8807,7 +9021,7 @@ mod tests {
             keys.sort();
             keys.join(",")
         };
-        assert_eq!(arguments("approve_action"), "action_id");
+        assert_eq!(arguments("approve_action"), "action_id,seconds");
         assert_eq!(
             arguments("approve_speech"),
             "action_id,exclude,include,prefix"
@@ -8826,7 +9040,10 @@ mod tests {
                 "approve_speech",
                 serde_json::json!({"action_id": 1, "prefix": "(Quietly)"}),
             ),
-            tool_call("approve_action", serde_json::json!({"action_id": 1})),
+            tool_call(
+                "approve_action",
+                serde_json::json!({"action_id": 1, "seconds": 10}),
+            ),
             narrate("A bare room."),
         ]);
 
@@ -8903,7 +9120,10 @@ mod tests {
                 "approve_speech",
                 serde_json::json!({"action_id": 1, "prefix": "x".repeat(300)}),
             ),
-            tool_call("approve_action", serde_json::json!({"action_id": 1})),
+            tool_call(
+                "approve_action",
+                serde_json::json!({"action_id": 1, "seconds": 10}),
+            ),
             narrate("A greeting."),
         ]);
 
@@ -9201,7 +9421,7 @@ mod tests {
                 ToolCall {
                     id: "approve".into(),
                     name: "approve_action".into(),
-                    arguments: serde_json::json!({"action_id": 1}).to_string(),
+                    arguments: serde_json::json!({"action_id": 1, "seconds": 10}).to_string(),
                 },
                 ToolCall {
                     id: "narrate".into(),
@@ -9794,7 +10014,10 @@ mod tests {
                     "intervention_check",
                     serde_json::json!({"action_id": 1, "character_ids": [second]}),
                 ),
-                ("approve_action", serde_json::json!({"action_id": 1})),
+                (
+                    "approve_action",
+                    serde_json::json!({"action_id": 1, "seconds": 10}),
+                ),
             ]),
         ]);
         scene
@@ -10043,9 +10266,15 @@ mod tests {
                     arguments: serde_json::json!({"words": "Two."}).to_string(),
                 },
             ])),
-            tool_call("approve_action", serde_json::json!({"action_id": 1})),
+            tool_call(
+                "approve_action",
+                serde_json::json!({"action_id": 1, "seconds": 10}),
+            ),
             narrate("The first lands."),
-            tool_call("approve_action", serde_json::json!({"action_id": 2})),
+            tool_call(
+                "approve_action",
+                serde_json::json!({"action_id": 2, "seconds": 10}),
+            ),
             narrate("The second lands."),
         ]);
 
@@ -10113,7 +10342,10 @@ mod tests {
                 "speak",
                 serde_json::json!({"words": "Where is the flour?", "to": ["Toma"]}),
             ),
-            tool_call("approve_action", serde_json::json!({"action_id": 1})),
+            tool_call(
+                "approve_action",
+                serde_json::json!({"action_id": 1, "seconds": 10}),
+            ),
             narrate("Toma looks up."),
             // Mara, then Toma, each decide for themselves.
             tool_call("do_nothing", serde_json::json!({})),
@@ -10170,7 +10402,10 @@ mod tests {
     fn say_to_toma(words: &str) -> Vec<Response> {
         vec![
             tool_call("speak", serde_json::json!({"words": words, "to": ["Toma"]})),
-            tool_call("approve_action", serde_json::json!({"action_id": 1})),
+            tool_call(
+                "approve_action",
+                serde_json::json!({"action_id": 1, "seconds": 10}),
+            ),
             narrate("Toma looks up."),
         ]
     }
@@ -10179,10 +10414,16 @@ mod tests {
         tool_call("do_nothing", serde_json::json!({}))
     }
 
+    /// The GM approving an action as one that takes a short turn.
     fn approve(action_id: i64) -> Response {
+        approve_for(action_id, 10)
+    }
+
+    /// The GM approving an action that takes `seconds`.
+    fn approve_for(action_id: i64, seconds: i64) -> Response {
         tool_call(
             "approve_action",
-            serde_json::json!({ "action_id": action_id }),
+            serde_json::json!({ "action_id": action_id, "seconds": seconds }),
         )
     }
 
@@ -10984,7 +11225,7 @@ mod tests {
                 ToolCall {
                     id: "approve".into(),
                     name: "approve_move".into(),
-                    arguments: serde_json::json!({"action_id": 1, "position": "by the door"}).to_string(),
+                    arguments: serde_json::json!({"action_id": 1, "position": "by the door", "seconds": 10}).to_string(),
                 },
                 ToolCall {
                     id: "split".into(),
@@ -11493,7 +11734,7 @@ mod tests {
                 ToolCall {
                     id: "approve".into(),
                     name: "approve_move".into(),
-                    arguments: serde_json::json!({"action_id": 3, "position": "by the door"}).to_string(),
+                    arguments: serde_json::json!({"action_id": 3, "position": "by the door", "seconds": 10}).to_string(),
                 },
                 ToolCall {
                     id: "split".into(),
@@ -11649,7 +11890,7 @@ mod tests {
                 serde_json::json!({"description": "the room"}),
             ),
             response(Content::ToolCalls(vec![
-                call("approve_move", serde_json::json!({"action_id": 1, "position": "by the door"})),
+                call("approve_move", serde_json::json!({"action_id": 1, "position": "by the door", "seconds": 10})),
                 call(
                     "split_group",
                     serde_json::json!({
@@ -11704,7 +11945,7 @@ mod tests {
             response(Content::ToolCalls(vec![
                 call(
                     "approve_move",
-                    serde_json::json!({"action_id": 4, "position": "by the door"}),
+                    serde_json::json!({"action_id": 4, "position": "by the door", "seconds": 10}),
                 ),
                 call(
                     "move_to_group",
@@ -11830,7 +12071,7 @@ mod tests {
                 ToolCall {
                     id: "approve".into(),
                     name: "approve_move".into(),
-                    arguments: serde_json::json!({"action_id": 1, "position": "by the door"}).to_string(),
+                    arguments: serde_json::json!({"action_id": 1, "position": "by the door", "seconds": 10}).to_string(),
                 },
                 ToolCall {
                     id: "split".into(),
@@ -11936,7 +12177,7 @@ mod tests {
             responses.lock().unwrap().extend([
                 tool_call(
                     "approve_action",
-                    serde_json::json!({"action_id": pending.id}),
+                    serde_json::json!({"action_id": pending.id, "seconds": 10}),
                 ),
                 narrate(&narration),
             ]);
@@ -12180,7 +12421,10 @@ mod tests {
                 "speak",
                 serde_json::json!({"private": true, "words": "Keep this quiet.", "to": ["Toma"]}),
             ),
-            tool_call("approve_action", serde_json::json!({"action_id": 1})),
+            tool_call(
+                "approve_action",
+                serde_json::json!({"action_id": 1, "seconds": 10}),
+            ),
             narrate("Toma leans in."),
             // Only Toma heard it, so only Toma decides.
             do_nothing(),
@@ -12209,7 +12453,10 @@ mod tests {
                 "speak",
                 serde_json::json!({"private": true, "words": "Psst.", "to": [scene.names[1]]}),
             ),
-            tool_call("approve_action", serde_json::json!({"action_id": 1})),
+            tool_call(
+                "approve_action",
+                serde_json::json!({"action_id": 1, "seconds": 10}),
+            ),
             narrate("A quiet word."),
         ]);
         scene
@@ -12241,7 +12488,10 @@ mod tests {
                 "speak",
                 serde_json::json!({"words": "Second point.", "to": ["Toma"]}),
             ),
-            tool_call("approve_action", serde_json::json!({"action_id": 2})),
+            tool_call(
+                "approve_action",
+                serde_json::json!({"action_id": 2, "seconds": 10}),
+            ),
             narrate("Toma listens."),
             // One decision each for Mara and Toma, about both things said.
             do_nothing(),
@@ -12555,7 +12805,7 @@ mod tests {
                 ToolCall {
                     id: "approve-1".into(),
                     name: "approve_move".into(),
-                    arguments: r#"{"action_id":1,"position":"by the door"}"#.into(),
+                    arguments: r#"{"action_id":1,"position":"by the door","seconds":10}"#.into(),
                 },
                 ToolCall {
                     id: "split-1".into(),
@@ -12622,7 +12872,7 @@ mod tests {
                 ToolCall {
                     id: "approve-2".into(),
                     name: "approve_move".into(),
-                    arguments: r#"{"action_id":2,"position":"by the door"}"#.into(),
+                    arguments: r#"{"action_id":2,"position":"by the door","seconds":10}"#.into(),
                 },
                 ToolCall {
                     id: "merge-1".into(),
@@ -12690,7 +12940,7 @@ mod tests {
             response(Content::ToolCalls(vec![ToolCall {
                 id: "approve-1".into(),
                 name: "approve_action".into(),
-                arguments: r#"{"action_id":1}"#.into(),
+                arguments: r#"{"action_id":1,"seconds":10}"#.into(),
             }])),
             narrate("Atomic delivery probe."),
         ]);
@@ -13444,7 +13694,7 @@ mod tests {
                     ToolCall {
                         id: "approve-1".into(),
                         name: "approve_action".into(),
-                        arguments: r#"{"action_id":1}"#.into(),
+                        arguments: r#"{"action_id":1,"seconds":10}"#.into(),
                     },
                 ])),
                 narrate("The scene is unchanged."),
@@ -13556,7 +13806,7 @@ mod tests {
                 ToolCall {
                     id: "approve-1".into(),
                     name: "approve_move".into(),
-                    arguments: r#"{"action_id":1,"position":"by the door"}"#.into(),
+                    arguments: r#"{"action_id":1,"position":"by the door","seconds":10}"#.into(),
                 },
                 ToolCall {
                     id: "split-1".into(),
@@ -13577,7 +13827,7 @@ mod tests {
             response(Content::ToolCalls(vec![ToolCall {
                 id: "approve-2".into(),
                 name: "approve_action".into(),
-                arguments: r#"{"action_id":2}"#.into(),
+                arguments: r#"{"action_id":2,"seconds":10}"#.into(),
             }])),
             narrate("Only the first group should see this."),
             do_nothing(),
