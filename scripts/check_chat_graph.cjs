@@ -40,6 +40,7 @@ checkBrowser(server, async (tab, port) => {
   await tab.locator("aside").screenshot({ path: "target/tmp/chat-graph.png" });
   await checkNavigation(tab, port, page);
   await checkRefreshRace(tab, port, page);
+  await checkHistoryCrossing(tab, port, page);
 });
 
 // Waits for `locator`, and when it never appears says what the page showed instead.
@@ -151,12 +152,37 @@ async function checkContainers(tab, graph, page, drawing) {
 async function checkNavigation(tab, port, page) {
   const newest = page.nodes[0];
   await tab.locator(`[data-chat="${newest.chat_id}"]`).click();
-  await tab.waitForURL(`http://127.0.0.1:${port}/?inspect=history&agent=${newest.agent_id}&chat=${newest.chat_id}`);
+  await tab.waitForURL(`http://127.0.0.1:${port}/?inspect=history&chat=${newest.chat_id}`);
   await tab.locator("aside").getByRole("button", { name: "Chats", exact: true }).click();
   await tab.locator("[data-chat-graph]").waitFor();
   await tab.getByRole("button", { name: "Refresh" }).click();
   await tab.waitForFunction(count => document.querySelectorAll("[data-chat]").length === count, page.nodes.length);
   assert.equal(await tab.locator("[data-chat]").count(), page.nodes.length, "a refresh draws each chat once");
+}
+
+// The history of the chat that was split carries on into one of the two chats that continue it, with a
+// crossing between them in the same list. The crossing links the chat the path did not follow, which opens
+// its own history.
+async function checkHistoryCrossing(tab, port, page) {
+  const source = page.nodes.find(node => page.nodes.filter(other => other.sources.some(from => from.chat_id === node.chat_id)).length === 2);
+  assert.ok(source, "the fixture's split chat is continued by two chats");
+  const successors = page.nodes.filter(node => node.sources.some(from => from.chat_id === source.chat_id)).map(node => node.chat_id);
+  await tab.goto(`http://127.0.0.1:${port}/?inspect=history&chat=${source.chat_id}`);
+  // The path goes on through the chats after it too, each with its own crossing.
+  const crossing = tab.locator(`aside [data-crossing^="${source.chat_id}-"]`);
+  await crossing.waitFor();
+  assert.equal(await crossing.count(), 1, "one crossing out of the split chat, into the chat the path follows");
+  const alternatives = crossing.locator("[data-alternative-chat]");
+  assert.equal(await alternatives.count(), 1, "the other chat that continues the split chat is linked");
+  const other = Number(await alternatives.getAttribute("data-alternative-chat"));
+  const followed = successors.find(chat => chat !== other);
+  assert.ok(followed, `the linked chat is one of the split chat's successors: ${successors}`);
+  assert.equal(await crossing.getAttribute("data-crossing"), `${source.chat_id}-${followed}`, "the crossing names the chat the path continues into");
+  const entries = await tab.locator("aside li[id^=history-entry-]").evaluateAll(rows => rows.map(row => row.id));
+  assert.equal(new Set(entries).size, entries.length, "no entry is shown twice");
+  await alternatives.click();
+  await tab.waitForURL(`http://127.0.0.1:${port}/?inspect=history&chat=${other}`);
+  await tab.locator("aside h3").getByText(/ chat history$/).waitFor();
 }
 
 // A refresh while an older page is still on its way must not draw that page into the new graph. The pages

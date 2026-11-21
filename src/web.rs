@@ -272,14 +272,6 @@ fn router(app: App, sessions: SqliteStore, secure_cookies: bool) -> Router {
             get(inspect_inference),
         )
         .route("/world/{world_id}/inspect/agents", get(inspect_agents))
-        .route(
-            "/world/{world_id}/inspect/agents/{agent_id}/history",
-            get(inspect_agent_history),
-        )
-        .route(
-            "/world/{world_id}/inspect/agents/{agent_id}/chats",
-            get(inspect_agent_chats),
-        )
         .route("/world/{world_id}/inspect/chats", get(inspect_chat_graph))
         .route("/world/{world_id}/inspect/history", get(inspect_history))
         .route("/world/{world_id}/inspect/objects", get(inspect_objects))
@@ -807,20 +799,6 @@ impl InspectPage {
     }
 }
 
-/// Raw history paging uses an opaque cursor (`store::RawHistoryCursor`), not
-/// a bare id, since a page boundary must name the exact chat/position to
-/// resume from rather than a single history-entry id.
-#[derive(Deserialize)]
-struct RawHistoryPage {
-    /// The agent's chat, which the first page pages; ignored once `after` names a page to
-    /// resume, which already carries its own chat.
-    chat: Option<i64>,
-    entry: Option<i64>,
-    /// JSON-encoded `RawHistoryCursor`, as returned by a previous page.
-    after: Option<String>,
-    limit: Option<i64>,
-}
-
 /// Stable filtering and paging for the current-world object index. `type` and
 /// `id` are also the direct-object URL fields, so a relationship link fetches
 /// its precise target rather than relying on the browser's currently loaded
@@ -860,23 +838,6 @@ impl WorldObjectsPage {
 
     fn limit(&self) -> i64 {
         page_limit(self.limit)
-    }
-}
-
-impl RawHistoryPage {
-    fn limit(&self) -> i64 {
-        page_limit(self.limit)
-    }
-
-    fn after(&self) -> Result<Option<crate::store::RawHistoryCursor>, WebError> {
-        self.after
-            .as_deref()
-            .map(|cursor| {
-                serde_json::from_str(cursor).map_err(|error| {
-                    WebError::bad_request(format!("invalid raw history cursor: {error}"))
-                })
-            })
-            .transpose()
     }
 }
 
@@ -929,57 +890,6 @@ async fn inspect_agents(
 ) -> Result<impl IntoResponse, WebError> {
     let viewer = session_user(&app.store, &session).await?;
     Ok(Json(app.store.world_agents(viewer.id, world_id).await?))
-}
-
-async fn inspect_agent_history(
-    State(app): State<App>,
-    session: Session,
-    Path((world_id, agent_id)): Path<(i64, i64)>,
-    Query(page): Query<RawHistoryPage>,
-) -> Result<impl IntoResponse, WebError> {
-    let viewer = session_user(&app.store, &session).await?;
-    let cursor = match page.after()? {
-        Some(cursor) => {
-            app.store
-                .resume_raw_history_cursor(viewer.id, world_id, agent_id, cursor)
-                .await?
-        }
-        None => match (page.chat, page.entry) {
-            (Some(chat_id), Some(entry_id)) => {
-                app.store
-                    .raw_history_cursor_at(viewer.id, world_id, agent_id, chat_id, entry_id)
-                    .await?
-            }
-            (_, Some(_)) => {
-                return Err(WebError::bad_request("a raw history entry needs its chat"));
-            }
-            (chat_id, None) => {
-                app.store
-                    .first_raw_history_cursor(viewer.id, world_id, agent_id, chat_id)
-                    .await?
-            }
-        },
-    };
-    Ok(Json(
-        app.store
-            .raw_history_window(viewer.id, cursor, page.limit())
-            .await?,
-    ))
-}
-
-/// An agent's chat with the chats it continues and its interaction group, fetched once, separate from
-/// the chat's own paged entries.
-async fn inspect_agent_chats(
-    State(app): State<App>,
-    session: Session,
-    Path((world_id, agent_id)): Path<(i64, i64)>,
-) -> Result<impl IntoResponse, WebError> {
-    let viewer = session_user(&app.store, &session).await?;
-    Ok(Json(
-        app.store
-            .gm_chat_graph(viewer.id, world_id, agent_id)
-            .await?,
-    ))
 }
 
 /// A page of the world's GM chats and how they continue one another, newest first. The browser draws
@@ -2740,6 +2650,20 @@ mod tests {
             )
             .await
             .unwrap();
+        // A chat longer than the pages Developer Mode loads, for the history scroll check.
+        let long_agent_id = store.create_agent(world_id).await.unwrap();
+        let mut long_message_ids = Vec::new();
+        for line in 1..=130 {
+            long_message_ids.push(
+                store
+                    .append_message(
+                        long_agent_id,
+                        &Message::text(Role::User, format!("history line {line}")),
+                    )
+                    .await
+                    .unwrap(),
+            );
+        }
         // Drives one live inference's real store writes step by step so a
         // browser check can observe the actual /inspect/events broadcast at
         // each stage (started, mid-stream tokens, completed) without a real
@@ -2967,9 +2891,13 @@ mod tests {
             "inference_id": inference_id,
             "request": recorded_request,
             "tool_call_id": "call-d95cbfac-d6c0-4d92-a5ab-58498440d128",
-            "agent_id": agent_id, "modal_world_id": modal_world_id,
+            "agent_id": agent_id, "chat_id": store.agent_chat(agent_id).await.unwrap().chat_id(),
+            "modal_world_id": modal_world_id,
             "making_world_id": making_world_id,
             "live_agent_id": live_agent_id, "live_chat_turn_id": live_chat_turn.id,
+            "live_chat_id": store.agent_chat(live_agent_id).await.unwrap().chat_id(),
+            "long_chat_id": store.agent_chat(long_agent_id).await.unwrap().chat_id(),
+            "long_message_ids": long_message_ids,
             "live_message_id": live_message_id,
             "chat_characters": chat_viewers.iter().map(|member| member.character_id).collect::<Vec<_>>(),
         })
@@ -2989,6 +2917,7 @@ mod tests {
             "check_player_chat.cjs",
             "check_developer_mode.cjs",
             "check_chat_graph.cjs",
+            "check_history_scroll.cjs",
             "check_world_detail.cjs",
             "check_generation_progress.cjs",
             "check_presence_chat.cjs",
@@ -3716,28 +3645,6 @@ mod tests {
         // this world's own owner and even with developer mode on.
         let owner_session = session_cookie(&store, owner.id).await;
         let other_agent = store.create_agent(other_world).await.unwrap();
-        assert_eq!(
-            request(
-                &app,
-                "GET",
-                &format!("/world/{world_id}/inspect/agents/{other_agent}/history"),
-                Some(&owner_session),
-            )
-            .await,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "an agent from another world must be rejected"
-        );
-        assert_eq!(
-            request(
-                &app,
-                "GET",
-                &format!("/world/{world_id}/inspect/agents/{other_agent}/chats"),
-                Some(&owner_session),
-            )
-            .await,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "an agent from another world must be rejected for its chat graph too"
-        );
         let other_chat = store.agent_chat(other_agent).await.unwrap().chat_id();
         let history = format!("/world/{world_id}/inspect/history");
         assert_eq!(

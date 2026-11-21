@@ -17,7 +17,7 @@ pub use authoring::{Fields, ObjectKind};
 pub use editing::ObjectChange;
 pub use generation::{FinishedStep, Generation, GenerationStage};
 use history::EntryKind;
-pub use history::{AgentChat, PositionRange, RawCursor};
+pub use history::{AgentChat, PositionRange};
 pub use interaction_group::AcceptedInteractionGroupChanges;
 pub use npc_responses::{Decision, NpcResponseStep, ResponseCollection, with_eagerness};
 pub use prompt::PromptEvidence;
@@ -29,10 +29,9 @@ pub use speech::{Hearing, InvalidHearing, MAX_PREFIX_CHARS, SpeakAction};
 // crate::inspection's doc comment. Re-exported here since this module's
 // queries build and return them.
 pub use crate::inspection::{
-    AgentInfo, ChatNode, ChatSource, ChatTurnInspection, ChatTurnNode, ChatTurnSummary, GameObject,
-    InferenceMessage, InteractionGroupLabel, MessageOrigin, ObjectField, ObjectLink, ObjectType,
-    PromptPart, RawHistoryCursor, RawHistoryEntry, RawHistoryPageResponse, RecordedAction,
-    RecordedInference, RecordedOutcome, WorldObjectCursor, WorldObjects,
+    AgentInfo, ChatTurnInspection, ChatTurnNode, ChatTurnSummary, GameObject, InferenceMessage,
+    MessageOrigin, ObjectField, ObjectLink, ObjectType, PromptPart, RawHistoryEntry,
+    RecordedAction, RecordedInference, RecordedOutcome, WorldObjectCursor, WorldObjects,
 };
 
 use std::{collections::HashMap, path::Path};
@@ -2097,55 +2096,6 @@ impl Store {
         .await
         .with_context(|| format!("looking up world for interaction group {interaction_group_id}"))?
         .with_context(|| format!("interaction group {interaction_group_id} does not exist"))
-    }
-
-    /// This agent's chat, with its ordered bounded sources (the chats it continues) and, when
-    /// a non-retired interaction group currently uses it as its chat, that interaction group's identity. A plain
-    /// player/NPC/Storyteller agent's has no parents and no interaction group.
-    pub async fn gm_chat_graph(
-        &self,
-        viewer_id: i64,
-        world_id: i64,
-        agent_id: i64,
-    ) -> Result<Vec<ChatNode>> {
-        self.inspecting(viewer_id, world_id).await?;
-        ensure!(
-            self.world_id_for_agent(agent_id).await? == world_id,
-            "agent {agent_id} is not in world {world_id}"
-        );
-        let chat_ids: Vec<i64> = sqlx::query_scalar!(
-            "SELECT id FROM chat WHERE agent_id = ? ORDER BY id",
-            agent_id,
-        )
-        .fetch_all(&self.pool)
-        .await
-        .with_context(|| format!("loading chats for agent {agent_id}"))?;
-        let mut nodes = Vec::with_capacity(chat_ids.len());
-        for chat_id in chat_ids {
-            let sources = sqlx::query_as!(
-                ChatSource,
-                "SELECT source_chat_id AS chat_id, through_position FROM chat_source \
-                 WHERE chat_id = ? ORDER BY ordinal",
-                chat_id,
-            )
-            .fetch_all(&self.pool)
-            .await
-            .with_context(|| format!("loading parents of chat {chat_id}"))?;
-            let head = sqlx::query_as!(
-                InteractionGroupLabel,
-                "SELECT id AS interaction_group_id, name AS interaction_group_name FROM interaction_group WHERE chat_id = ? AND retired_at IS NULL",
-                chat_id,
-            )
-            .fetch_optional(&self.pool)
-            .await
-            .with_context(|| format!("checking current interaction group head for chat {chat_id}"))?;
-            nodes.push(ChatNode {
-                chat_id,
-                sources,
-                head,
-            });
-        }
-        Ok(nodes)
     }
 
     /// Display names for a set of characters, in the order given by the
@@ -4873,6 +4823,7 @@ impl Store {
         Ok(inference_id)
     }
 
+    #[cfg(test)]
     pub async fn world_id_for_agent(&self, agent_id: i64) -> Result<i64> {
         sqlx::query_scalar!("SELECT world_id FROM agent WHERE id = ?", agent_id,)
             .fetch_one(&self.pool)
@@ -5643,22 +5594,22 @@ impl Store {
         self.inspecting(viewer_id, world_id).await?;
         sqlx::query_as!(
             AgentInfo,
-            "SELECT agent.id, \
+            "SELECT agent.id, agent_chat.id AS chat_id, \
                     CASE \
                       WHEN player_character.agent_id IS NOT NULL THEN 'player' \
                       WHEN npc_agent.agent_id IS NOT NULL THEN 'npc' \
-                      WHEN gm_chat.interaction_group_id IS NOT NULL THEN 'gm' \
+                      WHEN agent_chat.interaction_group_id IS NOT NULL THEN 'gm' \
                       WHEN world_role_agent.agent_id IS NOT NULL THEN world_role_agent.role \
                       ELSE 'unknown' END AS \"role!: String\", \
                     COALESCE(pc.name, npc.name) AS character_name, \
-                    COALESCE(gm_chat.interaction_group_name, gm_interaction_group.name) AS \"interaction_group_name?: String\" \
+                    COALESCE(agent_chat.interaction_group_name, chat_group.name) AS \"interaction_group_name?: String\" \
              FROM agent \
              LEFT JOIN player_character ON player_character.agent_id = agent.id \
              LEFT JOIN character AS pc ON pc.id = player_character.character_id \
              LEFT JOIN npc_agent ON npc_agent.agent_id = agent.id \
              LEFT JOIN character AS npc ON npc.id = npc_agent.character_id \
-             LEFT JOIN chat AS gm_chat ON gm_chat.agent_id = agent.id \
-             LEFT JOIN interaction_group AS gm_interaction_group ON gm_interaction_group.id = gm_chat.interaction_group_id \
+             JOIN chat AS agent_chat ON agent_chat.agent_id = agent.id \
+             LEFT JOIN interaction_group AS chat_group ON chat_group.id = agent_chat.interaction_group_id \
              LEFT JOIN world_role_agent ON world_role_agent.agent_id = agent.id \
              WHERE agent.world_id = ? ORDER BY agent.id",
             world_id,
@@ -5666,127 +5617,6 @@ impl Store {
         .fetch_all(&self.pool)
         .await
         .with_context(|| format!("loading agents for world {world_id}"))
-    }
-
-    /// One raw history page for an agent, in true recorded order: every
-    /// history_entry kind - message, summary activation and failed
-    /// inference - resolved and paged directly from the shared traversal, so
-    /// a failure at a page boundary is neither skipped nor
-    /// duplicated (design.md: "summary coverage never determines the
-    /// activation marker's position"; "Message-free histories can therefore
-    /// contain failed inferences"). This is the raw record, not context
-    /// assembly - no summary folding.
-    ///
-    /// Resolve the first page's chat at the browser boundary. The optional
-    /// query parameter exists only because an ordinary agent has one chat
-    /// while a GM history must name one of its interaction group heads; the returned value
-    /// removes that choice from every page reader.
-    pub async fn first_raw_history_cursor(
-        &self,
-        viewer_id: i64,
-        world_id: i64,
-        agent_id: i64,
-        requested_chat_id: Option<i64>,
-    ) -> Result<RawCursor> {
-        let chat = match requested_chat_id {
-            Some(chat_id) => {
-                self.chat_for_viewer(viewer_id, world_id, agent_id, chat_id)
-                    .await?
-            }
-            None => {
-                self.inspecting(viewer_id, world_id).await?;
-                let chat = self.agent_chat(agent_id).await?;
-                ensure!(
-                    chat.world_id() == world_id,
-                    "agent {agent_id} is not in world {world_id}"
-                );
-                chat
-            }
-        };
-        self.first_raw_cursor(chat).await
-    }
-
-    pub async fn raw_history_cursor_at(
-        &self,
-        viewer_id: i64,
-        world_id: i64,
-        agent_id: i64,
-        chat_id: i64,
-        entry_id: i64,
-    ) -> Result<RawCursor> {
-        let chat = self
-            .chat_for_viewer(viewer_id, world_id, agent_id, chat_id)
-            .await?;
-        self.raw_cursor_at(chat, entry_id).await
-    }
-
-    /// Validate a browser-returned raw cursor before it can select a page.
-    pub async fn resume_raw_history_cursor(
-        &self,
-        viewer_id: i64,
-        world_id: i64,
-        agent_id: i64,
-        cursor: RawHistoryCursor,
-    ) -> Result<RawCursor> {
-        let chat = self
-            .chat_for_viewer(viewer_id, world_id, agent_id, cursor.chat_id)
-            .await?;
-        self.resume_raw_cursor(
-            chat,
-            cursor.cut,
-            cursor.next_chat_id,
-            cursor.next_position,
-            cursor.backward,
-        )
-        .await
-    }
-
-    /// Page a raw history from a cursor whose ownership, immutable cut and
-    /// next key have already been validated.
-    #[cfg(test)]
-    pub async fn agent_raw_history(
-        &self,
-        viewer_id: i64,
-        cursor: RawCursor,
-        limit: i64,
-    ) -> Result<(Vec<RawHistoryEntry>, Option<RawHistoryCursor>)> {
-        let page = self.raw_history_window(viewer_id, cursor, limit).await?;
-        Ok((page.entries, page.cursor))
-    }
-
-    /// One page of raw history with the cursors to keep scrolling in either
-    /// direction: `cursor` for the entries after it and `earlier` for those
-    /// before it, so a page opened at an entry can still reach the start.
-    pub async fn raw_history_window(
-        &self,
-        viewer_id: i64,
-        cursor: RawCursor,
-        limit: i64,
-    ) -> Result<RawHistoryPageResponse> {
-        self.inspecting(viewer_id, cursor.chat().world_id()).await?;
-        let (page, next) = self.raw_page(cursor, limit).await?;
-        let cursor_at = |next_chat_id, next_position, backward| RawHistoryCursor {
-            chat_id: cursor.chat().chat_id(),
-            cut: cursor.cut(),
-            next_chat_id,
-            next_position,
-            backward,
-        };
-        let earlier = match page.first() {
-            Some(first) if !self.starts_history(cursor, *first).await? => {
-                Some(cursor_at(first.chat_id, first.position, true))
-            }
-            _ => None,
-        };
-        let mut entries = Vec::with_capacity(page.len());
-        for entry in page {
-            entries.push(self.resolve_raw_history_entry(entry).await?);
-        }
-        Ok(RawHistoryPageResponse {
-            entries,
-            cursor: next.map(|(chat_id, position)| cursor_at(chat_id, position, false)),
-            earlier,
-        })
     }
 
     async fn resolve_raw_history_entry(
@@ -6264,6 +6094,7 @@ pub(crate) async fn record_tool_batch_for_test(
 mod tests {
     use super::interaction_group::WorldInteractionGroup;
     use super::*;
+    use crate::inspection::{ChatSource, HistoryRow};
     use crate::llm::{Content, ToolCall};
     use crate::tools;
 
@@ -9642,53 +9473,11 @@ mod tests {
         );
     }
 
-    /// A plain player agent's chat graph is its one chat, no sources, no
-    /// interaction group head - the trivial case every non-GM agent must keep rendering
-    /// as today's single linear view.
-    #[tokio::test]
-    async fn gm_chat_graph_is_one_parentless_headless_chat_for_a_plain_agent() {
-        let db = database();
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("warden@example.test", "Warden")
-            .await
-            .unwrap();
-        let installed = store
-            .install_scenario(&owner, &test_scenario("plain agent chat graph"))
-            .await
-            .unwrap();
-        let world_id = installed.world_id;
-        let player_agent_id = installed.member.agent_id;
-        store
-            .set_developer_mode(owner.id, world_id, true)
-            .await
-            .unwrap();
-
-        let nodes = store
-            .gm_chat_graph(owner.id, world_id, player_agent_id)
-            .await
-            .unwrap();
-
-        assert_eq!(
-            nodes.len(),
-            1,
-            "a plain agent has exactly one chat: {nodes:?}"
-        );
-        assert!(
-            nodes[0].sources.is_empty(),
-            "a plain agent's chat has no parents: {nodes:?}"
-        );
-        assert!(
-            nodes[0].head.is_none(),
-            "a plain agent's head is its own agent_history row, not a group: {nodes:?}"
-        );
-    }
-
     /// After a split, each resulting interaction group has a new GM agent whose one chat continues the
     /// closed source chat from its exact cut (an interaction group's chats form its history, one per GM
     /// agent), while the source GM's chat is closed: no current interaction group, no parents.
     #[tokio::test]
-    async fn gm_chat_graph_shows_a_split_as_a_closed_source_and_two_new_gms() {
+    async fn chat_graph_shows_a_split_as_a_closed_source_and_two_new_gms() {
         let TestWorld {
             db: _db,
             store,
@@ -9788,18 +9577,21 @@ mod tests {
         .unwrap();
         assert_eq!(answered, Some(executions[0]));
 
-        let source_nodes = store
-            .gm_chat_graph(owner.id, installed.world_id, gm_history.agent_id())
+        let graph = store
+            .chat_graph_page(owner.id, installed.world_id, None, None, 50)
             .await
             .unwrap();
-        assert_eq!(
-            source_nodes.len(),
-            1,
-            "one chat per GM agent: {source_nodes:?}"
-        );
+        let node = |chat_id: i64| {
+            graph
+                .nodes
+                .iter()
+                .find(|node| node.chat_id == chat_id)
+                .unwrap_or_else(|| panic!("chat {chat_id} is in the graph: {graph:?}"))
+        };
+        let source_node = node(gm_history.chat_id());
         assert!(
-            source_nodes[0].sources.is_empty() && source_nodes[0].head.is_none(),
-            "the closed source chat continues nothing and is no group's current chat: {source_nodes:?}"
+            source_node.sources.is_empty() && !source_node.current,
+            "the closed source chat continues nothing and is no group's current chat: {source_node:?}"
         );
 
         for character_id in [installed.member.character_id, toma_id] {
@@ -9816,23 +9608,18 @@ mod tests {
                 gm_history.agent_id(),
                 "an group whose characters changed has a new GM agent"
             );
-            let nodes = store
-                .gm_chat_graph(owner.id, installed.world_id, gm.agent_id())
-                .await
-                .unwrap();
-            assert_eq!(nodes.len(), 1, "one chat per GM agent: {nodes:?}");
+            let new_node = node(gm.chat_id());
             assert_eq!(
-                nodes[0].sources,
+                new_node.sources,
                 vec![ChatSource {
                     chat_id: gm_history.chat_id(),
                     through_position: source_through_position
                 }],
                 "each resulting chat continues the exact source cut"
             );
-            assert_eq!(
-                nodes[0].head.as_ref().map(|head| head.interaction_group_id),
-                Some(interaction_group_id),
-                "the new chat is its group's current chat"
+            assert!(
+                new_node.current && new_node.interaction_group_id == interaction_group_id,
+                "the new chat is its group's current chat: {new_node:?}"
             );
         }
     }
@@ -9954,13 +9741,19 @@ mod tests {
             .unwrap_err();
         assert!(format!("{error:#}").contains("references summary"));
 
-        let chat = store.agent_chat(agent).await.unwrap();
-        let cursor = store.first_raw_cursor(chat).await.unwrap();
-        let (entries, _) = store.raw_page(cursor, 100).await.unwrap();
-        let summary_entry = entries
-            .into_iter()
-            .find(|entry| entry.kind == EntryKind::Summary)
-            .unwrap();
+        let (summary_entry_id, summary_position): (i64, i64) = sqlx::query_as(
+            "SELECT id, position FROM history_entry WHERE chat_id = ? AND kind = 'summary'",
+        )
+        .bind(chat_id)
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+        let summary_entry = history::HistoryEntry {
+            id: summary_entry_id,
+            chat_id,
+            position: summary_position,
+            kind: EntryKind::Summary,
+        };
         // A missing JSON field is SQL NULL, not an empty conversation summary.
         sqlx::query(
             "UPDATE recorded_content SET body = json_remove(body, '$.content.value') \
@@ -10197,21 +9990,14 @@ mod tests {
             .await
             .unwrap_err();
         assert!(format!("{inference_error:#}").contains("is not in world"));
-        let agent_error = store
-            .first_raw_history_cursor(owner.id, world_id, other_agent, None)
-            .await
-            .unwrap_err();
-        assert!(format!("{agent_error:#}").contains("is not in world"));
-
-        let local_agent = store.create_agent(world_id).await.unwrap();
         let foreign_chat = store.agent_chat(other_agent).await.unwrap().chat_id();
         let chat_error = store
-            .chat_for_viewer(owner.id, world_id, local_agent, foreign_chat)
+            .history_window(owner.id, world_id, foreign_chat, None, 10)
             .await
             .unwrap_err();
         assert!(
-            format!("{chat_error:#}").contains("does not belong to agent"),
-            "a browser cannot select another agent's chat: {chat_error:#}"
+            format!("{chat_error:#}").contains("is not in world"),
+            "a browser cannot open a chat of another world: {chat_error:#}"
         );
     }
 
@@ -10434,18 +10220,10 @@ mod tests {
             .await
             .unwrap();
 
-        let (page, cursor) = store
-            .agent_raw_history(
-                owner.id,
-                store
-                    .first_raw_history_cursor(owner.id, world_id, agent, None)
-                    .await
-                    .unwrap(),
-                50,
-            )
+        let page = store
+            .chat_entries(owner.id, world_id, chat_id, 50)
             .await
             .unwrap();
-        assert_eq!(cursor, None, "a full page has nothing left to fetch");
         // Every raw message is present - compaction does not remove them.
         let messages: Vec<i64> = page
             .iter()
@@ -10467,98 +10245,57 @@ mod tests {
             page.iter().any(|entry| matches!(entry, RawHistoryEntry::Inference { error: Some(error), .. } if error == "model exploded")),
             "the failed inference appears inline"
         );
-        // Cursor paging returns the same total set in slices, with nothing
-        // skipped or duplicated across a boundary that lands exactly on a
-        // failure/summary entry, and the cursor round-trips.
-        let (first_two, mid_cursor) = store
-            .agent_raw_history(
-                owner.id,
+        // Small pages return the same entries in the same order, with nothing skipped or duplicated
+        // across a boundary that lands exactly on a failure or summary entry.
+        for size in [1, 2] {
+            assert_eq!(
                 store
-                    .first_raw_history_cursor(owner.id, world_id, agent, None)
+                    .chat_entries(owner.id, world_id, chat_id, size)
                     .await
                     .unwrap(),
-                2,
-            )
-            .await
-            .unwrap();
-        assert_eq!(first_two.len(), 2);
-        let mid_cursor = mid_cursor.expect("more entries remain after the first two");
-        let mut paged = first_two;
-        let mut cursor = Some(mid_cursor);
-        loop {
-            let (page, next) = store
-                .agent_raw_history(
-                    owner.id,
-                    store
-                        .resume_raw_history_cursor(owner.id, world_id, agent, cursor.unwrap())
-                        .await
-                        .unwrap(),
-                    2,
-                )
-                .await
-                .unwrap();
-            if page.is_empty() {
-                break;
-            }
-            paged.extend(page);
-            cursor = next;
-            if cursor.is_none() {
-                break;
-            }
+                page,
+                "pages of {size} entries see exactly the entries of one page, in the same order"
+            );
         }
-        let (whole, _) = store
-            .agent_raw_history(
-                owner.id,
-                store
-                    .first_raw_history_cursor(owner.id, world_id, agent, None)
-                    .await
-                    .unwrap(),
-                50,
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            paged, whole,
-            "paging through the cursor must see the exact same entries, in the same order, as one page"
-        );
 
-        // A page opened at an entry still reaches everything before it.
+        // A window opened at an entry still reaches everything before it.
+        let entries_of = |rows: Vec<HistoryRow>| -> Vec<RawHistoryEntry> {
+            rows.into_iter()
+                .map(|row| match row {
+                    HistoryRow::Entry { entry, .. } => entry,
+                    HistoryRow::Crossing(_) => panic!("a chat with no neighbours has no crossing"),
+                })
+                .collect()
+        };
         let window = store
-            .raw_history_window(
-                owner.id,
-                store
-                    .raw_history_cursor_at(owner.id, world_id, agent, chat_id, messages[2])
-                    .await
-                    .unwrap(),
-                2,
-            )
+            .history_window(owner.id, world_id, chat_id, Some(messages[2]), 2)
             .await
             .unwrap();
         assert!(
-            matches!(window.entries[0], RawHistoryEntry::Message { id, .. } if id == messages[2]),
+            window.later.is_some(),
+            "the window has entries after its page"
+        );
+        let mut scrolled = entries_of(window.rows);
+        assert!(
+            matches!(scrolled[0], RawHistoryEntry::Message { id, .. } if id == messages[2]),
             "the page starts at the requested entry"
         );
-        let mut scrolled = window.entries;
         let mut earlier = window.earlier;
         while let Some(cursor) = earlier {
-            let page = store
-                .raw_history_window(
-                    owner.id,
-                    store
-                        .resume_raw_history_cursor(owner.id, world_id, agent, cursor)
-                        .await
-                        .unwrap(),
-                    2,
-                )
+            let before = store
+                .history_continue(owner.id, world_id, cursor, 2)
                 .await
                 .unwrap();
-            assert_eq!(page.cursor, None, "an earlier page has no later cursor");
-            scrolled.splice(0..0, page.entries);
-            earlier = page.earlier;
+            assert!(
+                before.later.is_none(),
+                "an earlier page has no later cursor"
+            );
+            scrolled.splice(0..0, entries_of(before.rows));
+            earlier = before.earlier;
         }
         assert_eq!(
             scrolled,
-            whole[..scrolled.len()],
+            page[..scrolled.len()],
             "scrolling up from an entry reaches the start with nothing missing"
         );
     }
@@ -10586,89 +10323,37 @@ mod tests {
                 .unwrap();
         }
 
-        let (quiet_page, quiet_cursor) = store
-            .agent_raw_history(
+        let quiet_page = store
+            .chat_entries(
                 owner.id,
-                store
-                    .first_raw_history_cursor(owner.id, world_id, quiet, None)
-                    .await
-                    .unwrap(),
+                world_id,
+                store.agent_chat(quiet).await.unwrap().chat_id(),
                 50,
             )
             .await
             .unwrap();
         assert_eq!(quiet_page.len(), 1, "the quiet agent has exactly one entry");
-        assert_eq!(quiet_cursor, None);
 
-        let (busy_first, busy_cursor) = store
-            .agent_raw_history(
+        let busy_page = store
+            .chat_entries(
                 owner.id,
-                store
-                    .first_raw_history_cursor(owner.id, world_id, busy, None)
-                    .await
-                    .unwrap(),
+                world_id,
+                store.agent_chat(busy).await.unwrap().chat_id(),
                 4,
             )
             .await
             .unwrap();
-        assert_eq!(busy_first.len(), 4);
-        let busy_cursor = busy_cursor.expect("more of the busy agent's history remains");
-        let (busy_rest, busy_cursor) = store
-            .agent_raw_history(
-                owner.id,
-                store
-                    .resume_raw_history_cursor(owner.id, world_id, busy, busy_cursor)
-                    .await
-                    .unwrap(),
-                50,
-            )
-            .await
-            .unwrap();
-        assert_eq!(busy_first.len() + busy_rest.len(), 9);
         assert_eq!(
-            busy_cursor, None,
-            "the busy agent's page must end on its own count, unaffected by the quiet agent"
+            busy_page.len(),
+            9,
+            "the busy agent's pages must end on its own count, unaffected by the quiet agent"
         );
         assert!(
-            busy_first.iter().chain(busy_rest.iter()).all(
+            busy_page.iter().all(
                 |entry| matches!(entry, RawHistoryEntry::Message { content, .. }
                     if matches!(content, MessageContent::Text(text) if text != "only message"))
             ),
-            "the busy agent's page must never contain the quiet agent's entry"
-        );
-    }
-
-    /// design.md's paging contract: an unknown cursor position is an error,
-    /// never silently treated as end-of-history (the previous
-    /// `unwrap_or(all_entries.len())` behavior this replaced).
-    #[tokio::test]
-    async fn agent_raw_history_rejects_a_cursor_position_outside_the_reach() {
-        let (store, _db, world_id, owner, _player) = inspectable_world().await;
-        store
-            .set_developer_mode(owner.id, world_id, true)
-            .await
-            .unwrap();
-        let agent = store.create_agent(world_id).await.unwrap();
-        store
-            .append_message(agent, &Message::text(Role::User, "only message"))
-            .await
-            .unwrap();
-        let chat_id = store.agent_chat(agent).await.unwrap().chat_id();
-        // A position well past this agent's one real entry, on its real chat.
-        let bogus_cursor = RawHistoryCursor {
-            chat_id,
-            cut: 0,
-            next_chat_id: chat_id,
-            next_position: 999,
-            backward: false,
-        };
-        let error = store
-            .resume_raw_history_cursor(owner.id, world_id, agent, bogus_cursor)
-            .await
-            .unwrap_err();
-        assert!(
-            format!("{error:#}").contains("outside this history"),
-            "{error:#}"
+            "the busy agent's pages must never contain the quiet agent's entry"
         );
     }
 

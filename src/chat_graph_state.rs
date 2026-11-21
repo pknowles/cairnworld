@@ -4,14 +4,13 @@
 
 use crate::{
     chat_graph_layout::{ChatGraphLayout, ChatGraphRow},
-    inspection::{ChatGraphNode, ChatGraphPage, InteractionGroupLabel},
+    inspection::{ChatGraphNode, ChatGraphPage, InteractionGroupLabel, Participants},
 };
 
-/// One drawn chat and the agent that opens its history.
+/// One drawn chat and the group it belongs to.
 #[derive(Clone)]
 pub struct DrawnChat {
     pub row: ChatGraphRow,
-    pub agent_id: i64,
     pub group_id: i64,
 }
 
@@ -21,18 +20,23 @@ pub fn group_color(group_id: i64) -> String {
     format!("hsl({} 65% 55%)", (group_id * 47).rem_euclid(360))
 }
 
-/// What the row of a chat says about it, beside the drawing.
-pub fn chat_label(node: &ChatGraphNode) -> String {
-    let players = if node.participants.players == 1 {
+/// Who was in a chat: "1 player, 3 characters".
+pub fn participants_label(participants: &Participants) -> String {
+    let players = if participants.players == 1 {
         "1 player".to_string()
     } else {
-        format!("{} players", node.participants.players)
+        format!("{} players", participants.players)
     };
+    format!("{players}, {} characters", participants.total)
+}
+
+/// What the row of a chat says about it, beside the drawing.
+pub fn chat_label(node: &ChatGraphNode) -> String {
     format!(
-        "chat {}  group {}  {players}, {} characters{}",
+        "chat {}  group {}  {}{}",
         node.chat_id,
         node.interaction_group_id,
-        node.participants.total,
+        participants_label(&node.participants),
         if node.current { "  (current)" } else { "" }
     )
 }
@@ -75,7 +79,6 @@ impl ChatGraphState {
             let row = self.layout.push(node.chat_id, &sources, chat_label(node));
             self.rows.push(DrawnChat {
                 row,
-                agent_id: node.agent_id,
                 group_id: node.interaction_group_id,
             });
         }
@@ -132,7 +135,6 @@ mod tests {
     fn node(chat_id: i64, group: i64, sources: &[i64]) -> ChatGraphNode {
         ChatGraphNode {
             chat_id,
-            agent_id: 100 + chat_id,
             interaction_group_id: group,
             current: false,
             sources: sources

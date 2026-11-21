@@ -5,7 +5,7 @@
 //! once, so context assembly (live prompt parts) and raw inspection paging both
 //! walk the same selector instead of duplicating chat logic.
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use sqlx::{FromRow, Sqlite, SqliteConnection, Transaction};
 
 use super::Store;
@@ -42,30 +42,6 @@ impl AgentChat {
 
     pub fn chat_id(self) -> i64 {
         self.chat_id
-    }
-}
-
-/// An immutable snapshot of an [`AgentChat`] for a raw-history page. It is
-/// intentionally private: browser data becomes one only after `resume`
-/// validates its owner, cut and next key against the selected history.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RawCursor {
-    chat: AgentChat,
-    cut: i64,
-    next_chat_id: i64,
-    next_position: i64,
-    /// Pages the entries strictly before `(next_chat_id, next_position)`
-    /// instead of the entries from it onwards.
-    backward: bool,
-}
-
-impl RawCursor {
-    pub(super) fn chat(self) -> AgentChat {
-        self.chat
-    }
-
-    pub(super) fn cut(self) -> i64 {
-        self.cut
     }
 }
 
@@ -210,113 +186,6 @@ impl Store {
         .await
         .with_context(|| format!("computing reach of chat {}", chat.chat_id))?;
         Ok(rows)
-    }
-
-    /// One page of raw history entries reachable from the cursor's fixed
-    /// head, ancestor-first
-    /// then by position (`reach`'s order), selected and paged entirely in
-    /// SQL: `after` resumes a keyset scan at `(chat_id, position)` rather
-    /// than loading and re-slicing every entry on every page. Inference
-    /// entries remain present so the raw history can link to every recorded
-    /// model call, including tool-only calls. Returns up to `limit` entries plus, when there are
-    /// more, the `(chat_id, position)` to resume after.
-    ///
-    /// The cursor's next position must be within its head's reach; a stale or
-    /// foreign cursor is rejected rather than silently treated as end-of-history.
-    pub async fn raw_page(
-        &self,
-        cursor: RawCursor,
-        limit: i64,
-    ) -> Result<(Vec<HistoryEntry>, Option<(i64, i64)>)> {
-        let limit_plus_one = limit + 1;
-        let reach = serde_json::to_string(&self.reach(cursor.chat, cursor.cut).await?)
-            .context("serializing raw history reach")?;
-        if cursor.backward {
-            // The `limit` entries just before the cursor, still oldest first.
-            let mut rows = sqlx::query_as::<_, HistoryEntryRow>(
-                "WITH bounded AS ( \
-                     SELECT json_extract(value, '$[0]') AS chat_id, \
-                            json_extract(value, '$[1]') AS cut \
-                     FROM json_each(?) \
-                 ) \
-                 SELECT history_entry.id, history_entry.chat_id, history_entry.position, history_entry.kind \
-                 FROM history_entry \
-                 JOIN bounded ON bounded.chat_id = history_entry.chat_id \
-                     AND history_entry.position <= bounded.cut \
-                 WHERE (history_entry.chat_id < ? \
-                          OR (history_entry.chat_id = ? AND history_entry.position < ?)) \
-                 ORDER BY history_entry.chat_id DESC, history_entry.position DESC \
-                 LIMIT ?",
-            )
-            .bind(&reach)
-            .bind(cursor.next_chat_id)
-            .bind(cursor.next_chat_id)
-            .bind(cursor.next_position)
-            .bind(limit)
-            .fetch_all(&self.pool)
-            .await
-            .with_context(|| {
-                format!("loading earlier raw history from chat {}", cursor.chat.chat_id)
-            })?;
-            rows.reverse();
-            let entries = rows
-                .into_iter()
-                .map(HistoryEntry::try_from)
-                .collect::<Result<_>>()?;
-            return Ok((entries, None));
-        }
-        let rows = sqlx::query_as!(
-            HistoryEntryRow,
-            "WITH bounded AS ( \
-                 SELECT json_extract(value, '$[0]') AS chat_id, \
-                        json_extract(value, '$[1]') AS cut \
-                 FROM json_each(?) \
-             ) \
-             SELECT history_entry.id, history_entry.chat_id, history_entry.position, history_entry.kind \
-             FROM history_entry \
-             JOIN bounded ON bounded.chat_id = history_entry.chat_id \
-                 AND history_entry.position <= bounded.cut \
-             WHERE (history_entry.chat_id > ? \
-                      OR (history_entry.chat_id = ? AND history_entry.position >= ?)) \
-             ORDER BY history_entry.chat_id, history_entry.position \
-             LIMIT ?",
-            reach,
-            cursor.next_chat_id,
-            cursor.next_chat_id,
-            cursor.next_position,
-            limit_plus_one,
-        )
-        .fetch_all(&self.pool)
-        .await
-        .with_context(|| format!("loading raw history page from chat {}", cursor.chat.chat_id))?;
-        let mut entries: Vec<HistoryEntry> = rows
-            .into_iter()
-            .map(HistoryEntry::try_from)
-            .collect::<Result<_>>()?;
-        let next = if entries.len()
-            > usize::try_from(limit).context("raw history page limit must not be negative")?
-        {
-            let next_entry = entries.pop().expect("checked len above");
-            Some((next_entry.chat_id, next_entry.position))
-        } else {
-            None
-        };
-        Ok((entries, next))
-    }
-
-    /// Whether `entry` is the very first entry of the cursor's history, so
-    /// nothing earlier remains to page back to.
-    pub(super) async fn starts_history(
-        &self,
-        cursor: RawCursor,
-        entry: HistoryEntry,
-    ) -> Result<bool> {
-        let first_chat = self
-            .reach(cursor.chat, cursor.cut)
-            .await?
-            .first()
-            .map(|(chat_id, _)| *chat_id);
-        Ok(first_chat == Some(entry.chat_id) && entry.position == 0)
     }
 
     /// The characters a chat belongs to: as recorded when it stopped being its interaction group's current
@@ -505,7 +374,6 @@ impl Store {
     }
 
     /// Resolve an exact stored chat, including a retired interaction group's history.
-    /// Browser-selected identifiers must use `chat_for_viewer` instead.
     pub async fn chat(&self, chat_id: i64) -> Result<AgentChat> {
         let (world_id, agent_id, chat_id) = sqlx::query!(
             "SELECT agent.world_id, chat.agent_id, chat.id AS chat_id \
@@ -522,110 +390,6 @@ impl Store {
             world_id,
             agent_id,
             chat_id,
-        })
-    }
-
-    /// Validate a browser-selected chat against its authorized world and
-    /// requested agent before any reader receives it.
-    pub async fn chat_for_viewer(
-        &self,
-        viewer_id: i64,
-        world_id: i64,
-        agent_id: i64,
-        chat_id: i64,
-    ) -> Result<AgentChat> {
-        self.inspecting(viewer_id, world_id).await?;
-        let exists: Option<i64> = sqlx::query_scalar!(
-            "SELECT chat.id FROM chat \
-             JOIN agent ON agent.id = chat.agent_id \
-             WHERE chat.id = ? AND chat.agent_id = ? AND agent.world_id = ?",
-            chat_id,
-            agent_id,
-            world_id,
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .with_context(|| format!("validating history chat {chat_id}"))?;
-        ensure!(
-            exists.is_some(),
-            "history chat {chat_id} does not belong to agent {agent_id} in world {world_id}"
-        );
-        Ok(AgentChat {
-            world_id,
-            agent_id,
-            chat_id,
-        })
-    }
-
-    pub(super) async fn first_raw_cursor(&self, chat: AgentChat) -> Result<RawCursor> {
-        let cut = self.current_cut(chat.chat_id).await?;
-        let (next_chat_id, _) = self
-            .reach(chat, cut)
-            .await?
-            .into_iter()
-            .next()
-            .expect("a chat always reaches itself");
-        Ok(RawCursor {
-            chat,
-            cut,
-            next_chat_id,
-            next_position: 0,
-            backward: false,
-        })
-    }
-
-    pub(super) async fn raw_cursor_at(&self, chat: AgentChat, entry_id: i64) -> Result<RawCursor> {
-        let cut = self.current_cut(chat.chat_id).await?;
-        let position: i64 = sqlx::query_scalar!(
-            "SELECT position FROM history_entry WHERE id = ? AND chat_id = ? AND position <= ?",
-            entry_id,
-            chat.chat_id,
-            cut,
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .with_context(|| format!("locating history entry {entry_id}"))?
-        .with_context(|| {
-            format!(
-                "history entry {entry_id} is not visible on chat {}",
-                chat.chat_id
-            )
-        })?;
-        Ok(RawCursor {
-            chat,
-            cut,
-            next_chat_id: chat.chat_id,
-            next_position: position,
-            backward: false,
-        })
-    }
-
-    pub(super) async fn resume_raw_cursor(
-        &self,
-        chat: AgentChat,
-        cut: i64,
-        next_chat_id: i64,
-        next_position: i64,
-        backward: bool,
-    ) -> Result<RawCursor> {
-        ensure!(
-            cut <= self.current_cut(chat.chat_id).await?,
-            "raw history cursor cut {cut} is beyond chat {}'s current head",
-            chat.chat_id
-        );
-        let reach = self.reach(chat, cut).await?;
-        ensure!(
-            reach.into_iter().any(|(reached_chat, reached_cut)| {
-                reached_chat == next_chat_id && next_position <= reached_cut
-            }),
-            "raw history cursor position {next_position} on chat {next_chat_id} is outside this history"
-        );
-        Ok(RawCursor {
-            chat,
-            cut,
-            next_chat_id,
-            next_position,
-            backward,
         })
     }
 }

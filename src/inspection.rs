@@ -396,6 +396,8 @@ pub struct ChatTurnNode {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct AgentInfo {
     pub id: i64,
+    /// The agent's one chat, which opens its history.
+    pub chat_id: i64,
     pub role: String,
     pub character_name: Option<String>,
     /// The interaction group a GM agent is or was the GM of, as named when its chat closed.
@@ -444,44 +446,6 @@ pub enum RawHistoryEntry {
     },
 }
 
-/// One cursor-paged raw history response shared by the inspection route and
-/// the browser that resumes it.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct RawHistoryPageResponse {
-    pub entries: Vec<RawHistoryEntry>,
-    /// The next page after these entries, if any.
-    pub cursor: Option<RawHistoryCursor>,
-    /// The page just before these entries, if any.
-    pub earlier: Option<RawHistoryCursor>,
-}
-
-/// An opaque paging cursor over one agent's raw history: the head it is
-/// paging (so a page never silently starts describing a different agent) and
-/// the chat/position to resume after.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-pub struct RawHistoryCursor {
-    pub chat_id: i64,
-    pub cut: i64,
-    pub next_chat_id: i64,
-    pub next_position: i64,
-    /// Pages the entries just before the key rather than from it onwards.
-    #[serde(default)]
-    pub backward: bool,
-}
-
-/// A chat: its ordered bounded sources (design.md's split/merge), and, when a non-retired
-/// interaction group currently uses it as its chat, that interaction group's id/name. A chat its interaction group has replaced
-/// has no interaction group.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct ChatNode {
-    pub chat_id: i64,
-    /// Ordered bounded sources (`chat_source`'s own ordinal order): this
-    /// chat's history is each source's own entries up to `through_position`,
-    /// in this order, followed by this chat's own entries.
-    pub sources: Vec<ChatSource>,
-    pub head: Option<InteractionGroupLabel>,
-}
-
 /// One page of the world's GM chats, newest first: the nodes of Developer Mode's graph. The browser keeps
 /// the pages it has loaded and draws the graph from them; the server keeps no layout state.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -501,8 +465,6 @@ pub struct ChatGraphPage {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ChatGraphNode {
     pub chat_id: i64,
-    /// The chat's agent, which opens its history.
-    pub agent_id: i64,
     pub interaction_group_id: i64,
     /// True while the group still uses this chat; false once its characters changed and a newer chat
     /// replaced it.

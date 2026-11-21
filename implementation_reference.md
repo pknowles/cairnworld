@@ -58,10 +58,10 @@ constraints are enforced by the implementation:
   as a clickable link to that inference's view, matching the existing pattern
   for a summary's source-inference link.
 - `store::history::AgentChat` carries validated ownership through turns,
-  agent turns, deferred compaction and replay. Browser selection uses
-  `chat_for_viewer`; stored jobs decode ownership from their history chat.
+  agent turns, deferred compaction and replay. A browser-selected chat is checked
+  against its world by `history_window`/`history_continue`; stored jobs decode ownership from their history chat.
   The connection-based `chat_for_agent` query also works inside transactions.
-  `RawCursor` validates paging; `reach()` supplies the shared bounded traversal.
+  `reach()` supplies the shared bounded traversal.
 
 D (interaction groups and their heads) and E (raw fields/evidence, including the
 product-path verification against real model boundary captures) are complete.
@@ -287,8 +287,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `agent::Turn`/`context::prompt_parts`/`store::live_prompt_parts` carry that proof,
   so a GM call cannot fall back to an unrelated agent-history chat.
   `Store::agent_chat`, `interaction_group_chat` and `chat` resolve ownership
-  from durable relationships; `chat_for_viewer` also validates the requested
-  world/agent against inspection access before returning an `AgentChat`.
+  from durable relationships.
   `history_entry(chat_id, position, kind)` is the
   one ordered index every message, inference start, and summary activation
   appends to (`src/store/history.rs`'s `allocate_position`/
@@ -315,11 +314,6 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `reach(AgentChat, cut)` traverses bounded sources with one recursive query,
   taking the furthest cut for each reached chat. Source IDs precede child IDs,
   so ordering by chat ID gives ancestor-first traversal without a visited set.
-  `RawCursor` adds a fixed cut and next chat/position to that validated owner.
-  `first_raw_cursor`, `raw_cursor_at` and `resume_raw_cursor` construct it; the
-  latter two reject positions outside the selected history's reach.
-  `raw_page(RawCursor, limit)` joins that reach to history entries, selecting all
-  kinds with keyset pagination and one extra row to determine the next cursor.
   `history_live_prompt_parts(AgentChat)` instead selects each reached chat's
   newest summary within its cut, then only messages outside that summary's
   covered range on that chat. Each merged source contributes its own summary
@@ -348,23 +342,14 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   and `RunOutcome.result` keeps the original `anyhow::Error` (not a
   re-wrapped string) so a caller can still `downcast_ref::<ContextCapacityExceeded>`
   through it.
-- `first_raw_history_cursor`, `raw_history_cursor_at` and
-  `resume_raw_history_cursor` validate browser selections before returning a
-  `RawCursor`. `Store::raw_history_window(viewer_id, cursor, limit)` rechecks
-  inspection access, pages through `raw_page`, resolves each entry's payload,
-  and returns `RawHistoryPageResponse{entries, cursor, earlier}`: opaque
-  `RawHistoryCursor{chat_id, cut, next_chat_id, next_position, backward}`
-  values for the next page and, when the page does not start the history, the
-  page just before it (a page opened at an entry still scrolls back to the start). Page boundaries preserve failures and summary activations.
-  A failed inference resolves its own real `inference.id` (not the
-  `history_entry.id` primary key its row shares) as the ID a browser
+- `resolve_raw_history_entry` resolves each history entry's payload for `store/history_path.rs`'s rows
+  (message, summary activation, or an inference that is not in the chat). A failed inference resolves its own
+  real `inference.id` (not the `history_entry.id` primary key its row shares) as the ID a browser
   inference-view link must name.
-  `web.rs`'s `RawHistoryPage` query param carries the cursor JSON-encoded
-  plus an optional `chat` (D6) used only when `after` is absent.
   `Store::chat_graph_page(viewer_id, world_id, snapshot, before, limit)` (`store/chat_graph.rs`, route
   `GET /world/{id}/inspect/chats`) pages the world's GM chats newest first by keyset on the chat ID
   under a snapshot (the newest GM chat when the view opened): `ChatGraphPage{snapshot, nodes:
-  Vec<ChatGraphNode{chat_id, agent_id, interaction_group_id, sources, participants}>, groups:
+  Vec<ChatGraphNode{chat_id, interaction_group_id, current, sources, participants}>, groups:
   Vec<InteractionGroupLabel>, next_before}`. It keeps no layout state; the browser keeps the loaded
   pages. Closed chats count their recorded `chat_participant` characters, current chats their group's.
   `ui/chat_graph.rs`'s `ChatGraphView` (the pane's `Chats` selection, `?inspect=chats`) draws a
@@ -380,7 +365,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   chats' exact sources with no line left over; `scripts/check_chat_graph.cjs` repeats that trace from the
   page's own SVG against the server's real sources, checks each label is level with its dot, and saves
   `target/tmp/chat-graph.png`.
-  `store/history_path.rs` serves the continuous history Developer Mode will scroll (`GET
+  `store/history_path.rs` serves the continuous history Developer Mode scrolls (`GET
   /world/{id}/inspect/history?chat=&entry=` opens a window, `?after=<HistoryCursor json>` continues one end):
   `HistoryPage{rows, earlier, later}` where a row is a chat's entry or a `Crossing{earlier_chat_id,
   later_chat_id, alternatives}` linking the chats the path did not follow. At a split or merge the path takes
@@ -391,19 +376,11 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   data; a page holds at most its limit of rows plus the crossing that ends it, so a chain of empty chats
   still ends a page. Every request rechecks Developer Mode, membership and that the cursor's chat is in
   the world, and an exit must be a real edge. `chat_source_by_source` (migration 0032) serves the forward
-  lookup. The old per-agent raw history (`raw_history_window`) still serves the pane until the browser
-  switches over.
-  `Store::gm_chat_graph(viewer_id, world_id, agent_id)` (D6)
-  returns the agent's chat (`ChatNode{chat_id, sources:
-  Vec<ChatSource{chat_id, through_position}>, head:
-  Option<InteractionGroupLabel{interaction_group_id, interaction_group_name}>}`): one node, since an agent has one
-  chat. `ui.rs`'s `AgentHistoryView` fetches
-  that graph first, then the chat's first history page,
-  combining them into `InspectData::AgentHistory{agent_id,
-  chats: Vec<ChatSection>}`. The interaction group graph and chat navigation that
-  plans/gm-per-group.md specifies replace this multi-section code; until then a
-  GM's view is its one chat with the chats it continues paged inline. The agent
-  list names a GM `Game Master - <interaction_group name>`, the name recorded when its chat closed.
+  lookup. A player, NPC or role agent's chat has no sources or successors, so its path is only its own
+  entries; `Store::chat_entries` (tests) reads a chat's own entries the way the browser does.
+  `AgentInfo` (the agent list, `world_agents`) carries each agent's one chat (`chat_one_per_agent`), which is how
+  the browser goes from an agent to its history. The list names a GM `Game Master - <interaction_group name>`,
+  the name recorded when its chat closed.
 - `src/store/content.rs` - `recorded_content.body` serializes one event's
   whole `MessageContent` and reasoning together (`ContentBody`), written
   fresh on every `content_in` call with **no uniqueness constraint**: two
@@ -486,8 +463,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   calls first - it requires an active membership and the toggle on, so a
   disabled world or a removed member is rejected before any data query. The
   world-scoped queries `world_chat_turns` (cursor-paged), `chat_turn_tree`,
-  `inference_evidence`, `world_agents`, `agent_raw_history` (cursor-paged over
-  the ordered history index - see above) and `world_objects` (world,
+  `inference_evidence`, `world_agents`, `history_window`/`history_continue`
+  (cursor-paged over a chat's ordered history entries - see above) and `world_objects` (world,
   character, location, item and path families with their notes - current
   state, never a `PromptPart`) each reject a record from another world by name.
 - `src/store/prompt.rs` - model prompt formatting evidence. Mistral's normal
@@ -522,7 +499,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   browser both use: model request/response (`Request`, `Response`, `Message`,
   etc., moved from `src/llm.rs`, which re-exports them) and the inspection
   view types (`RecordedInference`, `ChatTurnNode`, `RawHistoryEntry`,
-  `ChatNode`/`ChatSource`/`InteractingCharactersLabel`, `WorldObjects`/`GameObject`/
+  `HistoryPage`/`HistoryRow`/`ChatSource`/`InteractionGroupLabel`, `WorldObjects`/`GameObject`/
   `ConnectionObject`, etc., moved from `src/store.rs`, which re-exports them).
   Exposed unconditionally through `lib.rs` (`pub mod inspection`) with no
   sqlx/tokio/mistralrs dependency, so the `hydrate` (browser/wasm) build can
@@ -1135,20 +1112,17 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
     standalone, plus a link back to its turn - clicking an "inference N" badge
     anywhere (turn view, agent history) opens this, matching "messages in the
     debug view should link to an inference view."
-  - The agent chat history view (`InspectSelection::AgentHistory`,
-    `AgentHistoryView`/`ChatSectionView`/`RawHistoryEntryRow`) fetches
-    `/world/{id}/inspect/agents/{id}/chats` (D6) for the whole chat DAG,
-    then every returned chat's own first page from
-    `/world/{id}/inspect/agents/{id}/history?chat={chat_id}` in
-    parallel, and renders each chat's raw messages with compaction
-    summaries and inference failures inlined at the point they actually
-    occurred in the ordered history index (`store/history.rs`'s traversal -
-    see "Persistence and recording" above). Each section watches a sentinel
-    above and below its entries with `IntersectionObserver` and loads the earlier
-    or later page (opaque `RawHistoryCursor`, JSON-encoded in the `after` query
-    param) into that chat's section only; a page opened at an entry scrolls
-    that entry into view first and keeps the view steady as earlier entries load. Every agent has exactly one
-    chat and renders with no heading. A summary entry's heading names every one of its `covered_ranges` as
+  - The chat history view (`InspectSelection::History{chat_id, entry_id}`, URL `?inspect=history&chat=&entry=`;
+    `ui/history.rs`'s `HistoryView`) fetches `/world/{id}/inspect/history?chat=&entry=` and shows one list of the
+    rows the server sends: raw messages with compaction summaries and inference failures inlined where they
+    occurred, and, where a GM chat's path passes into another chat, a crossing row (`data-crossing`) naming
+    both chats' groups with a button (`data-alternative-chat`) opening each chat the path did not follow. A
+    player, NPC or role agent's chat is one chat whose rows are only entries. `ui/sentinel.rs`'s
+    `watch_sentinel` (also used by the chat graph) loads the page above or below when its `IntersectionObserver`
+    sentinel is on screen, with `HistoryCursor` continuations; rows are keyed by chat and entry so a row already
+    shown is kept, a page opened at an entry scrolls that entry into view first, and rows added above keep what
+    was on screen where it was (`scripts/check_history_scroll.cjs` holds that request and measures a row before
+    and after). The pane headline is the chat's agent. A summary entry's heading names every one of its `covered_ranges` as
     `chat {id} #{first}-#{last}` - each range's own chat_id and
     first_position, not only its last_position, since a summary made after a
     merge can cover ranges from more than one chat.
@@ -1186,7 +1160,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   authorization decision - both `inspecting` (HTTP routes) and the websocket
   build on it, so membership and mode stay authoritative from one source
   rather than a cache. `inspection::DevEvent` and
-  `RawHistoryPageResponse` are shared wire types for the runtime, routes and
+  `HistoryPage` are shared wire types for the runtime, routes and
   hydrated browser, rather than mirrored server/browser types.
   `World::set_developer_mode` and `remove_member` perform the authorized write
   and then publish its notifications. `context::Inference` retains a recorded
@@ -1241,7 +1215,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   Both the "Input" panel (turn/inference views) and the raw history show the
   exact, untruncated `request.messages`/message content, reasoning, and
   post-template `model_prompt` when recorded. `inspection::DevEvent` and
-  `inspection::RawHistoryPageResponse` are shared by the server and hydrated
+  `inspection::HistoryPage` are shared by the server and hydrated
   browser; inspect views render those shared records rather than maintaining
   narrower client-side wire mirrors. All inspect-pane code is
   `#[cfg(feature = "hydrate")]`-only, since it never renders anything

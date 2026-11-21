@@ -1,11 +1,14 @@
 # One GM agent per group
 
 Pending remaining implementation and verification; not a completed plan.
-Done and committed: the server's continuous history path across chats
-(`/inspect/history`, src/store/history_path.rs). Remaining: the browser half —
-shared history list, separate GM view and linear agent view, deep links,
-removal of the stacked sections and the old per-agent raw-history API, browser
-scroll checks, docs.
+Done: the server's continuous history path across chats (`/inspect/history`,
+src/store/history_path.rs) and the browser history list on it (`ui/history.rs`:
+both-end paging, scroll anchoring, deep link to an entry, crossing rows linking
+alternatives); the stacked sections and the old per-agent raw-history API are
+removed. Remaining from the verification table: an open history updates a running
+inference in place instead of reloading the window, and a deep link to a chat the
+graph has not reached seeks the graph with progress (the history and the graph are
+separate pane views today).
 
 ## Scheduling and scope
 

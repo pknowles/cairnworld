@@ -51,7 +51,6 @@ impl Store {
             .into_iter()
             .map(|chat| ChatGraphNode {
                 chat_id: chat.id,
-                agent_id: chat.agent_id,
                 interaction_group_id: chat.interaction_group_id,
                 current: !chat.closed,
                 sources: sources.remove(&chat.id).unwrap_or_default(),
@@ -87,7 +86,7 @@ impl Store {
     ) -> Result<Vec<GmChatRow>> {
         sqlx::query_as!(
             GmChatRow,
-            "SELECT chat.id, chat.agent_id, chat.interaction_group_id AS \"interaction_group_id!: i64\", \
+            "SELECT chat.id, chat.interaction_group_id AS \"interaction_group_id!: i64\", \
                     chat.interaction_group_name IS NOT NULL AS \"closed!: bool\" \
              FROM chat JOIN agent ON agent.id = chat.agent_id \
              WHERE agent.world_id = ? AND chat.interaction_group_id IS NOT NULL \
@@ -224,7 +223,6 @@ impl Store {
 /// A GM chat as stored, before its sources and participants are attached.
 struct GmChatRow {
     id: i64,
-    agent_id: i64,
     interaction_group_id: i64,
     /// True once the chat was replaced and its characters recorded.
     closed: bool,

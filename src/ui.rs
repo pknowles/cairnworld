@@ -5,22 +5,22 @@ use crate::inspection::{DevEvent, ObjectType};
 
 #[cfg(feature = "hydrate")]
 mod chat_graph;
+#[cfg(feature = "hydrate")]
+mod history;
+#[cfg(feature = "hydrate")]
+mod sentinel;
 
 #[cfg(feature = "hydrate")]
 use {
     crate::inspection::{
-        AgentInfo, ChatGraphPage, ChatNode, ChatSource, ChatTurnInspection, ChatTurnNode, Content,
-        InteractionGroupLabel, MessageContent, MessageOrigin, RawHistoryCursor, RawHistoryEntry,
-        RawHistoryPageResponse, RecordedAction, RecordedInference, RecordedOutcome, Request,
+        AgentInfo, ChatGraphPage, ChatTurnInspection, ChatTurnNode, Content, HistoryPage,
+        MessageContent, MessageOrigin, RecordedAction, RecordedInference, RecordedOutcome, Request,
         Response, Role, ToolCall, WorldObjects,
     },
     std::{cell::RefCell, rc::Rc},
     wasm_bindgen::{JsCast, JsValue, closure::Closure},
     wasm_bindgen_futures::{JsFuture, spawn_local},
-    web_sys::{
-        Event, HtmlElement, IntersectionObserver, IntersectionObserverEntry, MessageEvent,
-        Response as WebResponse, WebSocket,
-    },
+    web_sys::{Event, HtmlElement, MessageEvent, Response as WebResponse, WebSocket},
 };
 
 /// Messages accepted from the browser's player-chat transport.
@@ -130,7 +130,7 @@ pub struct ChatEntry {
 /// What the Developer Mode inspect pane is currently showing. Selecting a
 /// different view never navigates or reopens the chat socket - the pane just
 /// re-fetches and re-renders in place. Matches user_declarations.md's four
-/// views: the turn (chat turn) view, the inference view, the agent chat
+/// views: the turn (chat turn) view, the inference view, the chat
 /// history view, and the world object/agent navigator.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InspectSelection {
@@ -139,13 +139,13 @@ pub enum InspectSelection {
         entry_id: Option<i64>,
     },
     Inference(i64),
-    AgentHistory {
-        agent_id: i64,
-        chat_id: Option<i64>,
+    /// A chat's history, opened at one of its entries if given.
+    History {
+        chat_id: i64,
         entry_id: Option<i64>,
     },
     Agents,
-    /// The world-wide graph of GM chats; selecting a chat in it opens `AgentHistory`.
+    /// The world-wide graph of GM chats; selecting a chat in it opens `History`.
     Chats,
     Objects {
         object_type: Option<ObjectType>,
@@ -191,9 +191,8 @@ impl InspectParams<'_> {
     }
 
     fn history(&self) -> Result<InspectSelection, String> {
-        Ok(InspectSelection::AgentHistory {
-            agent_id: self.required("agent")?,
-            chat_id: self.optional("chat")?,
+        Ok(InspectSelection::History {
+            chat_id: self.required("chat")?,
             entry_id: self.optional("entry")?,
         })
     }
@@ -261,7 +260,7 @@ impl InspectSelection {
         if selection.is_none() && query.get("inspect").is_none() {
             return Ok(());
         }
-        for name in ["inspect", "id", "agent", "chat", "entry", "type"] {
+        for name in ["inspect", "id", "chat", "entry", "type"] {
             query.delete(name);
         }
         if let Some(selection) = selection {
@@ -284,16 +283,9 @@ impl InspectSelection {
                 query.set("inspect", "inference");
                 query.set("id", &id.to_string());
             }
-            Self::AgentHistory {
-                agent_id,
-                chat_id,
-                entry_id,
-            } => {
+            Self::History { chat_id, entry_id } => {
                 query.set("inspect", "history");
-                query.set("agent", &agent_id.to_string());
-                if let Some(chat_id) = chat_id {
-                    query.set("chat", &chat_id.to_string());
-                }
+                query.set("chat", &chat_id.to_string());
                 if let Some(entry_id) = entry_id {
                     query.set("entry", &entry_id.to_string());
                 }
@@ -374,21 +366,6 @@ impl InspectSelection {
     }
 }
 
-/// One chat's own paged entries inside the whole-DAG response from
-/// `/inspect/agents/:id/chats`, keyed separately from every sibling
-/// chat's paging state - a merge's shared ancestor is one `ChatSection`
-/// referenced by more than one child, never duplicated.
-#[cfg(feature = "hydrate")]
-#[derive(Clone, Debug)]
-struct ChatSection {
-    chat_id: i64,
-    sources: Vec<ChatSource>,
-    head: Option<InteractionGroupLabel>,
-    entries: Vec<RawHistoryEntry>,
-    cursor: Option<RawHistoryCursor>,
-    earlier: Option<RawHistoryCursor>,
-}
-
 /// Whichever view is currently loaded in the pane, keyed by `InspectSelection`.
 #[cfg(feature = "hydrate")]
 #[derive(Clone, Debug)]
@@ -400,12 +377,9 @@ enum InspectData {
         nodes: Vec<ChatTurnNode>,
     },
     Inference(RecordedInference),
-    /// `chats` is never empty: a plain player/NPC/Storyteller agent has
-    /// exactly one section here, with no parents and no head, rendered
-    /// exactly as the single linear view always has been.
-    AgentHistory {
-        agent_id: i64,
-        chats: Vec<ChatSection>,
+    History {
+        chat_id: i64,
+        page: HistoryPage,
     },
     Agents(Vec<AgentInfo>),
     Chats(ChatGraphPage),
@@ -652,24 +626,15 @@ fn fetch_selection(
             move |inference| apply(InspectData::Inference(inference)),
             state.error,
         ),
-        InspectSelection::AgentHistory {
-            agent_id,
-            chat_id,
-            entry_id,
-        } => fetch_json(
-            format!("/world/{world_id}/inspect/agents/{agent_id}/chats"),
-            "agent chat graph",
-            move |nodes: Vec<ChatNode>| {
-                fetch_chat_sections(
-                    world_id,
-                    agent_id,
-                    chat_id,
-                    entry_id,
-                    nodes,
-                    apply,
-                    state.error,
-                );
-            },
+        InspectSelection::History { chat_id, entry_id } => fetch_json(
+            format!(
+                "/world/{world_id}/inspect/history?chat={chat_id}{}",
+                entry_id
+                    .map(|entry| format!("&entry={entry}"))
+                    .unwrap_or_default()
+            ),
+            "chat history",
+            move |page| apply(InspectData::History { chat_id, page }),
             state.error,
         ),
         InspectSelection::Agents => fetch_json(
@@ -703,68 +668,6 @@ fn fetch_selection(
     }
 }
 
-/// Fetches every chat's own first history page and combines them into
-/// one `InspectData::AgentHistory` once all have arrived - a single
-/// linear agent has exactly one node here, so this costs one extra small
-/// unpaged request over the old direct history fetch, not an extra round
-/// trip for the common case (both requests fire in parallel).
-#[cfg(feature = "hydrate")]
-fn fetch_chat_sections(
-    world_id: i64,
-    agent_id: i64,
-    selected_chat: Option<i64>,
-    selected_entry: Option<i64>,
-    nodes: Vec<ChatNode>,
-    apply: impl Fn(InspectData) + Clone + 'static,
-    error: RwSignal<Option<String>>,
-) {
-    let remaining = Rc::new(RefCell::new(nodes.len()));
-    let sections: Rc<RefCell<Vec<Option<ChatSection>>>> =
-        Rc::new(RefCell::new(vec![None; nodes.len()]));
-    for (index, node) in nodes.into_iter().enumerate() {
-        let remaining = remaining.clone();
-        let sections = sections.clone();
-        let apply = apply.clone();
-        let ChatNode {
-            chat_id,
-            sources,
-            head,
-        } = node;
-        let entry = (selected_chat == Some(chat_id))
-            .then_some(selected_entry)
-            .flatten();
-        fetch_json(
-            format!(
-                "/world/{world_id}/inspect/agents/{agent_id}/history?chat={chat_id}{}",
-                entry
-                    .map(|entry| format!("&entry={entry}"))
-                    .unwrap_or_default()
-            ),
-            "agent chat history",
-            move |page: RawHistoryPageResponse| {
-                sections.borrow_mut()[index] = Some(ChatSection {
-                    chat_id,
-                    sources: sources.clone(),
-                    head: head.clone(),
-                    entries: page.entries,
-                    cursor: page.cursor,
-                    earlier: page.earlier,
-                });
-                *remaining.borrow_mut() -= 1;
-                if *remaining.borrow() == 0 {
-                    let chats = sections
-                        .borrow_mut()
-                        .iter_mut()
-                        .map(|section| section.take().expect("every chat section was filled"))
-                        .collect();
-                    apply(InspectData::AgentHistory { agent_id, chats });
-                }
-            },
-            error,
-        );
-    }
-}
-
 /// Whether an already-loaded `data` targets the same durable record a
 /// `Changed` event names, so an unrelated turn/inference completing
 /// elsewhere in the world does not trigger a refetch here.
@@ -787,7 +690,7 @@ fn changed_matches(
         // events do not carry every affected chat, so refresh an open
         // history for any committed world change rather than leaving it
         // stale until the developer reopens it.
-        InspectData::AgentHistory { .. } => true,
+        InspectData::History { .. } => true,
         InspectData::Objects(_) => true,
         InspectData::Agents(_) => false,
         // New chats do not move a graph that is partly drawn; its Refresh button starts a new snapshot.
@@ -803,6 +706,8 @@ struct LiveInspector {
     selection: RwSignal<Option<InspectSelection>>,
     live_tokens: RwSignal<std::collections::HashMap<i64, String>>,
     resync_notice: RwSignal<Option<String>>,
+    /// Identifies which chat an agent's inference belongs to.
+    agents: RwSignal<Vec<AgentInfo>>,
     fetch: FetchState,
 }
 
@@ -863,12 +768,11 @@ impl LiveInspector {
         chat_turn_id: Option<i64>,
         parent_inference_id: Option<i64>,
     ) {
-        if let Some(InspectSelection::AgentHistory {
-            agent_id: open_agent_id,
-            ..
-        }) = self.selection.get_untracked()
-            && open_agent_id == agent_id
-            && let Some(selected) = self.selection.get_untracked()
+        if let Some(selected @ InspectSelection::History { chat_id, .. }) =
+            self.selection.get_untracked()
+            && self.agents.with_untracked(|agents| {
+                agent_by_id(agent_id, agents).is_some_and(|agent| agent.chat_id == chat_id)
+            })
         {
             self.refetch(selected);
             return;
@@ -1142,6 +1046,7 @@ fn inspect_pane(
             selection,
             live_tokens,
             resync_notice,
+            agents,
             fetch: fetch_state,
         };
         Effect::new(move |_| {
@@ -1282,8 +1187,8 @@ fn inspect_pane(
                         Some(InspectData::Inference(inference)) => view! {
                             <InferenceCard inference selection agents live_tokens/>
                         }.into_any(),
-                        Some(InspectData::AgentHistory { agent_id, chats }) => view! {
-                            <AgentHistoryView world_id agent_id chats agents selection/>
+                        Some(InspectData::History { chat_id, page }) => view! {
+                            <history::HistoryView world_id chat_id page agents selection/>
                         }.into_any(),
                         Some(InspectData::Agents(agents)) => view! {
                             <AgentsList agents selection/>
@@ -1507,39 +1412,45 @@ fn CopyButton(text: String) -> impl IntoView {
 /// for the actor a developer is trying to understand.
 #[cfg(feature = "hydrate")]
 fn agent_label(agent_id: i64, agents: RwSignal<Vec<AgentInfo>>) -> String {
-    let Some(agent) = agents.get().into_iter().find(|agent| agent.id == agent_id) else {
-        return "Loading agent…".to_string();
-    };
-    agent_info_label(&agent)
+    agents.with(|agents| match agent_by_id(agent_id, agents) {
+        Some(agent) => agent_info_label(agent),
+        None => "Loading agent…".to_string(),
+    })
+}
+
+#[cfg(feature = "hydrate")]
+fn agent_by_id(agent_id: i64, agents: &[AgentInfo]) -> Option<&AgentInfo> {
+    agents.iter().find(|agent| agent.id == agent_id)
+}
+
+/// The agent whose chat this is. A chat has one agent and an agent one chat.
+#[cfg(feature = "hydrate")]
+fn agent_by_chat(chat_id: i64, agents: &[AgentInfo]) -> Option<&AgentInfo> {
+    agents.iter().find(|agent| agent.chat_id == chat_id)
 }
 
 /// What the author of an agent's own messages is called in a history view. To
 /// the model they are all `assistant`; to a reader they are the character, the
-/// player's agent or the GM speaking.
+/// player's agent or the GM speaking. An agent not loaded yet is just `assistant`.
 #[cfg(feature = "hydrate")]
-fn author_label(agent_id: i64, agents: RwSignal<Vec<AgentInfo>>) -> String {
-    let Some(agent) = agents.get().into_iter().find(|agent| agent.id == agent_id) else {
+fn author_label(agent: Option<&AgentInfo>) -> String {
+    let Some(agent) = agent else {
         return "assistant".to_string();
     };
     match (agent.role.as_str(), agent.character_name.as_ref()) {
         ("npc", Some(name)) => name.clone(),
         ("player", Some(name)) => format!("{name}'s agent"),
         ("gm", _) => "Game Master".to_string(),
-        _ => agent_info_label(&agent),
+        _ => agent_info_label(agent),
     }
 }
 
-/// One label per message: who wrote it, or that it answers a tool call.
+/// One label per message: who wrote it (`author`), or that it answers a tool call.
 #[cfg(feature = "hydrate")]
-fn message_label(
-    role: Role,
-    origin: MessageOrigin,
-    agent_id: i64,
-    agents: RwSignal<Vec<AgentInfo>>,
-) -> String {
+fn message_label(role: Role, origin: MessageOrigin, author: Option<&AgentInfo>) -> String {
     match (origin, role) {
         (MessageOrigin::Instruction, _) => "instruction".to_string(),
-        (_, Role::Assistant) => author_label(agent_id, agents),
+        (_, Role::Assistant) => author_label(author),
         (_, Role::Tool) => "Tool result".to_string(),
         (_, role) => role.as_str().to_string(),
     }
@@ -1705,7 +1616,7 @@ fn InferenceSummaryCard(
     view! {
         <div class="flex flex-col gap-1">
             <div class="flex flex-wrap items-center gap-1">
-                <button class="font-semibold text-left hover:underline" on:click=move |_| selection.set(Some(InspectSelection::AgentHistory { agent_id, chat_id: Some(chat_id), entry_id: Some(history_entry_id) }))>
+                <button class="font-semibold text-left hover:underline" on:click=move |_| selection.set(Some(InspectSelection::History { chat_id, entry_id: Some(history_entry_id) }))>
                     {move || agent_label(agent_id, agents)}
                 </button>
                 <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Inference(inference_id)))>
@@ -1849,7 +1760,7 @@ fn InferenceHeader(
     view! {
         <div class="flex flex-wrap items-center gap-2">
             <h3 class="text-sm font-semibold">"Inference"</h3>
-            <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::AgentHistory { agent_id, chat_id: Some(chat_id), entry_id: Some(history_entry_id) }))>
+            <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::History { chat_id, entry_id: Some(history_entry_id) }))>
                 {move || agent_label(agent_id, agents)}
             </button>
             {parent_inference_id.map(|parent| view! {
@@ -1923,7 +1834,7 @@ fn InferenceInput(
             <ul class="mt-1 space-y-1">
                 {messages.into_iter().map(|message| { let (role, origin) = (message.role.clone(), message.origin.clone()); view! {
                     <li>
-                        <span class="font-semibold">{move || message_label(role.clone(), origin.clone(), agent_id, agents)}</span>
+                        <span class="font-semibold">{move || agents.with(|agents| message_label(role.clone(), origin.clone(), agent_by_id(agent_id, agents)))}</span>
                         <ContentBlock content=message.content/>
                         {(!message.reasoning.is_empty()).then(|| view! {
                             <details class="text-base-content/60">
@@ -1986,330 +1897,6 @@ fn running_text(
         .unwrap_or_else(|| "Running…".to_string())
 }
 
-/// The agent chat history view: linear raw messages, with compaction
-/// summaries and inference failures inlined where they occurred. A plain
-/// player/NPC/Storyteller agent has exactly one section and renders exactly
-/// as the single linear view always has.
-#[cfg(feature = "hydrate")]
-#[component]
-fn AgentHistoryView(
-    world_id: i64,
-    agent_id: i64,
-    chats: Vec<ChatSection>,
-    agents: RwSignal<Vec<AgentInfo>>,
-    selection: RwSignal<Option<InspectSelection>>,
-) -> impl IntoView {
-    let single = chats.len() == 1;
-    let order: Vec<i64> = chats.iter().map(|section| section.chat_id).collect();
-    view! {
-        <div class="flex flex-col gap-3">
-            <h3 class="text-sm font-semibold">{move || format!("{} chat history", agent_label(agent_id, agents))}</h3>
-            {chats.into_iter().map(|section| view! {
-                <ChatSectionView world_id agent_id agents section order=order.clone() show_heading=!single selection/>
-            }).collect_view()}
-        </div>
-    }
-}
-
-/// One chat's own section: its entries, which scroll in both directions (a
-/// page opened at an entry starts there, with earlier entries above it), and -
-/// only when the agent has more than one chat - a numbered heading naming the
-/// interaction group it is currently the chat for (or "earlier" for a split/merge source)
-/// and the chats it continues from.
-#[cfg(feature = "hydrate")]
-#[component]
-fn ChatSectionView(
-    world_id: i64,
-    agent_id: i64,
-    agents: RwSignal<Vec<AgentInfo>>,
-    section: ChatSection,
-    order: Vec<i64>,
-    show_heading: bool,
-    selection: RwSignal<Option<InspectSelection>>,
-) -> impl IntoView {
-    let chat_id = section.chat_id;
-    let entries = RwSignal::new(section.entries);
-    let later = RwSignal::new(section.cursor);
-    let earlier = RwSignal::new(section.earlier);
-    let loading = RwSignal::new(false);
-    let load_error = RwSignal::new(None::<String>);
-    let list = NodeRef::<leptos::html::Ul>::new();
-    let top = NodeRef::<leptos::html::Div>::new();
-    let bottom = NodeRef::<leptos::html::Div>::new();
-
-    // The pane that scrolls this list, so entries added above can keep what is
-    // on screen where it is.
-    let pane = move || {
-        list.get_untracked()
-            .and_then(|list| list.closest("aside").ok().flatten())
-    };
-    let load = Rc::new(move |cursor: RawHistoryCursor| {
-        loading.set(true);
-        let query = serde_json::to_string(&cursor).expect("raw history cursor serializes");
-        let encoded = js_sys::encode_uri_component(&query);
-        let height_before = pane().map(|pane| pane.scroll_height());
-        fetch_json(
-            format!("/world/{world_id}/inspect/agents/{agent_id}/history?after={encoded}"),
-            "agent chat history page",
-            move |page: RawHistoryPageResponse| {
-                if cursor.backward {
-                    entries.update(|entries| {
-                        entries.splice(0..0, page.entries);
-                    });
-                    earlier.set(page.earlier);
-                    if let (Some(pane), Some(before)) = (pane(), height_before) {
-                        // Once the new entries are laid out.
-                        request_animation_frame(move || {
-                            pane.set_scroll_top(pane.scroll_top() + pane.scroll_height() - before);
-                        });
-                    }
-                } else {
-                    entries.update(|entries| entries.extend(page.entries));
-                    later.set(page.cursor);
-                }
-                loading.set(false);
-            },
-            load_error,
-        );
-    });
-
-    // Opened at an entry: bring it into view before anything above it loads.
-    Effect::new(move |_| {
-        if list.get().is_none() {
-            return;
-        }
-        let Some(InspectSelection::AgentHistory {
-            entry_id: Some(entry_id),
-            ..
-        }) = selection.get_untracked()
-        else {
-            return;
-        };
-        if let Some(row) = document().get_element_by_id(&format!("history-entry-{entry_id}")) {
-            row.scroll_into_view();
-        }
-    });
-
-    // Load the next page whenever a sentinel at either end is on screen. The
-    // observer is made again after each page so a sentinel that is still on
-    // screen asks for the page after it.
-    let watch = |sentinel: NodeRef<leptos::html::Div>,
-                 cursor: RwSignal<Option<RawHistoryCursor>>| {
-        let load = load.clone();
-        let observer: Rc<RefCell<Option<IntersectionObserver>>> = Rc::new(RefCell::new(None));
-        Effect::new(move |_| {
-            let (Some(element), Some(next)) = (sentinel.get(), cursor.get()) else {
-                return;
-            };
-            if let Some(old) = observer.borrow_mut().take() {
-                old.disconnect();
-            }
-            let load = load.clone();
-            let callback = Closure::<dyn FnMut(js_sys::Array, IntersectionObserver)>::new(
-                move |hits: js_sys::Array, _: IntersectionObserver| {
-                    if hits
-                        .iter()
-                        .filter_map(|hit| hit.dyn_into::<IntersectionObserverEntry>().ok())
-                        .any(|hit| hit.is_intersecting())
-                        && !loading.get_untracked()
-                    {
-                        load(next);
-                    }
-                },
-            );
-            match IntersectionObserver::new(callback.as_ref().unchecked_ref()) {
-                Ok(created) => {
-                    created.observe(&element);
-                    callback.forget();
-                    *observer.borrow_mut() = Some(created);
-                }
-                Err(error) => load_error.set(Some(format!(
-                    "Could not observe more agent history: {error:?}"
-                ))),
-            }
-        });
-    };
-    watch(top, earlier);
-    watch(bottom, later);
-
-    let heading = show_heading.then(|| {
-        let number = |id: i64| order.iter().position(|&other| other == id).map_or(0, |index| index + 1);
-        let label = match section.head.as_ref() {
-            Some(head) => format!("Chat {} - {} (current)", number(chat_id), head.interaction_group_name),
-            None => format!("Chat {} - earlier", number(chat_id)),
-        };
-        let sources = section.sources.clone();
-        view! {
-            <div class="flex flex-wrap items-baseline gap-2 border-t border-base-300 pt-2 text-xs">
-                <span class="font-semibold">{label}</span>
-                {(!sources.is_empty()).then(|| view! {
-                    <span class="text-base-content/60">
-                        {format!(
-                            "continues from {}",
-                            sources.iter()
-                                .map(|parent| format!("chat {} @{}", number(parent.chat_id), parent.through_position))
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                        )}
-                    </span>
-                })}
-            </div>
-        }
-    });
-    view! {
-        <div class="flex flex-col gap-2">
-            {heading}
-            <div node_ref=top class="h-px" aria-hidden="true"></div>
-            <ul node_ref=list class="flex flex-col gap-1 text-sm">
-                {move || entries.get().into_iter().map(|entry| view! { <RawHistoryEntryRow entry agent_id agents selection/> }).collect_view()}
-            </ul>
-            <div node_ref=bottom class="h-px" aria-hidden="true"></div>
-            {move || loading.get().then(|| view! { <div class="text-center text-xs text-base-content/60">"Loading…"</div> })}
-            {move || load_error.get().map(|message| view! {
-                <div class="alert alert-error text-sm">{message}</div>
-            })}
-        </div>
-    }
-}
-
-#[cfg(feature = "hydrate")]
-#[component]
-fn RawHistoryEntryRow(
-    entry: RawHistoryEntry,
-    agent_id: i64,
-    agents: RwSignal<Vec<AgentInfo>>,
-    selection: RwSignal<Option<InspectSelection>>,
-) -> impl IntoView {
-    match entry {
-        RawHistoryEntry::Message { id, role, origin, content, reasoning, source_inference_id, answers_tool_execution_id, output_rejected } => view! {
-            <HistoryMessageRow id role origin content reasoning source_inference_id answers_tool_execution_id output_rejected agent_id agents selection/>
-        }.into_any(),
-        RawHistoryEntry::Summary { id, covered_ranges, inference_id, text, reason, retained_messages, cause_inference_id } => view! {
-            <li id=format!("history-entry-{id}") class=move || history_entry_class(id, selection)>
-                <CompactionCard inference_id cause_inference_id text covered_ranges selection reason retained_messages/>
-            </li>
-        }.into_any(),
-        RawHistoryEntry::Inference { id, history_entry_id, error, aside, running } => view! {
-            <HistoryInferenceRow id history_entry_id error aside running selection/>
-        }.into_any(),
-    }
-}
-
-/// A message of the chat. A tool result with nothing in it shows nothing.
-#[cfg(feature = "hydrate")]
-#[component]
-fn HistoryMessageRow(
-    id: i64,
-    role: Role,
-    origin: MessageOrigin,
-    content: MessageContent,
-    reasoning: String,
-    source_inference_id: Option<i64>,
-    answers_tool_execution_id: Option<i64>,
-    output_rejected: bool,
-    agent_id: i64,
-    agents: RwSignal<Vec<AgentInfo>>,
-    selection: RwSignal<Option<InspectSelection>>,
-) -> impl IntoView {
-    let silent_assistant_response = role == Role::Assistant
-        && matches!(&content, MessageContent::Text(text) if text.is_empty());
-    let empty_tool_result =
-        matches!(&content, MessageContent::ToolResult { content, .. } if content.is_empty());
-    if empty_tool_result {
-        return ().into_any();
-    }
-    view! {
-        <li id=format!("history-entry-{id}") class=move || history_entry_class(id, selection)>
-            <div class="flex flex-wrap items-center gap-2">
-                <span class="badge badge-ghost badge-sm">{format!("message {id}")}</span>
-                <span class="font-semibold">{move || message_label(role.clone(), origin.clone(), agent_id, agents)}</span>
-                {output_rejected.then(|| view! { <span class="badge badge-error badge-sm">"Invalid output rejected - investigate"</span> })}
-                {source_inference_id.filter(|_| answers_tool_execution_id.is_none()).map(|inference_id| view! {
-                    <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Inference(inference_id)))>
-                        "View inference"
-                    </button>
-                })}
-            </div>
-            {if silent_assistant_response {
-                view! { <EmptyResponse/> }.into_any()
-            } else {
-                view! { <ContentBlock content/> }.into_any()
-            }}
-            {(!reasoning.is_empty()).then(|| view! {
-                <details class="text-base-content/60">
-                    <summary class="cursor-pointer select-none">"Model working text (not sent to the player)"</summary>
-                    <p class="mt-1 whitespace-pre-wrap">{reasoning}</p>
-                </details>
-            })}
-        </li>
-    }.into_any()
-}
-
-/// An inference started in the chat: while it runs, a side inference whose reply never entered
-/// the chat, or a failure. A finished one that did enter the chat shows nothing here.
-#[cfg(feature = "hydrate")]
-#[component]
-fn HistoryInferenceRow(
-    id: i64,
-    history_entry_id: i64,
-    error: Option<String>,
-    aside: Option<MessageContent>,
-    running: bool,
-    selection: RwSignal<Option<InspectSelection>>,
-) -> impl IntoView {
-    if running {
-        return view! {
-            <li class="flex items-center gap-2 text-sm text-base-content/60" role="status">
-                <span class="loading loading-dots loading-sm" aria-hidden="true"></span>
-                <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Inference(id)))>
-                    "View inference"
-                </button>
-            </li>
-        }.into_any();
-    }
-    if let Some(content) = aside {
-        return view! {
-            <li class=move || format!("rounded border border-dashed border-warning p-2 {}", if history_entry_selected(history_entry_id, selection) { "ring-2 ring-primary" } else { "" })>
-                <div class="flex flex-wrap items-center gap-2">
-                    <span class="badge badge-warning badge-sm" title="Not part of this agent's chat: the agent does not see it in later calls.">"Side inference - not in chat"</span>
-                    <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Inference(id)))>
-                        "View inference"
-                    </button>
-                </div>
-                <ContentBlock content/>
-            </li>
-        }.into_any();
-    }
-    let Some(error) = error else {
-        return ().into_any();
-    };
-    view! {
-        <li class=move || format!("alert alert-error text-sm {}", if history_entry_selected(history_entry_id, selection) { "ring-2 ring-primary" } else { "" })>
-            <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Inference(id)))>
-                "View inference"
-            </button>
-            <span>{error}</span>
-        </li>
-    }.into_any()
-}
-
-#[cfg(feature = "hydrate")]
-fn history_entry_selected(id: i64, selection: RwSignal<Option<InspectSelection>>) -> bool {
-    matches!(selection.get(), Some(InspectSelection::AgentHistory { entry_id: Some(entry_id), .. }) if entry_id == id)
-}
-
-#[cfg(feature = "hydrate")]
-fn history_entry_class(id: i64, selection: RwSignal<Option<InspectSelection>>) -> String {
-    format!(
-        "rounded p-2 {}",
-        if history_entry_selected(id, selection) {
-            "bg-primary/20 ring-2 ring-primary"
-        } else {
-            "bg-base-200"
-        },
-    )
-}
-
 /// The world agents/GMs navigator (user_declarations.md: "Browseable world
 /// objects, descriptions, tools, agents and links to their chat histories").
 #[cfg(feature = "hydrate")]
@@ -2322,7 +1909,7 @@ fn AgentsList(
         <ul class="flex flex-col gap-1 text-sm">
             {agents.into_iter().map(|agent| view! {
                 <li>
-                    <button class="btn btn-ghost btn-sm w-full justify-start" on:click=move |_| selection.set(Some(InspectSelection::AgentHistory { agent_id: agent.id, chat_id: None, entry_id: None }))>
+                    <button class="btn btn-ghost btn-sm w-full justify-start" on:click=move |_| selection.set(Some(InspectSelection::History { chat_id: agent.chat_id, entry_id: None }))>
                         {agent_info_label(&agent)}
                     </button>
                 </li>
