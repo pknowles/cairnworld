@@ -84,4 +84,19 @@ checkBrowser(server, async (tab, port) => {
 
   const all = await lines(tab);
   assert.deepEqual(all, Array.from({ length: 130 }, (_, index) => index + 1), "every line is shown once, in order");
+
+  // A page that arrives after the developer has moved on to another view is dropped without touching the
+  // list that is gone: browser_check.cjs fails the script on any console error, such as a panic.
+  await tab.goto(`http://127.0.0.1:${port}/?inspect=history&chat=${fixture.long_chat_id}&entry=${middle}`);
+  await row.waitFor();
+  const requestedAgain = new Promise(resolve => { hold = resolve; });
+  await aside.evaluate(element => { element.scrollTop = 0; });
+  const late = await requestedAgain;
+  await tab.locator("aside").getByText("Agents", { exact: true }).click();
+  await tab.locator("aside button").filter({ hasText: "player" }).first().waitFor();
+  const answered = tab.waitForResponse(earlierPage);
+  await late.continue();
+  await answered;
+  await tab.evaluate(() => new Promise(requestAnimationFrame));
+  await tab.evaluate(() => new Promise(requestAnimationFrame));
 });
