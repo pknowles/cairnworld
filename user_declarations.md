@@ -1835,13 +1835,15 @@ The developer view will need to be able to display the following.
   agentic loop and tool calls etc that would normally be hidden from the player.
 - To support multiple GMs, we should have a group/GM view rendered as a graph
   (just like a git graph with branches and merges). Nodes in the graph are
-  groups and GM chats (this is 1:1) and clicking on a node jumps to its chat
-  history view. Scrolling a GM's history view to the beginning (after a merge)
-  or end (before a split) can move to another GM/group but should take the path
-  with the most player characters in the group. If tied, the most characters and
-  if still tied, it doesn't matter. There must be an item in the linear history
-  to deliniate the point of the merge/split, showing the group name and that
-  jumps to the other merged or split group when clicked.
+  groups and GM chats (I expected this to be 1:1 but agentd chose to further
+  split groups by separate chats whenever the members change) and clicking on a
+  node jumps to its chat history view. Scrolling a GM's history view to the
+  beginning (after a merge) or end (before a split) can move to another GM/group
+  but should take the path with the most player characters in the group. If
+  tied, the most characters and if still tied, it doesn't matter. There must be
+  an item in the linear history to deliniate the point of the merge/split,
+  showing the group name and that jumps to the other merged or split group when
+  clicked.
 
 There needs to be a button on chat entries on the left to inspect them, which
 will open and highlight their entry in the turn view on the right. This will be
