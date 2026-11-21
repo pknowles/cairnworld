@@ -1902,7 +1902,7 @@ be read per inference like `DynamicContext::Fresh`; nothing in mistral.rs fixes 
 ordinary action by another character, so an `approve_reaction` split by whose action it is
 would not remove the need for a duration on timed reactions; a split by kind of action would.
 Evidence needed first: whether the GM misuses a required duration on the shared approvals at
-all (the measured misuse was of optional speech options). Measured: experiments/0013-gm-durations.md.
+all (the measured misuse was of optional speech options). Measured: experiments/0014-gm-durations-valid.md (0013 was invalid).
 
 ## 2026-11-19: TakeDamage explicitly selects whether armor applies
 
