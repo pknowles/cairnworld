@@ -2759,6 +2759,9 @@ mod tests {
             offset: Option<usize>,
             #[serde(default)]
             content: Option<String>,
+            /// Finish with this failure instead of a reply.
+            #[serde(default)]
+            error: Option<String>,
         }
         let live_inferences = Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
         let started_inferences = Arc::clone(&live_inferences);
@@ -2827,23 +2830,20 @@ mod tests {
                     .await
                     .remove(&step.inference_id.unwrap())
                     .unwrap();
-                inference
-                    .finish(
-                        &store,
-                        InferenceOutcome::Response(Response {
-                            content: Content::Text(
-                                step.content.unwrap_or_else(|| "Live reply.".to_string()),
-                            ),
-                            reasoning: String::new(),
-                            usage: Usage {
-                                input_tokens: 1,
-                                output_tokens: 2,
-                            },
-                        }),
-                        5,
-                    )
-                    .await
-                    .unwrap();
+                let outcome = match step.error {
+                    Some(error) => InferenceOutcome::Error(error),
+                    None => InferenceOutcome::Response(Response {
+                        content: Content::Text(
+                            step.content.unwrap_or_else(|| "Live reply.".to_string()),
+                        ),
+                        reasoning: String::new(),
+                        usage: Usage {
+                            input_tokens: 1,
+                            output_tokens: 2,
+                        },
+                    }),
+                };
+                inference.finish(&store, outcome, 5).await.unwrap();
             }
         };
 
@@ -2889,9 +2889,26 @@ mod tests {
             .unwrap()
             .world_id;
         let making_world = crate::world::World::install(&game_load.worlds, making_world_id);
+        // A chat made while a browser is already open, for the check that its identity reaches the page.
+        let new_agent_store = store.clone();
+        let create_agent = move || {
+            let store = new_agent_store.clone();
+            async move {
+                let agent_id = store.create_agent(world_id).await.unwrap();
+                store
+                    .append_message(
+                        agent_id,
+                        &Message::text(Role::User, "A chat made after the inspector opened."),
+                    )
+                    .await
+                    .unwrap();
+                Json(store.agent_chat(agent_id).await.unwrap().chat_id())
+            }
+        };
         let making_store = store.clone();
         let lag_notifications = game_load.world(world_id).unwrap().broadcasts.clone();
         let app = app
+            .route("/browser/agent", post(create_agent))
             .route("/browser/chat/{index}", get(chat_page))
             .route("/browser/chat/{index}/ws", get(chat_socket))
             .route("/browser/chat/action/{stage}", post(chat_action))
@@ -2986,7 +3003,6 @@ mod tests {
                 .await
                 .unwrap();
         });
-        let mut outputs = Vec::new();
         for script in [
             "check_hydration.cjs",
             "check_player_chat.cjs",
@@ -3022,10 +3038,13 @@ mod tests {
             if script == "check_presence_chat.cjs" {
                 println!("{}", String::from_utf8_lossy(&output.stdout));
             }
-            if !output.status.success() {
-                eprintln!("{}", String::from_utf8_lossy(&output.stderr));
-            }
-            outputs.push((script, output));
+            // The first failing script ends the run with its own error, not the rest of the suite's.
+            assert!(
+                output.status.success(),
+                "{script}: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
         let mut negatives = Vec::new();
         for kind in ["exception", "console", "resource"] {
@@ -3039,14 +3058,6 @@ mod tests {
         }
         shutdown.send(()).unwrap();
         server.await.unwrap();
-        for (script, output) in outputs {
-            assert!(
-                output.status.success(),
-                "{script}: {}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
         for (kind, output) in negatives {
             assert!(
                 !output.status.success(),

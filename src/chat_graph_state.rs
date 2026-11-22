@@ -41,16 +41,30 @@ pub fn chat_label(node: &ChatGraphNode) -> String {
     )
 }
 
-/// The graph as loaded so far. A response only belongs to it if no refresh happened since it was asked
-/// for: otherwise it describes a graph that has been replaced, and drawing it would mix two snapshots.
+/// The older page asked for: where it continues from, in the snapshot it was asked in. The refresh count
+/// is part of what identifies it, so that after a refresh that found nothing new the page asked for before
+/// it is still not the one the refreshed graph waits for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OlderRequest {
+    pub snapshot: i64,
+    pub before: i64,
+    refresh: u64,
+}
+
+/// The graph as loaded so far, and the requests on their way to it. A response only belongs to the graph
+/// if it is the request the graph is waiting for: otherwise it describes a graph that has been replaced,
+/// and drawing it would mix two snapshots. While a refresh is on its way no older page is asked for.
 pub struct ChatGraphState {
     layout: ChatGraphLayout,
     pub rows: Vec<DrawnChat>,
     pub groups: Vec<InteractionGroupLabel>,
     pub snapshot: i64,
     pub next_before: Option<i64>,
-    /// Counts refreshes; a request remembers the count it was asked in.
+    /// The older page on its way.
+    older: Option<OlderRequest>,
+    /// Counts refreshes; a refresh remembers the count it was asked in, and is on its way until it lands.
     generation: u64,
+    refreshing: bool,
 }
 
 impl ChatGraphState {
@@ -61,14 +75,38 @@ impl ChatGraphState {
             groups: Vec::new(),
             snapshot: first.snapshot,
             next_before: None,
+            older: None,
             generation: 0,
+            refreshing: false,
         };
         state.add_page(first);
         state
     }
 
-    pub fn generation(&self) -> u64 {
-        self.generation
+    /// Whether a request is on its way.
+    pub fn loading(&self) -> bool {
+        self.older.is_some() || self.refreshing
+    }
+
+    /// The older page to ask for now, which is then the one the graph waits for; `None` when there is no
+    /// older page or a request is already on its way.
+    pub fn ask_older(&mut self) -> Option<OlderRequest> {
+        if self.loading() {
+            return None;
+        }
+        let request = OlderRequest {
+            snapshot: self.snapshot,
+            before: self.next_before?,
+            refresh: self.generation,
+        };
+        self.older = Some(request);
+        Some(request)
+    }
+
+    /// Give up on whatever is on its way, after a request failed.
+    pub fn abandon_requests(&mut self) {
+        self.older = None;
+        self.refreshing = false;
     }
 
     /// Draw a page after the pages already drawn: pages arrive newest first, each chat after every chat
@@ -95,12 +133,13 @@ impl ChatGraphState {
         self.next_before = page.next_before;
     }
 
-    /// Add the older page asked for in `asked_in`; false, and nothing drawn, if a refresh since replaced
-    /// the graph it was for.
-    pub fn add_older(&mut self, asked_in: u64, page: ChatGraphPage) -> bool {
-        if asked_in != self.generation {
+    /// Add the older page that answers `request`; false, and nothing drawn, if it is not the request the
+    /// graph is waiting for, because a refresh replaced the graph it was for.
+    pub fn add_older(&mut self, request: OlderRequest, page: ChatGraphPage) -> bool {
+        if self.older != Some(request) {
             return false;
         }
+        self.older = None;
         self.add_page(page);
         true
     }
@@ -109,6 +148,8 @@ impl ChatGraphState {
     /// Returns the generation the refresh's own response must carry.
     pub fn begin_refresh(&mut self) -> u64 {
         self.generation += 1;
+        self.refreshing = true;
+        self.older = None;
         self.generation
     }
 
@@ -123,6 +164,7 @@ impl ChatGraphState {
         self.groups.clear();
         self.snapshot = page.snapshot;
         self.add_page(page);
+        self.refreshing = false;
         true
     }
 }
@@ -175,16 +217,30 @@ mod tests {
     fn older_pages_are_drawn_after_the_pages_already_drawn() {
         let mut state = ChatGraphState::new(page(9, vec![node(9, 1, &[5])], Some(9)));
         assert_eq!(state.next_before, Some(9));
-        let older = page(9, vec![node(5, 1, &[])], None);
-        assert!(state.add_older(state.generation(), older));
+        let request = state.ask_older().unwrap();
+        assert!(state.loading());
+        assert!(
+            state.ask_older().is_none(),
+            "one older page at a time is asked for"
+        );
+        assert!(state.add_older(request, page(9, vec![node(5, 1, &[])], None)));
+        assert!(!state.loading());
         assert_eq!(chat_ids(&state), [9, 5]);
         assert_eq!(state.next_before, None);
+        assert!(
+            state.ask_older().is_none(),
+            "nothing is older than the oldest"
+        );
     }
 
     #[test]
     fn a_group_is_listed_once_in_order_however_many_pages_mention_it() {
         let mut state = ChatGraphState::new(page(9, vec![node(9, 3, &[5])], Some(9)));
-        state.add_older(0, page(9, vec![node(5, 3, &[2]), node(2, 1, &[])], None));
+        let request = state.ask_older().unwrap();
+        state.add_older(
+            request,
+            page(9, vec![node(5, 3, &[2]), node(2, 1, &[])], None),
+        );
         let ids: Vec<i64> = state
             .groups
             .iter()
@@ -196,9 +252,9 @@ mod tests {
     #[test]
     fn an_older_page_asked_before_a_refresh_is_not_drawn() {
         let mut state = ChatGraphState::new(page(9, vec![node(9, 1, &[5])], Some(9)));
-        let asked_in = state.generation();
+        let request = state.ask_older().unwrap();
         let refresh = state.begin_refresh();
-        assert!(!state.add_older(asked_in, page(9, vec![node(5, 1, &[])], None)));
+        assert!(!state.add_older(request, page(9, vec![node(5, 1, &[])], None)));
         assert_eq!(chat_ids(&state), [9]);
         assert!(state.finish_refresh(refresh, page(12, vec![node(12, 1, &[9])], Some(12))));
         assert_eq!(chat_ids(&state), [12]);
@@ -206,9 +262,38 @@ mod tests {
     }
 
     #[test]
+    fn an_older_page_asked_during_a_refresh_is_not_drawn_into_the_refreshed_graph() {
+        let mut state = ChatGraphState::new(page(100, vec![node(100, 1, &[99])], Some(100)));
+        let refresh = state.begin_refresh();
+        // The developer scrolls while the refresh is on its way: nothing is asked of the old snapshot.
+        assert!(state.ask_older().is_none());
+        assert!(state.finish_refresh(refresh, page(101, vec![node(101, 1, &[100])], Some(101))));
+        let request = state.ask_older().unwrap();
+        assert_eq!((request.snapshot, request.before), (101, 101));
+        assert!(state.add_older(request, page(101, vec![node(100, 1, &[99])], Some(100))));
+        assert_eq!(chat_ids(&state), [101, 100], "no chat is skipped");
+    }
+
+    #[test]
+    fn an_older_page_asked_before_a_refresh_that_found_nothing_new_is_still_not_drawn() {
+        let mut state = ChatGraphState::new(page(9, vec![node(9, 1, &[5])], Some(9)));
+        let before_refresh = state.ask_older().unwrap();
+        let refresh = state.begin_refresh();
+        assert!(state.finish_refresh(refresh, page(9, vec![node(9, 1, &[5])], Some(9))));
+        let after_refresh = state.ask_older().unwrap();
+        assert!(
+            !state.add_older(before_refresh, page(9, vec![node(5, 1, &[])], None)),
+            "the same page is asked for again, but this is not the request the graph is waiting for"
+        );
+        assert!(state.add_older(after_refresh, page(9, vec![node(5, 1, &[])], None)));
+        assert_eq!(chat_ids(&state), [9, 5]);
+    }
+
+    #[test]
     fn a_refresh_replaces_rows_groups_and_the_layout() {
         let mut state = ChatGraphState::new(page(9, vec![node(9, 1, &[5])], Some(9)));
-        state.add_older(0, page(9, vec![node(5, 2, &[])], None));
+        let request = state.ask_older().unwrap();
+        state.add_older(request, page(9, vec![node(5, 2, &[])], None));
         let refresh = state.begin_refresh();
         assert!(state.finish_refresh(refresh, page(12, vec![node(12, 7, &[])], None)));
         assert_eq!(chat_ids(&state), [12]);
@@ -232,6 +317,23 @@ mod tests {
         assert_eq!(chat_ids(&state), [9]);
         assert!(state.finish_refresh(second, page(11, vec![node(11, 1, &[])], None)));
         assert_eq!(chat_ids(&state), [11]);
+    }
+
+    #[test]
+    fn a_failed_request_ends_the_wait_so_paging_can_ask_again() {
+        let mut state = ChatGraphState::new(page(9, vec![node(9, 1, &[5])], Some(9)));
+        state.ask_older().unwrap();
+        state.abandon_requests();
+        assert!(!state.loading());
+        assert!(state.ask_older().is_some());
+        state.abandon_requests();
+        state.begin_refresh();
+        assert!(state.loading() && state.ask_older().is_none());
+        state.abandon_requests();
+        assert!(
+            state.ask_older().is_some(),
+            "a refresh that failed leaves the graph pageable"
+        );
     }
 
     #[test]

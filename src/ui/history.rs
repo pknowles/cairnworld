@@ -36,6 +36,7 @@ pub(super) fn AgentHistoryView(
                 chat_id
                 form="linear"
                 page
+                agents
                 selection
                 changed
                 row=move |entry| view! { <EntryRow chat_id entry agents selection/> }
@@ -111,8 +112,20 @@ impl HistoryItem for RawHistoryEntry {
     }
 }
 
+/// Add the agents a page names to those known, replacing the ones already known.
+fn learn(known: RwSignal<Vec<AgentInfo>>, named: Vec<AgentInfo>) {
+    known.try_update(|known| {
+        for agent in named {
+            match known.iter_mut().find(|known| known.id == agent.id) {
+                Some(known) => *known = agent,
+                None => known.push(agent),
+            }
+        }
+    });
+}
+
 /// The rows of a history opened on `page`, each shown by `row`; `form` is the route that serves the
-/// pages after it. Rows added above keep what is on screen where it is. When `changed` counts up, the world
+/// pages after it. Every page brings the agents of the chats it names, which are added to `agents`. Rows added above keep what is on screen where it is. When `changed` counts up, the world
 /// changed: the rows from the earliest one that can still change to the end are read again, and the rows
 /// before them are left alone.
 #[component]
@@ -121,6 +134,7 @@ pub(super) fn HistoryList<Row, Cursor, V, R>(
     chat_id: i64,
     form: &'static str,
     page: Page<Row, Cursor>,
+    agents: RwSignal<Vec<AgentInfo>>,
     selection: RwSignal<Option<InspectSelection>>,
     changed: RwSignal<u64>,
     row: R,
@@ -131,6 +145,7 @@ where
     R: Fn(Row) -> V + Send + Clone + 'static,
     V: IntoView + 'static,
 {
+    learn(agents, page.agents);
     let rows = RwSignal::new(page.rows);
     let earlier = RwSignal::new(page.earlier);
     let later = RwSignal::new(page.later);
@@ -162,6 +177,7 @@ where
             format!("/world/{world_id}/inspect/history/{form}?after={encoded}"),
             "history page",
             move |page: Page<Row, Cursor>| {
+                learn(agents, page.agents);
                 match direction {
                     Direction::Earlier => {
                         rows.try_update(|rows| {
@@ -227,6 +243,7 @@ where
             url,
             "history update",
             move |page: Page<Row, Cursor>| {
+                learn(agents, page.agents);
                 rows.try_update(|rows| {
                     rows.truncate(from.as_ref().map_or(0, |(index, _)| *index));
                     rows.extend(page.rows);
@@ -249,7 +266,7 @@ where
         watch_sentinel(
             sentinel,
             move || cursor.get().is_some(),
-            loading,
+            loading.into(),
             move || {
                 if let Some(cursor) = cursor.get_untracked() {
                     load(cursor, direction);
@@ -290,7 +307,8 @@ fn refresh_point<Row: HistoryItem>(rows: &[Row], own_chat_id: i64) -> Option<(us
 }
 
 /// An entry of a chat: its raw messages, with compaction summaries and inference failures where they
-/// occurred.
+/// occurred. Every entry is addressable by its history entry, which a link can open the history at,
+/// including those that show nothing: they keep an empty row at their place in the chat.
 #[component]
 pub(super) fn EntryRow(
     chat_id: i64,
@@ -298,19 +316,22 @@ pub(super) fn EntryRow(
     agents: RwSignal<Vec<AgentInfo>>,
     selection: RwSignal<Option<InspectSelection>>,
 ) -> impl IntoView {
-    match entry {
+    let entry_id = reopen_of_entry(chat_id, &entry).entry_id;
+    let content = match entry {
         RawHistoryEntry::Message { id, role, origin, content, reasoning, source_inference_id, answers_tool_execution_id, output_rejected } => view! {
             <HistoryMessageRow id role origin content reasoning source_inference_id answers_tool_execution_id output_rejected chat_id agents selection/>
         }.into_any(),
-        RawHistoryEntry::Summary { id, covered_ranges, inference_id, text, reason, retained_messages, cause_inference_id } => view! {
-            <li id=format!("history-entry-{id}") class=move || history_entry_class(id, selection)>
+        RawHistoryEntry::Summary { covered_ranges, inference_id, text, reason, retained_messages, cause_inference_id, .. } => view! {
+            <div class=move || history_entry_class(entry_id, selection)>
                 <CompactionCard inference_id cause_inference_id text covered_ranges selection reason retained_messages/>
-            </li>
+            </div>
         }.into_any(),
-        RawHistoryEntry::Inference { id, history_entry_id, error, aside, running } => view! {
-            <HistoryInferenceRow id history_entry_id error aside running selection/>
+        RawHistoryEntry::Inference { id, error, aside, running, .. } => view! {
+            <HistoryInferenceRow id entry_id error aside running selection/>
         }.into_any(),
-    }
+    };
+    // An empty row adds no height; the negative margin takes back the gap the list puts before it.
+    view! { <li id=format!("history-entry-{entry_id}") class="empty:-mt-1">{content}</li> }
 }
 
 /// A message of the chat. A tool result with nothing in it shows nothing.
@@ -336,7 +357,7 @@ fn HistoryMessageRow(
         return ().into_any();
     }
     view! {
-        <li id=format!("history-entry-{id}") class=move || history_entry_class(id, selection)>
+        <div class=move || history_entry_class(id, selection)>
             <div class="flex flex-wrap items-center gap-2">
                 <span class="badge badge-ghost badge-sm">{format!("message {id}")}</span>
                 <span class="font-semibold">{move || agents.with(|agents| message_label(role.clone(), origin.clone(), agent_by_chat(chat_id, agents)))}</span>
@@ -358,7 +379,7 @@ fn HistoryMessageRow(
                     <p class="mt-1 whitespace-pre-wrap">{reasoning}</p>
                 </details>
             })}
-        </li>
+        </div>
     }.into_any()
 }
 
@@ -367,7 +388,7 @@ fn HistoryMessageRow(
 #[component]
 fn HistoryInferenceRow(
     id: i64,
-    history_entry_id: i64,
+    entry_id: i64,
     error: Option<String>,
     aside: Option<MessageContent>,
     running: bool,
@@ -375,17 +396,17 @@ fn HistoryInferenceRow(
 ) -> impl IntoView {
     if running {
         return view! {
-            <li class="flex items-center gap-2 text-sm text-base-content/60" role="status">
+            <div class=move || format!("flex items-center gap-2 rounded text-sm text-base-content/60 {}", if history_entry_selected(entry_id, selection) { "ring-2 ring-primary" } else { "" }) role="status">
                 <span class="loading loading-dots loading-sm" aria-hidden="true"></span>
                 <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Inference(id)))>
                     "View inference"
                 </button>
-            </li>
+            </div>
         }.into_any();
     }
     if let Some(content) = aside {
         return view! {
-            <li class=move || format!("rounded border border-dashed border-warning p-2 {}", if history_entry_selected(history_entry_id, selection) { "ring-2 ring-primary" } else { "" })>
+            <div class=move || format!("rounded border border-dashed border-warning p-2 {}", if history_entry_selected(entry_id, selection) { "ring-2 ring-primary" } else { "" })>
                 <div class="flex flex-wrap items-center gap-2">
                     <span class="badge badge-warning badge-sm" title="Not part of this agent's chat: the agent does not see it in later calls.">"Side inference - not in chat"</span>
                     <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Inference(id)))>
@@ -393,19 +414,19 @@ fn HistoryInferenceRow(
                     </button>
                 </div>
                 <ContentBlock content/>
-            </li>
+            </div>
         }.into_any();
     }
     let Some(error) = error else {
         return ().into_any();
     };
     view! {
-        <li class=move || format!("alert alert-error text-sm {}", if history_entry_selected(history_entry_id, selection) { "ring-2 ring-primary" } else { "" })>
+        <div class=move || format!("alert alert-error text-sm {}", if history_entry_selected(entry_id, selection) { "ring-2 ring-primary" } else { "" })>
             <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Inference(id)))>
                 "View inference"
             </button>
             <span>{error}</span>
-        </li>
+        </div>
     }.into_any()
 }
 

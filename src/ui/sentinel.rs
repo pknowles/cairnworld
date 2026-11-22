@@ -4,6 +4,8 @@ use leptos::prelude::*;
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{IntersectionObserver, IntersectionObserverEntry};
 
+type Callback = Closure<dyn FnMut(js_sys::Array, IntersectionObserver)>;
+
 /// Load the next page whenever `sentinel` is on screen. The observer is made again after each page or
 /// refresh, so a sentinel that is still on screen asks for the page after it; `more` must therefore read
 /// the whole state, not a deduplicated value such as a memo, which stays quiet when a refresh leaves the
@@ -11,17 +13,18 @@ use web_sys::{IntersectionObserver, IntersectionObserverEntry};
 pub(super) fn watch_sentinel(
     sentinel: NodeRef<leptos::html::Div>,
     more: impl Fn() -> bool + 'static,
-    loading: RwSignal<bool>,
+    loading: Signal<bool>,
     load: impl Fn() + Clone + 'static,
     error: RwSignal<Option<String>>,
     what: &'static str,
 ) {
-    // The browser keeps an observer and its callback alive until it is disconnected, so a view that is
-    // gone must disconnect it: an intersection afterwards would read signals that no longer exist.
-    let observer = StoredValue::new_local(None::<IntersectionObserver>);
+    // The observer and its callback live and die together: disconnecting stops the browser calling the
+    // callback, and only then is the callback dropped. A view that is gone must disconnect, since an
+    // intersection afterwards would read signals that no longer exist.
+    let observer = StoredValue::new_local(None::<(IntersectionObserver, Callback)>);
     let disconnect = move || {
         observer.try_update_value(|observer| {
-            if let Some(observer) = observer.take() {
+            if let Some((observer, _callback)) = observer.take() {
                 observer.disconnect();
             }
         });
@@ -33,23 +36,20 @@ pub(super) fn watch_sentinel(
         };
         disconnect();
         let load = load.clone();
-        let callback = Closure::<dyn FnMut(js_sys::Array, IntersectionObserver)>::new(
-            move |hits: js_sys::Array, _: IntersectionObserver| {
-                if hits
-                    .iter()
-                    .filter_map(|hit| hit.dyn_into::<IntersectionObserverEntry>().ok())
-                    .any(|hit| hit.is_intersecting())
-                    && !loading.get_untracked()
-                {
-                    load();
-                }
-            },
-        );
+        let callback = Callback::new(move |hits: js_sys::Array, _: IntersectionObserver| {
+            if hits
+                .iter()
+                .filter_map(|hit| hit.dyn_into::<IntersectionObserverEntry>().ok())
+                .any(|hit| hit.is_intersecting())
+                && !loading.get_untracked()
+            {
+                load();
+            }
+        });
         match IntersectionObserver::new(callback.as_ref().unchecked_ref()) {
             Ok(created) => {
                 created.observe(&element);
-                callback.forget();
-                observer.set_value(Some(created));
+                observer.set_value(Some((created, callback)));
             }
             Err(failure) => error.set(Some(format!("Could not watch for {what}: {failure:?}"))),
         }

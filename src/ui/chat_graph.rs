@@ -23,38 +23,31 @@ pub(super) fn ChatGraphView(
     initial: ChatGraphPage,
     selection: RwSignal<Option<InspectSelection>>,
 ) -> impl IntoView {
-    // The loaded pages and the rule for which responses still belong to them live in `ChatGraphState`.
-    // A reply can arrive after the pane shows another view; `try_update` then gives `None` and the reply
-    // is dropped, because the state is gone with the view.
+    // The loaded pages, the requests on their way and the rule for which responses still belong to the
+    // graph all live in `ChatGraphState`. A reply can arrive after the pane shows another view;
+    // `try_update` then gives `None` and the reply is dropped, because the state is gone with the view.
     let state = RwSignal::new_local(ChatGraphState::new(initial));
-    let loading = RwSignal::new(false);
+    let loading = Signal::derive(move || state.with(ChatGraphState::loading));
     let load_error = RwSignal::new(None::<String>);
-    // A failed request ends the wait, so the button can ask again.
+    // A failed request ends the wait, so paging can ask again.
     Effect::new(move |_| {
         if load_error.get().is_some() {
-            loading.set(false);
+            state.update(ChatGraphState::abandon_requests);
         }
     });
 
     let load_older = move || {
-        let Some((before, snapshot, asked_in)) = state.with_untracked(|state| {
-            state
-                .next_before
-                .map(|before| (before, state.snapshot, state.generation()))
-        }) else {
+        let Some(request) = state.try_update(ChatGraphState::ask_older).flatten() else {
             return;
         };
-        if loading.get_untracked() {
-            return;
-        }
-        loading.set(true);
         fetch_json(
-            format!("/world/{world_id}/inspect/chats?snapshot={snapshot}&before={before}"),
+            format!(
+                "/world/{world_id}/inspect/chats?snapshot={}&before={}",
+                request.snapshot, request.before
+            ),
             "older chats",
             move |page: ChatGraphPage| {
-                if state.try_update(|state| state.add_older(asked_in, page)) == Some(true) {
-                    loading.set(false);
-                }
+                state.try_update(|state| state.add_older(request, page));
             },
             load_error,
         );
@@ -62,15 +55,14 @@ pub(super) fn ChatGraphView(
     // Chats made since the view opened are not in its pages: refreshing starts a new snapshot rather
     // than inserting them above a layout that is partly drawn.
     let refresh = move |_| {
-        let asked_in = state.try_update(ChatGraphState::begin_refresh);
-        loading.set(false);
+        let Some(asked_in) = state.try_update(ChatGraphState::begin_refresh) else {
+            return;
+        };
         fetch_json(
             format!("/world/{world_id}/inspect/chats"),
             "chat graph",
             move |page: ChatGraphPage| {
-                if let Some(asked_in) = asked_in {
-                    state.try_update(|state| state.finish_refresh(asked_in, page));
-                }
+                state.try_update(|state| state.finish_refresh(asked_in, page));
             },
             load_error,
         );

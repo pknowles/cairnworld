@@ -92,16 +92,13 @@ impl Store {
         let start = self.enter_later(chat_id, position, bounds).await?;
         let (rows, later) = self.read_later(start, bounds, limit).await?;
         let has_earlier = position > 0 || !self.sources(chat_id).await?.is_empty();
-        Ok(HistoryPage {
-            rows,
-            earlier: has_earlier.then_some(HistoryCursor {
-                chat_id,
-                position: position - 1,
-                bounds,
-                way: PathWay::Earlier,
-            }),
-            later,
-        })
+        let earlier = has_earlier.then_some(HistoryCursor {
+            chat_id,
+            position: position - 1,
+            bounds,
+            way: PathWay::Earlier,
+        });
+        self.path_page(world_id, rows, earlier, later).await
     }
 
     /// The page one end of a window asked for. The cursor came from the browser, so the viewer's access
@@ -131,23 +128,44 @@ impl Store {
                     exit,
                 };
                 let (rows, later) = self.read_later(at, bounds, limit).await?;
-                Ok(HistoryPage {
-                    rows,
-                    earlier: None,
-                    later,
-                })
+                self.path_page(world_id, rows, None, later).await
             }
             PathWay::Earlier => {
                 let (rows, earlier) = self
                     .read_earlier(cursor.chat_id, cursor.position, bounds, limit)
                     .await?;
-                Ok(HistoryPage {
-                    rows,
-                    earlier,
-                    later: None,
-                })
+                self.path_page(world_id, rows, earlier, None).await
             }
         }
+    }
+
+    /// A page of the path with the agents of every chat its rows name, entries and crossings alike.
+    async fn path_page(
+        &self,
+        world_id: i64,
+        rows: Vec<HistoryRow>,
+        earlier: Option<HistoryCursor>,
+        later: Option<HistoryCursor>,
+    ) -> Result<HistoryPage> {
+        let mut chat_ids = Vec::new();
+        for row in &rows {
+            match row {
+                HistoryRow::Entry { chat_id, .. } => chat_ids.push(*chat_id),
+                HistoryRow::Crossing(crossing) => {
+                    chat_ids.push(crossing.earlier_chat_id);
+                    chat_ids.push(crossing.later_chat_id);
+                    chat_ids.extend(crossing.alternatives.iter().map(|link| link.chat_id));
+                }
+            }
+        }
+        chat_ids.sort_unstable();
+        chat_ids.dedup();
+        Ok(HistoryPage {
+            rows,
+            earlier,
+            later,
+            agents: self.agents_of_chats(world_id, Some(&chat_ids)).await?,
+        })
     }
 
     /// Entries from `at` onwards, then across the chosen exit into the next chat, until `limit` rows.
@@ -653,6 +671,13 @@ mod tests {
             ]
         );
         assert!(page.later.is_none() && page.earlier.is_none());
+        let named: Vec<i64> = page.agents.iter().map(|agent| agent.chat_id).collect();
+        for chat in [source, with_player, crowd] {
+            assert!(
+                named.contains(&chat),
+                "the page names the agent of chat {chat}, a crossing's alternative included: {named:?}"
+            );
+        }
         let HistoryRow::Crossing(crossing) = &page.rows[3] else {
             panic!("the fourth row is the crossing");
         };

@@ -68,10 +68,10 @@ async function sendLiveToken(inferenceId, offset, token) {
   });
   assert.equal(response.status, 200);
 }
-async function finishLiveInference(inferenceId, content) {
+async function finishLiveInference(inferenceId, content, error) {
   const response = await fetch(`${fixture.base}/browser/inference/finish`, {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ agent_id: fixture.agent_id, chat_turn_id: fixture.chat_turn_id, inference_id: inferenceId, content }),
+    body: JSON.stringify({ agent_id: fixture.agent_id, chat_turn_id: fixture.chat_turn_id, inference_id: inferenceId, content, error }),
   });
   assert.equal(response.status, 200);
 }
@@ -221,11 +221,27 @@ checkBrowser(server, async (tab, port) => {
   assert.equal((await liveHistoryResponse).status(), 200);
   await tab.locator("aside").getByText("I am ready for a live inspection test.", { exact: true }).waitFor();
   const historyInferenceId = await startLiveInference();
+  await tab.locator('aside li[id^="history-entry-"] [role="status"]').waitFor();
   const liveHistoryRefresh = tab.waitForResponse(r => r.url().includes(`/inspect/history/linear?chat=${fixture.live_chat_id}`));
   await finishLiveInference(historyInferenceId);
   assert.equal((await liveHistoryRefresh).status(), 200, "a Changed event refreshes an already-open agent history");
   await tab.locator("aside").getByText("Live reply.", { exact: true }).waitFor();
   assert.equal(await tab.locator("aside").getByText("I am ready for a live inspection test.", { exact: true }).count(), 1, "the message already shown is shown once");
+
+  // An inference that failed is an entry of its own in the history, addressable like any other.
+  const failedInferenceId = await startLiveInference();
+  await tab.locator('aside li[id^="history-entry-"] [role="status"]').waitFor();
+  await finishLiveInference(failedInferenceId, undefined, "model exploded");
+  await tab.locator('aside li[id^="history-entry-"]').filter({ hasText: "model exploded" }).waitFor();
+
+  // A chat made after the inspector opened is named by its own page, not by an agent list loaded before it
+  // existed: its heading says whose chat it is, not that the agent is still loading.
+  const madeLater = await fetch(`${fixture.base}/browser/agent`, { method: "POST" });
+  assert.equal(madeLater.status, 200);
+  await tab.locator("aside").getByText("Agents", { exact: true }).click();
+  await tab.locator("aside button").filter({ hasText: "Unknown agent role (unknown)" }).last().click();
+  await tab.locator("aside").getByText("A chat made after the inspector opened.", { exact: true }).waitFor();
+  await tab.locator("aside h3").getByText("Unknown agent role (unknown) chat history", { exact: true }).waitFor();
 
   // The fixture split its starting group in two: the GM the split closed and one new GM per
   // resulting group each have their own chat, listed under the group they are the GM of.
@@ -275,6 +291,16 @@ checkBrowser(server, async (tab, port) => {
   assert.equal((await inferenceHistory).status(), 200);
   await tab.locator("aside").getByText(/^Player agent.*chat history$/).waitFor();
   assert.match(tab.url(), new RegExp(`\\?inspect=history&chat=${fixture.chat_id}&entry=\\d+$`), "an inference history link keeps its exact durable chat and entry");
+  // The inference shows nothing of its own in the history (its reply message does), yet the link opens the
+  // history at its place: every entry is addressable and the pane is scrolled to it.
+  const linkedEntry = new URL(tab.url()).searchParams.get("entry");
+  const anchor = tab.locator(`#history-entry-${linkedEntry}`);
+  await anchor.waitFor({ state: "attached" });
+  assert.ok(await anchor.evaluate(element => {
+    const row = element.getBoundingClientRect();
+    const pane = element.closest("aside").getBoundingClientRect();
+    return row.top >= pane.top - 1 && row.top <= pane.bottom;
+  }), "an inference's history link scrolls to its entry");
   // Opening at an entry must not hide what came before it: scrolling up
   // loads the earlier entries, down to the very first message.
   await tab.locator("aside").getByText("The required rolls are complete. Begin play now.", { exact: true }).first().waitFor();

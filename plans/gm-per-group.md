@@ -318,7 +318,7 @@ before its fix.
 - Every history entry is addressable. The shared `EntryRow` puts `history-entry-{entry id}` and the
   selection highlight on each entry, whatever its kind, and its content is the message, summary,
   inference status, or nothing. Browser check: opening a history from an inference's link scrolls to
-  and highlights that entry for a running, a failed, a side and an ordinary inference.
+  and highlights that entry for an ordinary, a running and a failed inference (a side inference is the same row; the fixture cannot make one).
 - Agent identities arrive with the pages that need them. A window or page carries the `AgentInfo` of
   every chat its rows name (entry chats and crossing chats) and the browser adds them to what it
   knows, so a chat made after the inspector opened is never shown as "Loading agent…". Browser check:
@@ -334,6 +334,22 @@ before its fix.
   replaces itself whole on any change. The chat graph asks for the chats newer than the newest it
   holds, keeps its older pages, and adds the new chats above; the layout is recomputed from the nodes it
   holds, and a measurement must show how far existing lanes move.
+- Inventory of the web UI's views and how each learns of new data, read from the handlers and components
+  on 2026-11-21 (each row still needs its own check, per the verification table):
+
+  | View | Learns of new data today | Needed |
+  | --- | --- | --- |
+  | Game chat messages and party presence | live connection | already live |
+  | Generation progress panel (world page) | live connection | already live |
+  | Developer Mode on/off | live event | already live |
+  | Inspector: turn view, inference view | live events | already live |
+  | Inspector: history | live events, read in place | already live |
+  | Inspector: agent list | never | add agents as they are made |
+  | Inspector: chat graph | never; a Refresh button starts over | add chats as they are made |
+  | Inspector: object browser | replaces itself whole on any change | change only the objects that changed |
+  | World page: member list, invitation list (owner), status badge | rendered once on the server | update as members join or leave, invitations are made or used, and the world finishes |
+  | Landing page: the signed-in user's worlds | rendered once on the server | update as worlds are made or finish |
+
 - The graph shows where a chat is. From a chat's history, a control scrolls the graph to that chat,
   loading older pages until it is drawn and showing progress. The user expects this to be easy; if it is
   hard, the graph's foundations are wrong and are refactored first (user, 2026-11-21).
