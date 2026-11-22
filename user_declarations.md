@@ -269,9 +269,10 @@ The Questioner concept is executed to review and add detail during object
 creation too. The Questioner is given the world summary and the seed prompt
 provided by the Storyteller as context.
 
-Introducing randomness in LLMs is difficult. My favorite idea so far is to
-choose questions and meta-questions at random. Maybe also a small list of random
-nouns labelled to draw creative inspiration from.
+Introducing randomness in LLMs is difficult - see
+https://arxiv.org/abs/2605.26492. My favorite idea so far is to choose questions
+and meta-questions at random. Maybe also a small list of random nouns labelled
+to draw creative inspiration from.
 
 Ideally the story should start small and simple. We get that working well first.
 Later, the world and setting can grow during gameplay, with the storyteller
