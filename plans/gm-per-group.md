@@ -350,6 +350,24 @@ before its fix.
   | World page: member list, invitation list (owner), status badge | rendered once on the server | update as members join or leave, invitations are made or used, and the world finishes |
   | Landing page: the signed-in user's worlds | rendered once on the server | update as worlds are made or finish |
 
+- How a view learns of new data (a design choice, 2026-11-22; the alternatives were checked against
+  coding_standards.md): the server cannot announce a change today unless a model call finishes
+  (`DevEvent::Changed` is published only there), so a new chat, an edited object, a new member or a message
+  added without a model call reaches no page.
+  1. **Chosen: the database reports every commit.** sqlx's `set_commit_hook` on every pooled connection counts
+     commits; a task waits until the write lock is free, so the data is visible (the hook runs before the commit
+     completes), then sends one content-free "data changed" event to the open views. Nothing that writes has to remember to
+     announce, so a new feature that writes data updates the views with no further work. Costs: the signal is not per
+     world (the hook sees no world), so a view in another world makes one cheap request that finds nothing; bursts of
+     commits are coalesced to one request in flight and one more.
+  2. Rejected: announce at each write. There are about 66 commit sites, 68 transaction starts and plain single-statement
+     writes; one missed leaves a view silently stale, which is the bug being fixed, and every new write has to remember.
+  3. Rejected: views ask every few seconds. coding_standards.md prefers callbacks to polling; it shows new data late
+     and makes requests when nothing changed.
+  A view asks only for what is new: the agent list asks for the agents and merges them by id; the graph asks for the
+  chats newer than the newest it holds and for the state of the chats it holds that were current; the object browser
+  merges the objects it shows by id; the world page and the landing page do the same for members, invitations and
+  worlds. Each view is its own slice with its own check; the signal is the first slice.
 - The graph shows where a chat is. From a chat's history, a control scrolls the graph to that chat,
   loading older pages until it is drawn and showing progress. The user expects this to be easy; if it is
   hard, the graph's foundations are wrong and are refactored first (user, 2026-11-21).

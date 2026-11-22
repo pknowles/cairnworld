@@ -652,6 +652,12 @@ view the developer has scrolled through. This holds for every view: the Develope
 chat graph, agent list, object browser, turn and inference views, and the pages outside Developer
 Mode.
 
+How views learn of new data: the database itself reports every committed change, once the change is
+visible to readers, as one "something changed" signal with no content; no code that writes announces
+anything, so no write can be forgotten. An open view then asks for only what is new since what it holds.
+The signal names no world, chat or table, so it reveals nothing but that something changed somewhere; a
+view in another world asks, finds nothing new and shows nothing.
+
 Message history scrolls continuously across chats along a path, independently
 of graph paging. At a fork choose by recorded PC participants, then total
 participants; either path is valid after a final tie. Preserve that chosen edge
