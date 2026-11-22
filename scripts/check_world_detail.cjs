@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { createServer } = require("node:http");
-const { fixture, forward, forwardWebSocket, checkBrowser } = require("./browser_check.cjs");
+const { fixture, forward, forwardWebSockets, checkBrowser } = require("./browser_check.cjs");
 
 // Real production route: /world/:id resolves the real session and real
 // store data (the browser_checks fixture's owner, world and developer_mode
@@ -9,8 +9,8 @@ const server = createServer((request, response) => {
   forward(request, response).catch(error => server.emit("error", error));
 });
 
-// With Developer Mode on, the page opens the live inspection socket.
-server.on("upgrade", forwardWebSocket(server, `/world/${fixture.modal_world_id}/inspect/events`));
+// The page hears when game data changes; with Developer Mode on it also opens the live inspection socket.
+server.on("upgrade", forwardWebSockets(server, `/world/${fixture.modal_world_id}/changes/ws`, `/world/${fixture.modal_world_id}/inspect/events`));
 
 checkBrowser(server, async (tab, port) => {
   // Server-rendered controls must work before hydration attaches handlers.
@@ -70,6 +70,25 @@ checkBrowser(server, async (tab, port) => {
     assert.ok(reserved.width < 80, "the closed panel reserves only a narrow strip");
     await strip.click();
     await tab.getByRole("heading", { name: "Inspect", exact: true }).waitFor();
+
+    // The page keeps itself up to date: an invitation made, a player who joins and a player removed all appear
+    // while it is open, with no reload (the mark on this document would be lost) and no button.
+    await tab.evaluate(() => { window.worldPageMarker = "same page"; });
+    const world = `${fixture.base}/world/${fixture.modal_world_id}`;
+    const post = (url, cookie, body = "") => fetch(url, { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body, redirect: "manual" });
+    const invitationLinks = () => tab.locator('a[href^="/invite/"]').evaluateAll(links => links.map(link => link.getAttribute("href")));
+    const linksBefore = await invitationLinks();
+    assert.equal((await post(`${world}/invitations`, fixture.cookie, "max_uses=2")).status, 303);
+    await tab.waitForFunction(count => document.querySelectorAll('a[href^="/invite/"]').length > count, linksBefore.length);
+    const token = (await invitationLinks()).find(link => !linksBefore.includes(link)).replace("/invite/", "");
+    const players = tab.locator("h2", { hasText: "Players" }).locator("xpath=..").locator("> ul > li");
+    const playersShown = await players.count();
+    assert.equal((await post(`${fixture.base}/invite/${token}`, fixture.viewer_cookie)).status, 303);
+    await tab.waitForFunction(count => [...document.querySelectorAll("h2")].find(heading => heading.textContent === "Players").parentElement.querySelectorAll(":scope > ul > li").length > count, playersShown);
+    await tab.getByText("(active)", { exact: false }).nth(1).waitFor();
+    assert.equal((await post(`${world}/members/${fixture.viewer_id}`, fixture.cookie)).status, 303);
+    await tab.getByText("(removed)", { exact: false }).waitFor();
+    assert.equal(await tab.evaluate(() => window.worldPageMarker), "same page", "the page was updated in place, not reloaded");
   } finally {
     allowScripts();
     await tab.waitForLoadState("networkidle");

@@ -12,8 +12,8 @@ use axum::{
     routing::{get, post},
 };
 use cairnworld::ui::{
-    ChatActivity, ChatEntry, ChatRole, ChatTranscript, ClientEvent, DeveloperModeEnableButton,
-    GameLoading, GenerationProgressPanel, PlayerChat, ServerEvent, WorldInspector,
+    ChatActivity, ChatEntry, ChatRole, ChatTranscript, ClientEvent, GameLoading,
+    GenerationProgressPanel, LandingWorlds, PlayerChat, ServerEvent, WorldInspector, WorldPageLive,
 };
 use hydration_context::SsrSharedContext;
 use leptos::prelude::*;
@@ -38,15 +38,13 @@ use crate::{
     mistralrs_backend::MistralRsBackend,
     scenario::Scenario,
     settings,
-    store::{PlayerAgent, PlayerChatEntry, Store, World, WorldMember, WorldObjectsQuery},
+    store::{PlayerAgent, PlayerChatEntry, Store, World, WorldObjectsQuery},
 };
 
 const USER_ID: &str = "user_id";
 const OAUTH_STATE: &str = "oauth_state";
 const OAUTH_NONCE: &str = "oauth_nonce";
 const OAUTH_VERIFIER: &str = "oauth_verifier";
-const WORLD_DETAIL_ROW_CLASSES: &str =
-    "flex flex-wrap items-center justify-between gap-3 rounded-box bg-base-200 p-3";
 type GoogleClient = CoreClient<
     EndpointSet,
     EndpointNotSet,
@@ -256,7 +254,11 @@ fn router(app: App, sessions: SqliteStore, secure_cookies: bool) -> Router {
         .route("/profile", post(update_display_name))
         .route("/worlds", post(create_bread_thief_world))
         .route("/worlds/generate", post(create_generated_world))
+        .route("/worlds/list", get(user_worlds_json))
+        .route("/changes/ws", get(user_changes_socket))
         .route("/world/{world_id}", get(world_detail))
+        .route("/world/{world_id}/page", get(world_page_json))
+        .route("/world/{world_id}/changes/ws", get(world_changes_socket))
         .route("/world/{world_id}/progress/ws", get(progress_socket))
         .route("/world/{world_id}/developer-mode", post(set_developer_mode))
         .route(
@@ -435,7 +437,7 @@ async fn landing(State(app): State<App>, session: Session) -> Result<Html<String
     };
     Ok(Html(render_page(
         "Cairnworld",
-        false,
+        true,
         move || view! { <Landing user=user worlds=worlds/> },
     )))
 }
@@ -634,16 +636,16 @@ async fn create_generated_world(
     Ok(Redirect::to(&format!("/world/{}", member.world_id)))
 }
 
-async fn world_detail(
-    State(app): State<App>,
-    session: Session,
-    Path(world_id): Path<i64>,
-) -> Result<Html<String>, WebError> {
-    let viewer = session_user(&app.store, &session).await?;
-    if !app.store.has_active_membership(viewer.id, world_id).await? {
+/// What the viewer's page of the world shows, for a member only.
+async fn world_page(
+    app: &App,
+    viewer_id: i64,
+    world_id: i64,
+) -> Result<cairnworld::world_page::WorldPage, WebError> {
+    use cairnworld::world_page::{PageCharacter, PageInvitation, PageMember, WorldPage};
+    if !app.store.has_active_membership(viewer_id, world_id).await? {
         return Err(WebError::forbidden(format!(
-            "user {} has no active access to world {world_id}",
-            viewer.id
+            "user {viewer_id} has no active access to world {world_id}"
         )));
     }
     let world = app
@@ -652,18 +654,162 @@ async fn world_detail(
         .await?
         .with_context(|| format!("active membership references missing world {world_id}"))?;
     let members = app.store.world_members(world_id).await?;
-    let invitations = if world.owner_id == viewer.id {
-        app.store.invitations(viewer.id, world_id).await?
+    let is_owner = world.owner_id == viewer_id;
+    let invitations = if is_owner {
+        app.store.invitations(viewer_id, world_id).await?
     } else {
         vec![]
     };
+    Ok(WorldPage {
+        id: world.id,
+        name: world.name,
+        viewer_id,
+        is_owner,
+        create_character: app.create_character_button,
+        ready: world.ready,
+        failure: world.failure,
+        seed: world.seed,
+        developer_mode: world.developer_mode,
+        members: members
+            .into_iter()
+            .map(|member| PageMember {
+                user_id: member.user_id,
+                display_name: member.display_name,
+                access: member.access,
+                away: member.away,
+                characters: member
+                    .characters
+                    .into_iter()
+                    .map(|character| PageCharacter {
+                        id: character.id,
+                        name: character.name,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        invitations: invitations
+            .into_iter()
+            .map(|invitation| PageInvitation {
+                token: invitation.token,
+                max_uses: invitation.max_uses,
+                uses: invitation.uses,
+            })
+            .collect(),
+    })
+}
+
+async fn world_detail(
+    State(app): State<App>,
+    session: Session,
+    Path(world_id): Path<i64>,
+) -> Result<Html<String>, WebError> {
+    let viewer = session_user(&app.store, &session).await?;
+    let page = world_page(&app, viewer.id, world_id).await?;
     let progress = app.store.generation_progress(world_id).await?;
-    let create_character = app.create_character_button;
     Ok(Html(render_page(
         "Cairnworld",
         true,
-        move || view! { <WorldDetail world=world members=members invitations=invitations viewer_id=viewer.id progress=progress create_character/> },
+        move || view! { <WorldDetail page progress/> },
     )))
+}
+
+/// The world's page as data, which an open page reads again when game data changes.
+async fn world_page_json(
+    State(app): State<App>,
+    session: Session,
+    Path(world_id): Path<i64>,
+) -> Result<impl IntoResponse, WebError> {
+    let viewer = session_user(&app.store, &session).await?;
+    Ok(Json(world_page(&app, viewer.id, world_id).await?))
+}
+
+/// The worlds the signed-in user owns, which the landing page reads again when game data changes.
+async fn user_worlds_json(
+    State(app): State<App>,
+    session: Session,
+) -> Result<impl IntoResponse, WebError> {
+    let user = session_user(&app.store, &session).await?;
+    Ok(Json(world_links(app.store.owned_worlds(user.id).await?)))
+}
+
+fn world_links(worlds: Vec<World>) -> Vec<cairnworld::world_page::WorldLink> {
+    worlds
+        .into_iter()
+        .map(|world| cairnworld::world_page::WorldLink {
+            id: world.id,
+            name: world.name,
+        })
+        .collect()
+}
+
+/// A member's page of the world hears when game data changes, and reads what it shows again.
+async fn world_changes_socket(
+    State(app): State<App>,
+    session: Session,
+    Path(world_id): Path<i64>,
+    websocket: WebSocketUpgrade,
+) -> Result<axum::response::Response, WebError> {
+    let viewer = session_user(&app.store, &session).await?;
+    if !app.store.has_active_membership(viewer.id, world_id).await? {
+        return Err(WebError::forbidden(format!(
+            "user {} has no active access to world {world_id}",
+            viewer.id
+        )));
+    }
+    let stream = app.game.open_stream();
+    Ok(websocket.on_upgrade(move |socket| {
+        changes_connection(socket, stream, app.store, Some((viewer.id, world_id)))
+    }))
+}
+
+/// The landing page of a signed-in user hears when game data changes.
+async fn user_changes_socket(
+    State(app): State<App>,
+    session: Session,
+    websocket: WebSocketUpgrade,
+) -> Result<axum::response::Response, WebError> {
+    session_user(&app.store, &session).await?;
+    let stream = app.game.open_stream();
+    Ok(websocket.on_upgrade(move |socket| changes_connection(socket, stream, app.store, None)))
+}
+
+/// Says "changed" each time game data changes, and nothing else: the page reads what it shows itself, through
+/// routes that check who is asking. A member of a world stops hearing once they are no longer one.
+async fn changes_connection(
+    mut socket: WebSocket,
+    mut stream: OpenStream,
+    store: Store,
+    member: Option<(i64, i64)>,
+) {
+    let mut changes = store.changes();
+    loop {
+        tokio::select! {
+            changed = changes.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+            // The page reconnects when the server is back.
+            _ = stream.stopped() => return,
+        }
+        if let Some((user_id, world_id)) = member {
+            match store.has_active_membership(user_id, world_id).await {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    tracing::error!(user_id, world_id, error = %format!("{error:#}"), "ending a page's change socket: membership check failed");
+                    return;
+                }
+            }
+        }
+        if socket
+            .send(WebSocketMessage::Text("changed".into()))
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
 }
 
 /// The world page's live progress: the same kind of websocket event stream
@@ -1973,9 +2119,7 @@ fn Landing(user: Option<crate::store::User>, worlds: Vec<World>) -> impl IntoVie
                         <button class="btn btn-primary mt-2" type="submit">"Create world"</button>
                     </form>
                     <form class="mb-5" action="/worlds" method="post"><button class="btn" type="submit">"Create Bread Thief world"</button></form>
-                    <ul class="menu mb-5 rounded-box bg-base-200">{worlds.into_iter().map(|world| view! {
-                        <li><a href=format!("/world/{}", world.id)>{world.name}</a></li>
-                    }).collect_view()}</ul>
+                    <LandingWorlds worlds=world_links(worlds)/>
                     <form action="/logout" method="post"><button class="btn btn-ghost btn-sm" type="submit">"Log out"</button></form>
                 }.into_any(),
                 None => view! { <a class="btn btn-primary" href="/auth/google">"Log in with Google"</a> }.into_any(),
@@ -1987,45 +2131,23 @@ fn Landing(user: Option<crate::store::User>, worlds: Vec<World>) -> impl IntoVie
     }
 }
 
+/// A world's page: the frame around what `WorldPageLive` keeps up to date, the generation progress while the world is
+/// being made, and the developer pane when the world has Developer Mode on.
 #[component]
 fn WorldDetail(
-    world: World,
-    members: Vec<WorldMember>,
-    invitations: Vec<crate::store::Invitation>,
-    viewer_id: i64,
+    page: cairnworld::world_page::WorldPage,
     /// Where the world has got; shown to every member while it is being made.
     progress: crate::inspection::GenerationProgress,
-    #[prop(default = false)] create_character: bool,
 ) -> impl IntoView {
-    let is_owner = world.owner_id == viewer_id;
-    let making = !world.ready && world.failure.is_none();
-    let world_id = world.id;
-    let ready = world.ready;
-    let developer_mode = world.developer_mode;
-    let world_path = format!("/world/{world_id}");
-    let invitation_path = format!("{world_path}/invitations");
-    let developer_mode_path = format!("{world_path}/developer-mode");
+    let world_id = page.id;
+    let making = !page.ready && page.failure.is_none();
+    let developer_mode = page.developer_mode;
     view! {
         <main class="flex min-h-dvh flex-wrap items-start justify-center gap-4 bg-base-200 p-4 sm:p-8 lg:flex-nowrap">
             <section class="card w-full min-w-0 max-w-5xl bg-base-100 shadow-xl"><div class="card-body gap-6">
-            <div class="flex flex-wrap items-center justify-between gap-4">
-                <h1 class="card-title text-3xl">{world.name}</h1>
-                <span class="badge badge-lg">{if world.ready { "Complete" } else if world.failure.is_some() { "Failed" } else { "In progress" }}</span>
-            </div>
-            {world.failure.map(|failure| view! { <div class="alert alert-error whitespace-pre-wrap">{failure}</div> })}
-            {making.then(|| view! { <GenerationProgressPanel world_id progress=library_progress(progress)/> })}
-            {(!world.seed.is_empty()).then(|| view! {
-                <details><summary class="cursor-pointer">"Seed prompt"</summary><p class="whitespace-pre-wrap">{world.seed}</p></details>
-            })}
-            {world.developer_mode.then(|| view! {
-                <div class="alert alert-error">"Developer Mode is on: every player can see complete internal game state."</div>
-            })}
-            {is_owner.then(|| view! { <DeveloperModeControl world_id enabled=developer_mode path=developer_mode_path/> })}
-            <section><h2 class="mb-3 text-xl font-semibold">"Players"</h2>
-            <ul class="space-y-2">{members.into_iter().map(|member| view! {
-                <PlayerRow member world_path=world_path.clone() viewer_id is_owner create_character ready/>
-            }).collect_view()}</ul></section>
-            {is_owner.then(|| view! { <InvitationLinks invitations invitation_path/> })}
+                <WorldPageLive page>
+                    {making.then(|| view! { <GenerationProgressPanel world_id progress=library_progress(progress)/> })}
+                </WorldPageLive>
             </div></section>
             // Beside the page on wide screens, below it on narrow ones; the
             // island element itself takes no box so the panel is the flex item.
@@ -2035,84 +2157,6 @@ fn WorldDetail(
                 </div>
             })}
         </main>
-    }
-}
-
-/// The owner's switch for Developer Mode: off when it is on, and the other way.
-#[component]
-fn DeveloperModeControl(world_id: i64, enabled: bool, path: String) -> impl IntoView {
-    view! {
-        <div>{if enabled {
-            view! {
-                <form action=path method="post">
-                    <input type="hidden" name="enabled" value="false"/>
-                    <button class="btn btn-sm" type="submit">"Disable Developer Mode"</button>
-                </form>
-            }.into_any()
-        } else {
-            view! { <DeveloperModeEnableButton world_id/> }.into_any()
-        }}</div>
-    }
-}
-
-/// One player of the world: who they are, what the viewer may do about them,
-/// and their characters.
-#[component]
-fn PlayerRow(
-    member: WorldMember,
-    world_path: String,
-    viewer_id: i64,
-    is_owner: bool,
-    create_character: bool,
-    ready: bool,
-) -> impl IntoView {
-    let is_active = member.access == "active";
-    let remove = is_owner && member.user_id != viewer_id && is_active;
-    let enter = member.user_id == viewer_id && is_active;
-    let create = create_character && member.user_id == viewer_id && is_active && ready;
-    let player = format!("{} ({})", member.display_name, member.access);
-    let away = enter && member.away;
-    let remove_path = format!("{world_path}/members/{}", member.user_id);
-    view! { <li class=WORLD_DETAIL_ROW_CLASSES>
-        <div class="w-full flex flex-wrap items-center justify-between gap-3">
-            <span>{player}</span>
-            {away.then(|| view! { <span class="alert alert-warning">"You were disconnected for being AFK: you did not respond in time. Enter the world to continue."</span> })}
-            {create.then(|| view! { <form action=format!("{world_path}/characters") method="post"><button class="btn btn-sm" type="submit">"Create character"</button></form> })}
-            {remove.then(|| view! { <form action=remove_path method="post"><button class="btn btn-error btn-sm" type="submit">"Remove"</button></form> })}
-        </div>
-        <ul class="w-full space-y-2 pl-6">{member.characters.into_iter().map(move |character| {
-            let enter_path = format!("{world_path}/characters/{}/play", character.id);
-            view! { <li class="flex flex-wrap items-center justify-between gap-3">
-                <span>{character.name}</span>
-                {enter.then(|| view! { <a class="btn btn-primary btn-sm" href=enter_path>"Enter world"</a> })}
-            </li> }
-        }).collect_view()}</ul>
-    </li> }
-}
-
-/// The owner's invitation links to the world, and the form to make another.
-#[component]
-fn InvitationLinks(
-    invitations: Vec<crate::store::Invitation>,
-    invitation_path: String,
-) -> impl IntoView {
-    view! {
-        <section class="border-t border-base-300 pt-6">
-            <h2 class="mb-3 text-xl font-semibold">"Invitation links"</h2>
-            <form class="join mb-4" action=invitation_path.clone() method="post">
-                <input class="input join-item w-full" name="max_uses" type="number" min="1" placeholder="Maximum uses (optional)"/>
-                <button class="btn join-item" type="submit">"Create link"</button>
-            </form>
-            <ul class="space-y-2">{invitations.into_iter().map(move |invitation| {
-                let public_invitation_path = format!("/invite/{}", invitation.token);
-                let public_invitation_href = public_invitation_path.clone();
-                let revoke_path = format!("{invitation_path}/{}/revoke", invitation.token);
-                view! {
-                <li class=WORLD_DETAIL_ROW_CLASSES><a class="link link-primary break-all" href=public_invitation_href>{public_invitation_path}</a>
-                <span class="badge badge-ghost">{invitation.max_uses.map(|max| (max - invitation.uses).to_string()).unwrap_or_else(|| "unlimited".to_string())}</span>
-                <form action=revoke_path method="post"><button class="btn btn-error btn-sm" type="submit">"Revoke"</button></form></li>
-            }}).collect_view()}</ul>
-        </section>
     }
 }
 
@@ -3120,6 +3164,7 @@ mod tests {
             "check_chat_graph.cjs",
             "check_history_scroll.cjs",
             "check_world_detail.cjs",
+            "check_landing.cjs",
             "check_generation_progress.cjs",
             "check_presence_chat.cjs",
             "check_failed_turn_chat.cjs",
@@ -3645,6 +3690,72 @@ mod tests {
     /// A `Cookie` header selecting a real, saved session for `user_id`, so
     /// route tests exercise the same session middleware and store-backed
     /// lookup a browser request would.
+    /// The world page and the landing page read what they show again through these routes whenever game data
+    /// changes, so they must show a world's data to its members only, and a user's own worlds to that user.
+    #[tokio::test]
+    async fn a_worlds_page_data_is_for_its_members_and_the_world_list_for_its_owner() {
+        let (app, store, _db, _game) = test_app_with_game().await;
+        let owner = store
+            .find_or_create_user("owner@example.test", "Owner")
+            .await
+            .unwrap();
+        let stranger = store
+            .find_or_create_user("stranger@example.test", "Stranger")
+            .await
+            .unwrap();
+        let cookie = session_cookie(&store, owner.id).await;
+        let stranger_cookie = session_cookie(&store, stranger.id).await;
+        assert_eq!(
+            request(&app, "POST", "/worlds", Some(&cookie)).await,
+            StatusCode::SEE_OTHER
+        );
+        let world_id = store.owned_worlds(owner.id).await.unwrap()[0].id;
+        let uri = format!("/world/{world_id}/page");
+
+        let (status, body) = page(&app, &uri, &cookie).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let data: cairnworld::world_page::WorldPage = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            (data.id, data.viewer_id, data.is_owner),
+            (world_id, owner.id, true)
+        );
+        assert!(data.members.iter().any(|member| member.user_id == owner.id));
+        assert_eq!(
+            page(&app, &uri, &stranger_cookie).await.0,
+            StatusCode::FORBIDDEN,
+            "a user who is not a member"
+        );
+        assert_eq!(
+            request(&app, "GET", &uri, None).await,
+            StatusCode::UNAUTHORIZED
+        );
+
+        let worlds = |cookie: String| {
+            let app = app.clone();
+            async move {
+                let (status, body) = page(&app, "/worlds/list", &cookie).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                serde_json::from_str::<Vec<cairnworld::world_page::WorldLink>>(&body).unwrap()
+            }
+        };
+        assert_eq!(
+            worlds(cookie)
+                .await
+                .iter()
+                .map(|world| world.id)
+                .collect::<Vec<_>>(),
+            [world_id]
+        );
+        assert!(
+            worlds(stranger_cookie).await.is_empty(),
+            "only the owner's own worlds"
+        );
+        assert_eq!(
+            request(&app, "GET", "/worlds/list", None).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
     /// An open page asks for what is new whenever game data changes, so reading a page, or the inspection routes it
     /// asks, must not itself change game data, or open pages would ask each other forever.
     #[tokio::test]
@@ -3998,27 +4109,90 @@ mod tests {
         );
     }
 
+    /// The page as it displays: without the data an island carries in its attributes to start itself from, which
+    /// holds every name and link once more, before the page does.
+    fn displayed(mut html: String) -> String {
+        const START: &str = "data-props=\"";
+        while let Some(start) = html.find(START) {
+            let from = start + START.len();
+            let end = html[from..]
+                .find('"')
+                .map_or(html.len(), |end| from + end + 1);
+            html.replace_range(start..end, "");
+        }
+        html
+    }
+
+    fn page_member(
+        user_id: i64,
+        name: &str,
+        access: &str,
+        characters: &[(i64, &str)],
+    ) -> cairnworld::world_page::PageMember {
+        cairnworld::world_page::PageMember {
+            user_id,
+            display_name: name.into(),
+            access: access.into(),
+            away: false,
+            characters: characters
+                .iter()
+                .map(|(id, name)| cairnworld::world_page::PageCharacter {
+                    id: *id,
+                    name: (*name).into(),
+                })
+                .collect(),
+        }
+    }
+
+    /// World 7, owned by user 1, as user `viewer_id` sees it.
+    fn world_page(
+        viewer_id: i64,
+        developer_mode: bool,
+        ready: bool,
+        members: Vec<cairnworld::world_page::PageMember>,
+        invitations: Vec<cairnworld::world_page::PageInvitation>,
+    ) -> cairnworld::world_page::WorldPage {
+        cairnworld::world_page::WorldPage {
+            id: 7,
+            name: "Bread Thief".into(),
+            viewer_id,
+            is_owner: viewer_id == 1,
+            create_character: false,
+            ready,
+            failure: None,
+            seed: String::new(),
+            developer_mode,
+            members,
+            invitations,
+        }
+    }
+
     #[test]
     fn world_detail_gives_each_active_viewer_their_own_entry_link() {
         fn detail(viewer_id: i64) -> String {
             render_page("Cairnworld", false, move || {
-                view! { <WorldDetail
-                    world=World { id: 7, name: "Bread Thief".into(), owner_id: 1, developer_mode: false, seed: String::new(), ready: true, failure: None }
-                    members=vec![
-                        WorldMember { user_id: 1, display_name: "Owner".into(), access: "active".into(), away: false, characters: vec![crate::store::WorldCharacter { id: 8, name: "Rook".into() }, crate::store::WorldCharacter { id: 11, name: "Lark".into() }] },
-                        WorldMember { user_id: 2, display_name: "Invitee".into(), access: "active".into(), away: false, characters: vec![crate::store::WorldCharacter { id: 9, name: "Moth".into() }] },
-                        WorldMember { user_id: 3, display_name: "Removed".into(), access: "removed".into(), away: false, characters: vec![crate::store::WorldCharacter { id: 10, name: "Ash".into() }] },
-                    ]
-                    invitations=vec![crate::store::Invitation { token: "invite".into(), world_id: 7, max_uses: Some(2), uses: 1 }]
-                    viewer_id
-                    progress=crate::inspection::GenerationProgress { phase: "Complete".into(), inferences: 0, objects: String::new(), finished: true }
-                    create_character=true
-                /> }
+                let mut page = world_page(
+                    viewer_id,
+                    false,
+                    true,
+                    vec![
+                        page_member(1, "Owner", "active", &[(8, "Rook"), (11, "Lark")]),
+                        page_member(2, "Invitee", "active", &[(9, "Moth")]),
+                        page_member(3, "Removed", "removed", &[(10, "Ash")]),
+                    ],
+                    vec![cairnworld::world_page::PageInvitation {
+                        token: "invite".into(),
+                        max_uses: Some(2),
+                        uses: 1,
+                    }],
+                );
+                page.create_character = true;
+                view! { <WorldDetail page progress=crate::inspection::GenerationProgress { phase: "Complete".into(), inferences: 0, objects: String::new(), finished: true }/> }
             })
         }
 
-        let owner = detail(1);
-        let invitee = detail(2);
+        let owner = displayed(detail(1));
+        let invitee = displayed(detail(2));
         for html in [&owner, &invitee] {
             assert!(html.contains("Owner (active)"));
             assert!(html.contains("Invitee (active)"));
@@ -4045,11 +4219,9 @@ mod tests {
     fn a_world_being_made_shows_its_phase_inferences_and_objects_to_every_member() {
         fn detail(ready: bool, developer_mode: bool) -> String {
             render_page("Cairnworld", true, move || {
+                let page = world_page(2, developer_mode, ready, vec![], vec![]);
                 view! { <WorldDetail
-                    world=World { id: 7, name: "Salvage Bay".into(), owner_id: 1, developer_mode, seed: String::new(), ready, failure: None }
-                    members=vec![]
-                    invitations=vec![]
-                    viewer_id=2
+                    page
                     progress=crate::inspection::GenerationProgress {
                         phase: "Reviewing the objects".into(),
                         inferences: 41,
@@ -4075,13 +4247,14 @@ mod tests {
     #[test]
     fn world_detail_hides_the_create_character_button_unless_enabled() {
         let detail = render_page("Cairnworld", false, move || {
-            view! { <WorldDetail
-                world=World { id: 7, name: "Bread Thief".into(), owner_id: 1, developer_mode: false, seed: String::new(), ready: true, failure: None }
-                members=vec![WorldMember { user_id: 1, display_name: "Owner".into(), access: "active".into(), away: false, characters: vec![] }]
-                invitations=vec![]
-                viewer_id=1
-                progress=crate::inspection::GenerationProgress { phase: "Complete".into(), inferences: 0, objects: String::new(), finished: true }
-            /> }
+            let page = world_page(
+                1,
+                false,
+                true,
+                vec![page_member(1, "Owner", "active", &[])],
+                vec![],
+            );
+            view! { <WorldDetail page progress=crate::inspection::GenerationProgress { phase: "Complete".into(), inferences: 0, objects: String::new(), finished: true }/> }
         });
         assert!(!detail.contains("Create character"));
         assert!(!detail.contains("action=\"/world/7/characters\""));
@@ -4129,13 +4302,8 @@ mod tests {
     fn developer_mode_indicator_and_toggle_reflect_state_and_ownership() {
         fn detail(developer_mode: bool, viewer_id: i64) -> String {
             render_page("Cairnworld", true, move || {
-                view! { <WorldDetail
-                    world=World { id: 7, name: "Bread Thief".into(), owner_id: 1, developer_mode, seed: String::new(), ready: true, failure: None }
-                    members=vec![]
-                    invitations=vec![]
-                    viewer_id
-                    progress=crate::inspection::GenerationProgress { phase: "Complete".into(), inferences: 0, objects: String::new(), finished: true }
-                /> }
+                let page = world_page(viewer_id, developer_mode, true, vec![], vec![]);
+                view! { <WorldDetail page progress=crate::inspection::GenerationProgress { phase: "Complete".into(), inferences: 0, objects: String::new(), finished: true }/> }
             })
         }
 

@@ -731,7 +731,15 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   The world worker takes one step per stage after NPC steps (`Store::next_generation`,
   `Game::run_generation_step`, which has no inference limits; an interrupted step is closed
   without an error and runs again, and `World.failure` is set only once the stage is `failed`).
-  The world page shows `Store::generation_progress` in the `GenerationProgressPanel` island,
+  The world page and the landing page keep what they show up to date while open (`src/world_page.rs` holds the data
+  they share with the browser: `WorldPage` with its members and, for the owner, invitations, and `WorldLink`). A member's
+  page hears from `GET /world/{id}/changes/ws`, a signed-in user's landing page from `GET /changes/ws`: each sends
+  "changed" for every `Store::changes()` bump and nothing else (a member's socket ends once they stop being one), and the page
+  reads once when the socket opens, for what changed since it was rendered. The `WorldPageLive` and `LandingWorlds` islands
+  (`ui/world_page.rs`) then read `GET /world/{id}/page` (a member only) or `GET /worlds/list` (the user's own worlds) through
+  `refresh_when_changed` and redraw only when the data differs; their lists are plain mapped lists, since a keyed `<For>` did
+  not hydrate cleanly from server HTML. The generation panel no longer reloads the page when the world is ready: the
+  live page reads that itself. The world page shows `Store::generation_progress` in the `GenerationProgressPanel` island,
   kept current by the `/world/{id}/progress/ws` socket (a `ServerEvent::Progress`, like chat): the
   Questioner answers `questioner.example_questions` and `meta_questions` once (its
   history keeps them), then one `ask` turn: `ask_questions` runs the Storyteller inside the call

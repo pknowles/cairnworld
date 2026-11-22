@@ -40,6 +40,16 @@ async function forward(request, response, path = request.url, data) {
 // either leg are reported through the test's own HTTP `server` (the same
 // object `checkBrowser` already listens for "error" on), so a proxy failure
 // fails the check exactly like a forwarded HTTP request failure would.
+// The same for a page that opens several sockets: each address in `paths` is forwarded to itself.
+function forwardWebSockets(errorServer, ...paths) {
+  const forwards = new Map(paths.map(path => [path, forwardWebSocket(errorServer, path)]));
+  return (request, socket, head) => {
+    const forward = forwards.get(request.url);
+    assert.ok(forward, `a socket this check does not forward: ${request.url}`);
+    forward(request, socket, head);
+  };
+}
+
 function forwardWebSocket(errorServer, path, upstreamPath = path) {
     const upstreamUrl = fixture.base.replace(/^http/, "ws") + upstreamPath;
     return (request, socket, head) => {
@@ -138,4 +148,4 @@ async function checkBrowser(server, check) {
   }
 }
 
-module.exports = { fixture, forward, forwardWebSocket, checkBrowser };
+module.exports = { fixture, forward, forwardWebSocket, forwardWebSockets, checkBrowser };
