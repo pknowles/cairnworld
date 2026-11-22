@@ -1,6 +1,6 @@
-//! The continuous history Developer Mode scrolls: one chat's entries, then, past either end, the chat
+//! A GM's history, which Developer Mode scrolls: one chat's entries, then, past either end, the chat
 //! the path follows next, with a crossing row between them and links to the chats it did not follow
-//! (design.md's "Developer navigation").
+//! (design.md's "Developer navigation"). Each chat's entries are read by `chat_history`.
 //!
 //! A path is not the union of every ancestor. Where a chat continues several older chats (a merge) or
 //! several chats continue it (a split), the path takes the one with the most player characters, then
@@ -12,10 +12,7 @@ use std::{cmp::Reverse, collections::HashMap};
 
 use anyhow::{Context, Result, ensure};
 
-use super::{
-    Store,
-    history::{EntryKind, HistoryEntry},
-};
+use super::{Store, history::HistoryEntry};
 use crate::inspection::{
     ChatLink, ChatRelation, Crossing, HistoryCursor, HistoryPage, HistoryRow, Participants,
     PathBounds, PathWay,
@@ -82,11 +79,14 @@ impl Store {
         limit: i64,
     ) -> Result<HistoryPage> {
         self.inspecting(viewer_id, world_id).await?;
-        self.require_chat_in_world(chat_id, world_id).await?;
+        self.chat_in_world(chat_id, world_id).await?;
         ensure!(limit > 0, "a history page holds at least one row");
         let bounds = self.path_bounds().await?;
         let position = match entry_id {
-            Some(entry_id) => self.position_of_entry(chat_id, entry_id, bounds).await?,
+            Some(entry_id) => {
+                self.position_of_entry(chat_id, entry_id, bounds.upper_entry_id)
+                    .await?
+            }
             None => 0,
         };
         let start = self.enter_later(chat_id, position, bounds).await?;
@@ -114,7 +114,7 @@ impl Store {
         limit: i64,
     ) -> Result<HistoryPage> {
         self.inspecting(viewer_id, world_id).await?;
-        self.require_chat_in_world(cursor.chat_id, world_id).await?;
+        self.chat_in_world(cursor.chat_id, world_id).await?;
         ensure!(limit > 0, "a history page holds at least one row");
         let bounds = cursor.bounds;
         match cursor.way {
@@ -163,18 +163,24 @@ impl Store {
         loop {
             let through = at.exit.map(|exit| exit.through);
             let mut entries = self
-                .entries_after(at.chat_id, at.position, through, bounds, budget + 1)
+                .entries_after(
+                    at.chat_id,
+                    at.position,
+                    through,
+                    bounds.upper_entry_id,
+                    budget + 1,
+                )
                 .await?;
             let budget_len = usize::try_from(budget).context("a row budget is positive")?;
             if entries.len() > budget_len {
                 let next = entries[budget_len].position;
                 entries.truncate(budget_len);
-                rows.extend(self.entry_rows(entries).await?);
+                rows.extend(self.entry_rows(at.chat_id, entries).await?);
                 at.position = next;
                 return Ok((rows, Some(at.cursor(bounds))));
             }
             budget -= i64::try_from(entries.len()).context("entry count fits in i64")?;
-            rows.extend(self.entry_rows(entries).await?);
+            rows.extend(self.entry_rows(at.chat_id, entries).await?);
             let Some(exit) = at.exit else {
                 return Ok((rows, None));
             };
@@ -202,13 +208,13 @@ impl Store {
         let mut budget = limit;
         let earlier = loop {
             let mut entries = self
-                .entries_up_to(chat_id, position, bounds, budget + 1)
+                .entries_up_to(chat_id, position, bounds.upper_entry_id, budget + 1)
                 .await?;
             let budget_len = usize::try_from(budget).context("a row budget is positive")?;
             let more = entries.get(budget_len).map(|entry| entry.position);
             entries.truncate(budget_len);
             budget -= i64::try_from(entries.len()).context("entry count fits in i64")?;
-            newest_first.extend(self.entry_rows(entries).await?);
+            newest_first.extend(self.entry_rows(chat_id, entries).await?);
             if let Some(next) = more {
                 break Some(earlier_cursor(chat_id, next, bounds));
             }
@@ -374,69 +380,18 @@ impl Store {
         })
     }
 
-    /// The entries of `chat_id` from `position` to `through` (or the end), at most `limit`, in order.
-    async fn entries_after(
+    /// A chat's entries as rows of the path.
+    async fn entry_rows(
         &self,
         chat_id: i64,
-        position: i64,
-        through: Option<i64>,
-        bounds: PathBounds,
-        limit: i64,
-    ) -> Result<Vec<HistoryEntry>> {
-        let through = through.unwrap_or(i64::MAX);
-        sqlx::query!(
-            "SELECT id, position, kind FROM history_entry \
-             WHERE chat_id = ? AND position >= ? AND position <= ? AND id <= ? \
-             ORDER BY position LIMIT ?",
-            chat_id,
-            position,
-            through,
-            bounds.upper_entry_id,
-            limit,
-        )
-        .fetch_all(&self.pool)
-        .await
-        .with_context(|| format!("loading entries of chat {chat_id}"))?
-        .into_iter()
-        .map(|row| entry_of(row.id, chat_id, row.position, &row.kind))
-        .collect()
-    }
-
-    /// The entries of `chat_id` at or before `position`, newest first, at most `limit`.
-    async fn entries_up_to(
-        &self,
-        chat_id: i64,
-        position: i64,
-        bounds: PathBounds,
-        limit: i64,
-    ) -> Result<Vec<HistoryEntry>> {
-        sqlx::query!(
-            "SELECT id, position, kind FROM history_entry \
-             WHERE chat_id = ? AND position <= ? AND id <= ? \
-             ORDER BY position DESC LIMIT ?",
-            chat_id,
-            position,
-            bounds.upper_entry_id,
-            limit,
-        )
-        .fetch_all(&self.pool)
-        .await
-        .with_context(|| format!("loading earlier entries of chat {chat_id}"))?
-        .into_iter()
-        .map(|row| entry_of(row.id, chat_id, row.position, &row.kind))
-        .collect()
-    }
-
-    async fn entry_rows(&self, entries: Vec<HistoryEntry>) -> Result<Vec<HistoryRow>> {
-        let mut rows = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let chat_id = entry.chat_id;
-            rows.push(HistoryRow::Entry {
-                chat_id,
-                entry: self.resolve_raw_history_entry(entry).await?,
-            });
-        }
-        Ok(rows)
+        entries: Vec<HistoryEntry>,
+    ) -> Result<Vec<HistoryRow>> {
+        Ok(self
+            .resolve_entries(entries)
+            .await?
+            .into_iter()
+            .map(|entry| HistoryRow::Entry { chat_id, entry })
+            .collect())
     }
 
     /// The newest chat and entry now, read together so they describe one moment.
@@ -453,70 +408,6 @@ impl Store {
             upper_entry_id: row.upper_entry_id,
         })
     }
-
-    async fn position_of_entry(
-        &self,
-        chat_id: i64,
-        entry_id: i64,
-        bounds: PathBounds,
-    ) -> Result<i64> {
-        sqlx::query_scalar!(
-            "SELECT position FROM history_entry WHERE id = ? AND chat_id = ? AND id <= ?",
-            entry_id,
-            chat_id,
-            bounds.upper_entry_id,
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .context("finding a history entry")?
-        .with_context(|| format!("history entry {entry_id} is not in chat {chat_id}"))
-    }
-
-    async fn require_chat_in_world(&self, chat_id: i64, world_id: i64) -> Result<()> {
-        let found = sqlx::query_scalar!(
-            "SELECT 1 FROM chat JOIN agent ON agent.id = chat.agent_id \
-             WHERE chat.id = ? AND agent.world_id = ?",
-            chat_id,
-            world_id,
-        )
-        .fetch_optional(&self.pool)
-        .await
-        .context("checking a chat's world")?;
-        ensure!(found.is_some(), "chat {chat_id} is not in world {world_id}");
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-impl Store {
-    /// A chat's own entries, read the way the browser does: a window, then each later page until the
-    /// chat ends, which is where the path reaches a crossing or its end.
-    pub(crate) async fn chat_entries(
-        &self,
-        viewer_id: i64,
-        world_id: i64,
-        chat_id: i64,
-        page_size: i64,
-    ) -> Result<Vec<crate::inspection::RawHistoryEntry>> {
-        let mut page = self
-            .history_window(viewer_id, world_id, chat_id, None, page_size)
-            .await?;
-        let mut entries = Vec::new();
-        loop {
-            for row in page.rows {
-                match row {
-                    HistoryRow::Entry { entry, .. } => entries.push(entry),
-                    HistoryRow::Crossing(_) => return Ok(entries),
-                }
-            }
-            let Some(cursor) = page.later else {
-                return Ok(entries);
-            };
-            page = self
-                .history_continue(viewer_id, world_id, cursor, page_size)
-                .await?;
-        }
-    }
 }
 
 fn earlier_cursor(chat_id: i64, position: i64, bounds: PathBounds) -> HistoryCursor {
@@ -526,15 +417,6 @@ fn earlier_cursor(chat_id: i64, position: i64, bounds: PathBounds) -> HistoryCur
         bounds,
         way: PathWay::Earlier,
     }
-}
-
-fn entry_of(id: i64, chat_id: i64, position: i64, kind: &str) -> Result<HistoryEntry> {
-    Ok(HistoryEntry {
-        id,
-        chat_id,
-        position,
-        kind: EntryKind::parse(kind)?,
-    })
 }
 
 #[cfg(test)]
@@ -877,9 +759,9 @@ mod tests {
         assert_eq!(shown(&f.whole(root, 2).await), expected);
     }
 
-    /// A player's or NPC's history is one chat with no sources: a plain scroll with no crossing.
+    /// A GM chat nothing split from or merged into has no crossing: only its own entries.
     #[tokio::test]
-    async fn a_chat_with_no_sources_is_only_its_own_entries_at_any_page_size() {
+    async fn a_gm_chat_with_no_neighbours_is_only_its_own_entries_at_any_page_size() {
         let f = Fixture::new("path-lone").await;
         let texts = ["n0", "n1", "n2", "n3", "n4"];
         let lone = f.chat("npc", &[], &texts, &[]).await;

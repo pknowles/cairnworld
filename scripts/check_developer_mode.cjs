@@ -212,8 +212,8 @@ checkBrowser(server, async (tab, port) => {
 
   // An open raw history is a live view too: the fixture's otherwise-untyped
   // agent receives a real inference through Store's browser-only driver.
-  // Its Changed event must refetch the currently open history without a
-  // manual close/reopen.
+  // Its Changed event must add what changed to the currently open history,
+  // without a manual close/reopen and without losing what was already shown.
   await tab.locator("aside").getByText("Agents", { exact: true }).click();
   const liveHistoryResponse = tab.waitForResponse(r => r.url().includes(`/inspect/history?chat=${fixture.live_chat_id}`));
   // The agents are listed in the order they were made, and the live one was made first.
@@ -221,9 +221,11 @@ checkBrowser(server, async (tab, port) => {
   assert.equal((await liveHistoryResponse).status(), 200);
   await tab.locator("aside").getByText("I am ready for a live inspection test.", { exact: true }).waitFor();
   const historyInferenceId = await startLiveInference();
-  const liveHistoryRefresh = tab.waitForResponse(r => r.url().includes(`/inspect/history?chat=${fixture.live_chat_id}`));
+  const liveHistoryRefresh = tab.waitForResponse(r => r.url().includes(`/inspect/history/linear?chat=${fixture.live_chat_id}`));
   await finishLiveInference(historyInferenceId);
   assert.equal((await liveHistoryRefresh).status(), 200, "a Changed event refreshes an already-open agent history");
+  await tab.locator("aside").getByText("Live reply.", { exact: true }).waitFor();
+  assert.equal(await tab.locator("aside").getByText("I am ready for a live inspection test.", { exact: true }).count(), 1, "the message already shown is shown once");
 
   // The fixture split its starting group in two: the GM the split closed and one new GM per
   // resulting group each have their own chat, listed under the group they are the GM of.

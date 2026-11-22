@@ -6,12 +6,40 @@ use leptos::prelude::*;
 
 use super::{
     InspectSelection, agent_by_chat,
-    history::{ChatHeading, EntryRow, HistoryList},
+    history::{
+        ChatHeading, EntryRow, HistoryItem, HistoryList, Reopen, entry_key, reopen_of_entry,
+    },
 };
 use crate::{
     chat_graph_state::participants_label,
     inspection::{AgentInfo, ChatLink, ChatRelation, Crossing, HistoryPage, HistoryRow},
 };
+
+impl HistoryItem for HistoryRow {
+    fn key(&self) -> String {
+        match self {
+            HistoryRow::Entry { chat_id, entry } => format!("{chat_id}-{}", entry_key(entry)),
+            HistoryRow::Crossing(crossing) => {
+                let others: Vec<i64> = crossing
+                    .alternatives
+                    .iter()
+                    .map(|link| link.chat_id)
+                    .collect();
+                format!(
+                    "crossing-{}-{}-{others:?}",
+                    crossing.earlier_chat_id, crossing.later_chat_id
+                )
+            }
+        }
+    }
+
+    fn reopen_at(&self, _own_chat_id: i64) -> Option<Reopen> {
+        match self {
+            HistoryRow::Entry { chat_id, entry } => reopen_of_entry(*chat_id, entry),
+            HistoryRow::Crossing(_) => None,
+        }
+    }
+}
 
 #[component]
 pub(super) fn GmHistoryView(
@@ -20,14 +48,18 @@ pub(super) fn GmHistoryView(
     page: HistoryPage,
     agents: RwSignal<Vec<AgentInfo>>,
     selection: RwSignal<Option<InspectSelection>>,
+    changed: RwSignal<u64>,
 ) -> impl IntoView {
     view! {
         <div class="flex flex-col gap-3">
             <ChatHeading chat_id agents/>
             <HistoryList
                 world_id
+                chat_id
+                form="path"
                 page
                 selection
+                changed
                 row=move |row| match row {
                     HistoryRow::Entry { chat_id, entry } => view! { <EntryRow chat_id entry agents selection/> }.into_any(),
                     HistoryRow::Crossing(crossing) => view! { <CrossingRow crossing agents selection/> }.into_any(),

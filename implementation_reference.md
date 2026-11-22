@@ -59,7 +59,7 @@ constraints are enforced by the implementation:
   for a summary's source-inference link.
 - `store::history::AgentChat` carries validated ownership through turns,
   agent turns, deferred compaction and replay. A browser-selected chat is checked
-  against its world by `history_window`/`history_continue`; stored jobs decode ownership from their history chat.
+  against its world by `chat_in_world` (`store/chat_history.rs`); stored jobs decode ownership from their history chat.
   The connection-based `chat_for_agent` query also works inside transactions.
   `reach()` supplies the shared bounded traversal.
 
@@ -342,7 +342,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   and `RunOutcome.result` keeps the original `anyhow::Error` (not a
   re-wrapped string) so a caller can still `downcast_ref::<ContextCapacityExceeded>`
   through it.
-- `resolve_raw_history_entry` resolves each history entry's payload for `store/history_path.rs`'s rows
+- `resolve_raw_history_entry` resolves each history entry's payload for `store/chat_history.rs`'s pages
   (message, summary activation, or an inference that is not in the chat). A failed inference resolves its own
   real `inference.id` (not the `history_entry.id` primary key its row shares) as the ID a browser
   inference-view link must name.
@@ -365,8 +365,14 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   chats' exact sources with no line left over; `scripts/check_chat_graph.cjs` repeats that trace from the
   page's own SVG against the server's real sources, checks each label is level with its dot, and saves
   `target/tmp/chat-graph.png`.
-  `store/history_path.rs` serves the continuous history Developer Mode scrolls (`GET
-  /world/{id}/inspect/history?chat=&entry=` opens a window, `?after=<HistoryCursor json>` continues one end):
+  `store/chat_history.rs` reads a chat's history for Developer Mode in the form its kind of chat has: `Store::open_history`
+  (`GET /world/{id}/inspect/history?chat=&entry=`) answers `HistoryWindow::Linear` for a player, NPC or role agent and
+  `HistoryWindow::Path` for a GM (a chat with an interaction group). A player, NPC or role agent has one chat that never
+  splits or merges, so `linear_window`/`linear_continue` (`GET .../inspect/history/linear`, `?chat=&entry=` opens,
+  `?after=<LinearCursor json>` continues one end) read only its entries as a `LinearPage{rows, earlier, later}`
+  with plain position cursors, and a window keeps reading on to entries made after it opened. It also holds the
+  entry reads the path uses (`entries_after`, `entries_up_to`). `store/history_path.rs` composes them for a GM's
+  chat (`GET .../inspect/history/path`, `?after=<HistoryCursor json>`):
   `HistoryPage{rows, earlier, later}` where a row is a chat's entry or a `Crossing{earlier_chat_id,
   later_chat_id, alternatives}` linking the chats the path did not follow. At a split or merge the path takes
   the chat with the most recorded player characters, then the most characters (`chat_participant`, or the
@@ -376,8 +382,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   data; a page holds at most its limit of rows plus the crossing that ends it, so a chain of empty chats
   still ends a page. Every request rechecks Developer Mode, membership and that the cursor's chat is in
   the world, and an exit must be a real edge. `chat_source_by_source` (migration 0032) serves the forward
-  lookup. A player, NPC or role agent's chat has no sources or successors, so its path is only its own
-  entries; `Store::chat_entries` (tests) reads a chat's own entries the way the browser does.
+  lookup. `Store::chat_entries` (tests) reads a chat's own entries the way the browser does.
   `AgentInfo` (the agent list, `world_agents`) carries each agent's one chat (`chat_one_per_agent`), which is how
   the browser goes from an agent to its history. The list names a GM `Game Master - <interaction_group name>`,
   the name recorded when its chat closed.
@@ -463,7 +468,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   calls first - it requires an active membership and the toggle on, so a
   disabled world or a removed member is rejected before any data query. The
   world-scoped queries `world_chat_turns` (cursor-paged), `chat_turn_tree`,
-  `inference_evidence`, `world_agents`, `history_window`/`history_continue`
+  `inference_evidence`, `world_agents`, `open_history`/`linear_continue`/`history_continue`
   (cursor-paged over a chat's ordered history entries - see above) and `world_objects` (world,
   character, location, item and path families with their notes - current
   state, never a `PromptPart`) each reject a record from another world by name.
@@ -1113,16 +1118,20 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
     anywhere (turn view, agent history) opens this, matching "messages in the
     debug view should link to an inference view."
   - The chat history view (`InspectSelection::History{chat_id, entry_id}`, URL `?inspect=history&chat=&entry=`;
-    `ChatHistory` in `ui/history.rs`) fetches `/world/{id}/inspect/history?chat=&entry=` and shows the chat by
-    the kind of its agent, in layers. `HistoryList` knows nothing about what a row shows: it loads the page above
-    or below when `ui/sentinel.rs`'s `watch_sentinel` (also used by the chat graph) sees its
-    `IntersectionObserver` sentinel, with `HistoryCursor` continuations; rows are keyed by chat and entry so a row
-    already shown is kept, a page opened at an entry scrolls that entry into view first, and rows added above
-    keep what was on screen where it was (`scripts/check_history_scroll.cjs` holds that request and measures a row
-    before and after). A caller passes the row renderer. A player, NPC or role agent is one chat, shown by
-    `AgentHistoryView` with entries only. A GM chat is shown by `ui/gm_history.rs`'s `GmHistoryView`, which
-    adds a crossing row (`data-crossing`) where the path passes into another chat, naming both chats' groups
-    with a button (`data-alternative-chat`) for each chat the path did not follow. Both share the entry rows
+    `HistoryWindow` from the server picks the view) fetches `/world/{id}/inspect/history?chat=&entry=` and shows the
+    chat in layers. `ui/history.rs`'s `HistoryList` is generic over a form's rows and cursors (`HistoryItem`) and
+    knows nothing about what a row shows: it loads the page above or below from its form's route when
+    `ui/sentinel.rs`'s `watch_sentinel` (also used by the chat graph) sees its `IntersectionObserver` sentinel; rows
+    are keyed by what they show so a row already shown is kept, a page opened at an entry scrolls that entry into
+    view first, and rows added above keep what was on screen where it was (`scripts/check_history_scroll.cjs`
+    holds that request and measures a row before and after). A world change does not reload an open history:
+    `LiveInspector` counts it and the list reads again from its earliest still-running inference, or else its
+    last entry, to the end, leaving the rows before it and the scroll position alone (the same script adds a
+    reply to the long chat and checks both). A caller passes the row renderer. A player, NPC or role agent is one
+    chat, shown by `AgentHistoryView` with entries only. A GM chat is shown by `ui/gm_history.rs`'s
+    `GmHistoryView`, which implements `HistoryItem` for path rows and adds a crossing row (`data-crossing`) where
+    the path passes into another chat, naming both chats' groups with a button (`data-alternative-chat`) for each
+    chat the path did not follow. Both share the entry rows
     (raw messages with compaction summaries and inference failures inlined where they occurred) and the
     headline, the chat's agent. A summary entry's heading names every one of its `covered_ranges` as
     `chat {id} #{first}-#{last}` - each range's own chat_id and

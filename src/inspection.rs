@@ -562,13 +562,42 @@ pub enum HistoryRow {
     Crossing(Crossing),
 }
 
-/// Rows of a history path in reading order, oldest first, with where each end continues. Opening a
-/// window returns both; a continuation returns the end it was asked for.
+/// Rows of a history in reading order, oldest first, with where each end continues. Opening a window
+/// returns both ends; a continuation returns the end it was asked for.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct HistoryPage {
-    pub rows: Vec<HistoryRow>,
-    pub earlier: Option<HistoryCursor>,
-    pub later: Option<HistoryCursor>,
+pub struct Page<Row, Cursor> {
+    pub rows: Vec<Row>,
+    pub earlier: Option<Cursor>,
+    pub later: Option<Cursor>,
+}
+
+/// A GM chat's history: a path across chats, with crossings between them.
+pub type HistoryPage = Page<HistoryRow, HistoryCursor>;
+
+/// A player, NPC or role agent's chat history: the entries of the one chat.
+pub type LinearPage = Page<RawHistoryEntry, LinearCursor>;
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    Earlier,
+    Later,
+}
+
+/// Where one end of a linear chat's window resumes: the position to read next in `Later`, or the highest
+/// position still to read in `Earlier`.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct LinearCursor {
+    pub chat_id: i64,
+    pub position: i64,
+    pub direction: Direction,
+}
+
+/// What opening a chat's history gives, by the kind of chat it is.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub enum HistoryWindow {
+    Linear(LinearPage),
+    Path(HistoryPage),
 }
 
 /// A stable object kind. Together with the database id this identifies one

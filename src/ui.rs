@@ -15,7 +15,7 @@ mod sentinel;
 #[cfg(feature = "hydrate")]
 use {
     crate::inspection::{
-        AgentInfo, ChatGraphPage, ChatTurnInspection, ChatTurnNode, Content, HistoryPage,
+        AgentInfo, ChatGraphPage, ChatTurnInspection, ChatTurnNode, Content, HistoryWindow,
         MessageContent, MessageOrigin, RecordedAction, RecordedInference, RecordedOutcome, Request,
         Response, Role, ToolCall, WorldObjects,
     },
@@ -381,7 +381,7 @@ enum InspectData {
     Inference(RecordedInference),
     History {
         chat_id: i64,
-        page: HistoryPage,
+        window: HistoryWindow,
     },
     Agents(Vec<AgentInfo>),
     Chats(ChatGraphPage),
@@ -636,7 +636,7 @@ fn fetch_selection(
                     .unwrap_or_default()
             ),
             "chat history",
-            move |page| apply(InspectData::History { chat_id, page }),
+            move |window| apply(InspectData::History { chat_id, window }),
             state.error,
         ),
         InspectSelection::Agents => fetch_json(
@@ -689,9 +689,9 @@ fn changed_matches(
         }
         InspectData::Inference(inference) => inference_id == Some(inference.id),
         // A history page is a durable timeline for this world. Changed
-        // events do not carry every affected chat, so refresh an open
-        // history for any committed world change rather than leaving it
-        // stale until the developer reopens it.
+        // events do not carry every affected chat, so an open history is
+        // told of any committed world change rather than left stale until
+        // the developer reopens it.
         InspectData::History { .. } => true,
         InspectData::Objects(_) => true,
         InspectData::Agents(_) => false,
@@ -710,6 +710,8 @@ struct LiveInspector {
     resync_notice: RwSignal<Option<String>>,
     /// Identifies which chat an agent's inference belongs to.
     agents: RwSignal<Vec<AgentInfo>>,
+    /// Counts the changes an open history is to read; see `history::HistoryList`.
+    history_changed: RwSignal<u64>,
     fetch: FetchState,
 }
 
@@ -743,8 +745,13 @@ impl LiveInspector {
         }
     }
 
-    /// Fetch `selected` again for the current generation.
+    /// Fetch `selected` again for the current generation. An open history is not fetched again: it
+    /// keeps what the developer has scrolled through and reads what changed itself.
     fn refetch(self, selected: InspectSelection) {
+        if matches!(selected, InspectSelection::History { .. }) {
+            self.history_changed.update(|changes| *changes += 1);
+            return;
+        }
         let for_generation = self.fetch.generation.get_untracked();
         fetch_selection(self.world_id, selected, for_generation, self.fetch);
     }
@@ -962,6 +969,8 @@ fn inspect_pane(
     // live turn does not change.
     #[cfg(feature = "hydrate")]
     let live_tokens = RwSignal::new(std::collections::HashMap::<i64, String>::new());
+    #[cfg(feature = "hydrate")]
+    let history_changed = RwSignal::new(0u64);
     // Bumped on every selection change; an in-flight fetch tags itself with
     // the generation active when it started and is discarded on arrival if
     // the pane has since moved on (design.md: "a response applies only to
@@ -1049,6 +1058,7 @@ fn inspect_pane(
             live_tokens,
             resync_notice,
             agents,
+            history_changed,
             fetch: fetch_state,
         };
         Effect::new(move |_| {
@@ -1189,8 +1199,11 @@ fn inspect_pane(
                         Some(InspectData::Inference(inference)) => view! {
                             <InferenceCard inference selection agents live_tokens/>
                         }.into_any(),
-                        Some(InspectData::History { chat_id, page }) => view! {
-                            <history::ChatHistory world_id chat_id page agents selection/>
+                        Some(InspectData::History { chat_id, window: HistoryWindow::Linear(page) }) => view! {
+                            <history::AgentHistoryView world_id chat_id page agents selection changed=history_changed/>
+                        }.into_any(),
+                        Some(InspectData::History { chat_id, window: HistoryWindow::Path(page) }) => view! {
+                            <gm_history::GmHistoryView world_id chat_id page agents selection changed=history_changed/>
                         }.into_any(),
                         Some(InspectData::Agents(agents)) => view! {
                             <AgentsList agents selection/>

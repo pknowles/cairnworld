@@ -1,70 +1,44 @@
-//! Developer Mode's chat history, in layers. `HistoryList` scrolls and loads rows in both directions
-//! along the server's history path (`/inspect/history`) and knows nothing about what a row shows; the
-//! entry rows are shared. A player, NPC or role agent's chat is one linear chat, shown by
-//! `AgentHistoryView` with entries only. A GM chat's path can split and merge, so `gm_history` shows it
-//! with crossing rows; nothing about crossings is here. `ChatHistory` picks between them by the agent.
+//! Developer Mode's chat history, in layers. `HistoryList` scrolls and loads rows in both directions and
+//! knows nothing about what a row shows; the entry rows are shared. A player, NPC or role agent's chat is
+//! one chat that never splits or merges, so `AgentHistoryView` shows its entries and nothing else. A GM's
+//! chat runs on into other chats where its group split or merged, so `gm_history` shows that path with
+//! crossing rows; nothing about crossings is here. The server says which a chat is when it opens it
+//! (`HistoryWindow`), and each form has its own route for the pages that follow.
 
 use std::rc::Rc;
 
 use leptos::prelude::*;
+use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
     CompactionCard, ContentBlock, EmptyResponse, InspectSelection, agent_by_chat, agent_info_label,
-    fetch_json, gm_history::GmHistoryView, message_label, sentinel::watch_sentinel,
+    fetch_json, message_label, sentinel::watch_sentinel,
 };
 use crate::inspection::{
-    AgentInfo, HistoryCursor, HistoryPage, HistoryRow, MessageContent, MessageOrigin, PathWay,
-    RawHistoryEntry, Role,
+    AgentInfo, Direction, LinearPage, MessageContent, MessageOrigin, Page, RawHistoryEntry, Role,
 };
-
-/// A chat's history, by the kind of agent it belongs to.
-#[component]
-pub(super) fn ChatHistory(
-    world_id: i64,
-    chat_id: i64,
-    page: HistoryPage,
-    agents: RwSignal<Vec<AgentInfo>>,
-    selection: RwSignal<Option<InspectSelection>>,
-) -> impl IntoView {
-    // Only a GM's chat can cross into another; the agent list says whose chat this is.
-    let is_gm = Memo::new(move |_| {
-        agents.with(|agents| agent_by_chat(chat_id, agents).map(|agent| agent.role == "gm"))
-    });
-    move || match is_gm.get() {
-        None => view! { <p class="text-sm text-base-content/60">"Loading agent…"</p> }.into_any(),
-        Some(true) => {
-            view! { <GmHistoryView world_id chat_id page=page.clone() agents selection/> }
-                .into_any()
-        }
-        Some(false) => {
-            view! { <AgentHistoryView world_id chat_id page=page.clone() agents selection/> }
-                .into_any()
-        }
-    }
-}
 
 /// The history of a player, NPC or role agent: one chat, so only entries.
 #[component]
-fn AgentHistoryView(
+pub(super) fn AgentHistoryView(
     world_id: i64,
     chat_id: i64,
-    page: HistoryPage,
+    page: LinearPage,
     agents: RwSignal<Vec<AgentInfo>>,
     selection: RwSignal<Option<InspectSelection>>,
+    changed: RwSignal<u64>,
 ) -> impl IntoView {
     view! {
         <div class="flex flex-col gap-3">
             <ChatHeading chat_id agents/>
             <HistoryList
                 world_id
+                chat_id
+                form="linear"
                 page
                 selection
-                row=move |row| match row {
-                    HistoryRow::Entry { chat_id, entry } => view! { <EntryRow chat_id entry agents selection/> }.into_any(),
-                    HistoryRow::Crossing(_) => view! {
-                        <li class="alert alert-error text-sm">"A chat with no neighbouring chats has a crossing."</li>
-                    }.into_any(),
-                }
+                changed
+                row=move |entry| view! { <EntryRow chat_id entry agents selection/> }
             />
         </div>
     }
@@ -83,17 +57,83 @@ pub(super) fn ChatHeading(chat_id: i64, agents: RwSignal<Vec<AgentInfo>>) -> imp
     }
 }
 
-/// The rows of a history opened on `page`, each shown by `row`. Rows added above keep what is on screen
-/// where it is.
+/// What a list needs to know of its rows.
+pub(super) trait HistoryItem: Clone + Send + Sync + 'static {
+    /// What identifies the row as it is shown, so a row already shown is kept and not drawn again when
+    /// pages are added around it, and a row that has changed is drawn again.
+    fn key(&self) -> String;
+    /// Where the history can be opened at to read from this row, if it can; `own_chat_id` is the list's
+    /// chat, for rows that do not say which chat they are of.
+    fn reopen_at(&self, own_chat_id: i64) -> Option<Reopen>;
+}
+
+/// A place a history can be opened at.
+pub(super) struct Reopen {
+    chat_id: i64,
+    entry_id: i64,
+    /// An inference that has not finished, so the row may change.
+    running: bool,
+}
+
+/// The place for an entry, which only messages and inferences have: a summary's own `id` is not its
+/// entry's.
+pub(super) fn reopen_of_entry(chat_id: i64, entry: &RawHistoryEntry) -> Option<Reopen> {
+    match entry {
+        RawHistoryEntry::Message { id, .. } => Some(Reopen {
+            chat_id,
+            entry_id: *id,
+            running: false,
+        }),
+        RawHistoryEntry::Inference {
+            history_entry_id,
+            running,
+            ..
+        } => Some(Reopen {
+            chat_id,
+            entry_id: *history_entry_id,
+            running: *running,
+        }),
+        RawHistoryEntry::Summary { .. } => None,
+    }
+}
+
+/// The identity of an entry as it is shown.
+pub(super) fn entry_key(entry: &RawHistoryEntry) -> String {
+    match entry {
+        RawHistoryEntry::Message { id, .. } => format!("message-{id}"),
+        RawHistoryEntry::Summary { id, .. } => format!("summary-{id}"),
+        RawHistoryEntry::Inference { id, running, .. } => format!("inference-{id}-{running}"),
+    }
+}
+
+impl HistoryItem for RawHistoryEntry {
+    fn key(&self) -> String {
+        entry_key(self)
+    }
+
+    fn reopen_at(&self, own_chat_id: i64) -> Option<Reopen> {
+        reopen_of_entry(own_chat_id, self)
+    }
+}
+
+/// The rows of a history opened on `page`, each shown by `row`; `form` is the route that serves the
+/// pages after it. Rows added above keep what is on screen where it is. When `changed` counts up, the world
+/// changed: the rows from the earliest one that can still change to the end are read again, and the rows
+/// before them are left alone.
 #[component]
-pub(super) fn HistoryList<R, V>(
+pub(super) fn HistoryList<Row, Cursor, V, R>(
     world_id: i64,
-    page: HistoryPage,
+    chat_id: i64,
+    form: &'static str,
+    page: Page<Row, Cursor>,
     selection: RwSignal<Option<InspectSelection>>,
+    changed: RwSignal<u64>,
     row: R,
 ) -> impl IntoView
 where
-    R: Fn(HistoryRow) -> V + Send + Clone + 'static,
+    Row: HistoryItem + DeserializeOwned,
+    Cursor: Serialize + DeserializeOwned + Clone + Send + Sync + 'static,
+    R: Fn(Row) -> V + Send + Clone + 'static,
     V: IntoView + 'static,
 {
     let rows = RwSignal::new(page.rows);
@@ -118,17 +158,17 @@ where
             .and_then(|list| list.closest("aside").ok().flatten())
     };
     // A reply can arrive after the pane shows another view, which drops this view's signals.
-    let load = Rc::new(move |cursor: HistoryCursor| {
+    let load = Rc::new(move |cursor: Cursor, direction: Direction| {
         loading.set(true);
         let query = serde_json::to_string(&cursor).expect("a history cursor serializes");
         let encoded = js_sys::encode_uri_component(&query);
         let height_before = pane().map(|pane| pane.scroll_height());
         fetch_json(
-            format!("/world/{world_id}/inspect/history?after={encoded}"),
+            format!("/world/{world_id}/inspect/history/{form}?after={encoded}"),
             "history page",
-            move |page: HistoryPage| {
-                match cursor.way {
-                    PathWay::Earlier => {
+            move |page: Page<Row, Cursor>| {
+                match direction {
+                    Direction::Earlier => {
                         rows.try_update(|rows| {
                             rows.splice(0..0, page.rows);
                         });
@@ -142,7 +182,7 @@ where
                             });
                         }
                     }
-                    PathWay::Later { .. } => {
+                    Direction::Later => {
                         rows.try_update(|rows| rows.extend(page.rows));
                         later.try_set(page.later);
                     }
@@ -170,7 +210,46 @@ where
         }
     });
 
-    for (sentinel, cursor) in [(top, earlier), (bottom, later)] {
+    // A change in the world. Paging and this read both change the rows, so one waits for the other, and
+    // a change that arrives meanwhile is read once this one has landed.
+    let seen = RwSignal::new(changed.get_untracked());
+    Effect::new(move |_| {
+        let latest = changed.get();
+        if loading.get() || latest == seen.get_untracked() {
+            return;
+        }
+        seen.set(latest);
+        loading.set(true);
+        let from = rows.with_untracked(|rows| refresh_point(rows, chat_id));
+        let url = match &from {
+            Some((_, at)) => format!(
+                "/world/{world_id}/inspect/history/{form}?chat={}&entry={}",
+                at.chat_id, at.entry_id
+            ),
+            None => format!("/world/{world_id}/inspect/history/{form}?chat={chat_id}"),
+        };
+        fetch_json(
+            url,
+            "history update",
+            move |page: Page<Row, Cursor>| {
+                rows.try_update(|rows| {
+                    rows.truncate(from.as_ref().map_or(0, |(index, _)| *index));
+                    rows.extend(page.rows);
+                });
+                later.try_set(page.later);
+                if from.is_none() {
+                    earlier.try_set(page.earlier);
+                }
+                loading.try_set(false);
+            },
+            load_error,
+        );
+    });
+
+    for (sentinel, cursor, direction) in [
+        (top, earlier, Direction::Earlier),
+        (bottom, later, Direction::Later),
+    ] {
         let load = load.clone();
         watch_sentinel(
             sentinel,
@@ -178,7 +257,7 @@ where
             loading,
             move || {
                 if let Some(cursor) = cursor.get_untracked() {
-                    load(cursor);
+                    load(cursor, direction);
                 }
             },
             load_error,
@@ -190,7 +269,7 @@ where
         <div class="flex flex-col gap-2">
             <div node_ref=top class="h-px" aria-hidden="true"></div>
             <ul node_ref=list class="flex flex-col gap-1 text-sm">
-                <For each=move || rows.get() key=row_key children=row/>
+                <For each=move || rows.get() key=|row: &Row| row.key() children=row/>
             </ul>
             <div node_ref=bottom class="h-px" aria-hidden="true"></div>
             {move || loading.get().then(|| view! { <div class="text-center text-xs text-base-content/60">"Loading…"</div> })}
@@ -201,21 +280,18 @@ where
     }
 }
 
-/// What identifies a row, so a row already shown is kept and not drawn again when pages are added around it.
-fn row_key(row: &HistoryRow) -> String {
-    match row {
-        HistoryRow::Entry { chat_id, entry } => match entry {
-            RawHistoryEntry::Message { id, .. } => format!("message-{chat_id}-{id}"),
-            RawHistoryEntry::Summary { id, .. } => format!("summary-{chat_id}-{id}"),
-            RawHistoryEntry::Inference { id, .. } => format!("inference-{chat_id}-{id}"),
-        },
-        HistoryRow::Crossing(crossing) => {
-            format!(
-                "crossing-{}-{}",
-                crossing.earlier_chat_id, crossing.later_chat_id
-            )
-        }
-    }
+/// Where a read after a change starts: the index of the row in `rows` and the place to open at; `None`
+/// when no row can be opened at, which reads everything again. An inference that is still running may
+/// finish, so the earliest of those, or else the last row there is a place to open at.
+fn refresh_point<Row: HistoryItem>(rows: &[Row], own_chat_id: i64) -> Option<(usize, Reopen)> {
+    let openable = || {
+        rows.iter()
+            .enumerate()
+            .filter_map(|(index, row)| row.reopen_at(own_chat_id).map(|at| (index, at)))
+    };
+    openable()
+        .find(|(_, at)| at.running)
+        .or_else(|| openable().last())
 }
 
 /// An entry of a chat: its raw messages, with compaction summaries and inference failures where they

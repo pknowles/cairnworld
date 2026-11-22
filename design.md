@@ -638,6 +638,10 @@ Reuse `chat.id` for chat IDs and filter worlds through the existing `chat.agent_
 `agent.world_id` relationship. The inspector does not require another world column or composite
 agent/world foreign key. Measure SQL work separately from loaded rows and page size.
 
+A player, NPC or role agent's history is that agent's one chat, which never splits
+or merges, so it is read and shown as plain paged entries. A GM's history is
+composed on that, adding what follows. Nothing of crossings is in the linear form.
+
 Message history scrolls continuously across chats along a path, independently
 of graph paging. At a fork choose by recorded PC participants, then total
 participants; either path is valid after a final tie. Preserve that chosen edge
