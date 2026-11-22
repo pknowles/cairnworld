@@ -6,6 +6,7 @@ pub mod chat_graph_layout;
 pub mod chat_graph_state;
 pub mod inspection;
 pub mod ui;
+pub mod world_page;
 
 /// Entry point required by Leptos's generated islands loader.
 #[cfg(feature = "hydrate")]

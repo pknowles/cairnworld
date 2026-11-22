@@ -348,8 +348,8 @@ before its fix.
   | Inspector: agent list | live: `DataChanged`, merged by id | already live |
   | Inspector: chat graph | live: `DataChanged`, newer chats and held current chats merged by id | already live |
   | Inspector: object browser | live: `DataChanged`, rows keyed by content | already live |
-  | World page: member list, invitation list (owner), status badge | rendered once on the server | update as members join or leave, invitations are made or used, and the world finishes |
-  | Landing page: the signed-in user's worlds | rendered once on the server | update as worlds are made or finish |
+  | World page: member list, invitation list (owner), status badge | live: change socket, `/world/{id}/page` | already live (the page also no longer reloads itself when generation finishes; the fixture cannot finish a world, so that moment is not exercised by a check) |
+  | Landing page: the signed-in user's worlds | live: change socket, `/worlds/list` | already live |
 
 - How a view learns of new data (a design choice, 2026-11-22; the alternatives were checked against
   coding_standards.md): the server cannot announce a change today unless a model call finishes

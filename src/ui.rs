@@ -13,6 +13,8 @@ mod history;
 mod refresh;
 #[cfg(feature = "hydrate")]
 mod sentinel;
+mod world_page;
+pub use world_page::{LandingWorlds, WorldPageLive};
 
 #[cfg(feature = "hydrate")]
 use {
@@ -2073,21 +2075,21 @@ fn ObjectRow(object: GameObject, selection: RwSignal<Option<InspectSelection>>) 
     }
 }
 
-/// What identifies an object as the list shows it: which one it is and everything about it, so a row that has
-/// not changed is kept and one that has is drawn again.
+/// What identifies a row as a list shows it: which one it is and everything about it, so a row that has not
+/// changed is kept and one that has is drawn again.
 #[cfg(feature = "hydrate")]
-fn object_key(object: &GameObject) -> String {
+fn content_key(kind: &str, id: i64, value: &impl serde::Serialize) -> String {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    serde_json::to_string(object)
-        .expect("a game object serializes")
+    serde_json::to_string(value)
+        .expect("a row serializes")
         .hash(&mut hasher);
-    format!(
-        "{}-{}-{:x}",
-        object.object_type.as_str(),
-        object.id,
-        hasher.finish()
-    )
+    format!("{kind}-{id}-{:x}", hasher.finish())
+}
+
+#[cfg(feature = "hydrate")]
+fn object_key(object: &GameObject) -> String {
+    content_key(object.object_type.as_str(), object.id, object)
 }
 
 /// The parameters that ask for one object, or for none in particular.
@@ -2741,12 +2743,7 @@ fn follow_generation(
                 phase.set(progress.phase);
                 inferences.set(progress.inferences);
                 objects.set(progress.objects);
-                // The rest of the page changes when the world is ready.
-                if progress.finished
-                    && let Some(window) = web_sys::window()
-                {
-                    let _ = window.location().reload();
-                }
+                // The rest of the page reads that the world is ready by itself.
             }
             Ok(ServerEvent::Stopping) => error.set(Some(
                 "The server is stopping. Reload this page once it is running again.".into(),
@@ -2768,6 +2765,45 @@ fn follow_generation(
                 "Progress updates stopped. Reload to reconnect.".into(),
             ));
         }
+    });
+    websocket.set_onclose(Some(on_close.as_ref().unchecked_ref()));
+    on_close.forget();
+}
+
+/// Count up `changes` each time the server says game data changed, on the socket at `path`, and once when the
+/// socket opens, for what changed between the page being made and the socket being open. The server says
+/// nothing else: the page reads what it shows itself.
+#[cfg(feature = "hydrate")]
+fn follow_changes(path: String, changes: RwSignal<u64>, notice: RwSignal<Option<String>>) {
+    let url = match websocket_url(&path) {
+        Ok(url) => url,
+        Err(message) => {
+            notice.set(Some(format!("This page cannot update itself: {message}.")));
+            return;
+        }
+    };
+    let websocket = match WebSocket::new(&url) {
+        Ok(websocket) => websocket,
+        Err(failure) => {
+            notice.set(Some(format!("This page cannot update itself: {failure:?}")));
+            return;
+        }
+    };
+    let on_message = Closure::<dyn FnMut(Event)>::new(move |_| {
+        changes.try_update(|changes| *changes += 1);
+    });
+    websocket.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+    // The browser owns this callback until the document unloads with its WebSocket.
+    on_message.forget();
+    let on_open = Closure::<dyn FnMut(Event)>::new(move |_| {
+        changes.try_update(|changes| *changes += 1);
+    });
+    websocket.set_onopen(Some(on_open.as_ref().unchecked_ref()));
+    on_open.forget();
+    let on_close = Closure::<dyn FnMut(Event)>::new(move |_| {
+        notice.try_set(Some(
+            "This page stopped updating itself. Reload to reconnect.".into(),
+        ));
     });
     websocket.set_onclose(Some(on_close.as_ref().unchecked_ref()));
     on_close.forget();
