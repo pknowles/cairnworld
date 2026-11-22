@@ -351,7 +351,7 @@ before its fix.
   | World page: member list, invitation list (owner), status badge | live: change socket, `/world/{id}/page` | already live (the page also no longer reloads itself when generation finishes; the fixture cannot finish a world, so that moment is not exercised by a check) |
   | Landing page: the signed-in user's worlds | live: change socket, `/worlds/list` | already live |
   | World page: the developer pane beside it | mounted at render only; the "Developer Mode is on" notice is live | open: appear and disappear with Developer Mode, with no reload |
-  | Loading page (the model starting) | waits on `/game-status`, then reloads the whole page | open: becomes the game page in place (user decision: a reload swaps one page for another) |
+  | Loading page (the model starting) | was a separate page that reloaded into the game page | removed: the game page is the real page at once, says the game is starting, and takes input when the model is ready (user, 2026-11-22) |
   | Invitation page | static | open: reflect an invitation revoked or used up while it is open |
 
 - How a view learns of new data (a design choice, 2026-11-22; the alternatives were checked against
@@ -372,6 +372,11 @@ before its fix.
   chats newer than the newest it holds and for the state of the chats it holds that were current; the object browser
   merges the objects it shows by id; the world page and the landing page do the same for members, invitations and
   worlds. Each view is its own slice with its own check; the signal is the first slice.
+- The game page is never a loading page. `game_page` always renders the real page; the game socket upgrades at
+  once, sends the "starting" activity while the model loads, then runs the session; if the model failed to load it
+  sends the error and closes. The loading page, its `/game-status` route and its reload are removed. Checks: the
+  real page opens while the game is loading, the socket says starting and then reports the model's failure, and the
+  chat shows the starting activity and takes input once the game can act.
 - The graph shows where a chat is. From a chat's history, a control scrolls the graph to that chat,
   loading older pages until it is drawn and showing progress. The user expects this to be easy; if it is
   hard, the graph's foundations are wrong and are refactored first (user, 2026-11-21).
