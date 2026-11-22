@@ -562,10 +562,12 @@ pub enum Approval {
         seconds: i64,
     },
     /// A move that leaves the character at `position` once it is over: at once when it is a
-    /// short turn, otherwise when its activity ends.
+    /// short turn, otherwise when its activity ends. A longer one is checked `check_after`
+    /// seconds in, if that is before its end.
     Move {
         seconds: i64,
         position: String,
+        check_after: i64,
     },
 }
 
@@ -3587,13 +3589,11 @@ impl Store {
             Err(reason) => return Ok(Err(reason)),
         };
         if lasting {
-            let ends =
-                Self::start_activity(&mut **transaction, action.character_id, &doing, seconds)
-                    .await?;
-            effects.push(format!("busy until {}", game_clock(ends)));
-        }
-        if let Approval::Move { position, .. } = approval {
-            Self::place_move(transaction, action.character_id, (position, lasting)).await?;
+            effects.extend(
+                Self::begin_activity(transaction, action.character_id, (&doing, approval)).await?,
+            );
+        } else if let Approval::Move { position, .. } = approval {
+            Self::set_position_in(transaction, action.character_id, position).await?;
         }
         Ok(Ok(match effects.as_slice() {
             [] => "approved".to_string(),
@@ -3699,16 +3699,25 @@ impl Store {
         Ok(Ok(arguments.item))
     }
 
-    /// Where an approved move leaves the character: at once when it is a short turn, otherwise
-    /// when its activity ends.
-    async fn place_move(
+    /// The approved action makes the character busy with `doing` for the approval's seconds.
+    /// A move also records where it ends and, when the GM asked for one before its end, when it
+    /// is checked on the way. Returns what to tell the GM.
+    async fn begin_activity(
         transaction: &mut Transaction<'_, Sqlite>,
         character_id: i64,
-        (position, lasting): (&str, bool),
-    ) -> Result<()> {
-        if !lasting {
-            return Self::set_position_in(transaction, character_id, position).await;
-        }
+        (doing, approval): (&str, &Approval),
+    ) -> Result<Vec<String>> {
+        let seconds = approval.seconds();
+        let ends = Self::start_activity(&mut **transaction, character_id, doing, seconds).await?;
+        let mut told = vec![format!("busy until {}", game_clock(ends))];
+        let Approval::Move {
+            position,
+            check_after,
+            ..
+        } = approval
+        else {
+            return Ok(told);
+        };
         sqlx::query!(
             "INSERT INTO activity_destination (character_id, position) VALUES (?, ?)",
             character_id,
@@ -3717,7 +3726,19 @@ impl Store {
         .execute(&mut **transaction)
         .await
         .context("recording where the move ends")?;
-        Ok(())
+        if (1..seconds).contains(check_after) {
+            let at = ends - seconds + check_after;
+            sqlx::query!(
+                "INSERT INTO activity_check (character_id, at) VALUES (?, ?)",
+                character_id,
+                at,
+            )
+            .execute(&mut **transaction)
+            .await
+            .context("recording when the move is checked")?;
+            told.push(format!("checked at {}", game_clock(at)));
+        }
+        Ok(told)
     }
 
     /// Where the character now is within its location, as the GM said when it approved the move.

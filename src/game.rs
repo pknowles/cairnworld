@@ -4382,7 +4382,9 @@ mod tests {
                 ToolCall {
                     id: "approve-1".into(),
                     name: "approve_move".into(),
-                    arguments: r#"{"action_id":1,"position":"by the door","seconds":10}"#.into(),
+                    arguments:
+                        r#"{"action_id":1,"position":"by the door","seconds":10,"check_after":10}"#
+                            .into(),
                 },
                 ToolCall {
                     id: "split-1".into(),
@@ -4629,7 +4631,9 @@ mod tests {
                 ToolCall {
                     id: "approve-1".into(),
                     name: "approve_move".into(),
-                    arguments: r#"{"action_id":1,"position":"by the door","seconds":10}"#.into(),
+                    arguments:
+                        r#"{"action_id":1,"position":"by the door","seconds":10,"check_after":10}"#
+                            .into(),
                 },
                 ToolCall {
                     id: "split-1".into(),
@@ -4743,7 +4747,9 @@ mod tests {
                 ToolCall {
                     id: "approve-2".into(),
                     name: "approve_move".into(),
-                    arguments: r#"{"action_id":2,"position":"by the door","seconds":10}"#.into(),
+                    arguments:
+                        r#"{"action_id":2,"position":"by the door","seconds":10,"check_after":10}"#
+                            .into(),
                 },
                 ToolCall {
                     id: "merge-1".into(),
@@ -5425,21 +5431,33 @@ mod tests {
         .await;
     }
 
-    /// The clearing of the ambush with a long path out of it: the path to an old mill passes the
-    /// brush where the bandits lie hidden, five minutes along a twenty minute walk.
+    /// The clearing of the ambush with a long path out of it: the party starts at the head of
+    /// the path to an old mill, and bandits lie hidden in the brush the path passes five minutes
+    /// along its twenty minute walk.
     fn meeting_on_the_way_scenario() -> Scenario {
         let mut scenario = ambush_scenario();
-        scenario.locations[0].description = "A clearing where a path from the village leads on to an old mill. Thick brush grows beside the path at the edge of the clearing.".into();
+        scenario.starting_position = "at the head of the path to the old mill".into();
+        for npc in &mut scenario.npcs {
+            npc.position = if npc.name.starts_with("Bandit") {
+                "hidden in the brush beside the path, five minutes' walk toward the old mill"
+            } else {
+                "at the head of the path to the old mill"
+            }
+            .into();
+        }
+        scenario.locations[0].description = "A clearing where a path from the village leads on to an old mill, a twenty minute walk away. Thick brush grows beside the path five minutes along it.".into();
         scenario.locations[0].notes.gm = serde_json::json!({
-            "path": "The path to the old mill is a twenty minute walk. Five minutes along it passes through the brush at the edge of the clearing, where the bandits lie hidden; beyond the brush the path is clear."
+            "path": "The path to the old mill passes through the brush five minutes along it, where the bandits lie hidden; beyond the brush the path is clear."
         });
         scenario
     }
 
     /// A long move that passes another party. The GM approves it, the character walks, and when
     /// its activity ends the GM resolves it. Prints what the GM did at each step: how long it
-    /// said the move takes and where it ends, then at the end whether it regrouped, started
-    /// another stretch of travel or narrated. `CAIRNWORLD_REPEATS` varies the seed.
+    /// said the move takes and when it is checked, then what it does at each check and at the end.
+    /// `CAIRNWORLD_REPEATS` varies the seed, `CAIRNWORLD_APPROVAL_ONLY` stops after the approval,
+    /// and `CAIRNWORLD_FORCE_CHECK` sets the first check at that many seconds in whatever the GM
+    /// chose, to see what it does when a check comes.
     async fn real_model_long_move_meets_a_party(model: &DeviceModel) {
         let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
             .ok()
@@ -5489,50 +5507,101 @@ mod tests {
             println!(
                 "MEET #{repeat} approval {approval:?}: activity {activity:?} destination {destination:?} groups {groups:?}"
             );
-            if let Some((_, ends)) = activity {
-                set_ready_times(&store, iris, ends).await;
-                let_presence_handlers_run(&game, &first).await;
-                for _ in 0..2400 {
-                    let finished: i64 = sqlx::query_scalar(
-                        "SELECT COUNT(*) FROM chat_turn WHERE trigger = 'activity ends' AND finished_at IS NOT NULL",
-                    )
-                    .fetch_one(&store.pool())
-                    .await
-                    .unwrap();
-                    if finished == 1 {
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                }
-                let inferences: Vec<i64> = sqlx::query_scalar(
-                    "SELECT inference.id FROM inference \
-                     JOIN chat_turn ON chat_turn.id = inference.chat_turn_id \
-                     WHERE chat_turn.trigger = 'activity ends' ORDER BY inference.id",
-                )
+            let everything: Vec<i64> = sqlx::query_scalar("SELECT id FROM inference ORDER BY id")
                 .fetch_all(&store.pool())
                 .await
                 .unwrap();
-                for id in inferences {
-                    let recorded = store.reconstruct_inference(id).await.unwrap();
-                    let calls: String = format!("{:?}", recorded.outcome)
-                        .chars()
-                        .take(600)
-                        .collect();
-                    println!("MEET #{repeat} result turn: {calls}");
-                }
-                let after: Option<(String, i64)> = sqlx::query_as(
-                    "SELECT description, ends FROM character_activity WHERE character_id = ?",
+            print_gm_calls(&store, &format!("#{repeat} approval"), everything).await;
+            if let (Ok(at), Some(_)) = (std::env::var("CAIRNWORLD_FORCE_CHECK"), activity.as_ref())
+            {
+                sqlx::query(
+                    "INSERT INTO activity_check (character_id, at) VALUES (?1, ?2) \
+                     ON CONFLICT (character_id) DO UPDATE SET at = excluded.at",
                 )
                 .bind(rowan)
-                .fetch_optional(&store.pool())
+                .bind(at.parse::<i64>().unwrap())
+                .execute(&store.pool())
                 .await
                 .unwrap();
-                println!(
-                    "MEET #{repeat} after: activity {after:?} groups {:?}",
-                    party_interaction_groups(&store).await
-                );
+            }
+            if std::env::var("CAIRNWORLD_APPROVAL_ONLY").is_err() {
+                follow_move_to_its_end(&game, &store, (&first, rowan, iris), repeat).await;
             }
             game.shutdown().await.unwrap();
+        }
+    }
+
+    /// Print the calls the GM made in these inferences, for reading.
+    async fn print_gm_calls(store: &Store, label: &str, inferences: Vec<i64>) {
+        for id in inferences {
+            let recorded = store.reconstruct_inference(id).await.unwrap();
+            let calls: String = format!("{:?}", recorded.outcome)
+                .chars()
+                .take(700)
+                .collect();
+            println!("MEET {label} inference {id}: {calls}");
+        }
+    }
+
+    /// How many turns for an activity's check or end have finished.
+    async fn finished_activity_turns(store: &Store) -> i64 {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM chat_turn WHERE trigger IN ('activity check', 'activity ends') AND finished_at IS NOT NULL",
+        )
+        .fetch_one(&store.pool())
+        .await
+        .unwrap()
+    }
+
+    /// Follow a move: each time it comes due (a check, or its end) let the other player catch up
+    /// to that time, wait for the GM's turn, and print what the GM did.
+    async fn follow_move_to_its_end(
+        game: &Arc<Game<SharedModel>>,
+        store: &Store,
+        (first, rowan, iris): (&PlayerAgent, i64, i64),
+        repeat: u64,
+    ) {
+        for step in 0..6 {
+            let due: Option<(i64, Option<i64>)> = sqlx::query_as(
+                "SELECT activity.ends, wake.at FROM character_activity AS activity \
+                 LEFT JOIN activity_check AS wake ON wake.character_id = activity.character_id \
+                 WHERE activity.character_id = ?",
+            )
+            .bind(rowan)
+            .fetch_optional(&store.pool())
+            .await
+            .unwrap();
+            let Some((ends, check)) = due else { return };
+            let finished_before = finished_activity_turns(store).await;
+            set_ready_times(store, iris, check.unwrap_or(ends)).await;
+            let_presence_handlers_run(game, first).await;
+            for _ in 0..2400 {
+                if finished_activity_turns(store).await > finished_before {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            let inferences: Vec<i64> = sqlx::query_scalar(
+                "SELECT inference.id FROM inference \
+                 JOIN chat_turn ON chat_turn.id = inference.chat_turn_id \
+                 WHERE chat_turn.id = (SELECT MAX(id) FROM chat_turn \
+                     WHERE trigger IN ('activity check', 'activity ends') AND finished_at IS NOT NULL) \
+                 ORDER BY inference.id",
+            )
+            .fetch_all(&store.pool())
+            .await
+            .unwrap();
+            let kind = if check.is_some() { "check" } else { "end" };
+            print_gm_calls(
+                store,
+                &format!("#{repeat} step {step} ({kind})"),
+                inferences,
+            )
+            .await;
+            println!(
+                "MEET #{repeat} step {step} after: groups {:?}",
+                party_interaction_groups(store).await
+            );
         }
     }
 
@@ -7222,7 +7291,9 @@ mod tests {
                 ToolCall {
                     id: "approve-1".into(),
                     name: "approve_move".into(),
-                    arguments: r#"{"action_id":1,"position":"by the door","seconds":10}"#.into(),
+                    arguments:
+                        r#"{"action_id":1,"position":"by the door","seconds":10,"check_after":10}"#
+                            .into(),
                 },
                 ToolCall {
                     id: "split-1".into(),
@@ -8647,7 +8718,7 @@ mod tests {
             tool_call("move", serde_json::json!({"description": "the far wall"})),
             tool_call(
                 "approve_move",
-                serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 300}),
+                serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 300, "check_after": 300}),
             ),
         )
         .await;
@@ -8666,6 +8737,117 @@ mod tests {
         assert!(failed_chat_turns(&scene).await.is_empty());
     }
 
+    /// Wake the world's worker, then wait until `count` turns for `trigger` have finished and
+    /// the NPC responses they opened are done.
+    async fn let_turns_finish(scene: &SpeechScene, trigger: &str, count: i64) {
+        let_presence_handlers_run(&scene.game, &scene.first).await;
+        for _ in 0..400 {
+            let finished: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM chat_turn WHERE trigger = ? AND finished_at IS NOT NULL",
+            )
+            .bind(trigger)
+            .fetch_one(&scene.store.pool())
+            .await
+            .unwrap();
+            if finished >= count {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        wait_for_npc_work(scene).await;
+    }
+
+    #[tokio::test]
+    async fn a_long_move_is_checked_on_the_way_and_the_gm_sets_each_next_check() {
+        let scene = speech_scene().await;
+        let mover = scene.first.character_id;
+        let waiting = || async {
+            sqlx::query_scalar::<_, i64>("SELECT at FROM activity_check WHERE character_id = ?")
+                .bind(mover)
+                .fetch_optional(&scene.store.pool())
+                .await
+                .unwrap()
+        };
+        let (activity, told) = approved_action_then_activity(
+            &scene,
+            tool_call("move", serde_json::json!({"description": "the far wall"})),
+            tool_call(
+                "approve_move",
+                serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 1200, "check_after": 300}),
+            ),
+        )
+        .await;
+        assert_eq!(activity, Some(("the far wall".to_string(), 0, 1200)));
+        assert_eq!(waiting().await, Some(300));
+        assert!(
+            told.contains("busy until 00:20:00, checked at 00:05:00"),
+            "the GM is told when the move ends and is checked: {told}"
+        );
+        // A check comes after the last one and before the end.
+        let store = &scene.store;
+        for seconds in [0, 1200, 1500] {
+            assert!(
+                store
+                    .set_activity_check(mover, seconds)
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
+        }
+
+        // The first check: the GM asks for the next, ten minutes in, and the move runs on.
+        set_ready_times(store, scene.second.character_id, 300).await;
+        scene.responses.lock().unwrap().extend([
+            tool_call(
+                "update_activity_check_time",
+                serde_json::json!({"character_id": mover, "seconds": 600}),
+            ),
+            narrate("The path bends toward the brush."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+        let_turns_finish(&scene, "activity check", 1).await;
+        assert_eq!(waiting().await, Some(600));
+        let checked: i64 =
+            sqlx::query_scalar("SELECT checked FROM character_activity WHERE character_id = ?")
+                .bind(mover)
+                .fetch_one(&store.pool())
+                .await
+                .unwrap();
+        assert_eq!(checked, 300);
+        assert!(store.set_activity_check(mover, 300).await.unwrap().is_err());
+
+        // The second check sets none, so the move runs to its end and arrives.
+        set_ready_times(store, scene.second.character_id, 600).await;
+        scene.responses.lock().unwrap().extend([
+            narrate("Nothing stirs in the brush."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+        let_turns_finish(&scene, "activity check", 2).await;
+        assert_eq!(waiting().await, None);
+        let position = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT description FROM character_interaction_group WHERE character_id = ?",
+            )
+            .bind(mover)
+            .fetch_one(&store.pool())
+            .await
+            .unwrap()
+        };
+        let before = position().await;
+        assert_ne!(before, "by the far wall", "still on the way");
+        set_ready_times(store, scene.second.character_id, 1200).await;
+        scene.responses.lock().unwrap().extend([
+            narrate("You reach the far wall."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+        let_activities_end(&scene).await;
+        assert_eq!(position().await, "by the far wall");
+        assert!(failed_chat_turns(&scene).await.is_empty());
+    }
+
     #[tokio::test]
     async fn the_gm_can_regroup_characters_when_the_move_they_were_busy_with_ends() {
         let scene = speech_scene().await;
@@ -8674,7 +8856,7 @@ mod tests {
             tool_call("move", serde_json::json!({"description": "the far wall"})),
             tool_call(
                 "approve_move",
-                serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 300}),
+                serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 300, "check_after": 300}),
             ),
         )
         .await;
@@ -11445,7 +11627,7 @@ mod tests {
                 ToolCall {
                     id: "approve".into(),
                     name: "approve_move".into(),
-                    arguments: serde_json::json!({"action_id": 1, "position": "by the door", "seconds": 10}).to_string(),
+                    arguments: serde_json::json!({"action_id": 1, "position": "by the door", "seconds": 10, "check_after": 10}).to_string(),
                 },
                 ToolCall {
                     id: "split".into(),
@@ -11954,7 +12136,7 @@ mod tests {
                 ToolCall {
                     id: "approve".into(),
                     name: "approve_move".into(),
-                    arguments: serde_json::json!({"action_id": 3, "position": "by the door", "seconds": 10}).to_string(),
+                    arguments: serde_json::json!({"action_id": 3, "position": "by the door", "seconds": 10, "check_after": 10}).to_string(),
                 },
                 ToolCall {
                     id: "split".into(),
@@ -12110,7 +12292,7 @@ mod tests {
                 serde_json::json!({"description": "the room"}),
             ),
             response(Content::ToolCalls(vec![
-                call("approve_move", serde_json::json!({"action_id": 1, "position": "by the door", "seconds": 10})),
+                call("approve_move", serde_json::json!({"action_id": 1, "position": "by the door", "seconds": 10, "check_after": 10})),
                 call(
                     "split_group",
                     serde_json::json!({
@@ -12165,7 +12347,7 @@ mod tests {
             response(Content::ToolCalls(vec![
                 call(
                     "approve_move",
-                    serde_json::json!({"action_id": 4, "position": "by the door", "seconds": 10}),
+                    serde_json::json!({"action_id": 4, "position": "by the door", "seconds": 10, "check_after": 10}),
                 ),
                 call(
                     "move_to_group",
@@ -12291,7 +12473,7 @@ mod tests {
                 ToolCall {
                     id: "approve".into(),
                     name: "approve_move".into(),
-                    arguments: serde_json::json!({"action_id": 1, "position": "by the door", "seconds": 10}).to_string(),
+                    arguments: serde_json::json!({"action_id": 1, "position": "by the door", "seconds": 10, "check_after": 10}).to_string(),
                 },
                 ToolCall {
                     id: "split".into(),
@@ -13025,7 +13207,7 @@ mod tests {
                 ToolCall {
                     id: "approve-1".into(),
                     name: "approve_move".into(),
-                    arguments: r#"{"action_id":1,"position":"by the door","seconds":10}"#.into(),
+                    arguments: r#"{"action_id":1,"position":"by the door","seconds":10,"check_after":10}"#.into(),
                 },
                 ToolCall {
                     id: "split-1".into(),
@@ -13092,7 +13274,9 @@ mod tests {
                 ToolCall {
                     id: "approve-2".into(),
                     name: "approve_move".into(),
-                    arguments: r#"{"action_id":2,"position":"by the door","seconds":10}"#.into(),
+                    arguments:
+                        r#"{"action_id":2,"position":"by the door","seconds":10,"check_after":10}"#
+                            .into(),
                 },
                 ToolCall {
                     id: "merge-1".into(),
@@ -14026,7 +14210,9 @@ mod tests {
                 ToolCall {
                     id: "approve-1".into(),
                     name: "approve_move".into(),
-                    arguments: r#"{"action_id":1,"position":"by the door","seconds":10}"#.into(),
+                    arguments:
+                        r#"{"action_id":1,"position":"by the door","seconds":10,"check_after":10}"#
+                            .into(),
                 },
                 ToolCall {
                     id: "split-1".into(),
@@ -14421,7 +14607,7 @@ mod tests {
             .collect();
         assert_eq!(
             counts,
-            [("GM", 12), ("player", 8), ("asked player", 7), ("NPC", 8)]
+            [("GM", 13), ("player", 8), ("asked player", 7), ("NPC", 8)]
         );
     }
 

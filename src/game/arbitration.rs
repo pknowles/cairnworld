@@ -82,6 +82,9 @@ struct ApproveMove {
     position: String,
     // How long it takes, in seconds: 60 is a minute, 3600 an hour, 86400 a day. At least 10.
     seconds: i64,
+    // When you are asked to check on the move along the way, in seconds after it begins; its
+    // full time if nothing on the way needs checking.
+    check_after: i64,
 }
 
 impl Approval {
@@ -630,6 +633,7 @@ where
                     let approving = Approval::Move {
                         position: approval.position,
                         seconds: approval.seconds,
+                        check_after: approval.check_after,
                     };
                     this.approve(approval.action_id, approving, id).await
                 },
@@ -648,6 +652,7 @@ where
                 },
             )?,
             super::activity::replace_activity_tool(&self.game, self.members.clone())?,
+            super::activity::update_activity_check_time_tool(&self.game, self.members.clone())?,
             self.tool(
                 &prompts,
                 "intervention_check",

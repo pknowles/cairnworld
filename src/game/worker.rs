@@ -27,8 +27,8 @@ use crate::{
 /// step the same way, after any NPC response.
 enum Automatic {
     Npc(NpcResponseStep),
-    /// The end of a character's long activity has come: this character's.
-    ActivityEnds(i64),
+    /// The end of a character's long activity, or a check on its way, has come: this character's.
+    ActivityDue(i64),
     /// The GM replaced a running activity of this character: it is resolved and the
     /// replacement begins.
     ActivityReplaced(i64),
@@ -73,10 +73,10 @@ impl NextWork {
             .next_queued_replacement(world_id, &world.held_interaction_groups())
             .await
             .context("looking for a replaced activity")?;
-        let activity_ends = store
+        let activity_due = store
             .next_due_activity(world_id, &world.held_interaction_groups())
             .await
-            .context("looking for an activity that has ended")?;
+            .context("looking for an activity that has come due")?;
         let generation = store
             .next_generation(world_id)
             .await
@@ -93,7 +93,7 @@ impl NextWork {
             automatic: npc_step
                 .map(Automatic::Npc)
                 .or(activity_replaced.map(Automatic::ActivityReplaced))
-                .or(activity_ends.map(Automatic::ActivityEnds))
+                .or(activity_due.map(Automatic::ActivityDue))
                 .or(generation.map(Automatic::Generation)),
         })
     }
@@ -237,10 +237,10 @@ where
             Work::PresenceChanged => self.handle_changed_presence(state).await,
             Work::Event(event) => self.handle_event(state.id, event).await,
             Work::Automatic(Automatic::Npc(step)) => self.run_npc_step_logged(state, step).await,
-            Work::Automatic(Automatic::ActivityEnds(character_id)) => {
-                let result = self.resolve_activity(state.id, character_id).await;
+            Work::Automatic(Automatic::ActivityDue(character_id)) => {
+                let result = self.resolve_due_activity(state.id, character_id).await;
                 log_failure(state.id, &result, || {
-                    format!("resolving the end of character {character_id}'s activity")
+                    format!("resolving character {character_id}'s activity that came due")
                 });
             }
             Work::Automatic(Automatic::ActivityReplaced(character_id)) => {

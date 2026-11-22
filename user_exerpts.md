@@ -2036,3 +2036,17 @@ TakeDamage remains attribute-only, with HP support an idea to add only if needed
 Agent finding, not said by the user: in 12 of 12 real-GM runs it approved the whole walk as one
 move and noticed no encounter (plans/agent-tuning.md). The proposal is recorded in
 plans/unified-game-time.md step 5 as not decided.
+
+## 2026-11-22: Checks on a long move, and where they come from
+
+The user agreed to a check time on an activity ("sounds good") and declared it as
+UpdateActivityCheckTime in user_declarations.md: the GM's approval of a move sets a wake-up-and-check
+time before the move ends, and the GM can update the next check time for long moves; other
+activities probably do not need one, because interruption is usually handled by the event that
+caused it. On the file's line endings: "the important thing is the content, its consistency and
+making it easy to read and maintain" (the user wants churn avoided for traceability).
+
+Agent findings, not said by the user: built as `approve_move`'s `check_after` and the GM's
+`update_activity_check_time`; scripted tests pass. The real GM did not set a check on its own (0 of 12
+with the simplest wording, 2 of 8 with reworded text that was not kept) and, when a check was forced
+at the right time, did not regroup (0 of 12). Details and what is open: plans/agent-tuning.md.
