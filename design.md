@@ -645,9 +645,12 @@ composed from the same small shared components: reading one chat's entries, scro
 paging a list of rows, rendering an entry, watching for the end of a list, and the identity of
 the agent a chat belongs to.
 
-An open Developer Mode view updates incrementally. When the world changes it adds what
-changed to what is already shown and leaves everything else, including the scroll position,
-alone. It does not reload a view the developer has scrolled through.
+Everything in the web UI updates when there is new data, with no reload and no button to press.
+Each view adds what changed to what it already shows and leaves everything else, including the
+scroll position and anything the developer has expanded or typed, alone. It does not replace a
+view the developer has scrolled through. This holds for every view: the Developer Mode history,
+chat graph, agent list, object browser, turn and inference views, and the pages outside Developer
+Mode.
 
 Message history scrolls continuously across chats along a path, independently
 of graph paging. At a fork choose by recorded PC participants, then total
@@ -656,8 +659,8 @@ for reverse paging. Split/merge markers name and link alternatives but require
 no click to continue. Respect source cuts and message identity; do not flatten
 the ancestry union into the selected chat. Deep-linked messages open directly;
 a cold graph seek may need paged metadata traversal to establish its lanes and
-must show progress without fetching all preceding transcripts. Refreshing the
-network starts a new snapshot instead of changing a partially paged layout.
+must show progress without fetching all preceding transcripts. New chats appear in the
+network as they are made, without reloading what is shown.
 
 **Context order.** Like a git history with merges: every chat reachable from
 the head appears once, with the longest prefix any path reaches, in chat

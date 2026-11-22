@@ -294,7 +294,9 @@ The graph is not part of the completion gate for ownership verification.
    lands, rather than shipping both systems or compatibility fallbacks.
 3. Update implementation_reference.md with implemented inspection behavior and
    check design.md remains aligned. After self-review and verification, remove
-   the inspector todo item and archive this plan once both parts are verified.
+   the inspector todo item and archive this plan once both parts are verified,
+   including that every view updates when there is new data (see the layered and
+   incremental views section).
 
 ### Layered and incremental views (design.md "Developer navigation", user 2026-11-21)
 
@@ -321,6 +323,15 @@ before its fix.
   a chat made after the inspector loaded shows its agent in its heading.
 - The sentinel owns its observer and the observer's callback together: disconnecting drops both, so
   no callback outlives its observer (no `forget`).
+- Every view updates when there is new data (design.md; the user called a graph that does not
+  "unacceptable", 2026-11-21). This item is not finished, and the plan is not archived, until every
+  view below has its own check that new data appears without a reload or button, with the scroll
+  position and the rest of the view untouched. First list every view of the web UI (the inspector and
+  the pages outside Developer Mode) with how it learns of new data today; an unlisted view is a gap.
+  Known gaps found 2026-11-21: the chat graph and the agent list never update, and the object browser
+  replaces itself whole on any change. The chat graph asks for the chats newer than the newest it
+  holds, keeps its older pages, and adds the new chats above; the layout is recomputed from the nodes it
+  holds, and a measurement must show how far existing lanes move.
 
 ## Verification
 
@@ -337,6 +348,7 @@ before its fix.
 | History page seams | Use tiny pages through empty chats and both sides of a merge, summary/failed-inference markers and repeated equal text with different IDs. Assert the chosen path/cuts and exactly the expected entry IDs, then reverse direction. No automatic ancestor-union traversal or pane reset. |
 | Browser scroll and live data | Scroll far in both directions, expand summaries and choose another fork. Preserve the visible entry and draft, ignore late requests for old selections, and update a running inference in place. New graph nodes require a refreshed snapshot; no changed lanes in the old snapshot. |
 | Deep links and containers | Open a message in an unloaded chat directly, then scroll both ways. Graph seeking shows progress when needed. Group containers/labels continue accurately across page edges without repeating a group name on each chat. |
+| New data appears | For every view in the inventory (graph, agent list, object browser, history, turn, inference, and the pages outside Developer Mode): make new data while it is open and see it appear with no reload or button, the scroll position and the rest of the view unchanged. A view without this check is not done. |
 | Authorization | Wrong-world, malformed and over-limit page requests fail visibly. Every request rechecks membership and Developer Mode. No foreign chat/participant metadata is returned. |
 | Scope | Foreign-world or unrelated-agent ancestry and inspection requests fail without exposing private content. |
 

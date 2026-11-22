@@ -71,7 +71,10 @@ there yet". Remove and archive only verified completions.
   uses the canonical chat/source names. It does not require GPU inference. Preserve
   existing chat browsing until its replacement is verified; do not build an
   intermediate interface just to discard it. Graph completion does not gate
-  game time, and its pending status must remain visible until verified.
+  game time, and its pending status must remain visible until verified. It
+  is not complete until every view in the web UI updates when there is new
+  data, with no reload or button (the user, 2026-11-21): the graph, the agent
+  list and the object browser do not today.
 
 Pending user choices are concrete proposals in
 [design.md / Product decisions](../design.md#product-decisions). They block only

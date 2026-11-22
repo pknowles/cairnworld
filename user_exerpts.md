@@ -1754,3 +1754,7 @@ On how the Developer Mode page changes while it is open:
 On a design item an agent had added, which the user did not recognise:
 
 > I have no idea what a cold deep link is; this is not a requirement I wrote.
+
+On the Chats graph not updating itself (an agent said it did not):
+
+> that is unacceptable. make sure the plan cannot end without this. how is this not implied?? everything in the web ui must update when there is new data
