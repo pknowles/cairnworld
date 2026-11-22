@@ -835,9 +835,12 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   once the move is over: a short move sets it at once, a longer one stores it in
   `activity_destination` (migration 0035) and `Store::finish_activity` applies it when the
   activity ends, while an interrupted move drops it (`begin_queued_activity`). The GM's
-  `replace_activity` (`replace_activity_tool` in `game/activity.rs`, characters of its group only;
-  the turns for the result of an ended or interrupted activity are offered it too, through
-  `narration_turn`'s extra tools, so a result can be applied by tool calls). On a busy
+  `replace_activity` (`replace_activity_tool` in `game/activity.rs`, characters of its group only).
+  The turns for an activity ending, being interrupted or beginning run as the same GM turn as
+  judging an action (`Game::activity_turn` in `game/arbitration.rs`), so the GM has every tool
+  it has when judging, with nothing presented to decide; a synthetic action with id 0 stands
+  for the activity, and one that was a move (`Store::finish_activity` says so) lets the GM
+  regroup characters with `split_group` and `move_to_group` as when it approves a move. On a busy
   character `Store::replace_activity` queues it in `character_next_activity` (migration 0034, one
   row per character); `Automatic::ActivityReplaced` (`Store::next_queued_replacement`) then runs
   `Game::resolve_replaced_activity`: `Store::begin_queued_activity` swaps the activity in one

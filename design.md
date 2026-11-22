@@ -522,8 +522,9 @@ is once it is over) and how long it takes; a move that takes longer than a short
 the character where it was until its activity ends, and then at the position the GM gave; a move can also leave the character in the same interaction group. A character always has a position: it
 is part of creating the character, from the scenario, the Storyteller or the owner's position, and
 is never blank. `split_group` and `move_to_group` are
-accepted only in a turn in which a move was approved, so no other action (a look, speech, a take)
-changes an interaction group. The GM narrates only to its own interaction group, never to another. The departure is
+accepted only in a turn in which a move was approved or has just ended (the result of a longer
+move, which may meet another party on the way), so no other action (a look, speech, a take)
+changes an interaction group. Every GM turn has the same tools, whatever starts it. The GM narrates only to its own interaction group, never to another. The departure is
 narrated by the GM whose turn it is, to the characters who remain in its interaction group; the arrival is
 narrated by the GM of the interaction group arrived in (a new interaction group's own GM for a split), in a turn of its own
 to that interaction group: how a character enters or leaves follows from how they moved. Neither narrates the

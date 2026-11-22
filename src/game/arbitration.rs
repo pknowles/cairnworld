@@ -36,6 +36,8 @@ pub(super) enum ArbitrationRequest<'a> {
     /// The answers of the players it asked whether they intervene, completing a
     /// turn that waited for them.
     Answers { answers: &'a str },
+    /// The result of a character's activity, with no action presented to decide.
+    Activity { text: &'a str },
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -171,10 +173,34 @@ where
         call: CallContext,
         request: ArbitrationRequest<'_>,
     ) -> Result<Option<Narration>> {
+        let turn_call = call.child(pending.requesting_tool_execution_id);
         Arbitration::begin(self, pending, budget, request)
             .await?
-            .run(request, &call)
+            .run(request, (&call, &turn_call))
             .await
+    }
+
+    /// The GM's turn on the result of a character's activity: the same turn, with the same
+    /// tools, as judging an action, but nothing is presented to decide. `acting` stands for
+    /// the activity, and `moved` says it was a move, which is how the GM may regroup characters
+    /// who met others on the way. Returns what the GM narrated.
+    pub(super) async fn activity_turn(
+        self: &Arc<Self>,
+        (acting, moved): (PendingAction, bool),
+        request: &str,
+        (budget, call): (Budget, &CallContext),
+    ) -> Result<Narration> {
+        let request = ArbitrationRequest::Activity { text: request };
+        let turn = Arbitration::begin(self, acting.clone(), budget, request).await?;
+        if moved {
+            turn.moves
+                .lock()
+                .expect("approved moves lock poisoned")
+                .push(acting);
+        }
+        turn.run(request, (call, call))
+            .await?
+            .context("a turn with nothing presented waited for players")
     }
 }
 
@@ -250,13 +276,17 @@ where
             chat.agent_id(),
         );
         let mut first = vec![pending.clone()];
-        if matches!(request, ArbitrationRequest::Answers { .. }) {
-            first.extend(store.reactions_to(pending.world_id, pending.id).await?);
+        match request {
+            ArbitrationRequest::Answers { .. } => {
+                first.extend(store.reactions_to(pending.world_id, pending.id).await?);
+            }
+            ArbitrationRequest::Activity { .. } => first.clear(),
+            ArbitrationRequest::Action { .. } => {}
         }
         let presented: PresentedActions = Arc::new(Mutex::new(first));
         let question = match request {
             ArbitrationRequest::Action { .. } => asked_question(&pending),
-            ArbitrationRequest::Answers { .. } => None,
+            ArbitrationRequest::Answers { .. } | ArbitrationRequest::Activity { .. } => None,
         };
         let scope = NarrationScope {
             world_id: pending.world_id,
@@ -300,7 +330,7 @@ where
     async fn run(
         self: &Arc<Self>,
         request: ArbitrationRequest<'_>,
-        call: &CallContext,
+        (call, turn_call): (&CallContext, &CallContext),
     ) -> Result<Option<Narration>> {
         let (pending, store) = (&self.pending, &self.game.store);
         let (tools, reminder) = self.tools()?;
@@ -330,7 +360,7 @@ where
             .game
             .complete_turn(
                 &self.budget,
-                &call.child(pending.requesting_tool_execution_id),
+                turn_call,
                 agent::AgentTurn {
                     events: self.game.world(pending.world_id)?.events.clone(),
                     chat: self.chat,
@@ -406,7 +436,7 @@ where
                             .then_some(mover.character_id),
                         presented: PresentedActions::default(),
                     },
-                    (request, &[]),
+                    request,
                     mover.chat_turn_id,
                     &self.budget,
                     call,
@@ -426,6 +456,7 @@ where
     ) -> Result<Message> {
         let action_id = self.pending.id.to_string();
         let text = match (&self.question, request) {
+            (_, ArbitrationRequest::Activity { text }) => text.to_string(),
             (_, ArbitrationRequest::Answers { answers }) => prompts::fill(
                 &prompts.gm.answers_request,
                 &[("action_id", &action_id), ("answers", answers)],
