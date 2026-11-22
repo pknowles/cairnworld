@@ -27,3 +27,24 @@ pub(super) fn refresh_when_changed(
         fetch(busy);
     });
 }
+
+/// Runs `change`, then keeps what is on screen where it was: the pane the view is in scrolls by the height
+/// the change added. A pane at its top stays there, so the newest content is seen.
+pub(super) fn keeping_place(root: NodeRef<leptos::html::Div>, change: impl FnOnce()) {
+    let pane = root
+        .try_get_untracked()
+        .flatten()
+        .and_then(|root| root.closest("aside").ok().flatten());
+    let before = pane
+        .as_ref()
+        .map(|pane| (pane.scroll_top(), pane.scroll_height()));
+    change();
+    if let (Some(pane), Some((top, height))) = (pane, before)
+        && top > 0
+    {
+        // Once the change is laid out.
+        request_animation_frame(move || {
+            pane.set_scroll_top(top + pane.scroll_height() - height);
+        });
+    }
+}

@@ -165,6 +165,24 @@ checkBrowser(server, async (tab, port) => {
   assert.equal((await objectPage).status(), 200);
   await tab.locator("aside").getByText("pagination fixture item 59", { exact: false }).first().waitFor();
   assert.equal(await input.inputValue(), "draft survives pagination and narrow Inspect");
+  // The list takes in objects made and renamed while it is open, with no reload, and keeps what the developer has
+  // done: the pages loaded, a search typed and not yet sent, and every row already shown (the same element, not
+  // one built again).
+  const objectSearchBox = tab.locator('aside input[placeholder="Search name, type, or ID"]');
+  await objectSearchBox.fill("typed, not sent");
+  await tab.locator("aside ul li").first().evaluate(row => { row.dataset.kept = "yes"; });
+  const rowsShown = await tab.locator("aside ul li").count();
+  const madeItem = await (await fetch(`${fixture.base}/browser/item`, { method: "POST" })).json();
+  await tab.locator("aside").getByText(`item made while open (${madeItem})`, { exact: true }).first().waitFor();
+  assert.equal(await tab.locator("aside ul li").count(), rowsShown + 1, "one object more, and the pages already loaded stay");
+  assert.equal(await tab.locator('aside li[data-kept="yes"]').count(), 1, "the rows already shown are not built again");
+  assert.equal(await objectSearchBox.inputValue(), "typed, not sent", "the search the developer typed is still there");
+  const renamed = await fetch(`${fixture.base}/browser/item/${madeItem}/name`, { method: "POST", body: "renamed while open" });
+  assert.equal(renamed.status, 204);
+  await tab.locator("aside").getByText(`item renamed while open (${madeItem})`, { exact: true }).first().waitFor();
+  assert.equal(await tab.locator("aside ul li").count(), rowsShown + 1, "a renamed object is not a second one");
+  assert.equal(await tab.locator('aside li[data-kept="yes"]').count(), 1, "and only its own row was drawn again");
+
   // F.2's server-side object index must search real state before rendering,
   // then a returned typed relationship must navigate to its exact durable
   // target rather than trying to infer it from a repeated display name.

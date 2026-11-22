@@ -17,9 +17,9 @@ mod sentinel;
 #[cfg(feature = "hydrate")]
 use {
     crate::inspection::{
-        AgentInfo, ChatGraphPage, ChatTurnInspection, ChatTurnNode, Content, HistoryWindow,
-        MessageContent, MessageOrigin, RecordedAction, RecordedInference, RecordedOutcome, Request,
-        Response, Role, ToolCall, WorldObjects,
+        AgentInfo, ChatGraphPage, ChatTurnInspection, ChatTurnNode, Content, GameObject,
+        HistoryWindow, MessageContent, MessageOrigin, RecordedAction, RecordedInference,
+        RecordedOutcome, Request, Response, Role, ToolCall, WorldObjects,
     },
     std::{cell::RefCell, rc::Rc},
     wasm_bindgen::{JsCast, JsValue, closure::Closure},
@@ -674,15 +674,8 @@ fn fetch_selection(
         ),
         InspectSelection::Objects { object_type, id } => fetch_json(
             format!(
-                "/world/{world_id}/inspect/objects{}{}",
-                object_type
-                    .map(|value| format!("?type={}", value.as_str()))
-                    .unwrap_or_default(),
-                id.map(|value| format!(
-                    "{}id={value}",
-                    if object_type.is_some() { "&" } else { "?" }
-                ))
-                .unwrap_or_default()
+                "/world/{world_id}/inspect/objects{}",
+                objects_query(object_type, id)
             ),
             "world objects",
             move |objects| apply(InspectData::Objects(objects)),
@@ -711,7 +704,7 @@ fn changed_matches(
         InspectData::Inference(inference) => inference_id == Some(inference.id),
         // These read what is new themselves when game data changes (DevEvent::DataChanged).
         InspectData::History { .. } | InspectData::Agents => false,
-        InspectData::Objects(_) => true,
+        InspectData::Objects(_) => false,
         // New chats do not move a graph that is partly drawn; its Refresh button starts a new snapshot.
         InspectData::Chats(_) => false,
     }
@@ -1233,7 +1226,7 @@ fn inspect_pane(
                             <chat_graph::ChatGraphView world_id initial=page selection changed=data_changes/>
                         }.into_any(),
                         Some(InspectData::Objects(objects)) => view! {
-                            <ObjectsView world_id initial=objects selection/>
+                            <ObjectsView world_id initial=objects selection changed=data_changes/>
                         }.into_any(),
                     }).into_any()
                 }
@@ -1979,75 +1972,244 @@ fn ObjectsView(
     world_id: i64,
     initial: WorldObjects,
     selection: RwSignal<Option<InspectSelection>>,
+    changed: RwSignal<u64>,
 ) -> impl IntoView {
-    let world_title = format!("{} (time {})", initial.name, initial.time);
-    let storyteller_summary = initial.storyteller_summary.clone();
-    let initial_prompt = initial.initial_prompt.clone();
-    let gm_notes = initial.gm_notes.clone();
-    let storyteller_notes = initial.storyteller_notes.clone();
     let objects = RwSignal::new(initial);
     let search = RwSignal::new(String::new());
     let load_error = RwSignal::new(None::<String>);
-    let object_rows = move || {
-        objects.get().objects.into_iter().map(|object| {
-        let object_type = object.object_type;
-        let id = object.id;
-        view! {
-            <li class=move || if matches!(selection.get(), Some(InspectSelection::Objects { object_type: Some(kind), id: Some(selected_id) }) if kind == object_type && selected_id == id) { "rounded bg-primary/20 p-2" } else { "rounded bg-base-200 p-2" }>
-                <button class="font-semibold text-left hover:underline" on:click=move |_| selection.set(Some(InspectSelection::Objects { object_type: Some(object_type), id: Some(id) }))>
-                    {format!("{} {} ({})", object.object_type.as_str(), object.name, object.id)}
-                </button>
-                <p class="whitespace-pre-wrap">{object.description}</p>
-                {(!object.fields.is_empty()).then(|| view! {
-                    <dl class="mt-1 text-base-content/60">{object.fields.into_iter().map(|field| view! { <div>{format!("{}: {}", field.label, field.value)}</div> }).collect_view()}</dl>
-                })}
-                {(!object.relationships.is_empty()).then(|| view! {
-                    <div class="mt-1 flex flex-wrap gap-1">{object.relationships.into_iter().map(|link| {
-                        let link_type = link.object_type;
-                        let link_id = link.id;
-                        view! { <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Objects { object_type: Some(link_type), id: Some(link_id) }))>{format!("{} {} ({})", link_type.as_str(), link.label, link_id)}</button> }
-                    }).collect_view()}</div>
-                })}
-                {(!object.gm_notes.is_empty()).then(|| view! { <p class="whitespace-pre-wrap text-base-content/60">{format!("GM notes: {}", object.gm_notes)}</p> })}
-                {(!object.storyteller_notes.is_empty()).then(|| view! { <p class="whitespace-pre-wrap text-base-content/60">{format!("Storyteller notes: {}", object.storyteller_notes)}</p> })}
-            </li>
-        }
-    }).collect_view()
+    // What the first page of the list was asked with: the selected object, or the last search.
+    let query = RwSignal::new(match selection.get_untracked() {
+        Some(InspectSelection::Objects { object_type, id }) => objects_query(object_type, id),
+        _ => String::new(),
+    });
+    // The list reads again what it shows when game data changes, leaving the search and the pages loaded alone.
+    let root = NodeRef::<leptos::html::Div>::new();
+    let list = ObjectList {
+        world_id,
+        objects,
+        query,
+        root,
+        error: load_error,
     };
+    refresh::refresh_when_changed(changed, load_error, move |busy| list.read_shown(busy));
     view! {
-        <div class="flex flex-col gap-3 text-sm">
+        <div node_ref=root class="flex flex-col gap-3 text-sm">
             <div class="rounded bg-base-200 p-2">
-                <p class="font-semibold">{world_title}</p>
-                <p class="whitespace-pre-wrap text-base-content/60">{storyteller_summary}</p>
-                {(!initial_prompt.is_empty()).then(|| view! {
-                    <details class="mt-1">
-                        <summary class="cursor-pointer select-none text-base-content/60">"Initial prompt"</summary>
-                        <p class="whitespace-pre-wrap">{initial_prompt}</p>
-                    </details>
-                })}
-                {(!gm_notes.is_empty()).then(|| view! { <p class="whitespace-pre-wrap text-base-content/60">{format!("GM notes: {gm_notes}")}</p> })}
-                {(!storyteller_notes.is_empty()).then(|| view! { <p class="whitespace-pre-wrap text-base-content/60">{format!("Storyteller notes: {storyteller_notes}")}</p> })}
+                <p class="font-semibold">{move || objects.with(|objects| format!("{} (time {})", objects.name, objects.time))}</p>
+                <p class="whitespace-pre-wrap text-base-content/60">{move || objects.with(|objects| objects.storyteller_summary.clone())}</p>
+                {move || {
+                    let initial_prompt = objects.with(|objects| objects.initial_prompt.clone());
+                    (!initial_prompt.is_empty()).then(|| view! {
+                        <details class="mt-1">
+                            <summary class="cursor-pointer select-none text-base-content/60">"Initial prompt"</summary>
+                            <p class="whitespace-pre-wrap">{initial_prompt}</p>
+                        </details>
+                    })
+                }}
+                {move || {
+                    let gm_notes = objects.with(|objects| objects.gm_notes.clone());
+                    (!gm_notes.is_empty()).then(|| view! { <p class="whitespace-pre-wrap text-base-content/60">{format!("GM notes: {gm_notes}")}</p> })
+                }}
+                {move || {
+                    let storyteller_notes = objects.with(|objects| objects.storyteller_notes.clone());
+                    (!storyteller_notes.is_empty()).then(|| view! { <p class="whitespace-pre-wrap text-base-content/60">{format!("Storyteller notes: {storyteller_notes}")}</p> })
+                }}
             </div>
             <form class="flex gap-1" on:submit=move |event| {
                 event.prevent_default();
                 let encoded = js_sys::encode_uri_component(&search.get_untracked()).as_string().expect("encoded world object search is a string");
-                fetch_json(format!("/world/{world_id}/inspect/objects?search={encoded}"), "world object search", move |page| objects.set(page), load_error);
+                let applied = format!("?search={encoded}");
+                query.set(applied.clone());
+                fetch_json(format!("/world/{world_id}/inspect/objects{applied}"), "world object search", move |page| objects.set(page), load_error);
             }>
                 <input class="input input-sm min-w-0 flex-1" placeholder="Search name, type, or ID" prop:value=move || search.get() on:input=move |event| search.set(event_target_value(&event))/>
                 <button class="btn btn-sm" type="submit">"Search"</button>
             </form>
             {move || load_error.get().map(|error| view! { <p class="text-error">{error}</p> })}
-            <ul class="flex flex-col gap-1">{object_rows}</ul>
+            <ul class="flex flex-col gap-1">
+                <For
+                    each=move || objects.with(|objects| objects.objects.clone())
+                    key=object_key
+                    children=move |object| view! { <ObjectRow object selection/> }
+                />
+            </ul>
             {move || objects.get().cursor.map(|cursor| view! {
                 <button class="btn btn-outline btn-sm self-start" on:click=move |_| {
-                    let cursor = js_sys::encode_uri_component(&serde_json::to_string(&cursor).expect("world object cursor serializes")).as_string().expect("encoded world object cursor is a string");
-                    let search = js_sys::encode_uri_component(&search.get_untracked()).as_string().expect("encoded world object search is a string");
-                    fetch_json(format!("/world/{world_id}/inspect/objects?after={cursor}&search={search}"), "next world object page", move |next: WorldObjects| objects.update(|current| { current.objects.extend(next.objects); current.cursor = next.cursor; }), load_error);
+                    let url = format!("/world/{world_id}/inspect/objects{}", with_param(&query.get_untracked(), &format!("after={}", cursor_param(&cursor))));
+                    fetch_json(url, "next world object page", move |next: WorldObjects| objects.update(|current| { current.objects.extend(next.objects); current.cursor = next.cursor; }), load_error);
                 }>
                     "Load more"
                 </button>
             })}
         </div>
+    }
+}
+
+/// One object of the list: what it is, its description and fields, and links to the objects it relates to.
+#[cfg(feature = "hydrate")]
+#[component]
+fn ObjectRow(object: GameObject, selection: RwSignal<Option<InspectSelection>>) -> impl IntoView {
+    let object_type = object.object_type;
+    let id = object.id;
+    view! {
+        <li class=move || if matches!(selection.get(), Some(InspectSelection::Objects { object_type: Some(kind), id: Some(selected_id) }) if kind == object_type && selected_id == id) { "rounded bg-primary/20 p-2" } else { "rounded bg-base-200 p-2" }>
+            <button class="font-semibold text-left hover:underline" on:click=move |_| selection.set(Some(InspectSelection::Objects { object_type: Some(object_type), id: Some(id) }))>
+                {format!("{} {} ({})", object.object_type.as_str(), object.name, object.id)}
+            </button>
+            <p class="whitespace-pre-wrap">{object.description}</p>
+            {(!object.fields.is_empty()).then(|| view! {
+                <dl class="mt-1 text-base-content/60">{object.fields.into_iter().map(|field| view! { <div>{format!("{}: {}", field.label, field.value)}</div> }).collect_view()}</dl>
+            })}
+            {(!object.relationships.is_empty()).then(|| view! {
+                <div class="mt-1 flex flex-wrap gap-1">{object.relationships.into_iter().map(|link| {
+                    let link_type = link.object_type;
+                    let link_id = link.id;
+                    view! { <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Objects { object_type: Some(link_type), id: Some(link_id) }))>{format!("{} {} ({})", link_type.as_str(), link.label, link_id)}</button> }
+                }).collect_view()}</div>
+            })}
+            {(!object.gm_notes.is_empty()).then(|| view! { <p class="whitespace-pre-wrap text-base-content/60">{format!("GM notes: {}", object.gm_notes)}</p> })}
+            {(!object.storyteller_notes.is_empty()).then(|| view! { <p class="whitespace-pre-wrap text-base-content/60">{format!("Storyteller notes: {}", object.storyteller_notes)}</p> })}
+        </li>
+    }
+}
+
+/// What identifies an object as the list shows it: which one it is and everything about it, so a row that has
+/// not changed is kept and one that has is drawn again.
+#[cfg(feature = "hydrate")]
+fn object_key(object: &GameObject) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(object)
+        .expect("a game object serializes")
+        .hash(&mut hasher);
+    format!(
+        "{}-{}-{:x}",
+        object.object_type.as_str(),
+        object.id,
+        hasher.finish()
+    )
+}
+
+/// The parameters that ask for one object, or for none in particular.
+#[cfg(feature = "hydrate")]
+fn objects_query(object_type: Option<ObjectType>, id: Option<i64>) -> String {
+    let mut parameters = Vec::new();
+    if let Some(object_type) = object_type {
+        parameters.push(format!("type={}", object_type.as_str()));
+    }
+    if let Some(id) = id {
+        parameters.push(format!("id={id}"));
+    }
+    if parameters.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", parameters.join("&"))
+    }
+}
+
+/// \`query\` (empty or starting with \`?\`) with one more parameter.
+#[cfg(feature = "hydrate")]
+fn with_param(query: &str, parameter: &str) -> String {
+    if query.is_empty() {
+        format!("?{parameter}")
+    } else {
+        format!("{query}&{parameter}")
+    }
+}
+
+#[cfg(feature = "hydrate")]
+fn cursor_param(cursor: &crate::inspection::WorldObjectCursor) -> String {
+    js_sys::encode_uri_component(
+        &serde_json::to_string(cursor).expect("world object cursor serializes"),
+    )
+    .as_string()
+    .expect("an encoded world object cursor is a string")
+}
+
+/// What the object list is made of, so that reading it again takes one value: the objects shown, what the first page
+/// was asked with, the view's root (for keeping the pane where it is) and where a failure is reported.
+#[cfg(feature = "hydrate")]
+#[derive(Clone, Copy)]
+struct ObjectList {
+    world_id: i64,
+    objects: RwSignal<WorldObjects>,
+    query: RwSignal<String>,
+    root: NodeRef<leptos::html::Div>,
+    error: RwSignal<Option<String>>,
+}
+
+#[cfg(feature = "hydrate")]
+impl ObjectList {
+    /// Read again what the list shows: the same query, as many objects as are shown (at least a page), and on to
+    /// the end if the list already reached it, so an object made since is not left out. A reply for a list that has
+    /// since changed, because the developer searched or loaded more, is dropped and read again.
+    fn read_shown(self, busy: RwSignal<bool>) {
+        let (Some((shown, at_end)), Some(asked)) = (
+            self.objects
+                .try_with_untracked(|objects| (objects.objects.len(), objects.cursor.is_none())),
+            self.query.try_get_untracked(),
+        ) else {
+            return;
+        };
+        self.read_through(busy, shown, at_end, asked, None);
+    }
+
+    /// The first `shown` objects of `asked` (all of them if `to_the_end`), page by page, merged into `collected`,
+    /// then drawn.
+    fn read_through(
+        self,
+        busy: RwSignal<bool>,
+        shown: usize,
+        to_the_end: bool,
+        asked: String,
+        collected: Option<WorldObjects>,
+    ) {
+        let parameter = match collected
+            .as_ref()
+            .and_then(|collected| collected.cursor.as_ref())
+        {
+            Some(cursor) => format!("after={}", cursor_param(cursor)),
+            None => format!("limit={}", shown.clamp(50, 200)),
+        };
+        let url = format!(
+            "/world/{}/inspect/objects{}",
+            self.world_id,
+            with_param(&asked, &parameter)
+        );
+        fetch_json(
+            url,
+            "world objects update",
+            move |page: WorldObjects| {
+                let read = match collected.clone() {
+                    Some(mut collected) => {
+                        collected.objects.extend(page.objects);
+                        collected.cursor = page.cursor;
+                        collected
+                    }
+                    None => page,
+                };
+                if read.cursor.is_some() && (to_the_end || read.objects.len() < shown) {
+                    self.read_through(busy, shown, to_the_end, asked.clone(), Some(read));
+                    return;
+                }
+                let still_asked = self
+                    .objects
+                    .try_with_untracked(|objects| objects.objects.len())
+                    == Some(shown)
+                    && self.query.try_get_untracked().as_deref() == Some(asked.as_str());
+                if !still_asked {
+                    self.read_shown(busy);
+                    return;
+                }
+                if self.objects.try_with_untracked(|objects| *objects != read) == Some(true) {
+                    refresh::keeping_place(self.root, || {
+                        self.objects.try_set(read);
+                    });
+                }
+                busy.try_set(false);
+            },
+            self.error,
+        );
     }
 }
 
