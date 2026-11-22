@@ -2026,3 +2026,13 @@ above-ten HP penalty rather than discarding Fatigue or failing to record it.
 The user's updated Equip declaration also says its possible combat-action cost
 can be skipped for now. The plan uses no combat-action/time cost initially;
 TakeDamage remains attribute-only, with HP support an idea to add only if needed.
+
+## 2026-11-21: A long move that meets another group on the way
+
+> I'm concerned about how the GM will actually handle this since it will not run inference mid-move. It may need to know to split the move into a partial move at which point it will re-evaluate and check if the groups meet. if they do not move it could replace the move with the next segment of travel. does this make sense? for this to work the GM would nee to know to use the current activity text and duration as a sort of self-scheduling mechanism
+>
+> if it can't figure that out we may want to add an explicit next-wakeup-and-check-time to the current player activity; this way the gm can keep track of the final destination but check at key points along the way. it works for any activity such as checking for events during the night as a player sleeps. thoughts?
+
+Agent finding, not said by the user: in 12 of 12 real-GM runs it approved the whole walk as one
+move and noticed no encounter (plans/agent-tuning.md). The proposal is recorded in
+plans/unified-game-time.md step 5 as not decided.

@@ -251,6 +251,19 @@ from `approve_action` alone failed 5 of 40, from `approve_move` alone 4 of 40, a
 `approve_action`'s description 9 of 40. The role text never said how speech is approved, so it now
 says "approve it if it can happen (speech with approve_speech)": 0 of 80 seeds.
 
+## The GM does not plan for what a long move passes
+
+Measured 2026-11-21 with `the_gm_handles_a_long_move_that_meets_a_party` (ignored; `CAIRNWORLD_REPEATS`).
+Rowan is at a clearing where the twenty minute path to a mill passes, five minutes along, the brush
+where bandits (another group) lie hidden; the GM's notes say so. The GM runs only when the move is
+approved and when it ends. In 12 of 12 runs it approved the whole walk as one 1200 second move
+and, when it ended, narrated arriving at the mill with no encounter and no regrouping. Telling the
+GM in `approve_move`'s description that it is asked again when the move is over changed nothing
+(0 of 6). So the GM does not split a move into stretches to check each one, and cannot with these
+tools: `replace_activity` carries no position, so a second stretch would lose where the character
+ends up. The user proposed (2026-11-21) giving an activity a time at which the GM is asked to check
+it before it ends; see plans/unified-game-time.md.
+
 ## The GM underestimates how long long actions take
 
 Measured 2026-11-21 (experiments/0014-gm-durations-valid.md). When the GM approves an action

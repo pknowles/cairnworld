@@ -5425,6 +5425,124 @@ mod tests {
         .await;
     }
 
+    /// The clearing of the ambush with a long path out of it: the path to an old mill passes the
+    /// brush where the bandits lie hidden, five minutes along a twenty minute walk.
+    fn meeting_on_the_way_scenario() -> Scenario {
+        let mut scenario = ambush_scenario();
+        scenario.locations[0].description = "A clearing where a path from the village leads on to an old mill. Thick brush grows beside the path at the edge of the clearing.".into();
+        scenario.locations[0].notes.gm = serde_json::json!({
+            "path": "The path to the old mill is a twenty minute walk. Five minutes along it passes through the brush at the edge of the clearing, where the bandits lie hidden; beyond the brush the path is clear."
+        });
+        scenario
+    }
+
+    /// A long move that passes another party. The GM approves it, the character walks, and when
+    /// its activity ends the GM resolves it. Prints what the GM did at each step: how long it
+    /// said the move takes and where it ends, then at the end whether it regrouped, started
+    /// another stretch of travel or narrated. `CAIRNWORLD_REPEATS` varies the seed.
+    async fn real_model_long_move_meets_a_party(model: &DeviceModel) {
+        let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
+        let (_, _, _, limits) = model.parts();
+        for repeat in 0..repeats {
+            let sampling = Sampling {
+                seed: model.sampling.seed.map(|seed| seed + repeat),
+                ..model.sampling.clone()
+            };
+            let (game, store, _db, first, second) = named_two_player_game_in(
+                meeting_on_the_way_scenario(),
+                SharedModel(Arc::clone(&model.backend)),
+                limits,
+                sampling,
+            )
+            .await;
+            let rowan = store.player_actor(&first).await.unwrap().character_id();
+            let iris = store.player_actor(&second).await.unwrap().character_id();
+            let approval = gm_resolves_action(
+                &game,
+                &store,
+                &first,
+                limits,
+                (
+                    "move",
+                    serde_json::json!({"description": "Walk along the path to the old mill, which takes about twenty minutes."}),
+                ),
+            )
+            .await;
+            let activity: Option<(String, i64)> = sqlx::query_as(
+                "SELECT description, ends FROM character_activity WHERE character_id = ?",
+            )
+            .bind(rowan)
+            .fetch_optional(&store.pool())
+            .await
+            .unwrap();
+            let destination: Option<String> = sqlx::query_scalar(
+                "SELECT position FROM activity_destination WHERE character_id = ?",
+            )
+            .bind(rowan)
+            .fetch_optional(&store.pool())
+            .await
+            .unwrap();
+            let groups = party_interaction_groups(&store).await;
+            println!(
+                "MEET #{repeat} approval {approval:?}: activity {activity:?} destination {destination:?} groups {groups:?}"
+            );
+            if let Some((_, ends)) = activity {
+                set_ready_times(&store, iris, ends).await;
+                let_presence_handlers_run(&game, &first).await;
+                for _ in 0..2400 {
+                    let finished: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM chat_turn WHERE trigger = 'activity ends' AND finished_at IS NOT NULL",
+                    )
+                    .fetch_one(&store.pool())
+                    .await
+                    .unwrap();
+                    if finished == 1 {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+                let inferences: Vec<i64> = sqlx::query_scalar(
+                    "SELECT inference.id FROM inference \
+                     JOIN chat_turn ON chat_turn.id = inference.chat_turn_id \
+                     WHERE chat_turn.trigger = 'activity ends' ORDER BY inference.id",
+                )
+                .fetch_all(&store.pool())
+                .await
+                .unwrap();
+                for id in inferences {
+                    let recorded = store.reconstruct_inference(id).await.unwrap();
+                    let calls: String = format!("{:?}", recorded.outcome)
+                        .chars()
+                        .take(600)
+                        .collect();
+                    println!("MEET #{repeat} result turn: {calls}");
+                }
+                let after: Option<(String, i64)> = sqlx::query_as(
+                    "SELECT description, ends FROM character_activity WHERE character_id = ?",
+                )
+                .bind(rowan)
+                .fetch_optional(&store.pool())
+                .await
+                .unwrap();
+                println!(
+                    "MEET #{repeat} after: activity {after:?} groups {:?}",
+                    party_interaction_groups(&store).await
+                );
+            }
+            game.shutdown().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "a measurement of the GM's judgement; needs a CUDA GPU"]
+    async fn the_gm_handles_a_long_move_that_meets_a_party() {
+        let model = DeviceModel::load().await;
+        real_model_long_move_meets_a_party(&model).await;
+    }
+
     /// A GM that rejects an action has no interaction group changes to apply. Rowan stands outside the hut
     /// and tries to take the flour sack inside it, where only Toma's interaction group is. Counts, over
     /// `CAIRNWORLD_REPEATS` seeds, the rejections and the interaction group calls made after them.
