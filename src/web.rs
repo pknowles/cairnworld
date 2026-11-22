@@ -273,6 +273,10 @@ fn router(app: App, sessions: SqliteStore, secure_cookies: bool) -> Router {
         )
         .route("/world/{world_id}/inspect/agents", get(inspect_agents))
         .route("/world/{world_id}/inspect/chats", get(inspect_chat_graph))
+        .route(
+            "/world/{world_id}/inspect/chats/updates",
+            get(inspect_chat_graph_updates),
+        )
         .route("/world/{world_id}/inspect/history", get(inspect_history))
         .route(
             "/world/{world_id}/inspect/history/linear",
@@ -791,6 +795,15 @@ struct ChatGraphQuery {
     limit: Option<i64>,
 }
 
+/// What the graph a browser holds is missing: the chats made after `after`, and the chats of `current` (IDs
+/// separated by commas) as they are now.
+#[derive(Deserialize)]
+struct ChatGraphUpdatesQuery {
+    after: i64,
+    current: Option<String>,
+    limit: Option<i64>,
+}
+
 /// A window on the history of a chat: `chat` (and optionally one of its `entry` IDs) opens it; `after`
 /// is the JSON cursor a previous page returned for the end being scrolled.
 #[derive(Deserialize)]
@@ -942,6 +955,38 @@ async fn inspect_chat_graph(
                 page.snapshot,
                 page.before,
                 page_limit(page.limit),
+            )
+            .await?,
+    ))
+}
+
+/// What the graph a browser holds is missing, so it can be kept up to date without loading it again.
+async fn inspect_chat_graph_updates(
+    State(app): State<App>,
+    session: Session,
+    Path(world_id): Path<i64>,
+    Query(query): Query<ChatGraphUpdatesQuery>,
+) -> Result<impl IntoResponse, WebError> {
+    let viewer = session_user(&app.store, &session).await?;
+    let current = query
+        .current
+        .as_deref()
+        .unwrap_or_default()
+        .split(',')
+        .filter(|id| !id.is_empty())
+        .map(|id| {
+            id.parse::<i64>()
+                .map_err(|_| WebError::bad_request(format!("invalid chat ID {id:?}")))
+        })
+        .collect::<Result<Vec<i64>, WebError>>()?;
+    Ok(Json(
+        app.store
+            .chat_graph_updates(
+                viewer.id,
+                world_id,
+                query.after,
+                &current,
+                page_limit(query.limit),
             )
             .await?,
     ))
@@ -2912,10 +2957,29 @@ mod tests {
                 Json(store.agent_chat(agent_id).await.unwrap().chat_id())
             }
         };
+        // A GM chat made while a browser is already open, for the check that the graph adds it as it is made.
+        let new_gm_chat_store = store.clone();
+        let created_gm_chats = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let create_gm_chat = move || {
+            let store = new_gm_chat_store.clone();
+            let number = created_gm_chats.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            async move {
+                Json(
+                    crate::store::add_test_chat(
+                        &store,
+                        world_id,
+                        &format!("made live {number}"),
+                        &[],
+                    )
+                    .await,
+                )
+            }
+        };
         let making_store = store.clone();
         let lag_notifications = game_load.world(world_id).unwrap().broadcasts.clone();
         let app = app
             .route("/browser/agent", post(create_agent))
+            .route("/browser/gm_chat", post(create_gm_chat))
             .route("/browser/chat/{index}", get(chat_page))
             .route("/browser/chat/{index}/ws", get(chat_socket))
             .route("/browser/chat/action/{stage}", post(chat_action))
@@ -3569,6 +3633,7 @@ mod tests {
             format!("/world/{world_id}"),
             format!("/world/{world_id}/inspect/agents"),
             format!("/world/{world_id}/inspect/chats"),
+            format!("/world/{world_id}/inspect/chats/updates?after=0"),
             format!("/world/{world_id}/inspect/objects"),
         ] {
             assert_eq!(

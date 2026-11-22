@@ -1230,7 +1230,7 @@ fn inspect_pane(
                             <AgentsList agents selection/>
                         }.into_any(),
                         Some(InspectData::Chats(page)) => view! {
-                            <chat_graph::ChatGraphView world_id initial=page selection/>
+                            <chat_graph::ChatGraphView world_id initial=page selection changed=data_changes/>
                         }.into_any(),
                         Some(InspectData::Objects(objects)) => view! {
                             <ObjectsView world_id initial=objects selection/>

@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 
 use super::Store;
 use crate::inspection::{
-    ChatGraphNode, ChatGraphPage, ChatSource, InteractionGroupLabel, Participants,
+    ChatGraphNode, ChatGraphPage, ChatGraphUpdate, ChatSource, InteractionGroupLabel, Participants,
 };
 
 impl Store {
@@ -39,6 +39,47 @@ impl Store {
         chats.truncate(limit_len);
         let next_before = has_more.then(|| chats.last().map(|chat| chat.id)).flatten();
 
+        let (nodes, groups) = self.graph_nodes(world_id, chats).await?;
+        Ok(ChatGraphPage {
+            snapshot,
+            nodes,
+            groups,
+            next_before,
+        })
+    }
+
+    /// What a browser's graph is missing: up to `limit` chats of the world newer than `after`, oldest first,
+    /// and the chats of `current` as they are now. A request that names a chat of another world gets nothing for it.
+    pub async fn chat_graph_updates(
+        &self,
+        viewer_id: i64,
+        world_id: i64,
+        after: i64,
+        current: &[i64],
+        limit: i64,
+    ) -> Result<ChatGraphUpdate> {
+        self.inspecting(viewer_id, world_id).await?;
+        let limit_len = usize::try_from(limit).context("a page limit is positive")?;
+        let mut newer = self.gm_chats_after(world_id, after, limit + 1).await?;
+        let more = newer.len() > limit_len;
+        newer.truncate(limit_len);
+        let (newer, groups) = self.graph_nodes(world_id, newer).await?;
+        let held = self.gm_chats_with_ids(world_id, current).await?;
+        let (current, _) = self.graph_nodes(world_id, held).await?;
+        Ok(ChatGraphUpdate {
+            newer,
+            more,
+            current,
+            groups,
+        })
+    }
+
+    /// The nodes of `chats`, in their order, and the groups they belong to.
+    async fn graph_nodes(
+        &self,
+        world_id: i64,
+        chats: Vec<GmChatRow>,
+    ) -> Result<(Vec<ChatGraphNode>, Vec<InteractionGroupLabel>)> {
         let ids: Vec<i64> = chats.iter().map(|chat| chat.id).collect();
         let mut sources = self.sources_of(&ids).await?;
         let participants = self.participants_by_chat(&ids).await?;
@@ -46,7 +87,6 @@ impl Store {
         group_ids.sort_unstable();
         group_ids.dedup();
         let groups = self.group_labels(world_id, &group_ids).await?;
-
         let nodes = chats
             .into_iter()
             .map(|chat| ChatGraphNode {
@@ -57,12 +97,47 @@ impl Store {
                 participants: participants.get(&chat.id).copied().unwrap_or_default(),
             })
             .collect();
-        Ok(ChatGraphPage {
-            snapshot,
-            nodes,
-            groups,
-            next_before,
-        })
+        Ok((nodes, groups))
+    }
+
+    async fn gm_chats_after(
+        &self,
+        world_id: i64,
+        after: i64,
+        limit: i64,
+    ) -> Result<Vec<GmChatRow>> {
+        sqlx::query_as!(
+            GmChatRow,
+            "SELECT chat.id, chat.interaction_group_id AS \"interaction_group_id!: i64\", \
+                    chat.interaction_group_name IS NOT NULL AS \"closed!: bool\" \
+             FROM chat JOIN agent ON agent.id = chat.agent_id \
+             WHERE agent.world_id = ? AND chat.interaction_group_id IS NOT NULL AND chat.id > ? \
+             ORDER BY chat.id LIMIT ?",
+            world_id,
+            after,
+            limit,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("loading the GM chats made since")
+    }
+
+    async fn gm_chats_with_ids(&self, world_id: i64, chat_ids: &[i64]) -> Result<Vec<GmChatRow>> {
+        let ids = serde_json::to_string(chat_ids).context("encoding chat ids")?;
+        sqlx::query_as!(
+            GmChatRow,
+            "SELECT chat.id, chat.interaction_group_id AS \"interaction_group_id!: i64\", \
+                    chat.interaction_group_name IS NOT NULL AS \"closed!: bool\" \
+             FROM chat JOIN agent ON agent.id = chat.agent_id \
+             JOIN json_each(?) AS wanted ON wanted.value = chat.id \
+             WHERE agent.world_id = ? AND chat.interaction_group_id IS NOT NULL \
+             ORDER BY chat.id",
+            ids,
+            world_id,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("loading GM chats by ID")
     }
 
     async fn newest_gm_chat(&self, world_id: i64) -> Result<i64> {
@@ -510,6 +585,122 @@ mod tests {
                 .await
                 .is_err(),
             "a user who is not a member of the world"
+        );
+    }
+
+    async fn world(name: &str) -> TestWorld {
+        let world = TestWorld::hut(name, "warden@example.test", "Warden").await;
+        world
+            .store
+            .set_developer_mode(world.owner.id, world.installed.world_id, true)
+            .await
+            .unwrap();
+        world
+    }
+
+    async fn other_world(store: &Store) -> i64 {
+        let owner = store
+            .find_or_create_user("other@example.test", "Other")
+            .await
+            .unwrap();
+        store
+            .install_scenario(&owner, &Scenario::hut())
+            .await
+            .unwrap()
+            .world_id
+    }
+
+    fn ids(nodes: &[ChatGraphNode]) -> Vec<i64> {
+        nodes.iter().map(|node| node.chat_id).collect()
+    }
+
+    #[tokio::test]
+    async fn chats_made_since_come_oldest_first_in_batches_and_only_from_this_world() {
+        let world = world("graph-updates").await;
+        let (store, viewer, world_id) = (&world.store, world.owner.id, world.installed.world_id);
+        let foreign = other_world(store).await;
+        add_chat(store, world_id, "first", &[]).await;
+        let held = store
+            .chat_graph_page(viewer, world_id, None, None, 50)
+            .await
+            .unwrap();
+        let newest = held.nodes[0].chat_id;
+
+        let a = add_chat(store, world_id, "a", &[]).await;
+        add_chat(store, foreign, "elsewhere", &[]).await;
+        let b = add_chat(store, world_id, "b", &[(a, 2)]).await;
+        let c = add_chat(store, world_id, "c", &[]).await;
+
+        let batch = store
+            .chat_graph_updates(viewer, world_id, newest, &[], 2)
+            .await
+            .unwrap();
+        assert_eq!(ids(&batch.newer), [a, b], "oldest first, at most the limit");
+        assert!(batch.more);
+        assert_eq!(
+            batch.newer[1].sources.len(),
+            1,
+            "a node carries its sources"
+        );
+        assert_eq!(batch.groups.len(), 2, "and its groups come with the chats");
+
+        let rest = store
+            .chat_graph_updates(viewer, world_id, b, &[], 2)
+            .await
+            .unwrap();
+        assert_eq!(
+            ids(&rest.newer),
+            [c],
+            "the next request continues from the last received"
+        );
+        assert!(!rest.more);
+        let none = store
+            .chat_graph_updates(viewer, world_id, c, &[], 2)
+            .await
+            .unwrap();
+        assert!(none.newer.is_empty() && !none.more);
+    }
+
+    #[tokio::test]
+    async fn held_chats_are_read_as_the_graph_page_shows_them_and_other_worlds_chats_are_not() {
+        let world = world("graph-held").await;
+        let (store, viewer, world_id) = (&world.store, world.owner.id, world.installed.world_id);
+        let foreign = other_world(store).await;
+        let first = add_chat(store, world_id, "first", &[]).await;
+        add_chat(store, world_id, "second", &[(first, 1)]).await;
+        let foreign_chat = add_chat(store, foreign, "elsewhere", &[]).await;
+
+        let page = store
+            .chat_graph_page(viewer, world_id, None, None, 50)
+            .await
+            .unwrap();
+        let mut held = ids(&page.nodes);
+        held.push(foreign_chat);
+        let update = store
+            .chat_graph_updates(viewer, world_id, i64::MAX, &held, 50)
+            .await
+            .unwrap();
+        let mut expected = page.nodes.clone();
+        expected.sort_by_key(|node| node.chat_id);
+        assert_eq!(
+            update.current, expected,
+            "each held chat as the page shows it, and no foreign chat"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_viewer_who_may_inspect_the_world_reads_updates() {
+        let world = world("graph-access").await;
+        let (store, world_id) = (&world.store, world.installed.world_id);
+        let stranger = store
+            .find_or_create_user("stranger@example.test", "Stranger")
+            .await
+            .unwrap();
+        assert!(
+            store
+                .chat_graph_updates(stranger.id, world_id, 0, &[], 10)
+                .await
+                .is_err()
         );
     }
 }

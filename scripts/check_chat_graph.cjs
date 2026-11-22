@@ -39,7 +39,7 @@ checkBrowser(server, async (tab, port) => {
   // Kept for looking at: the drawing is easier to judge as a picture than in assertions.
   await tab.locator("aside").screenshot({ path: "target/tmp/chat-graph.png" });
   await checkNavigation(tab, port, page);
-  await checkRefreshRace(tab, port, page);
+  await checkNewChatsAppear(tab, port, page);
   await checkHistoryCrossing(tab, port, page);
   await checkShowInGraph(tab, port, page);
 });
@@ -149,16 +149,15 @@ async function checkContainers(tab, graph, page, drawing) {
   }
 }
 
-// Selecting a chat opens that chat's own history, and the graph can be opened again and refreshed.
+// Selecting a chat opens that chat's own history, and the graph can be opened again.
 async function checkNavigation(tab, port, page) {
   const newest = page.nodes[0];
   await tab.locator(`[data-chat="${newest.chat_id}"]`).click();
   await tab.waitForURL(`http://127.0.0.1:${port}/?inspect=history&chat=${newest.chat_id}`);
   await tab.locator("aside").getByRole("button", { name: "Chats", exact: true }).click();
   await tab.locator("[data-chat-graph]").waitFor();
-  await tab.getByRole("button", { name: "Refresh" }).click();
   await tab.waitForFunction(count => document.querySelectorAll("[data-chat]").length === count, page.nodes.length);
-  assert.equal(await tab.locator("[data-chat]").count(), page.nodes.length, "a refresh draws each chat once");
+  assert.equal(await tab.locator("[data-chat]").count(), page.nodes.length, "opening it again draws each chat once");
 }
 
 // The history of the chat that was split carries on into one of the two chats that continue it, with a
@@ -186,52 +185,45 @@ async function checkHistoryCrossing(tab, port, page) {
   await tab.locator("aside h3").getByText(/ chat history$/).waitFor();
 }
 
-// A refresh while an older page is still on its way must not draw that page into the new graph. The pages
-// are made one chat each, and older-page requests are held until released, so the order is ours.
-async function checkRefreshRace(tab, port, page) {
-  const held = [];
-  const waiting = [];
-  let holding = true;
-  await tab.route(url => url.pathname.endsWith("/inspect/chats"), async route => {
-    const url = new URL(route.request().url());
-    url.searchParams.set("limit", "1");
-    if (holding && url.searchParams.has("before")) {
-      held.push({ route, url: url.toString() });
-      for (const wake of waiting.splice(0)) wake();
-      return;
-    }
-    await route.continue({ url: url.toString() });
-  });
-  const heldAtLeast = async count => {
-    while (held.length < count) await new Promise(resolve => waiting.push(resolve));
-  };
-  const chatsDrawn = () => tab.evaluate(() => [...document.querySelectorAll("[data-chat]")].map(button => button.dataset.chat));
-  const settle = () => tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  const newest = [String(page.nodes[0].chat_id)];
-
+// Chats made while the graph is open appear above the ones drawn, with nothing to press, and nothing already
+// drawn moves to another lane. A graph scrolled down stays where it was when a chat is added above it.
+async function checkNewChatsAppear(tab, port, page) {
   await tab.goto(`http://127.0.0.1:${port}/?inspect=chats`);
   await appears(tab, tab.locator("[data-chat-graph]"));
-  await heldAtLeast(1);
-  assert.deepEqual(await chatsDrawn(), newest, "the first page holds the newest chat only");
+  assert.equal(await tab.getByRole("button", { name: "Refresh" }).count(), 0, "nothing needs refreshing");
+  const lanes = () => tab.evaluate(() => Object.fromEntries([...document.querySelectorAll("[data-node-chat]")].map(node => [node.dataset.nodeChat, node.dataset.x])));
+  const drawn = () => tab.evaluate(() => [...document.querySelectorAll("[data-chat]")].map(button => button.dataset.chat));
+  const makeChat = async () => {
+    const response = await fetch(`${fixture.base}/browser/gm_chat`, { method: "POST" });
+    assert.equal(response.status, 200);
+    return String(await response.json());
+  };
 
-  // Refresh: the page starts over, and asks for its own older page, which is held as well.
-  await tab.getByRole("button", { name: "Refresh" }).click();
-  await heldAtLeast(2);
-  assert.deepEqual(await chatsDrawn(), newest, "the refreshed graph starts with the newest chat");
+  const held = await drawn();
+  const lanesHeld = await lanes();
+  const first = await makeChat();
+  await appears(tab, tab.locator(`[data-chat="${first}"]`));
+  assert.deepEqual(await drawn(), [first, ...held], "the new chat is the newest, above the ones drawn");
+  const lanesNow = await lanes();
+  for (const [chat, lane] of Object.entries(lanesHeld)) {
+    assert.equal(lanesNow[chat], lane, `chat ${chat} stayed in its lane`);
+  }
 
-  // The answer to the page asked for before the refresh arrives now. It belongs to a graph that was replaced.
-  const [stale] = held.splice(0, 1);
-  const staleArrived = tab.waitForResponse(response => response.url() === stale.url);
-  await stale.route.continue({ url: stale.url });
-  await staleArrived;
-  await settle();
-  assert.deepEqual(await chatsDrawn(), newest, "a page asked for before the refresh is not drawn into the new graph");
-
-  // Release everything else: the graph fills in, each chat once and in order.
-  holding = false;
-  for (const { route, url } of held.splice(0)) await route.continue({ url });
-  await tab.waitForFunction(count => document.querySelectorAll("[data-chat]").length === count, page.nodes.length);
-  assert.deepEqual(await chatsDrawn(), page.nodes.map(node => String(node.chat_id)), "every chat once, newest first");
+  // Scrolled to the bottom of a pane too short for the graph: a chat added above leaves what is on screen where it was.
+  const size = tab.viewportSize();
+  await tab.setViewportSize({ width: size.width, height: 160 });
+  const oldest = held.at(-1);
+  const label = tab.locator(`[data-chat="${oldest}"]`);
+  const aside = tab.locator("aside").first();
+  await aside.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  const offset = () => label.evaluate(element => element.getBoundingClientRect().top - element.closest("aside").getBoundingClientRect().top);
+  const placed = await offset();
+  assert.ok(await aside.evaluate(element => element.scrollTop > 0), "the pane is scrolled down");
+  const second = await makeChat();
+  await appears(tab, tab.locator(`[data-chat="${second}"]`));
+  await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.ok(Math.abs(await offset() - placed) <= 2, "a chat added above does not move the chats on screen");
+  await tab.setViewportSize(size);
 }
 
 // From the oldest chat's history, "Show in graph" scrolls the graph to that chat. The graph pages one chat at a

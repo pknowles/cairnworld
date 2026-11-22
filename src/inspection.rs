@@ -477,6 +477,18 @@ pub struct ChatGraphNode {
     pub participants: Participants,
 }
 
+/// What a graph a browser holds is missing: the chats made since the newest it holds, oldest first, and the
+/// chats it holds that were current, as they are now (a chat stops being current once a newer one replaces it).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ChatGraphUpdate {
+    pub newer: Vec<ChatGraphNode>,
+    /// More chats are newer than the last of `newer`: the next request continues from it.
+    pub more: bool,
+    pub current: Vec<ChatGraphNode>,
+    /// The groups of `newer`.
+    pub groups: Vec<InteractionGroupLabel>,
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Participants {
     pub players: i64,
