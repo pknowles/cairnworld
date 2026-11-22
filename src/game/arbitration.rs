@@ -22,13 +22,24 @@ use crate::{
     prompts::{self, Prompts},
     store::{
         ActionOutcome, AgentChat, Approval, Decision, Hearing, InvalidHearing, MAX_PREFIX_CHARS,
-        Narration, PendingAction, ResolvedAction, SHORT_TURN_SECONDS,
+        Narration, PendingAction, ResolvedAction, SHORT_TURN_SECONDS, Store,
     },
     tools::{self, MembershipChange, Tool, ToolOutcome, reject, rejection},
     world::ChatChange,
 };
 
-/// What starts the GM's turn on a presented action.
+/// An event the GM is told about that is not an action to decide: characters arriving, an
+/// activity's result, an opening. `actor` is the character it is about, if any, and `moved` the
+/// move that has just ended, which is what lets the GM regroup characters.
+pub(super) struct GmEvent {
+    pub world_id: i64,
+    pub interaction_group_id: i64,
+    pub chat_turn_id: i64,
+    pub actor: Option<i64>,
+    pub moved: Option<PendingAction>,
+}
+
+/// What starts the GM's turn.
 #[derive(Clone, Copy)]
 pub(super) enum ArbitrationRequest<'a> {
     /// The action itself, as its actor submitted it.
@@ -36,8 +47,12 @@ pub(super) enum ArbitrationRequest<'a> {
     /// The answers of the players it asked whether they intervene, completing a
     /// turn that waited for them.
     Answers { answers: &'a str },
-    /// The result of a character's activity, with no action presented to decide.
-    Activity { text: &'a str },
+    /// An event, with no action presented to decide: `text` is what the GM is told.
+    Event {
+        text: &'a str,
+        actor: Option<i64>,
+        interaction_group_id: i64,
+    },
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -180,23 +195,42 @@ where
             .await
     }
 
-    /// The GM's turn on the result of a character's activity: the same turn, with the same
-    /// tools, as judging an action, but nothing is presented to decide. `acting` stands for
-    /// the activity, and `moved` says it was a move, which is how the GM may regroup characters
-    /// who met others on the way. Returns what the GM narrated.
-    pub(super) async fn activity_turn(
+    /// The GM's turn on an event: the same turn, with the same tools, as judging an action, but
+    /// nothing is presented to decide. Returns what the GM narrated.
+    pub(super) async fn event_turn(
         self: &Arc<Self>,
-        (acting, moved): (PendingAction, bool),
+        event: GmEvent,
         request: &str,
         (budget, call): (Budget, &CallContext),
     ) -> Result<Narration> {
-        let request = ArbitrationRequest::Activity { text: request };
-        let turn = Arbitration::begin(self, acting.clone(), budget, request).await?;
-        if moved {
+        let chat = self
+            .store
+            .interaction_group_chat(event.interaction_group_id)
+            .await?;
+        // What the turn is about, in the shape of the action it would otherwise judge: id 0
+        // matches no action, and the call is the turn's own.
+        let about = PendingAction {
+            world_id: event.world_id,
+            id: 0,
+            chat_turn_id: event.chat_turn_id,
+            requesting_tool_execution_id: 0,
+            character_id: event.actor.unwrap_or_default(),
+            gm_agent_id: chat.agent_id(),
+            gm_chat_id: chat.chat_id(),
+            tool: String::new(),
+            args: String::new(),
+        };
+        let request = ArbitrationRequest::Event {
+            text: request,
+            actor: event.actor,
+            interaction_group_id: event.interaction_group_id,
+        };
+        let turn = Arbitration::begin(self, about, budget, request).await?;
+        if let Some(moved) = event.moved {
             turn.moves
                 .lock()
                 .expect("approved moves lock poisoned")
-                .push(acting);
+                .push(moved);
         }
         turn.run(request, (call, call))
             .await?
@@ -219,8 +253,10 @@ struct Arbitration<B> {
     narrate: NarrationTools,
     /// Records a rejection's reason as the answer to an ask.
     rejection_notice: Option<super::narration::RejectionNotice>,
-    /// The acting character's name.
+    /// The acting character's name, empty when the turn is about no one.
     actor: String,
+    /// The character the turn is about, whose action it judges or whose event it narrates.
+    acting: Option<i64>,
     /// The acting character's interaction group when the turn began, whose GM this is. Its
     /// narration reaches the characters who remain in it.
     interaction_group_id: i64,
@@ -259,12 +295,7 @@ where
         request: ArbitrationRequest<'_>,
     ) -> Result<Arc<Self>> {
         let store = &game.store;
-        let interaction_group_id = store
-            .character_interaction_group_id(pending.character_id)
-            .await
-            .context(
-                "resolving acting character's interaction interaction group for arbitration",
-            )?;
+        let (acting, interaction_group_id) = Self::acting_in(store, &pending, request).await?;
         let chat = store.interaction_group_chat(interaction_group_id).await?;
         ensure!(
             chat.chat_id() == pending.gm_chat_id && chat.agent_id() == pending.gm_agent_id,
@@ -275,23 +306,17 @@ where
             chat.chat_id(),
             chat.agent_id(),
         );
-        let mut first = vec![pending.clone()];
-        match request {
-            ArbitrationRequest::Answers { .. } => {
-                first.extend(store.reactions_to(pending.world_id, pending.id).await?);
-            }
-            ArbitrationRequest::Activity { .. } => first.clear(),
-            ArbitrationRequest::Action { .. } => {}
-        }
-        let presented: PresentedActions = Arc::new(Mutex::new(first));
+        let presented: PresentedActions = Arc::new(Mutex::new(
+            Self::first_presented(store, &pending, request).await?,
+        ));
         let question = match request {
             ArbitrationRequest::Action { .. } => asked_question(&pending),
-            ArbitrationRequest::Answers { .. } | ArbitrationRequest::Activity { .. } => None,
+            ArbitrationRequest::Answers { .. } | ArbitrationRequest::Event { .. } => None,
         };
         let scope = NarrationScope {
             world_id: pending.world_id,
             interaction_group_id,
-            actor: Some(pending.character_id),
+            actor: acting,
             presented: Arc::clone(&presented),
         };
         let narrate = if question.is_some() {
@@ -302,7 +327,10 @@ where
         let rejection_notice = question
             .is_some()
             .then(|| narrate.rejection_notice(pending.character_id));
-        let actor = store.character_name(pending.character_id).await?;
+        let actor = match acting {
+            Some(character_id) => store.character_name(character_id).await?,
+            None => String::new(),
+        };
         Ok(Arc::new(Self {
             game: Arc::clone(game),
             pending,
@@ -313,12 +341,54 @@ where
             narrate,
             rejection_notice,
             actor,
+            acting,
             interaction_group_id,
             members: store
                 .interaction_group_character_ids(interaction_group_id)
                 .await?,
             moves: Mutex::new(Vec::new()),
         }))
+    }
+
+    /// The character the turn is about, if any, and the interaction group whose GM it is.
+    async fn acting_in(
+        store: &Store,
+        pending: &PendingAction,
+        request: ArbitrationRequest<'_>,
+    ) -> Result<(Option<i64>, i64)> {
+        Ok(match request {
+            ArbitrationRequest::Event {
+                actor,
+                interaction_group_id,
+                ..
+            } => (actor, interaction_group_id),
+            ArbitrationRequest::Action { .. } | ArbitrationRequest::Answers { .. } => (
+                Some(pending.character_id),
+                store
+                    .character_interaction_group_id(pending.character_id)
+                    .await
+                    .context(
+                        "resolving acting character's interaction interaction group for arbitration",
+                    )?,
+            ),
+        })
+    }
+
+    /// The actions the GM is presented when the turn begins.
+    async fn first_presented(
+        store: &Store,
+        pending: &PendingAction,
+        request: ArbitrationRequest<'_>,
+    ) -> Result<Vec<PendingAction>> {
+        let mut first = vec![pending.clone()];
+        match request {
+            ArbitrationRequest::Action { .. } => {}
+            ArbitrationRequest::Answers { .. } => {
+                first.extend(store.reactions_to(pending.world_id, pending.id).await?);
+            }
+            ArbitrationRequest::Event { .. } => first.clear(),
+        }
+        Ok(first)
     }
 
     fn asking(&self) -> bool {
@@ -424,24 +494,23 @@ where
                     ("arrived", &names),
                 ],
             )?;
-            let narration = self
-                .game
-                .narration_turn(
-                    interaction_group_id,
-                    NarrationScope {
+            // The arrival's own turn has no moves, so it narrates no arrivals in turn.
+            let narration = Box::pin(
+                self.game.event_turn(
+                    GmEvent {
                         world_id: mover.world_id,
                         interaction_group_id,
+                        chat_turn_id: mover.chat_turn_id,
                         actor: arrived
                             .contains(&mover.character_id)
                             .then_some(mover.character_id),
-                        presented: PresentedActions::default(),
+                        moved: None,
                     },
-                    request,
-                    mover.chat_turn_id,
-                    &self.budget,
-                    call,
-                )
-                .await?;
+                    &request,
+                    (self.budget.clone(), call),
+                ),
+            )
+            .await?;
             self.game
                 .deliver_narration(mover.world_id, &narration)
                 .await?;
@@ -456,7 +525,7 @@ where
     ) -> Result<Message> {
         let action_id = self.pending.id.to_string();
         let text = match (&self.question, request) {
-            (_, ArbitrationRequest::Activity { text }) => text.to_string(),
+            (_, ArbitrationRequest::Event { text, .. }) => text.to_string(),
             (_, ArbitrationRequest::Answers { answers }) => prompts::fill(
                 &prompts.gm.answers_request,
                 &[("action_id", &action_id), ("answers", answers)],
@@ -494,7 +563,7 @@ where
         let mut narration = self.narrate.finish(
             (self.interaction_group_id, pending.chat_turn_id),
             inference_id,
-            Some(pending.character_id),
+            self.acting,
         )?;
         // The GM saw what was said; only those who heard it are told how the
         // GM describes it. Speech that was not delivered was heard by no one,

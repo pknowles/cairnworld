@@ -153,9 +153,8 @@ something reads it.
       approved the move, so code applies it. A tool for how far an interrupted move got is not
       needed until an interruption knows how much time has passed (step 5). Not done: group changes
       (`split_group`, `move_to_group`) may be called in the turn for the result of a move as well as
-      the one that approves it (user 2026-11-21: a move may meet another group on the way); the
-      activity turns have every GM tool, as do approval turns. The other narration turns
-      (entrance, presence, scene, arrival to a new interaction group) still have only the narrate tools. The GM's underestimate of long actions is recorded in plans/agent-tuning.md.
+      the one that approves it (user 2026-11-21: a move may meet another group on the way); every GM
+      turn has every GM tool, whatever starts it (`Game::event_turn`). The GM's underestimate of long actions is recorded in plans/agent-tuning.md.
    Speech still costs no time (dialogue initiation is shelved), so a player who only talks
    does not advance time.
 3. NPC turns in the same ordering. Decided by the user (2026-11-18): NPC responses to what

@@ -9,7 +9,7 @@ use anyhow::Result;
 use schemars::{JsonSchema, schema_for};
 use serde::Deserialize;
 
-use super::{Game, chat_turn::ChatTurn};
+use super::{Game, arbitration::GmEvent, chat_turn::ChatTurn};
 use crate::{
     llm::Backend,
     prompts,
@@ -187,24 +187,27 @@ where
             .store
             .character_interaction_group_id(character_id)
             .await?;
-        let chat = self
-            .store
-            .interaction_group_chat(interaction_group_id)
-            .await?;
-        // The activity as the GM's turn knows it: id 0 matches no action to decide.
-        let acting = PendingAction {
+        // The move that has just ended, as the action the GM would have approved.
+        let moved = moved.then(|| PendingAction {
             world_id,
             id: 0,
             chat_turn_id: turn.chat_turn.id,
             requesting_tool_execution_id: 0,
             character_id,
-            gm_agent_id: chat.agent_id(),
-            gm_chat_id: chat.chat_id(),
-            tool: if moved { "move" } else { "wait" }.to_string(),
+            gm_agent_id: 0,
+            gm_chat_id: 0,
+            tool: "move".to_string(),
             args: serde_json::json!({ "description": activity.description }).to_string(),
+        });
+        let event = GmEvent {
+            world_id,
+            interaction_group_id,
+            chat_turn_id: turn.chat_turn.id,
+            actor: Some(character_id),
+            moved,
         };
         let narration = self
-            .activity_turn((acting, moved), &request, (turn.budget.clone(), &turn.call))
+            .event_turn(event, &request, (turn.budget.clone(), &turn.call))
             .await?;
         self.deliver_narration(world_id, &narration).await
     }

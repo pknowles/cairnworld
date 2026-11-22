@@ -621,7 +621,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
 - `src/game.rs` - the membership-scoped game service used by browser events; its
   parts are `game/worker.rs` (a world's worker loop), `game/chat_turn.rs` (a
   foreground turn's lifecycle), `game/arbitration.rs` (the location GM's tools and
-  turn), `game/narration.rs` (narrate tools and `Game::narration_turn`),
+  turn, for an action or for an event through `Game::event_turn`), `game/narration.rs` (narrate tools),
   `game/npc.rs`, `game/object_tools.rs` and `game/generation.rs`.
   It serializes each world's events, opens a blank Adventurer's player agent
   proactively. Each GM opening, presence, or arbitration trigger is appended
@@ -836,11 +836,12 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `activity_destination` (migration 0035) and `Store::finish_activity` applies it when the
   activity ends, while an interrupted move drops it (`begin_queued_activity`). The GM's
   `replace_activity` (`replace_activity_tool` in `game/activity.rs`, characters of its group only).
-  The turns for an activity ending, being interrupted or beginning run as the same GM turn as
-  judging an action (`Game::activity_turn` in `game/arbitration.rs`), so the GM has every tool
-  it has when judging, with nothing presented to decide; a synthetic action with id 0 stands
-  for the activity, and one that was a move (`Store::finish_activity` says so) lets the GM
-  regroup characters with `split_group` and `move_to_group` as when it approves a move. On a busy
+  Every GM turn that is not judging an action (an activity ending, being interrupted or beginning,
+  characters arriving or leaving, the opening, an arrival in a new interaction group) is
+  `Game::event_turn` in `game/arbitration.rs`: the same turn as judging an action, so the GM has
+  every tool, with nothing presented to decide (a `GmEvent`; an action with id 0 matches none). A
+  move that has just ended (`Store::finish_activity` says so) lets the GM regroup characters
+  with `split_group` and `move_to_group` as when it approves a move. On a busy
   character `Store::replace_activity` queues it in `character_next_activity` (migration 0034, one
   row per character); `Automatic::ActivityReplaced` (`Store::next_queued_replacement`) then runs
   `Game::resolve_replaced_activity`: `Store::begin_queued_activity` swaps the activity in one
