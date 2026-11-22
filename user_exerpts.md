@@ -1755,6 +1755,10 @@ On a design item an agent had added, which the user did not recognise:
 
 > I have no idea what a cold deep link is; this is not a requirement I wrote.
 
+On the page shown while the model loads (an agent had made a separate loading page):
+
+> I never asked for a loading page. i expected to load the actual page and then have that page become ready when data arrives. a separate loading page at a different url is daft/idiotic. no website does that
+
 On the Chats graph not updating itself (an agent said it did not):
 
 > that is unacceptable. make sure the plan cannot end without this. how is this not implied?? everything in the web ui must update when there is new data

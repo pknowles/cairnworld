@@ -652,6 +652,10 @@ view the developer has scrolled through. This holds for every view: the Develope
 chat graph, agent list, object browser, turn and inference views, and the pages outside Developer
 Mode.
 
+A page is never swapped for a separate "loading" page. The real page loads at once and becomes ready in place
+when what it waits for arrives: the chat page opens while the model is still loading, says so, and takes input
+when the game is ready (the user, 2026-11-22).
+
 How views learn of new data: the database itself reports every committed change, once the change is
 visible to readers, as one "something changed" signal with no content; no code that writes announces
 anything, so no write can be forgotten. An open view then asks for only what is new since what it holds.
