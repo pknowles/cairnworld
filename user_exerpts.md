@@ -1927,6 +1927,47 @@ zero effective HP while full and therefore goes to STR after armor; dropping
 items exposes stored HP without undoing any STR damage. Recovery still updates
 stored depleted values, with the same effective read applied afterward.
 
+## 2026-11-21: Equipment slots and independent two-handed and bulky flags
+
+After discussing carried, one-hand, both-hands and worn equipment states:
+
+> ok, we should have slots for these. weapons/spellbooks need a two-handed flag and we need code to enforce the constraint
+>
+> a flag for bulky too for the count, which then affects hp I guess
+
+Agent design, not said by the user: keep actual-item placement and two hand
+slots, with Rust enforcing occupancy and required grip. ItemType's `two_handed`
+and `bulky` flags are independent. Count each actual item once using its petty,
+ordinary or bulky inventory cost, then derive effective HP from total occupied
+slots. Equipment changes retain the GM's action-cost and situational judgment.
+
+## 2026-11-21: Generic character effects resolved by the GM
+
+On critical injuries, scars and consequences with game-time deadlines:
+
+> I think we need to store "effects" on characters, so dies within an hour can be a thing. handled much like the current long action, but you can have multiple. I'd like these to be gneric so the gm resolves what happens.  this handles what you say about judgement. this means we momight move the unconscious state there
+>
+> death is already somewhat handled - the player should be given a new character
+>
+> can scars go in my effects list idea?
+
+After discussing effects with deadlines or persistence until explicitly resolved,
+GM resolution at deadlines, scars in the same list and reuse of death handling,
+the user asked:
+
+> please record out decisions then
+
+Agent design, not said by the user: keep multiple generic effects independently
+of the current activity. A deadline requests ordinary recorded GM resolution,
+rather than silently deleting the effect. A scar may instead persist until the
+GM judges its recovery condition satisfied. Keep explicit identities, sources,
+active descriptions and history; consequences use normal tools and code-owned
+rolls/mutations, once per resolution. Reuse the existing death/replacement path.
+This updates the older AddEffect description that required a duration and
+automatically removed effects at expiry. Only the user may revise that declaration.
+Moving unconsciousness from the current activity to effects was proposed with
+'might'; it is recorded as a possibility, not a separately approved change.
+
 ## 2026-11-21: A long move arrives when it ends
 
 Told that a long move put the character at its destination when the GM approved it:
@@ -1953,3 +1994,34 @@ now run as the same GM turn as judging an action (`Game::activity_turn`), with t
 nothing presented to decide. The turn for a move that has just ended may call `split_group` and
 `move_to_group`. The other narration turns (entrance, presence, scene, arrival in a new
 interaction group) still have only the narrate tools; they are the same fault and not yet fixed.
+
+## 2026-11-21: Ten usable slots, exploratory effects and simple Fatigue drops
+
+Updating the earlier full-inventory threshold decision from 2026-11-20, the user
+rejected a penalty at exactly ten occupied slots:
+
+> if you have 10 slots that means you have ten slots of usable inventry. to think you have 9 is retarded. just badly worded in the rules
+
+Agent reading, not said by the user: use the declaration's above-ten threshold.
+At ten or fewer slots expose stored HP; above ten expose zero. Stored HP remains
+unchanged. This replaces the earlier at-ten threshold; ordinary carrying is not
+rejected solely for exceeding ten.
+
+On the declaration's exploratory indefinite-effects wording:
+
+> i think'ts fine. wording allows exploration
+
+On choosing which items Fatigue drops:
+
+> have you thought that through or would you prefer my simpler random one to begin with?
+
+The agent recommended the user's simpler initial random selection: positive-cost
+unequipped items first, equipped fallback, enough space freed, character-position
+placement and returned facts for narration. GM-selected drops are not required.
+The user then requested updating the plan. Agent design, not said by the user:
+if no droppable positive-cost items remain, retain Fatigue and expose the
+above-ten HP penalty rather than discarding Fatigue or failing to record it.
+
+The user's updated Equip declaration also says its possible combat-action cost
+can be skipped for now. The plan uses no combat-action/time cost initially;
+TakeDamage remains attribute-only, with HP support an idea to add only if needed.

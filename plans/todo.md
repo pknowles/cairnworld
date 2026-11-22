@@ -13,8 +13,8 @@ there yet". Remove and archive only verified completions.
   ready-time/EndTurn work and finish the activity slice underway. Then integrate
   NPC turns, effects/eligibility, shared combat stats/saves, usable equipment,
   CombatMove/Attack/Retreat, damage, inventory capacity, morale and recovery. Port
-  straightforward mechanics first; resolve the listed Cairn compatibility cases
-  with the user before their affected integration. Also supplies batched splits
+  straightforward mechanics first and verify the recorded combat adaptations,
+  including ten usable slots, initial free Equip and random Fatigue drops. Also supplies batched splits
   and daylight handling. Combat is moved here from Rules and travel, not copied.
 - [Typed object operations](typed-object-operations.md): one module per object
   type with typed operations; "kind" exists only in the tool layer, which

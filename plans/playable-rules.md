@@ -71,8 +71,8 @@ scheduling again.
    stored as the item's description at its new location. `committed` and
    InterventionCheck apply to every kind. There is no acceptance step: a clear
    refusal by the receiver arrives as an intervention and the GM rejects. A
-   committed drop need not be rejected. The combat plan supplies the ten-slot capacity check;
-   apply its shared validation here. Render the resulting
+   committed drop need not be rejected. The combat plan supplies the shared slot count and above-ten effective-HP
+   penalty; transfers reuse these without imposing a hard ten-slot carrying cap. Render the resulting
    action via existing history entries. Test concurrent attempts to take one
    item, give to an NPC who objects and one who does not, drop and place with
    and without a description, committed drop, and repeated approval: exactly one

@@ -1477,19 +1477,46 @@ a separate arrival narration.
 Consolidate item_location/item_character into `item_holder(item_id PRIMARY KEY,
 location_id, character_id, description)` with exactly one holder FK set.
 A transfer validates current holder and visibility, then changes that row with its
-recorded action in one transaction. Validate capacity using ten slots, bulky two,
-petty zero and one per Fatigue. Full inventory changes the effective HP read:
-return zero at ten occupied slots, otherwise the stored current HP. Keep stored
-HP and its maximum unchanged by picking up or dropping items; freeing a slot
-immediately exposes the stored HP again. Combat uses effective HP, so while full,
-attack damage after armor goes straight to STR without consuming the stored HP.
-Attribute damage persists after dropping items. RecoverDamage updates stored HP
-normally; reads still return zero while full. This derived rule requires no
-additional database state and filling inventory is not an attack or a scar. A drop
+recorded action in one transaction. Count inventory using bulky two, petty zero,
+ordinary one and one per Fatigue. Ten slots are usable at normal HP; only a count
+above ten makes the effective HP read zero. Ordinary item transfers may leave a
+character over capacity, with that penalty; do not reject them just for exceeding
+ten. Stored current/max HP remain unchanged by inventory changes. Returning to
+ten slots or fewer exposes stored HP immediately. Combat uses effective HP, so
+while over capacity, attack damage after armor goes straight to STR without
+consuming stored HP. Attribute damage persists after dropping items.
+RecoverDamage updates stored HP normally; reads remain zero while over capacity.
+This derived rule requires no additional HP state, and encumbrance is not an
+attack or a scar. A drop
 or place gives the item a location description, which
 the GM supplies with its approval. Typed item
-stats hold damage dice, armor, slots and spell references; object notes hold
-fiction rather than substituting for mechanical state.
+stats hold damage dice, armor, `two_handed` and `bulky` flags, petty classification
+and spell references; object notes hold fiction rather than substituting for
+mechanical state. Derive inventory cost as petty zero, bulky two, otherwise one;
+reject contradictory petty/bulky data rather than storing a second slot count.
+
+Record each carried item's placement as carried, worn, either of two hand slots,
+or both hands. Keep one authoritative placement per actual item and derive hand
+occupancy from it: when held, a two-handed weapon or spellbook requires both
+slots, blocking any other held item. This does not duplicate the item in inventory. ItemType's
+`two_handed` flag is independent of `bulky`: spellbooks need both hands but occupy
+one inventory slot, while bulky worn armor occupies two inventory slots without
+using hands. Rust enforces holder identity, hand occupancy and required grip on
+equipment changes and again when an attack uses the item. Equip replaces items
+in the required slots and initially consumes no combat action or time, as the
+updated declaration specifies. Replaced items remain carried. The GM still
+judges situational feasibility. Transfer
+or dropping clears the previous equipment placement atomically. Derive armor
+from worn/used equipment and attack dice from the named held weapon(s).
+
+AddFatigue/RemoveFatigue changes the character's Fatigue count. Initially use
+random forced drops rather than asking the GM to select items: prefer unequipped
+items with positive slot cost, then equipped items if needed. Drop enough to
+make room under Cairn's Fatigue rule, updating holder and equipment placement
+atomically and reporting the actual items dropped. Use the character's current
+location/position as their initial dropped placement. If no eligible items remain,
+retain the Fatigue and report the remaining over-capacity count/zero effective
+HP; never discard Fatigue to make it fit. Random results and changes commit once.
 
 SplitItem takes an item ID and the character's description of the intended split;
 GM approval supplies two existing world-local ItemType IDs, which may be the same.
@@ -1524,7 +1551,7 @@ no fractional inventory system or general crafting/recipe framework.
 | EndTurn | At the timestamp of the character's short turn, raise every short resource's ready time to at least that timestamp plus ten seconds. Unused resources cannot grant another turn at the same time. This is a character tool, distinct from ending an LLM chat-turn or GM narration. |
 | Wait | The character gives a description and a number of seconds over ten; once the GM approves it the character is busy for that long from its own time, and the GM narrates what happened when it ends. Ten seconds is EndTurn. |
 | ReplaceActivity | GM replaces the named character's long activity, including imposed activities such as unconsciousness. An idle character starts it at once. If the character has a current activity the replacement is queued in a single slot (a later replacement overwrites it) and the tool result says so. Once the GM turn ends, two further GM turns run in the world worker: one asks for the result of the interrupted activity (fully, partially or not at all; replacement is not completion; a result may be tool calls such as healing, so that turn offers the GM's tools as well as the narrate tools), then the replacement becomes current and another narrates it beginning. The GM never resolves the old activity and replaces it in one turn, so no agent runs twice inside one chat turn. |
-| AddEffect/RemoveEffect | Store a GM-authored character effect with an expiry time, or end it early by explicit effect reference. Expired/removed effects leave active context but remain in recorded evidence. GM interprets their meaning; no new executable modifier language is implied. |
+| AddEffect/RemoveEffect | Store multiple generic character effects alongside the current activity. Each has an explicit identity, source, GM-facing description and game-time deadline. An indefinite version remains open to exploration for effects requiring explicit treatment or removal. A deadline requests GM resolution with the effect and current situation; it does not silently delete the effect. The GM interprets the effect and applies consequences through tools, resolving/removing/replacing it by reference. Preserve recorded evidence and apply each resolution once through ordinary recorded GM execution. Scars and critical injuries use these same effects; no separate scar or critical-injury state machine or executable text language is implied. |
 | SpawnItem/SpawnNPC | GM submits a typed proposal to Storyteller; its approval creates the object through the same validated constructors and records the source. |
 | Edit notes | Whole-value and exact-text edits on authorized object fields/note values; Storyteller reads its own notes, GM reads authorized notes from both roles but edits only GM notes. |
 
@@ -1555,6 +1582,39 @@ The receiver's agreement is not a protocol: the request is intervenable like any
 tentative or committed action, and a clear refusal from the receiver makes the GM
 reject it.
 
+## Character effects
+
+A character's effects are independent of its one current activity and may coexist
+with one another. Timed effects use the same character-derived game time and due
+work as activities, then invoke the GM to resolve what happens. An indefinite
+version may be useful for effects that last until treatment or another explicit
+condition resolves them. Keep this exploratory as the user requested; determine
+its representation from the actual scar/treatment cases instead of treating it
+as another user decision blocking implementation. Supply active effects in current GM context;
+their descriptions guide GM judgment rather than being parsed as executable rules.
+Resolution uses ordinary authorized tools for consequences, including stat
+recovery and the existing death/replacement flow. A failed inference must not
+silently remove an effect or automatically replay uncertain consequences.
+
+For example, a critical injury can say the character dies in one hour without
+aid; treatment lets the GM remove or replace that effect before its deadline.
+A scar can record the injury and Cairn's condition for recovery or a later stat
+benefit, remaining until resolved. Rust owns the triggering combat calculations,
+scar-table selection and required rolls; these facts feed the generic effect
+and GM context. GM judgment of recovery or NPC survival does not reroll or
+manually reapply the original attack damage.
+
+TODO from the user's proposal: consider moving unconsciousness from the single
+activity into effects. The user said this might move, rather than selecting that
+change outright. Preserve interruption of any incompatible activity and the
+GM's judgment of capability whichever representation is selected.
+
+Authority: user_declarations.md's updated AddEffect/RemoveEffect and the user's
+[generic-effects clarification](user_exerpts.md#2026-11-21-generic-character-effects-resolved-by-the-gm).
+Timed effects now receive GM resolution before removal. Indefinite effects remain
+an exploratory extension in the declaration; that wording needs no further user
+clarification. Agents must not edit user_declarations.md.
+
 ## Unified game time and activities
 
 Dialogue initiation as a short resource is shelved until the user decides how an
@@ -1579,7 +1639,7 @@ activity resets those timestamps. The scheduler derives due work from character
 activity ends and resource availability, reusing existing world execution rather
 than adding a separate combat scheduler. There is no "now": a
 character's time when it starts an action is its own implicit time, and everything
-time-dependent (EndTurn's ten seconds, effect expiry, activity ends, daylight) is
+time-dependent (EndTurn's ten seconds, effect deadlines, activity ends, daylight) is
 compared with that character's time. Actions advance the character times;
 the GM assigns durations and resolves effects, not clock advances. Generally
 offer the oldest eligible ready time within each interaction group the next action
@@ -1635,7 +1695,7 @@ delivery as other observable events, including NPC recipients.
   route before disabling ordinary action input while busy. Making that request
   does not itself reset resources or cancel work already executing. No independent
   maximum-character-time world clock is authorized. Confirm time granularity/rounding and deterministic
-  ordering when completion, effect expiry and an action share a timestamp.
+  ordering when completion, effect resolution and an action share a timestamp.
 - Time is whole seconds. Time zero is midnight; characters need not start at zero
   (the Storyteller sets a character's starting time only when the character is alone
   in its group; a character joining a group is synced to the earliest character time in
