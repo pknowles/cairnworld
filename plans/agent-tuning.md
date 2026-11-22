@@ -241,6 +241,16 @@ time. Left open: the scenario stays an ignored requirement.
 Runnable check: `cargo test the_gm_answers_a_question_and_rejects_any_other_ask -- --ignored`
 (`CAIRNWORLD_REPEATS=N` for seeds).
 
+## The GM narrated a spoken line before approving it (fixed)
+
+2026-11-21: the device suite's listener scenario failed once, and repeated alone it failed 13 of 100
+seeds with the GM durations in place (and 0 of 40 with the old approval tools): the GM's first call
+was a narrate tool narrating the spoken line, which was refused ("action 1 is not yet approved or
+rejected"); it then approved and narrated nothing. Not caused by one argument: dropping `seconds`
+from `approve_action` alone failed 5 of 40, from `approve_move` alone 4 of 40, and shortening
+`approve_action`'s description 9 of 40. The role text never said how speech is approved, so it now
+says "approve it if it can happen (speech with approve_speech)": 0 of 80 seeds.
+
 ## The GM underestimates how long long actions take
 
 Measured 2026-11-21 (experiments/0014-gm-durations-valid.md). When the GM approves an action

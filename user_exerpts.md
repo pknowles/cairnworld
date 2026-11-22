@@ -1989,11 +1989,12 @@ After the turns for an activity's result were given only `replace_activity` and 
 
 > the GM should not have its tool list filtered. not sure why you decided it should in the first place. it must be able to apply results appropriately. in fact the move may cause the character to encounter another gorup along the way
 
-Agent design, not said by the user: the turns for an activity ending, being interrupted or beginning
-now run as the same GM turn as judging an action (`Game::activity_turn`), with the same tools and
-nothing presented to decide. The turn for a move that has just ended may call `split_group` and
-`move_to_group`. The other narration turns (entrance, presence, scene, arrival in a new
-interaction group) still have only the narrate tools; they are the same fault and not yet fixed.
+Agent design, not said by the user: every GM turn that is not judging an action (an activity
+ending, being interrupted or beginning, characters arriving or leaving, the opening, an arrival in
+a new interaction group) now runs as the same GM turn as judging an action (`Game::event_turn`),
+with the same tools and nothing presented to decide. The turn for a move that has just ended may
+call `split_group` and `move_to_group`. The user then asked for the other narration turns too
+("yes!") and for the failing device-suite run to be debugged, not reported.
 
 ## 2026-11-21: Ten usable slots, exploratory effects and simple Fatigue drops
 

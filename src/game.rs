@@ -12,7 +12,7 @@ mod npc;
 mod object_tools;
 mod worker;
 
-use arbitration::ArbitrationRequest;
+use arbitration::{ArbitrationRequest, GmEvent};
 use chat_turn::ChatTurn;
 use narration::{NarrationScope, NarrationTools, PresentedActions};
 
@@ -784,18 +784,16 @@ where
             .await?;
         let result: Result<()> = async {
             let spoken = self
-                .narration_turn(
-                    interaction_group_id,
-                    NarrationScope {
+                .event_turn(
+                    GmEvent {
                         world_id,
                         interaction_group_id,
+                        chat_turn_id: turn.chat_turn.id,
                         actor: None,
-                        presented: PresentedActions::default(),
+                        moved: None,
                     },
-                    request,
-                    turn.chat_turn.id,
-                    &turn.budget,
-                    &turn.call,
+                    &request,
+                    (turn.budget.clone(), &turn.call),
                 )
                 .await?;
             self.store
@@ -1529,21 +1527,15 @@ where
             .store
             .character_interaction_group_id(member.character_id)
             .await?;
-        let scope = NarrationScope {
+        let event = GmEvent {
             world_id: member.world_id,
             interaction_group_id,
-            actor: entering.then_some(member.character_id),
-            presented: PresentedActions::default(),
-        };
-        self.narration_turn(
-            interaction_group_id,
-            scope,
-            request,
             chat_turn_id,
-            budget,
-            call,
-        )
-        .await
+            actor: entering.then_some(member.character_id),
+            moved: None,
+        };
+        self.event_turn(event, &request, (budget.clone(), call))
+            .await
     }
 }
 

@@ -19,7 +19,7 @@ role = """\
     move you approve with approve_move: apply it with split_group when characters \
     separate from the rest, move_to_group when some join another group. Judge each \
     presented action from the \
-    scene: approve it if it can happen, or reject it with a concise reason. Your \
+    scene: approve it if it can happen (speech with approve_speech), or reject it with a concise reason. Your \
     narration reaches only the characters in this group, through a narrate tool, \
     which ends your turn: make it your last call. Spoken words reach their hearers \
     exactly as said, so narrate only what else happens, or call narrate_nothing. \
@@ -138,8 +138,7 @@ reply_timed_out = "{name} did not answer in time, so does nothing."
 
 [gm.tools.approve_action]
 description = """\
-    Approve the presented action by its id after judging its visible arguments, saying how \
-    long it takes.\
+    Approve the presented action by its id after judging its visible arguments.\
     """
 
 [gm.tools.approve_action.arguments]
