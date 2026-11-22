@@ -638,6 +638,17 @@ Reuse `chat.id` for chat IDs and filter worlds through the existing `chat.agent_
 `agent.world_id` relationship. The inspector does not require another world column or composite
 agent/world foreign key. Measure SQL work separately from loaded rows and page size.
 
+A player, NPC or role agent's history and a GM's history are two separate objects,
+each complete for its own case: a linear chat has no crossings and a GM's has them. Neither
+is bent to serve the other and neither is built on the other (no inheritance). Both are
+composed from the same small shared components: reading one chat's entries, scrolling and
+paging a list of rows, rendering an entry, watching for the end of a list, and the identity of
+the agent a chat belongs to.
+
+An open Developer Mode view updates incrementally. When the world changes it adds what
+changed to what is already shown and leaves everything else, including the scroll position,
+alone. It does not reload a view the developer has scrolled through.
+
 Message history scrolls continuously across chats along a path, independently
 of graph paging. At a fork choose by recorded PC participants, then total
 participants; either path is valid after a final tie. Preserve that chosen edge

@@ -1738,3 +1738,19 @@ Asked whether models should also stop writing the group name (three tool argumen
 Result: `chat_participant` holds the character IDs of a closed chat; the group name stays stored
 and written by the model for Developer Mode, and models are not shown it. On the privacy filter
 that cut a merged history by character name: "this is something for you to fix, not report".
+
+## 2026-11-21: share components, do not inherit; the page updates incrementally
+
+On how linear and GM chat histories share code:
+
+> a common mistake is trying to build a tree of objects and use inheritance; inheritance is rarely the answer
+
+> I don't actually care if a GM's history is composed on that, more that they share components and code that can be neatly shared. don't bend one object to satisfy two solutions. compose two objects out of appropriate common factored components. layer appropriately
+
+On how the Developer Mode page changes while it is open:
+
+> I want the webpage to behave dynamically, updating incrementally. no nonsense full refresh
+
+On a design item an agent had added, which the user did not recognise:
+
+> I have no idea what a cold deep link is; this is not a requirement I wrote.

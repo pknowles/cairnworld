@@ -296,6 +296,32 @@ The graph is not part of the completion gate for ownership verification.
    check design.md remains aligned. After self-review and verification, remove
    the inspector todo item and archive this plan once both parts are verified.
 
+### Layered and incremental views (design.md "Developer navigation", user 2026-11-21)
+
+Two separate objects composed from shared components, and views that update in place. Follow
+AGENTS.md's checklist and coding_standards.md; each defect below is reproduced by a failing test
+before its fix.
+
+- Linear history (player, NPC, role agent) and GM history are siblings: `store/chat_history.rs` and
+  `store/history_path.rs` on the server, `AgentHistoryView` and `GmHistoryView` in the browser. They
+  share the entry reads, `HistoryList`, `EntryRow`, the heading and `watch_sentinel`. No object has
+  an arm or a flag for the other's case. Done in 584a2b5 and 1f3a463.
+- An open history is updated in place by reading from its last entry on, not reloaded. Done.
+- Graph paging during a refresh. `ChatGraphState` owns whether an older page may be asked for (not
+  while a refresh is pending, not while one is in flight) and takes a page only if it continues the
+  current snapshot at the cursor it was asked for; the view derives "loading" from it. Test on the
+  host: an older page asked during a refresh from snapshot 100 to 101 is dropped, leaving 101, 100, 99.
+- Every history entry is addressable. The shared `EntryRow` puts `history-entry-{entry id}` and the
+  selection highlight on each entry, whatever its kind, and its content is the message, summary,
+  inference status, or nothing. Browser check: opening a history from an inference's link scrolls to
+  and highlights that entry for a running, a failed, a side and an ordinary inference.
+- Agent identities arrive with the pages that need them. A window or page carries the `AgentInfo` of
+  every chat its rows name (entry chats and crossing chats) and the browser adds them to what it
+  knows, so a chat made after the inspector opened is never shown as "Loading agent…". Browser check:
+  a chat made after the inspector loaded shows its agent in its heading.
+- The sentinel owns its observer and the observer's callback together: disconnecting drops both, so
+  no callback outlives its observer (no `forget`).
+
 ## Verification
 
 | Case | Required outcome |
