@@ -30,7 +30,24 @@ chatSockets.on("connection", socket => {
 // a time. Opened at line 70, scrolling up reaches line 1 and scrolling down reaches line 130, with every line
 // shown once and in order, and the rows already on screen stay where they were when rows are added above.
 const ROWS = "aside li[id^=history-entry-]";
-const lines = tab => tab.locator(ROWS).evaluateAll(rows => rows.map(row => Number(/history line (\d+)/.exec(row.innerText)[1])));
+const lines = tab => tab.locator(ROWS).evaluateAll(rows => rows.flatMap(row => {
+  const line = /history line (\d+)/.exec(row.innerText);
+  return line ? [Number(line[1])] : [];
+}));
+
+// One real inference in the long chat, which ends by adding its reply to the chat and announcing the change.
+async function replyInLongChat() {
+  const post = async (route, body) => {
+    const response = await fetch(`${fixture.base}/browser/inference/${route}`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ agent_id: fixture.long_agent_id, chat_turn_id: fixture.live_chat_turn_id, ...body }),
+    });
+    assert.equal(response.status, 200);
+    return response;
+  };
+  const inference_id = await (await post("start", {})).json();
+  await post("finish", { inference_id, content: "Live reply." });
+}
 
 checkBrowser(server, async (tab, port) => {
   const middle = fixture.long_message_ids[69];
@@ -48,7 +65,7 @@ checkBrowser(server, async (tab, port) => {
   // request is held until the row has been measured, so the measurement is of the row before any rows arrive.
   const aside = tab.locator("aside").first();
   let count = await tab.locator(ROWS).count();
-  const earlierPage = /\/inspect\/history\?after=/;
+  const earlierPage = /\/inspect\/history\/linear\?after=/;
   let hold;
   const requested = new Promise(resolve => { hold = resolve; });
   await tab.route(earlierPage, route => {
@@ -84,6 +101,27 @@ checkBrowser(server, async (tab, port) => {
 
   const all = await lines(tab);
   assert.deepEqual(all, Array.from({ length: 130 }, (_, index) => index + 1), "every line is shown once, in order");
+
+  // A change in the world while the developer reads adds to the end of what is loaded and moves nothing: the
+  // pages already loaded stay, and the row at the top of the screen stays where it was.
+  const lastId = fixture.long_message_ids[129];
+  await tab.goto(`http://127.0.0.1:${port}/?inspect=history&chat=${fixture.long_chat_id}&entry=${lastId}`);
+  await tab.locator(`#history-entry-${lastId}`).waitFor();
+  count = await tab.locator(ROWS).count();
+  await aside.evaluate(element => { element.scrollTop = 0; });
+  await tab.waitForFunction(({ selector, count }) => document.querySelectorAll(selector).length > count, { selector: ROWS, count });
+  await tab.evaluate(() => new Promise(requestAnimationFrame));
+  await tab.evaluate(() => new Promise(requestAnimationFrame));
+  const loaded = await lines(tab);
+  assert.ok(loaded[0] > 1 && loaded.at(-1) === 130, "a page above the opened entry is loaded");
+  const topRow = tab.locator(`#history-entry-${fixture.long_message_ids[loaded[0] - 1]}`);
+  const placedAt = () => topRow.evaluate(element => element.getBoundingClientRect().top - element.closest("aside").getBoundingClientRect().top);
+  const placed = await placedAt();
+  await replyInLongChat();
+  await aside.getByText("Live reply.", { exact: true }).waitFor();
+  const reached = await lines(tab);
+  assert.deepEqual(reached.slice(0, loaded.length), loaded, "what was loaded is still there, in order");
+  assert.ok(Math.abs(await placedAt() - placed) <= 2, "the row at the top of the screen stayed where it was");
 
   // A page that arrives after the developer has moved on to another view is dropped without touching the
   // list that is gone: browser_check.cjs fails the script on any console error, such as a panic.

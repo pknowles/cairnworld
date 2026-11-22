@@ -1,5 +1,6 @@
 mod authoring;
 mod chat_graph;
+mod chat_history;
 mod content;
 mod editing;
 mod generation;
@@ -6094,7 +6095,7 @@ pub(crate) async fn record_tool_batch_for_test(
 mod tests {
     use super::interaction_group::WorldInteractionGroup;
     use super::*;
-    use crate::inspection::{ChatSource, HistoryRow};
+    use crate::inspection::ChatSource;
     use crate::llm::{Content, ToolCall};
     use crate::tools;
 
@@ -9992,7 +9993,7 @@ mod tests {
         assert!(format!("{inference_error:#}").contains("is not in world"));
         let foreign_chat = store.agent_chat(other_agent).await.unwrap().chat_id();
         let chat_error = store
-            .history_window(owner.id, world_id, foreign_chat, None, 10)
+            .open_history(owner.id, world_id, foreign_chat, None, 10)
             .await
             .unwrap_err();
         assert!(
@@ -10259,23 +10260,15 @@ mod tests {
         }
 
         // A window opened at an entry still reaches everything before it.
-        let entries_of = |rows: Vec<HistoryRow>| -> Vec<RawHistoryEntry> {
-            rows.into_iter()
-                .map(|row| match row {
-                    HistoryRow::Entry { entry, .. } => entry,
-                    HistoryRow::Crossing(_) => panic!("a chat with no neighbours has no crossing"),
-                })
-                .collect()
-        };
         let window = store
-            .history_window(owner.id, world_id, chat_id, Some(messages[2]), 2)
+            .linear_window(owner.id, world_id, chat_id, Some(messages[2]), 2)
             .await
             .unwrap();
         assert!(
             window.later.is_some(),
             "the window has entries after its page"
         );
-        let mut scrolled = entries_of(window.rows);
+        let mut scrolled = window.rows;
         assert!(
             matches!(scrolled[0], RawHistoryEntry::Message { id, .. } if id == messages[2]),
             "the page starts at the requested entry"
@@ -10283,14 +10276,14 @@ mod tests {
         let mut earlier = window.earlier;
         while let Some(cursor) = earlier {
             let before = store
-                .history_continue(owner.id, world_id, cursor, 2)
+                .linear_continue(owner.id, world_id, cursor, 2)
                 .await
                 .unwrap();
             assert!(
                 before.later.is_none(),
                 "an earlier page has no later cursor"
             );
-            scrolled.splice(0..0, entries_of(before.rows));
+            scrolled.splice(0..0, before.rows);
             earlier = before.earlier;
         }
         assert_eq!(
