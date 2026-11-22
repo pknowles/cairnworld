@@ -99,6 +99,7 @@ pub struct Gm {
     pub narrate_reminder: String,
     pub narrate_next: String,
     pub move_next: String,
+    pub move_begun_next: String,
     pub decide_next: String,
     pub outcome_untold: String,
     pub time_raised: String,

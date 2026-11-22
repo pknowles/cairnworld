@@ -568,6 +568,7 @@ pub enum Approval {
         seconds: i64,
         position: String,
         check_after: i64,
+        check_for: String,
     },
 }
 
@@ -580,7 +581,7 @@ impl Default for Approval {
 }
 
 impl Approval {
-    fn seconds(&self) -> i64 {
+    pub fn seconds(&self) -> i64 {
         match self {
             Self::Speech(_) => SHORT_TURN_SECONDS,
             Self::Action { seconds } | Self::Move { seconds, .. } => *seconds,
@@ -3713,6 +3714,7 @@ impl Store {
         let Approval::Move {
             position,
             check_after,
+            check_for,
             ..
         } = approval
         else {
@@ -3729,9 +3731,10 @@ impl Store {
         if (1..seconds).contains(check_after) {
             let at = ends - seconds + check_after;
             sqlx::query!(
-                "INSERT INTO activity_check (character_id, at) VALUES (?, ?)",
+                "INSERT INTO activity_check (character_id, at, note) VALUES (?, ?, ?)",
                 character_id,
                 at,
+                check_for,
             )
             .execute(&mut **transaction)
             .await
@@ -3739,6 +3742,20 @@ impl Store {
             told.push(format!("checked at {}", game_clock(at)));
         }
         Ok(told)
+    }
+
+    /// Where the character now is within its location, as the GM says.
+    pub async fn set_character_position(&self, character_id: i64, position: &str) -> Result<()> {
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .with_context(|| format!("moving character {character_id}"))?;
+        Self::set_position_in(&mut transaction, character_id, position).await?;
+        transaction
+            .commit()
+            .await
+            .with_context(|| format!("committing character {character_id}'s position"))
     }
 
     /// Where the character now is within its location, as the GM said when it approved the move.

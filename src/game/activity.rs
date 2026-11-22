@@ -78,11 +78,57 @@ where
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct UpdatePosition {
+    // The character in this group who is somewhere else now.
+    character_id: i64,
+    // Where in the location the character now is.
+    position: String,
+}
+
+/// The GM's tool for saying where a character of `members` now is, such as how far a move got
+/// when something on the way stopped it.
+pub(super) fn update_position_tool<B>(game: &Arc<Game<B>>, members: Vec<i64>) -> Result<Tool>
+where
+    B: Backend + Send + Sync + 'static,
+{
+    let schema = serde_json::to_value(schema_for!(UpdatePosition))?;
+    let definition = prompts::current()?
+        .gm
+        .tools
+        .tool("update_position", schema)?;
+    let game = Arc::clone(game);
+    Ok(Tool::typed(definition, move |update: UpdatePosition, _| {
+        let game = Arc::clone(&game);
+        let members = members.clone();
+        async move {
+            let id = update.character_id;
+            if !members.contains(&id) {
+                return reject(format!("character {id} is not in this group"));
+            }
+            if update.position.trim().is_empty() {
+                return reject("say where the character now is");
+            }
+            let name = game.store.character_name(id).await?;
+            game.store
+                .set_character_position(id, &update.position)
+                .await?;
+            Ok(ToolOutcome::Completed(format!(
+                "{name} is now {}",
+                update.position
+            )))
+        }
+    }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct UpdateActivityCheckTime {
     // The character in this group whose move is checked.
     character_id: i64,
-    // When to check, in seconds after the move began.
-    seconds: i64,
+    // When to check, in minutes after the move began.
+    minutes: i64,
+    // What to look at then.
+    check_for: String,
 }
 
 /// The GM's tool for choosing when a character of `members` has its move next checked.
@@ -109,7 +155,11 @@ where
                 if !members.contains(&id) {
                     return reject(format!("character {id} is not in this group"));
                 }
-                match game.store.set_activity_check(id, update.seconds).await? {
+                match game
+                    .store
+                    .set_activity_check(id, (update.minutes.saturating_mul(60), &update.check_for))
+                    .await?
+                {
                     Ok(at) => Ok(ToolOutcome::Completed(format!(
                         "{} is checked at {}",
                         game.store.character_name(id).await?,
@@ -155,7 +205,7 @@ where
     async fn check_activity(self: &Arc<Self>, world_id: i64, character_id: i64) -> Result<()> {
         let turn = self.begin_chat_turn(world_id, "activity check").await?;
         let result: Result<()> = async {
-            let (activity, at) = self.store.take_activity_check(character_id).await?;
+            let (activity, at, note) = self.store.take_activity_check(character_id).await?;
             let request = prompts::fill(
                 &prompts::current()?.gm.activity_check_request,
                 &[
@@ -167,6 +217,7 @@ where
                     ("from", game_clock(activity.started).as_str()),
                     ("until", game_clock(activity.ends).as_str()),
                     ("now", game_clock(at).as_str()),
+                    ("note", note.as_str()),
                 ],
             )?;
             self.narrate_activity(&turn, (character_id, &activity), (request, true))

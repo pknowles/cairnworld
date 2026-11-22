@@ -835,9 +835,13 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   once the move is over: a short move sets it at once, a longer one stores it in
   `activity_destination` (migration 0035) and `Store::finish_activity` applies it when the
   activity ends, while an interrupted move drops it (`begin_queued_activity`). A move the GM
-  approves as long may also be checked on the way: `approve_move`'s `check_after` (seconds after
-  it begins; `Approval::Move`) inserts an `activity_check` row (migration 0036), and the GM's
-  `update_activity_check_time` (`game/activity.rs`; `Store::set_activity_check`) sets the next. The
+  approves as long may also be checked on the way: `approve_move`'s `check_for` (what to look at)
+  and `check_after_minutes` (`Approval::Move`, in seconds in the code) insert an `activity_check`
+  row (migrations 0036 and 0037), and the GM's `update_activity_check_time` (`game/activity.rs`;
+  `Store::set_activity_check`) sets the next; its `update_position` (`Store::set_character_position`)
+  says how far the character got. A group changes only when a move is over, so the approval
+  of a longer move starts no group change (`Moved` in `game/arbitration.rs`, whose result says
+  `gm.move_begun_next`). The
   world worker's `Automatic::ActivityDue` fires at the earlier of a check and the end
   (`Store::next_due_activity`); `Game::resolve_due_activity` runs a check as an "activity check"
   GM turn (`Store::take_activity_check` consumes it first and moves `character_activity.checked`

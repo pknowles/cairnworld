@@ -28,6 +28,15 @@ use crate::{
     world::ChatChange,
 };
 
+/// What an approval did to the character's place: nothing, put it there now (a move of a short
+/// turn), or leave it for the move's end (a longer move, whose group changes wait with it).
+#[derive(Clone, Copy)]
+enum Moved {
+    No,
+    Now,
+    Later,
+}
+
 /// An event the GM is told about that is not an action to decide: characters arriving, an
 /// activity's result, an opening. `actor` is the character it is about, if any, and `moved` the
 /// move that has just ended, which is what lets the GM regroup characters.
@@ -82,12 +91,22 @@ struct ApproveMove {
     position: String,
     // How long it takes, in seconds: 60 is a minute, 3600 an hour, 86400 a day. At least 10.
     seconds: i64,
-    // When you are asked to check on the move along the way, in seconds after it begins; its
-    // full time if nothing on the way needs checking.
-    check_after: i64,
+    // What on its path you must look at when you check on it.
+    check_for: String,
+    // When you are asked to check on the move along the way, in minutes after it begins.
+    check_after_minutes: i64,
 }
 
 impl Approval {
+    /// What the approval does to the character's place.
+    fn moved(&self) -> Moved {
+        match self {
+            Self::Move { .. } if self.seconds() > SHORT_TURN_SECONDS => Moved::Later,
+            Self::Move { .. } => Moved::Now,
+            Self::Speech(_) | Self::Action { .. } => Moved::No,
+        }
+    }
+
     /// Whether this kind of approval is for the presented action.
     fn fit(&self, action: &PendingAction) -> Result<()> {
         let id = action.id;
@@ -633,7 +652,8 @@ where
                     let approving = Approval::Move {
                         position: approval.position,
                         seconds: approval.seconds,
-                        check_after: approval.check_after,
+                        check_after: approval.check_after_minutes.saturating_mul(60),
+                        check_for: approval.check_for,
                     };
                     this.approve(approval.action_id, approving, id).await
                 },
@@ -653,6 +673,7 @@ where
             )?,
             super::activity::replace_activity_tool(&self.game, self.members.clone())?,
             super::activity::update_activity_check_time_tool(&self.game, self.members.clone())?,
+            super::activity::update_position_tool(&self.game, self.members.clone())?,
             self.tool(
                 &prompts,
                 "intervention_check",
@@ -710,7 +731,7 @@ where
 
     /// What the GM reads last in a decision's result: the presented actions
     /// still waiting for its decision, or that it can narrate once none are.
-    async fn next_step(&self, moving: bool) -> Result<String> {
+    async fn next_step(&self, moved: Moved) -> Result<String> {
         let ids: Vec<i64> = self
             .presented
             .lock()
@@ -731,10 +752,10 @@ where
         }
         let prompts = prompts::current()?;
         if undecided.is_empty() {
-            Ok(if moving {
-                prompts.gm.move_next.clone()
-            } else {
-                prompts.gm.narrate_next.clone()
+            Ok(match moved {
+                Moved::Now => prompts.gm.move_next.clone(),
+                Moved::Later => prompts.gm.move_begun_next.clone(),
+                Moved::No => prompts.gm.narrate_next.clone(),
             })
         } else {
             prompts::fill(
@@ -796,8 +817,8 @@ where
             chat_turn_id: Some(pending.chat_turn_id),
             inference_id: None,
         });
-        let moving = matches!(approval, Approval::Move { .. });
-        if moving && matches!(resolved.outcome, ActionOutcome::Applied(_)) {
+        let moved = approval.moved();
+        if matches!(moved, Moved::Now) && matches!(resolved.outcome, ActionOutcome::Applied(_)) {
             self.moves
                 .lock()
                 .expect("approved moves lock poisoned")
@@ -805,7 +826,7 @@ where
         }
         // The result is a report for the GM's later judgements; the acting
         // player's own call receives its own result.
-        let next = self.next_step(moving).await?;
+        let next = self.next_step(moved).await?;
         let next = if raised {
             format!("{} {next}", prompts::current()?.gm.time_raised)
         } else {
@@ -847,7 +868,7 @@ where
                 let next = if self.asking() {
                     String::new()
                 } else {
-                    format!(" {}", self.next_step(false).await?)
+                    format!(" {}", self.next_step(Moved::No).await?)
                 };
                 Ok(ToolOutcome::Completed(format!(
                     "Action {action_id} rejected: {}{next}",
@@ -870,7 +891,7 @@ where
         {
             return Ok(());
         }
-        reject("a group changes only after you approve a move with approve_move")
+        reject("a group changes only when a move is over")
     }
 
     async fn split(&self, split: SplitInteractionGroup) -> Result<ToolOutcome> {

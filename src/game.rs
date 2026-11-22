@@ -4383,7 +4383,7 @@ mod tests {
                     id: "approve-1".into(),
                     name: "approve_move".into(),
                     arguments:
-                        r#"{"action_id":1,"position":"by the door","seconds":10,"check_after":10}"#
+                        r#"{"action_id":1,"position":"by the door","seconds":10,"check_after_minutes": 0,"check_for":"the way"}"#
                             .into(),
                 },
                 ToolCall {
@@ -4632,7 +4632,7 @@ mod tests {
                     id: "approve-1".into(),
                     name: "approve_move".into(),
                     arguments:
-                        r#"{"action_id":1,"position":"by the door","seconds":10,"check_after":10}"#
+                        r#"{"action_id":1,"position":"by the door","seconds":10,"check_after_minutes": 0,"check_for":"the way"}"#
                             .into(),
                 },
                 ToolCall {
@@ -4748,7 +4748,7 @@ mod tests {
                     id: "approve-2".into(),
                     name: "approve_move".into(),
                     arguments:
-                        r#"{"action_id":2,"position":"by the door","seconds":10,"check_after":10}"#
+                        r#"{"action_id":2,"position":"by the door","seconds":10,"check_after_minutes": 0,"check_for":"the way"}"#
                             .into(),
                 },
                 ToolCall {
@@ -5447,7 +5447,7 @@ mod tests {
         }
         scenario.locations[0].description = "A clearing where a path from the village leads on to an old mill, a twenty minute walk away. Thick brush grows beside the path five minutes along it.".into();
         scenario.locations[0].notes.gm = serde_json::json!({
-            "path": "The path to the old mill passes through the brush five minutes along it, where the bandits lie hidden; beyond the brush the path is clear."
+            "path": "The path to the old mill passes through the brush five minutes along it, where the bandits lie hidden. Anyone on the path there is within their reach; beyond the brush the path is clear."
         });
         scenario
     }
@@ -7292,7 +7292,7 @@ mod tests {
                     id: "approve-1".into(),
                     name: "approve_move".into(),
                     arguments:
-                        r#"{"action_id":1,"position":"by the door","seconds":10,"check_after":10}"#
+                        r#"{"action_id":1,"position":"by the door","seconds":10,"check_after_minutes": 0,"check_for":"the way"}"#
                             .into(),
                 },
                 ToolCall {
@@ -8718,7 +8718,7 @@ mod tests {
             tool_call("move", serde_json::json!({"description": "the far wall"})),
             tool_call(
                 "approve_move",
-                serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 300, "check_after": 300}),
+                serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 300, "check_after_minutes": 5, "check_for": "the way"}),
             ),
         )
         .await;
@@ -8773,7 +8773,7 @@ mod tests {
             tool_call("move", serde_json::json!({"description": "the far wall"})),
             tool_call(
                 "approve_move",
-                serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 1200, "check_after": 300}),
+                serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 1200, "check_after_minutes": 5, "check_for": "the way"}),
             ),
         )
         .await;
@@ -8788,7 +8788,7 @@ mod tests {
         for seconds in [0, 1200, 1500] {
             assert!(
                 store
-                    .set_activity_check(mover, seconds)
+                    .set_activity_check(mover, (seconds, "the way"))
                     .await
                     .unwrap()
                     .is_err()
@@ -8800,7 +8800,7 @@ mod tests {
         scene.responses.lock().unwrap().extend([
             tool_call(
                 "update_activity_check_time",
-                serde_json::json!({"character_id": mover, "seconds": 600}),
+                serde_json::json!({"character_id": mover, "minutes": 10, "check_for": "the brush"}),
             ),
             narrate("The path bends toward the brush."),
             do_nothing(),
@@ -8815,7 +8815,13 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(checked, 300);
-        assert!(store.set_activity_check(mover, 300).await.unwrap().is_err());
+        assert!(
+            store
+                .set_activity_check(mover, (300, "the way"))
+                .await
+                .unwrap()
+                .is_err()
+        );
 
         // The second check sets none, so the move runs to its end and arrives.
         set_ready_times(store, scene.second.character_id, 600).await;
@@ -8849,6 +8855,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_group_does_not_change_when_a_long_move_is_approved() {
+        let scene = speech_scene().await;
+        scene.responses.lock().unwrap().extend([
+            tool_call("move", serde_json::json!({"description": "the far wall"})),
+            tool_call(
+                "approve_move",
+                serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 1200, "check_after_minutes": 20, "check_for": "the way"}),
+            ),
+            tool_call(
+                "split_group",
+                serde_json::json!({
+                    "character_ids": [scene.first.character_id],
+                    "current_group_name": "outside the hut",
+                    "new_group_name": "at the far wall",
+                }),
+            ),
+            narrate("It begins."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+        scene
+            .game
+            .player_message(scene.first.clone(), "Do it.")
+            .await
+            .unwrap();
+        wait_for_npc_work(&scene).await;
+        let groups: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM interaction_group WHERE retired_at IS NULL")
+                .fetch_one(&scene.store.pool())
+                .await
+                .unwrap();
+        assert_eq!(groups, 1, "the move has only begun");
+        let told = format!(
+            "{:?}",
+            scene
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|request| &request.messages)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            told.contains("The move has begun. Narrate it beginning"),
+            "the GM is told the move has begun, not to apply group changes: {told}"
+        );
+        assert!(
+            told.contains("a group changes only when a move is over"),
+            "a split while the move runs is refused: {told}"
+        );
+    }
+
+    #[tokio::test]
     async fn the_gm_can_regroup_characters_when_the_move_they_were_busy_with_ends() {
         let scene = speech_scene().await;
         approved_action_then_activity(
@@ -8856,7 +8915,7 @@ mod tests {
             tool_call("move", serde_json::json!({"description": "the far wall"})),
             tool_call(
                 "approve_move",
-                serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 300, "check_after": 300}),
+                serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 300, "check_after_minutes": 5, "check_for": "the way"}),
             ),
         )
         .await;
@@ -11627,7 +11686,7 @@ mod tests {
                 ToolCall {
                     id: "approve".into(),
                     name: "approve_move".into(),
-                    arguments: serde_json::json!({"action_id": 1, "position": "by the door", "seconds": 10, "check_after": 10}).to_string(),
+                    arguments: serde_json::json!({"action_id": 1, "position": "by the door", "seconds": 10, "check_after_minutes": 0, "check_for": "the way"}).to_string(),
                 },
                 ToolCall {
                     id: "split".into(),
@@ -12136,7 +12195,7 @@ mod tests {
                 ToolCall {
                     id: "approve".into(),
                     name: "approve_move".into(),
-                    arguments: serde_json::json!({"action_id": 3, "position": "by the door", "seconds": 10, "check_after": 10}).to_string(),
+                    arguments: serde_json::json!({"action_id": 3, "position": "by the door", "seconds": 10, "check_after_minutes": 0, "check_for": "the way"}).to_string(),
                 },
                 ToolCall {
                     id: "split".into(),
@@ -12292,7 +12351,7 @@ mod tests {
                 serde_json::json!({"description": "the room"}),
             ),
             response(Content::ToolCalls(vec![
-                call("approve_move", serde_json::json!({"action_id": 1, "position": "by the door", "seconds": 10, "check_after": 10})),
+                call("approve_move", serde_json::json!({"action_id": 1, "position": "by the door", "seconds": 10, "check_after_minutes": 0, "check_for": "the way"})),
                 call(
                     "split_group",
                     serde_json::json!({
@@ -12347,7 +12406,7 @@ mod tests {
             response(Content::ToolCalls(vec![
                 call(
                     "approve_move",
-                    serde_json::json!({"action_id": 4, "position": "by the door", "seconds": 10, "check_after": 10}),
+                    serde_json::json!({"action_id": 4, "position": "by the door", "seconds": 10, "check_after_minutes": 0, "check_for": "the way"}),
                 ),
                 call(
                     "move_to_group",
@@ -12473,7 +12532,7 @@ mod tests {
                 ToolCall {
                     id: "approve".into(),
                     name: "approve_move".into(),
-                    arguments: serde_json::json!({"action_id": 1, "position": "by the door", "seconds": 10, "check_after": 10}).to_string(),
+                    arguments: serde_json::json!({"action_id": 1, "position": "by the door", "seconds": 10, "check_after_minutes": 0, "check_for": "the way"}).to_string(),
                 },
                 ToolCall {
                     id: "split".into(),
@@ -13207,7 +13266,7 @@ mod tests {
                 ToolCall {
                     id: "approve-1".into(),
                     name: "approve_move".into(),
-                    arguments: r#"{"action_id":1,"position":"by the door","seconds":10,"check_after":10}"#.into(),
+                    arguments: r#"{"action_id":1,"position":"by the door","seconds":10,"check_after_minutes": 0,"check_for":"the way"}"#.into(),
                 },
                 ToolCall {
                     id: "split-1".into(),
@@ -13275,7 +13334,7 @@ mod tests {
                     id: "approve-2".into(),
                     name: "approve_move".into(),
                     arguments:
-                        r#"{"action_id":2,"position":"by the door","seconds":10,"check_after":10}"#
+                        r#"{"action_id":2,"position":"by the door","seconds":10,"check_after_minutes": 0,"check_for":"the way"}"#
                             .into(),
                 },
                 ToolCall {
@@ -14211,7 +14270,7 @@ mod tests {
                     id: "approve-1".into(),
                     name: "approve_move".into(),
                     arguments:
-                        r#"{"action_id":1,"position":"by the door","seconds":10,"check_after":10}"#
+                        r#"{"action_id":1,"position":"by the door","seconds":10,"check_after_minutes": 0,"check_for":"the way"}"#
                             .into(),
                 },
                 ToolCall {
@@ -14607,7 +14666,7 @@ mod tests {
             .collect();
         assert_eq!(
             counts,
-            [("GM", 13), ("player", 8), ("asked player", 7), ("NPC", 8)]
+            [("GM", 14), ("player", 8), ("asked player", 7), ("NPC", 8)]
         );
     }
 
