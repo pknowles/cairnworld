@@ -354,6 +354,29 @@ before its fix.
   loading older pages until it is drawn and showing progress. The user expects this to be easy; if it is
   hard, the graph's foundations are wrong and are refactored first (user, 2026-11-21).
 
+### Bounded work, measured 2026-11-22
+
+Method (a temporary test, not kept): a narrow chain of N GM chats, each continuing the one before and holding three
+entries, with a chat of another world made between each; and a wide graph of 300 heads plus 10 chats each merging 30.
+Pages of 50, median of 15 runs, on a development machine, with the real queries on the real schema.
+
+| | graph page (50 chats) | history page (50 rows, about 12 crossings) |
+| --- | --- | --- |
+| 6000-chat chain, before indexes | 16-19 ms | 226-235 ms |
+| 6000-chat chain, after indexes | 4-5 ms (newest, middle, oldest alike) | 25 ms (from the first chat and from the middle alike) |
+| 600-chat chain, after indexes | 1.6-1.9 ms | 21-22 ms |
+| wide graph, after indexes | 4-6 ms (the page of merges is 20.7 KB, others 9 KB) | 6.5-6.8 ms |
+
+- The cost of a page does not depend on where it is, and grew about 3x for 10x the chats before the fix. The plan showed why:
+  the count of characters in a group scanned every group and built a temporary index over every membership on each call.
+  Migration 0033 adds the two indexes; the plans now search by index everywhere (graph page, sources, successors, entries,
+  closed and current participants, group labels), and no page replays a prefix or fetches a transcript.
+- A page is about 10.6 KB for 50 chats (about 210 bytes each), and 11.7 KB for 50 history rows.
+- In the browser, the fixture's graph of 4 chats is 2.4 KB of SVG, 28 SVG elements and 37 DOM nodes (about 600 bytes, 7
+  and 9 per chat). Extrapolated, a graph of 6000 chats scrolled all the way is about 3.6 MB of SVG and 54,000 DOM
+  nodes; that is an extrapolation, not a measurement, and it does not show a need for a limit or eviction yet.
+- Not measured: the browser's time and memory with thousands of chats loaded.
+
 ## Verification
 
 | Case | Required outcome |
