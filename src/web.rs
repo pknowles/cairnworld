@@ -1089,6 +1089,7 @@ async fn dev_events_connection(
     world_id: i64,
     initial_access: crate::store::Access,
 ) {
+    let mut changes = store.changes();
     let mut developer_mode = initial_access.developer_mode;
     if !initial_access.active_member {
         return;
@@ -1135,11 +1136,17 @@ async fn dev_events_connection(
             }
             Ok(true)
         };
-        let result = match tokio::select! {
+        let received = tokio::select! {
             received = events.recv() => received,
+            // Any commit of game data, in any world: the view asks for what is new, which may be nothing.
+            changed = changes.changed() => match changed {
+                Ok(()) => Ok(crate::inspection::DevEvent::DataChanged),
+                Err(_) => return,
+            },
             // The viewer reconnects when the server is back.
             _ = stream.stopped() => return,
-        } {
+        };
+        let result = match received {
             Ok(event) => {
                 // A dropped AccessChanged cannot authorize later private
                 // frames: this recheck, not the received event, is what
@@ -3535,6 +3542,44 @@ mod tests {
     /// A `Cookie` header selecting a real, saved session for `user_id`, so
     /// route tests exercise the same session middleware and store-backed
     /// lookup a browser request would.
+    /// An open page asks for what is new whenever game data changes, so reading a page, or the inspection routes it
+    /// asks, must not itself change game data, or open pages would ask each other forever.
+    #[tokio::test]
+    async fn reading_pages_and_inspection_routes_changes_no_game_data() {
+        let (app, store, _db, _game) = test_app_with_game().await;
+        let owner = store
+            .find_or_create_user("owner@example.test", "Owner")
+            .await
+            .unwrap();
+        let cookie = session_cookie(&store, owner.id).await;
+        assert_eq!(
+            request(&app, "POST", "/worlds", Some(&cookie)).await,
+            StatusCode::SEE_OTHER
+        );
+        let world_id = store.owned_worlds(owner.id).await.unwrap()[0].id;
+        store
+            .set_developer_mode(owner.id, world_id, true)
+            .await
+            .unwrap();
+
+        let changes = store.changes();
+        let reported = *changes.borrow();
+        for path in [
+            "/".to_string(),
+            format!("/world/{world_id}"),
+            format!("/world/{world_id}/inspect/agents"),
+            format!("/world/{world_id}/inspect/chats"),
+            format!("/world/{world_id}/inspect/objects"),
+        ] {
+            assert_eq!(
+                request(&app, "GET", &path, Some(&cookie)).await,
+                StatusCode::OK,
+                "{path}"
+            );
+        }
+        assert_eq!(*changes.borrow(), reported, "reading changed game data");
+    }
+
     async fn session_cookie(store: &Store, user_id: i64) -> String {
         let sessions = session_store(store.pool()).await.unwrap();
         let session = Session::new(None, Arc::new(sessions), None);

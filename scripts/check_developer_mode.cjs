@@ -234,12 +234,16 @@ checkBrowser(server, async (tab, port) => {
   await finishLiveInference(failedInferenceId, undefined, "model exploded");
   await tab.locator('aside li[id^="history-entry-"]').filter({ hasText: "model exploded" }).waitFor();
 
-  // A chat made after the inspector opened is named by its own page, not by an agent list loaded before it
-  // existed: its heading says whose chat it is, not that the agent is still loading.
+  // The agent list grows by itself when an agent is made: no reload, no click. Its chat is then named by its own
+  // page, not by a list loaded before it existed: the heading says whose chat it is.
+  await tab.locator("aside").getByText("Agents", { exact: true }).click();
+  const unknownAgents = tab.locator("aside button").filter({ hasText: "Unknown agent role (unknown)" });
+  await unknownAgents.first().waitFor();
+  const agentsShown = await unknownAgents.count();
   const madeLater = await fetch(`${fixture.base}/browser/agent`, { method: "POST" });
   assert.equal(madeLater.status, 200);
-  await tab.locator("aside").getByText("Agents", { exact: true }).click();
-  await tab.locator("aside button").filter({ hasText: "Unknown agent role (unknown)" }).last().click();
+  await tab.waitForFunction(({ text, count }) => [...document.querySelectorAll("aside button")].filter(button => button.textContent.includes(text)).length > count, { text: "Unknown agent role (unknown)", count: agentsShown });
+  await unknownAgents.last().click();
   await tab.locator("aside").getByText("A chat made after the inspector opened.", { exact: true }).waitFor();
   await tab.locator("aside h3").getByText("Unknown agent role (unknown) chat history", { exact: true }).waitFor();
 
@@ -419,8 +423,12 @@ checkBrowser(server, async (tab, port) => {
       viewerSocket.on("error", reject);
     });
     const closed = new Promise(resolve => viewerSocket.on("close", resolve));
+    // The page asks for the agents again after every change of game data. Wait for it to finish that before
+    // access is revoked below, so what the check sees refused is the revocation and not this read racing it.
+    const agentsRead = tab.waitForResponse(response => response.url().endsWith("/inspect/agents"));
     await removeMember(fixture.viewer_id);
     await closed;
+    await agentsRead;
   }
 
   // The developer_mode toggle itself must reach an already-open page: the

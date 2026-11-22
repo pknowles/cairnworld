@@ -12,7 +12,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
     CompactionCard, ContentBlock, EmptyResponse, InspectSelection, agent_by_chat, agent_info_label,
-    fetch_json, message_label, sentinel::watch_sentinel,
+    fetch_json, learn_agents, message_label, sentinel::watch_sentinel,
 };
 use crate::inspection::{
     AgentInfo, Direction, LinearPage, MessageContent, MessageOrigin, Page, RawHistoryEntry, Role,
@@ -112,18 +112,6 @@ impl HistoryItem for RawHistoryEntry {
     }
 }
 
-/// Add the agents a page names to those known, replacing the ones already known.
-fn learn(known: RwSignal<Vec<AgentInfo>>, named: Vec<AgentInfo>) {
-    known.try_update(|known| {
-        for agent in named {
-            match known.iter_mut().find(|known| known.id == agent.id) {
-                Some(known) => *known = agent,
-                None => known.push(agent),
-            }
-        }
-    });
-}
-
 /// The rows of a history opened on `page`, each shown by `row`; `form` is the route that serves the
 /// pages after it. Every page brings the agents of the chats it names, which are added to `agents`. Rows added above keep what is on screen where it is. When `changed` counts up, the world
 /// changed: the rows from the earliest one that can still change to the end are read again, and the rows
@@ -145,7 +133,7 @@ where
     R: Fn(Row) -> V + Send + Clone + 'static,
     V: IntoView + 'static,
 {
-    learn(agents, page.agents);
+    learn_agents(agents, page.agents);
     let rows = RwSignal::new(page.rows);
     let earlier = RwSignal::new(page.earlier);
     let later = RwSignal::new(page.later);
@@ -177,7 +165,7 @@ where
             format!("/world/{world_id}/inspect/history/{form}?after={encoded}"),
             "history page",
             move |page: Page<Row, Cursor>| {
-                learn(agents, page.agents);
+                learn_agents(agents, page.agents);
                 match direction {
                     Direction::Earlier => {
                         rows.try_update(|rows| {
@@ -243,7 +231,7 @@ where
             url,
             "history update",
             move |page: Page<Row, Cursor>| {
-                learn(agents, page.agents);
+                learn_agents(agents, page.agents);
                 rows.try_update(|rows| {
                     rows.truncate(from.as_ref().map_or(0, |(index, _)| *index));
                     rows.extend(page.rows);
