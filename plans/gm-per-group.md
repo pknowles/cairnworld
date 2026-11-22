@@ -350,6 +350,9 @@ before its fix.
   | Inspector: object browser | live: `DataChanged`, rows keyed by content | already live |
   | World page: member list, invitation list (owner), status badge | live: change socket, `/world/{id}/page` | already live (the page also no longer reloads itself when generation finishes; the fixture cannot finish a world, so that moment is not exercised by a check) |
   | Landing page: the signed-in user's worlds | live: change socket, `/worlds/list` | already live |
+  | World page: the developer pane beside it | mounted at render only; the "Developer Mode is on" notice is live | open: appear and disappear with Developer Mode, with no reload |
+  | Loading page (the model starting) | waits on `/game-status`, then reloads the whole page | open: becomes the game page in place (user decision: a reload swaps one page for another) |
+  | Invitation page | static | open: reflect an invitation revoked or used up while it is open |
 
 - How a view learns of new data (a design choice, 2026-11-22; the alternatives were checked against
   coding_standards.md): the server cannot announce a change today unless a model call finishes
