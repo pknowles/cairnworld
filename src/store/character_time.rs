@@ -124,8 +124,9 @@ impl Store {
             "an activity lasts longer than {SHORT_TURN_SECONDS} seconds"
         );
         sqlx::query_scalar!(
-            "INSERT INTO character_activity (character_id, description, started, ends) \
-             SELECT id, ?2, MIN(move_ready, action_ready), MIN(move_ready, action_ready) + ?3 \
+            "INSERT INTO character_activity (character_id, description, started, ends, checked) \
+             SELECT id, ?2, MIN(move_ready, action_ready), MIN(move_ready, action_ready) + ?3, \
+                    MIN(move_ready, action_ready) \
              FROM character WHERE id = ?1 \
              RETURNING ends",
             character_id,
@@ -228,7 +229,7 @@ impl Store {
         .await
         .with_context(|| format!("taking the queued activity of character {character_id}"))?
         .with_context(|| format!("character {character_id} has no queued activity"))?;
-        // An interrupted move never gets where it was going.
+        // An interrupted move never gets where it was going, and is not checked again.
         sqlx::query!(
             "DELETE FROM activity_destination WHERE character_id = ?",
             character_id
@@ -236,6 +237,13 @@ impl Store {
         .execute(&mut *transaction)
         .await
         .with_context(|| format!("dropping the destination of character {character_id}"))?;
+        sqlx::query!(
+            "DELETE FROM activity_check WHERE character_id = ?",
+            character_id
+        )
+        .execute(&mut *transaction)
+        .await
+        .with_context(|| format!("dropping the check of character {character_id}"))?;
         let interrupted = sqlx::query_as!(
             Activity,
             "DELETE FROM character_activity WHERE character_id = ? RETURNING description, started, ends",
@@ -263,11 +271,11 @@ impl Store {
         Ok((interrupted, started))
     }
 
-    /// The next activity whose end has come, in a world, outside the interaction groups where a
-    /// player has a hand raised. Within an interaction group the earliest time goes first: an
-    /// activity end is due when no idle player is earlier and no other activity ends first
-    /// (ties go to the activity end, then the lower character id). Idle NPCs do not hold time
-    /// back until they take turns of their own.
+    /// The next activity whose end, or whose next check, has come, in a world, outside the
+    /// interaction groups where a player has a hand raised. Within an interaction group the
+    /// earliest time goes first: it is due when no idle player is earlier and no other activity
+    /// comes due first (ties go to the activity, then the lower character id). Idle NPCs do not
+    /// hold time back until they take turns of their own.
     pub async fn next_due_activity(
         &self,
         world_id: i64,
@@ -278,6 +286,7 @@ impl Store {
         sqlx::query_scalar!(
             "SELECT activity.character_id AS \"character_id!: i64\" \
              FROM character_activity AS activity \
+             LEFT JOIN activity_check AS wake ON wake.character_id = activity.character_id \
              JOIN character ON character.id = activity.character_id \
              JOIN character_interaction_group AS member ON member.character_id = activity.character_id \
              JOIN interaction_group AS grp ON grp.id = member.interaction_group_id \
@@ -292,20 +301,110 @@ impl Store {
                      AND world_member.access = 'active' \
                      AND NOT EXISTS (SELECT 1 FROM character_activity AS busy \
                                      WHERE busy.character_id = other.character_id) \
-                     AND MIN(other_character.move_ready, other_character.action_ready) < activity.ends) \
+                     AND MIN(other_character.move_ready, other_character.action_ready) \
+                         < COALESCE(wake.at, activity.ends)) \
                AND NOT EXISTS ( \
                    SELECT 1 FROM character_activity AS earlier \
+                   LEFT JOIN activity_check AS earlier_wake ON earlier_wake.character_id = earlier.character_id \
                    JOIN character_interaction_group AS other ON other.character_id = earlier.character_id \
                    WHERE other.interaction_group_id = grp.id \
-                     AND (earlier.ends < activity.ends \
-                          OR (earlier.ends = activity.ends AND earlier.character_id < activity.character_id))) \
-             ORDER BY activity.ends, activity.character_id LIMIT 1",
+                     AND (COALESCE(earlier_wake.at, earlier.ends) < COALESCE(wake.at, activity.ends) \
+                          OR (COALESCE(earlier_wake.at, earlier.ends) = COALESCE(wake.at, activity.ends) \
+                              AND earlier.character_id < activity.character_id))) \
+             ORDER BY COALESCE(wake.at, activity.ends), activity.character_id LIMIT 1",
             world_id,
             held,
         )
         .fetch_optional(&self.pool)
         .await
-        .context("looking for an activity whose end has come")
+        .context("looking for an activity that has come due")
+    }
+
+    /// Whether the character's activity is waiting for a check before its end.
+    pub async fn has_activity_check(&self, character_id: i64) -> Result<bool> {
+        let waiting: Option<i64> = sqlx::query_scalar!(
+            "SELECT at FROM activity_check WHERE character_id = ?",
+            character_id,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .with_context(|| format!("looking for a check of character {character_id}"))?;
+        Ok(waiting.is_some())
+    }
+
+    /// The check of the character's activity has come: take it, and note the activity as looked
+    /// at up to its time, before anything is narrated, so a failure while narrating cannot check
+    /// it a second time. Returns the activity and the time of the check.
+    pub async fn take_activity_check(&self, character_id: i64) -> Result<(Activity, i64)> {
+        let mut transaction = self.pool.begin().await.context("taking a check")?;
+        let at = sqlx::query_scalar!(
+            "DELETE FROM activity_check WHERE character_id = ? RETURNING at",
+            character_id,
+        )
+        .fetch_optional(&mut *transaction)
+        .await
+        .with_context(|| format!("taking the check of character {character_id}"))?
+        .with_context(|| format!("character {character_id} has no check waiting"))?;
+        sqlx::query!(
+            "UPDATE character_activity SET checked = ? WHERE character_id = ?",
+            at,
+            character_id,
+        )
+        .execute(&mut *transaction)
+        .await
+        .with_context(|| format!("noting the check of character {character_id}"))?;
+        let activity = Self::current_activity(&mut *transaction, character_id)
+            .await?
+            .with_context(|| format!("character {character_id} has no activity to check"))?;
+        transaction
+            .commit()
+            .await
+            .context("committing a taken check")?;
+        Ok((activity, at))
+    }
+
+    /// The GM's UpdateActivityCheckTime: the next check of the character's activity is
+    /// `seconds` after it began. Returns that time, or why it cannot be: the activity must be
+    /// running, and the check comes after the last one and before the end.
+    pub async fn set_activity_check(
+        &self,
+        character_id: i64,
+        seconds: i64,
+    ) -> Result<std::result::Result<i64, String>> {
+        let mut transaction = self.pool.begin().await.context("setting a check")?;
+        let Some(window) = sqlx::query!(
+            "SELECT started, ends, checked FROM character_activity WHERE character_id = ?",
+            character_id,
+        )
+        .fetch_optional(&mut *transaction)
+        .await
+        .with_context(|| format!("reading the activity of character {character_id}"))?
+        else {
+            return Ok(Err("the character is not busy with an activity".to_string()));
+        };
+        let at = window.started + seconds;
+        if at <= window.checked || at >= window.ends {
+            return Ok(Err(format!(
+                "the activity began at {}, was last looked at {} and ends at {}: choose a time after the one and before the other",
+                game_clock(window.started),
+                game_clock(window.checked),
+                game_clock(window.ends)
+            )));
+        }
+        sqlx::query!(
+            "INSERT INTO activity_check (character_id, at) VALUES (?1, ?2) \
+             ON CONFLICT (character_id) DO UPDATE SET at = excluded.at",
+            character_id,
+            at,
+        )
+        .execute(&mut *transaction)
+        .await
+        .with_context(|| format!("setting the check of character {character_id}"))?;
+        transaction
+            .commit()
+            .await
+            .context("committing a check time")?;
+        Ok(Ok(at))
     }
 
     /// The activity's end has come: consume it and let the character act again from its end.

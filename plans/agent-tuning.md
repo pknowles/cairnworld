@@ -262,7 +262,25 @@ GM in `approve_move`'s description that it is asked again when the move is over 
 (0 of 6). So the GM does not split a move into stretches to check each one, and cannot with these
 tools: `replace_activity` carries no position, so a second stretch would lose where the character
 ends up. The user proposed (2026-11-21) giving an activity a time at which the GM is asked to check
-it before it ends; see plans/unified-game-time.md.
+it before it ends, which is built (plans/unified-game-time.md); what follows is how the real GM
+uses it.
+
+The first scenario contradicted itself: the bandits were listed "at the edge of the clearing",
+where the party starts, and only a note said they were five minutes along the path. With the
+bandits' own position saying so ("hidden in the brush beside the path, five minutes' walk toward
+the old mill"), 8 approvals gave a mid-move check in 2 (300 and 600) with the argument and
+description reworded, but with the simplest wording 0 of 12 did (all gave 3600 or 1800, which is
+past the end and means no check); before the fix the same wording was 0 of 16. A separate tool
+alone, with no argument on the approval, was called in 0 of 8. Rewording the argument three ways
+and the role text ("once the move is over") did not make it reliable, and I did not keep them.
+Forced to check at five minutes, the GM's narration names the brush or the bandits in 4 of 6 runs
+(the contradicting scenario) and 6 of 6 (the fixed one), but in 0 of 12 does it regroup, replace the
+activity or set the next check; asking it in the request whether the character has come to another
+group made no difference (0 of 6). Also: at approval it splits the mover off at once in most runs
+(`split_group`), as the role text says, which a long move should not do (design.md); not changed.
+Open: how to get the GM to set the check where the scenario puts the encounter, and to act on it.
+The party-meets-party measurements (above) show it regroups when the player's own words name the
+place, so authored checkpoints that the code turns into checks are an alternative to ask the user about.
 
 ## The GM underestimates how long long actions take
 

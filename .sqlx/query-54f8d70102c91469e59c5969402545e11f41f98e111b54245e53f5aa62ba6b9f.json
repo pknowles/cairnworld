@@ -1,0 +1,32 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT started, ends, checked FROM character_activity WHERE character_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "started",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "ends",
+        "ordinal": 1,
+        "type_info": "Integer"
+      },
+      {
+        "name": "checked",
+        "ordinal": 2,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "54f8d70102c91469e59c5969402545e11f41f98e111b54245e53f5aa62ba6b9f"
+}

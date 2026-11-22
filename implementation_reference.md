@@ -834,7 +834,15 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   ten and tells the GM, `gm.time_raised`). `approve_move` also says where the character will be
   once the move is over: a short move sets it at once, a longer one stores it in
   `activity_destination` (migration 0035) and `Store::finish_activity` applies it when the
-  activity ends, while an interrupted move drops it (`begin_queued_activity`). The GM's
+  activity ends, while an interrupted move drops it (`begin_queued_activity`). A move the GM
+  approves as long may also be checked on the way: `approve_move`'s `check_after` (seconds after
+  it begins; `Approval::Move`) inserts an `activity_check` row (migration 0036), and the GM's
+  `update_activity_check_time` (`game/activity.rs`; `Store::set_activity_check`) sets the next. The
+  world worker's `Automatic::ActivityDue` fires at the earlier of a check and the end
+  (`Store::next_due_activity`); `Game::resolve_due_activity` runs a check as an "activity check"
+  GM turn (`Store::take_activity_check` consumes it first and moves `character_activity.checked`
+  up to it; `gm.activity_check_request`), in which the GM may regroup, replace the activity or
+  set the next check, or lets the move run to its end. The GM's
   `replace_activity` (`replace_activity_tool` in `game/activity.rs`, characters of its group only).
   Every GM turn that is not judging an action (an activity ending, being interrupted or beginning,
   characters arriving or leaving, the opening, an arrival in a new interaction group) is

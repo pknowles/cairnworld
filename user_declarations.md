@@ -956,7 +956,7 @@ Game objects
     - Includes a background/backstory that the storyteller typically writes.
       This is private and not visible to other characters. It should guide how
       NPCs behave.
-  - Current intent action and end time
+  - Current intent action, end time and check time
   - Next ready times for short combat-length actions (combat-moved and
     combat-action, etc.)
   - InteractionGroup - both a reference to the group object (implying the
@@ -1213,6 +1213,11 @@ indirectly explains why this happened to connect the character with the story.
   consistent with the described layout of places within the location in the
   location notes. The GM narrates how far the character gets if not all the way,
   anything they see along the way if applicable and the scene once they arrive.
+  To support possible interruption or interaction along the way I'd consider a
+  wake-up-and-check time set by the GM's approval that runs inference for the GM
+  before the final activity duration is reached. Maybe another group is between
+  the character and the destination and the GM needs to see if that group is
+  still there mid-way. 
 - Travel/Follow - like move, but takes the argument of a Connection. Note that
   Connection IDs are not always initially known to characters and may need to be
   discovered. The GM should disclose  First, other characters in the group are
@@ -1415,15 +1420,21 @@ the case may be.
   this. PCs do not see the roll and nothing happens. If any NPCs fail, their
   next turn is prefaced by an *instruction* in their chat "As per game rules you
   failed your WIL save and must flee combat."
-- ReplaceActivity - sets a character's intended long form action. This could be
-  used by the GM to mark a player as being knocked out or paralyzed for some
-  time. The GM can then reject attemts by the player to do other actions. If
-  there is already an activity running, its end may need resolving first. To
-  avoid agent invocation recursion I'm thinking we have the tool queue the
-  replacment and tell the GM that it is queued behind resolution of the existing
-  activity; that it will have two follow-up instructions/inferences/turns to
-  first resolve and then another to narrate (unless NarrateNothing) the next
-  action starting.
+- ReplaceActivity/UpdateActivityCheckTime - sets a character's intended long
+  form action. This could be used by the GM to mark a player as being knocked
+  out or paralyzed for some time. The GM can then reject attemts by the player
+  to do other actions. If there is already an activity running, its end may need
+  resolving first. To avoid agent invocation recursion I'm thinking we have the
+  tool queue the replacment and tell the GM that it is queued behind resolution
+  of the existing activity; that it will have two follow-up
+  instructions/inferences/turns to first resolve and then another to narrate
+  (unless NarrateNothing) the next action starting. The wake-up-and-check time
+  idea may not fit for many actions. In most cases interruption is handled by
+  the event that caused it. Characters moving is one activity that necessitates
+  checks along the way and is unique in that characters are doing the activity
+  that can initiate the interruption. Maybe there are others but I haven't
+  thought of them. Nevertheless the GM needs to be able to update the next check
+  time for long move actions.
 - AddEffect - appends a GM written effect to the player with a duration and
   implied end time; vaguely similar to a GM note and the current long activity.
   The GM must resolve the effects when the duration ends, if any, and then it

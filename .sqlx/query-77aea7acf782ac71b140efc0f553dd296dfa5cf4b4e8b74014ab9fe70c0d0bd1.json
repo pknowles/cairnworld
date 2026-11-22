@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT at FROM activity_check WHERE character_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "at",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "77aea7acf782ac71b140efc0f553dd296dfa5cf4b4e8b74014ab9fe70c0d0bd1"
+}

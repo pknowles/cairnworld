@@ -76,6 +76,52 @@ where
     ))
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct UpdateActivityCheckTime {
+    // The character in this group whose move is checked.
+    character_id: i64,
+    // When to check, in seconds after the move began.
+    seconds: i64,
+}
+
+/// The GM's tool for choosing when a character of `members` has its move next checked.
+pub(super) fn update_activity_check_time_tool<B>(
+    game: &Arc<Game<B>>,
+    members: Vec<i64>,
+) -> Result<Tool>
+where
+    B: Backend + Send + Sync + 'static,
+{
+    let schema = serde_json::to_value(schema_for!(UpdateActivityCheckTime))?;
+    let definition = prompts::current()?
+        .gm
+        .tools
+        .tool("update_activity_check_time", schema)?;
+    let game = Arc::clone(game);
+    Ok(Tool::typed(
+        definition,
+        move |update: UpdateActivityCheckTime, _| {
+            let game = Arc::clone(&game);
+            let members = members.clone();
+            async move {
+                let id = update.character_id;
+                if !members.contains(&id) {
+                    return reject(format!("character {id} is not in this group"));
+                }
+                match game.store.set_activity_check(id, update.seconds).await? {
+                    Ok(at) => Ok(ToolOutcome::Completed(format!(
+                        "{} is checked at {}",
+                        game.store.character_name(id).await?,
+                        game_clock(at)
+                    ))),
+                    Err(reason) => reject(reason),
+                }
+            }
+        },
+    ))
+}
+
 /// Which moment of an activity the GM is asked to narrate.
 #[derive(Clone, Copy)]
 enum Moment {
@@ -91,6 +137,45 @@ impl<B> Game<B>
 where
     B: Backend + Send + Sync + 'static,
 {
+    /// The activity's end, or a check the GM asked for on the way, has come.
+    pub(super) async fn resolve_due_activity(
+        self: &Arc<Self>,
+        world_id: i64,
+        character_id: i64,
+    ) -> Result<()> {
+        if self.store.has_activity_check(character_id).await? {
+            self.check_activity(world_id, character_id).await
+        } else {
+            self.resolve_activity(world_id, character_id).await
+        }
+    }
+
+    /// A check on a move along the way has come: the GM looks at it, and may regroup characters,
+    /// replace the activity, set the next check or narrate what happens.
+    async fn check_activity(self: &Arc<Self>, world_id: i64, character_id: i64) -> Result<()> {
+        let turn = self.begin_chat_turn(world_id, "activity check").await?;
+        let result: Result<()> = async {
+            let (activity, at) = self.store.take_activity_check(character_id).await?;
+            let request = prompts::fill(
+                &prompts::current()?.gm.activity_check_request,
+                &[
+                    (
+                        "character",
+                        self.store.character_name(character_id).await?.as_str(),
+                    ),
+                    ("activity", activity.description.as_str()),
+                    ("from", game_clock(activity.started).as_str()),
+                    ("until", game_clock(activity.ends).as_str()),
+                    ("now", game_clock(at).as_str()),
+                ],
+            )?;
+            self.narrate_activity(&turn, (character_id, &activity), (request, true))
+                .await
+        }
+        .await;
+        turn.finish(result).await
+    }
+
     /// The activity's end has come.
     pub(super) async fn resolve_activity(
         self: &Arc<Self>,
