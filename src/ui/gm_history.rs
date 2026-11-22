@@ -52,7 +52,15 @@ pub(super) fn GmHistoryView(
 ) -> impl IntoView {
     view! {
         <div class="flex flex-col gap-3">
-            <ChatHeading chat_id agents/>
+            <div class="flex flex-wrap items-center gap-2">
+                <ChatHeading chat_id agents/>
+                <button
+                    class="btn btn-outline btn-xs"
+                    on:click=move |_| selection.set(Some(InspectSelection::Chats { chat: Some(chat_id) }))
+                >
+                    "Show in graph"
+                </button>
+            </div>
             <HistoryList
                 world_id
                 chat_id

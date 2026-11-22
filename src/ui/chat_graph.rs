@@ -68,6 +68,56 @@ pub(super) fn ChatGraphView(
         );
     };
 
+    // A chat to show: older pages are loaded one after another until it is drawn, then it is scrolled to. Stop,
+    // or leaving the view, ends the search.
+    let wanted = move || match selection.get() {
+        Some(InspectSelection::Chats { chat }) => chat,
+        _ => None,
+    };
+    let seeking = RwSignal::new(wanted().is_some());
+    Effect::new(move |_| {
+        let Some(chat_id) = wanted() else {
+            return;
+        };
+        let (drawn, older, busy) = state.with(|state| {
+            (
+                state.draws(chat_id),
+                state.next_before.is_some(),
+                state.loading(),
+            )
+        });
+        if !seeking.get() || busy {
+            return;
+        }
+        if drawn {
+            seeking.set(false);
+            // Once the page has drawn it.
+            request_animation_frame(move || {
+                if let Ok(Some(label)) =
+                    document().query_selector(&format!("[data-chat=\"{chat_id}\"]"))
+                {
+                    label.scroll_into_view();
+                }
+            });
+        } else if older {
+            load_older();
+        } else {
+            seeking.set(false);
+        }
+    });
+    let not_found = move || {
+        wanted().filter(|chat_id| {
+            state.with(|state| {
+                !state.draws(*chat_id) && state.next_before.is_none() && !state.loading()
+            })
+        })
+    };
+    let searching = move || {
+        wanted()
+            .filter(|chat_id| seeking.get() && state.with(|state| !state.draws(*chat_id)))
+            .map(|chat_id| (chat_id, state.with(|state| state.rows.len())))
+    };
+
     let more = move || state.with(|state| state.next_before);
     let sentinel = NodeRef::<leptos::html::Div>::new();
     watch_sentinel(
@@ -98,6 +148,15 @@ pub(super) fn ChatGraphView(
                 }).collect_view()}
             </ul>
             {move || load_error.get().map(|error| view! { <p class="text-error">{error}</p> })}
+            {move || searching().map(|(chat_id, loaded)| view! {
+                <p class="flex items-center gap-2" role="status">
+                    {format!("Finding chat {chat_id}: {loaded} chats loaded so far")}
+                    <button class="btn btn-outline btn-xs" on:click=move |_| seeking.set(false)>"Stop"</button>
+                </p>
+            })}
+            {move || not_found().map(|chat_id| view! {
+                <p class="text-error">{format!("Chat {chat_id} is not in the graph.")}</p>
+            })}
             {move || view! { <ChatGraphDrawing drawn=state.with(|state| state.rows.clone()) selection/> }}
             <div node_ref=sentinel class="h-px" aria-hidden="true"></div>
             {move || more().map(|_| view! {
@@ -232,7 +291,14 @@ fn ChatGraphLabel(
         .collect_view();
     view! {
         <button
-            class="block h-6 w-full truncate whitespace-pre text-left leading-6 hover:bg-base-200"
+            class=move || format!(
+                "block h-6 w-full truncate whitespace-pre text-left leading-6 hover:bg-base-200 {}",
+                if matches!(selection.get(), Some(InspectSelection::Chats { chat: Some(chat) }) if chat == chat_id) {
+                    "bg-primary/20 ring-2 ring-primary"
+                } else {
+                    ""
+                },
+            )
             data-chat=chat_id
             on:click=move |_| selection.set(Some(InspectSelection::History {
                 chat_id,

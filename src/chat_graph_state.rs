@@ -83,6 +83,11 @@ impl ChatGraphState {
         state
     }
 
+    /// Whether the chat is drawn, which is so once the page that holds it has been added.
+    pub fn draws(&self, chat_id: i64) -> bool {
+        self.rows.iter().any(|drawn| drawn.row.chat_id == chat_id)
+    }
+
     /// Whether a request is on its way.
     pub fn loading(&self) -> bool {
         self.older.is_some() || self.refreshing
@@ -317,6 +322,19 @@ mod tests {
         assert_eq!(chat_ids(&state), [9]);
         assert!(state.finish_refresh(second, page(11, vec![node(11, 1, &[])], None)));
         assert_eq!(chat_ids(&state), [11]);
+    }
+
+    #[test]
+    fn a_chat_is_drawn_once_the_page_that_holds_it_is_added() {
+        let mut state = ChatGraphState::new(page(9, vec![node(9, 1, &[5])], Some(9)));
+        assert!(state.draws(9) && !state.draws(5));
+        let request = state.ask_older().unwrap();
+        state.add_older(request, page(9, vec![node(5, 1, &[])], None));
+        assert!(state.draws(5));
+        assert!(
+            !state.draws(4),
+            "a chat that is not in the graph is never drawn"
+        );
     }
 
     #[test]
