@@ -35,7 +35,7 @@ impl HistoryItem for HistoryRow {
 
     fn reopen_at(&self, _own_chat_id: i64) -> Option<Reopen> {
         match self {
-            HistoryRow::Entry { chat_id, entry } => reopen_of_entry(*chat_id, entry),
+            HistoryRow::Entry { chat_id, entry } => Some(reopen_of_entry(*chat_id, entry)),
             HistoryRow::Crossing(_) => None,
         }
     }

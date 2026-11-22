@@ -904,7 +904,6 @@ struct RawMessageRow {
 
 #[derive(Debug, FromRow)]
 struct RawSummaryRow {
-    id: i64,
     covered_ranges: String,
     inference_id: i64,
     content: Option<String>,
@@ -5666,7 +5665,7 @@ impl Store {
     async fn raw_summary_entry(&self, entry: history::HistoryEntry) -> Result<RawHistoryEntry> {
         let row: RawSummaryRow = sqlx::query_as!(
             RawSummaryRow,
-            "SELECT summary.id, summary.covered_ranges, summary.inference_id, summary.reason, summary.retained_messages, \
+            "SELECT summary.covered_ranges, summary.inference_id, summary.reason, summary.retained_messages, \
                     (SELECT agent_turn.cause_inference_id FROM inference \
                      JOIN agent_turn ON agent_turn.id = inference.agent_turn_id \
                      WHERE inference.id = summary.inference_id) AS cause_inference_id, \
@@ -5678,13 +5677,13 @@ impl Store {
         .await
         .with_context(|| format!("loading raw history summary {}", entry.id))?;
         Ok(RawHistoryEntry::Summary {
-            id: row.id,
+            id: entry.id,
             covered_ranges: serde_json::from_str(&row.covered_ranges)
                 .context("decoding raw history summary covered ranges")?,
             inference_id: row.inference_id,
             text: row
                 .content
-                .with_context(|| format!("summary {} has no text content", row.id))?,
+                .with_context(|| format!("summary entry {} has no text content", entry.id))?,
             reason: row.reason,
             retained_messages: row.retained_messages,
             cause_inference_id: row.cause_inference_id,
@@ -10234,6 +10233,23 @@ mod tests {
             })
             .collect();
         assert_eq!(messages.len(), 4, "raw history keeps every message");
+        // A summary's id names its place in the chat, as a message's does, so a history can open at it.
+        let summary_id = page
+            .iter()
+            .find_map(|entry| match entry {
+                RawHistoryEntry::Summary { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("the chat has a summary");
+        let at_summary = store
+            .linear_window(owner.id, world_id, chat_id, Some(summary_id), 50)
+            .await
+            .unwrap();
+        assert!(
+            matches!(at_summary.rows[0], RawHistoryEntry::Summary { .. }),
+            "a history opened at a summary's id starts at the summary: {:?}",
+            at_summary.rows[0]
+        );
         assert!(
             page.iter().any(|entry| matches!(
                 entry,

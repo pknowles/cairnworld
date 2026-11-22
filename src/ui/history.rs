@@ -75,25 +75,20 @@ pub(super) struct Reopen {
     running: bool,
 }
 
-/// The place for an entry, which only messages and inferences have: a summary's own `id` is not its
-/// entry's.
-pub(super) fn reopen_of_entry(chat_id: i64, entry: &RawHistoryEntry) -> Option<Reopen> {
-    match entry {
-        RawHistoryEntry::Message { id, .. } => Some(Reopen {
-            chat_id,
-            entry_id: *id,
-            running: false,
-        }),
+/// The place for an entry of `chat_id`.
+pub(super) fn reopen_of_entry(chat_id: i64, entry: &RawHistoryEntry) -> Reopen {
+    let (entry_id, running) = match entry {
+        RawHistoryEntry::Message { id, .. } | RawHistoryEntry::Summary { id, .. } => (*id, false),
         RawHistoryEntry::Inference {
             history_entry_id,
             running,
             ..
-        } => Some(Reopen {
-            chat_id,
-            entry_id: *history_entry_id,
-            running: *running,
-        }),
-        RawHistoryEntry::Summary { .. } => None,
+        } => (*history_entry_id, *running),
+    };
+    Reopen {
+        chat_id,
+        entry_id,
+        running,
     }
 }
 
@@ -112,7 +107,7 @@ impl HistoryItem for RawHistoryEntry {
     }
 
     fn reopen_at(&self, own_chat_id: i64) -> Option<Reopen> {
-        reopen_of_entry(own_chat_id, self)
+        Some(reopen_of_entry(own_chat_id, self))
     }
 }
 
