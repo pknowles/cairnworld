@@ -423,6 +423,7 @@ pub enum RawHistoryEntry {
         output_rejected: bool,
     },
     Summary {
+        /// The history entry, as a message's `id` is.
         id: i64,
         covered_ranges: Vec<PositionRange>,
         inference_id: i64,
