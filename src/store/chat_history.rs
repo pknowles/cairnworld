@@ -65,6 +65,7 @@ impl Store {
                 direction: Direction::Earlier,
             }),
             later,
+            agents: self.agents_of_chats(world_id, Some(&[chat_id])).await?,
         })
     }
 
@@ -89,6 +90,9 @@ impl Store {
                     rows,
                     earlier: None,
                     later,
+                    agents: self
+                        .agents_of_chats(world_id, Some(&[cursor.chat_id]))
+                        .await?,
                 })
             }
             Direction::Earlier => {
@@ -108,6 +112,9 @@ impl Store {
                         direction: Direction::Earlier,
                     }),
                     later: None,
+                    agents: self
+                        .agents_of_chats(world_id, Some(&[cursor.chat_id]))
+                        .await?,
                 })
             }
         }
@@ -358,11 +365,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(shown(&middle.rows), ["n2", "n3"]);
+        let named = |agents: &[crate::inspection::AgentInfo]| -> Vec<i64> {
+            agents.iter().map(|agent| agent.chat_id).collect()
+        };
+        assert_eq!(
+            named(&middle.agents),
+            [chat_id],
+            "a window names its chat's agent"
+        );
         let after = store
             .linear_continue(viewer, world_id, middle.later.unwrap(), 2)
             .await
             .unwrap();
         assert_eq!(shown(&after.rows), ["n4"]);
+        assert_eq!(
+            named(&after.agents),
+            [chat_id],
+            "so does each page after it"
+        );
         assert!(after.later.is_none() && after.earlier.is_none());
         let before = store
             .linear_continue(viewer, world_id, middle.earlier.unwrap(), 1)

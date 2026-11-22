@@ -107,12 +107,15 @@ checkBrowser(server, async (tab, port) => {
   const lastId = fixture.long_message_ids[129];
   await tab.goto(`http://127.0.0.1:${port}/?inspect=history&chat=${fixture.long_chat_id}&entry=${lastId}`);
   await tab.locator(`#history-entry-${lastId}`).waitFor();
+  const pageRequests = [];
+  tab.on("request", request => { if (/\/inspect\/history\/linear\?after=/.test(request.url())) pageRequests.push(request.url()); });
   count = await tab.locator(ROWS).count();
   await aside.evaluate(element => { element.scrollTop = 0; });
   await tab.waitForFunction(({ selector, count }) => document.querySelectorAll(selector).length > count, { selector: ROWS, count });
   await tab.evaluate(() => new Promise(requestAnimationFrame));
   await tab.evaluate(() => new Promise(requestAnimationFrame));
   const loaded = await lines(tab);
+  const requestsAtSnapshot = pageRequests.length;
   assert.ok(loaded[0] > 1 && loaded.at(-1) === 130, "a page above the opened entry is loaded");
   const topRow = tab.locator(`#history-entry-${fixture.long_message_ids[loaded[0] - 1]}`);
   const placedAt = () => topRow.evaluate(element => element.getBoundingClientRect().top - element.closest("aside").getBoundingClientRect().top);
@@ -120,7 +123,7 @@ checkBrowser(server, async (tab, port) => {
   await replyInLongChat();
   await aside.getByText("Live reply.", { exact: true }).waitFor();
   const reached = await lines(tab);
-  assert.deepEqual(reached.slice(0, loaded.length), loaded, "what was loaded is still there, in order");
+  assert.deepEqual(reached.slice(0, loaded.length), loaded, `what was loaded is still there, in order (page requests: ${requestsAtSnapshot} at the snapshot, ${pageRequests.length} after; loaded ${loaded[0]}-${loaded.at(-1)}, reached ${reached[0]}-${reached.at(-1)})`);
   assert.ok(Math.abs(await placedAt() - placed) <= 2, "the row at the top of the screen stayed where it was");
 
   // A page that arrives after the developer has moved on to another view is dropped without touching the

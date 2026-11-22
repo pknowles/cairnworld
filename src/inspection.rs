@@ -564,12 +564,15 @@ pub enum HistoryRow {
 }
 
 /// Rows of a history in reading order, oldest first, with where each end continues. Opening a window
-/// returns both ends; a continuation returns the end it was asked for.
+/// returns both ends; a continuation returns the end it was asked for. `agents` are the agents of the
+/// chats the rows name, so a page can be shown whatever the browser knew before it, including chats made
+/// since it opened.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Page<Row, Cursor> {
     pub rows: Vec<Row>,
     pub earlier: Option<Cursor>,
     pub later: Option<Cursor>,
+    pub agents: Vec<AgentInfo>,
 }
 
 /// A GM chat's history: a path across chats, with crossings between them.

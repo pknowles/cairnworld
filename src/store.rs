@@ -5592,6 +5592,19 @@ impl Store {
     /// navigation tree.
     pub async fn world_agents(&self, viewer_id: i64, world_id: i64) -> Result<Vec<AgentInfo>> {
         self.inspecting(viewer_id, world_id).await?;
+        self.agents_of_chats(world_id, None).await
+    }
+
+    /// The agents of `chat_ids` (all of the world's when `None`), as the inspection navigation names them.
+    pub(super) async fn agents_of_chats(
+        &self,
+        world_id: i64,
+        chat_ids: Option<&[i64]>,
+    ) -> Result<Vec<AgentInfo>> {
+        let chat_ids = chat_ids
+            .map(serde_json::to_string)
+            .transpose()
+            .context("encoding chat ids")?;
         sqlx::query_as!(
             AgentInfo,
             "SELECT agent.id, agent_chat.id AS chat_id, \
@@ -5611,8 +5624,10 @@ impl Store {
              JOIN chat AS agent_chat ON agent_chat.agent_id = agent.id \
              LEFT JOIN interaction_group AS chat_group ON chat_group.id = agent_chat.interaction_group_id \
              LEFT JOIN world_role_agent ON world_role_agent.agent_id = agent.id \
-             WHERE agent.world_id = ? ORDER BY agent.id",
+             WHERE agent.world_id = ?                AND (? IS NULL OR agent_chat.id IN (SELECT value FROM json_each(?)))              ORDER BY agent.id",
             world_id,
+            chat_ids,
+            chat_ids,
         )
         .fetch_all(&self.pool)
         .await

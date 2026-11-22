@@ -354,12 +354,14 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   pages. Closed chats count their recorded `chat_participant` characters, current chats their group's.
   `ui/chat_graph.rs`'s `ChatGraphView` (the pane's `Chats` selection, `?inspect=chats`) draws a
   `chat_graph_state::ChatGraphState`: plain data holding the loaded pages, the snapshot, the group list and one
-  `chat_graph_layout::ChatGraphLayout`, with the rule that a response asked for before a Refresh is dropped
-  (`add_older`/`begin_refresh`/`finish_refresh`; unit-tested on the host). The layout streams each chat to `sapling-renderdag`'s `GraphRowRenderer` and
+  `chat_graph_layout::ChatGraphLayout`, and the requests on their way: `ask_older` hands out the one older page the
+  graph waits for (none while a refresh is pending or one is in flight), `add_older` draws only the response to
+  that exact request (its snapshot, cursor and refresh count), and `begin_refresh`/`finish_refresh` replace the
+  graph (unit-tested on the host). The layout streams each chat to `sapling-renderdag`'s `GraphRowRenderer` and
   reads that library's lane data (not its text output, whose glyphs can lose a line) into a grid of `Cell`s. A
   cell holds separate joins (`vertical`, `horizontal`, `fork_left/right`, `merge_left/right`); the view draws
   each as an SVG path next to the chat's label, and writes the joins onto the cell's `<g data-joins>`.
-  Lanes stay open for sources not yet loaded. An `IntersectionObserver` sentinel loads the next older page,
+  Lanes stay open for sources not yet loaded. An `IntersectionObserver` sentinel (`ui/sentinel.rs`, which owns the observer and its callback together and releases both on disconnect) loads the next older page,
   Refresh starts a new snapshot, and selecting a label opens that chat's history. The layout's tests trace
   the drawn lanes back into edges for hand-written and random graphs at several page sizes and require the
   chats' exact sources with no line left over; `scripts/check_chat_graph.cjs` repeats that trace from the
@@ -369,11 +371,13 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   (`GET /world/{id}/inspect/history?chat=&entry=`) answers `HistoryWindow::Linear` for a player, NPC or role agent and
   `HistoryWindow::Path` for a GM (a chat with an interaction group). A player, NPC or role agent has one chat that never
   splits or merges, so `linear_window`/`linear_continue` (`GET .../inspect/history/linear`, `?chat=&entry=` opens,
-  `?after=<LinearCursor json>` continues one end) read only its entries as a `LinearPage{rows, earlier, later}`
+  `?after=<LinearCursor json>` continues one end) read only its entries as a `LinearPage{rows, earlier, later, agents}`
   with plain position cursors, and a window keeps reading on to entries made after it opened. It also holds the
-  entry reads the path uses (`entries_after`, `entries_up_to`). `store/history_path.rs` composes them for a GM's
+  entry reads the path uses (`entries_after`, `entries_up_to`). Every page carries `agents`: the `AgentInfo` of the
+  chats its rows name (`Store::agents_of_chats`, the query `world_agents` uses without a filter), which the browser adds to
+  what it knows, so a chat made after the inspector opened is named by its own page. `store/history_path.rs` composes them for a GM's
   chat (`GET .../inspect/history/path`, `?after=<HistoryCursor json>`):
-  `HistoryPage{rows, earlier, later}` where a row is a chat's entry or a `Crossing{earlier_chat_id,
+  `HistoryPage{rows, earlier, later, agents}` where a row is a chat's entry or a `Crossing{earlier_chat_id,
   later_chat_id, alternatives}` linking the chats the path did not follow. At a split or merge the path takes
   the chat with the most recorded player characters, then the most characters (`chat_participant`, or the
   group's own for a chat still in use), then the lowest chat ID (`choose`); a source's cut
@@ -1133,7 +1137,9 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
     the path passes into another chat, naming both chats' groups with a button (`data-alternative-chat`) for each
     chat the path did not follow. Both share the entry rows
     (raw messages with compaction summaries and inference failures inlined where they occurred) and the
-    headline, the chat's agent. A summary entry's heading names every one of its `covered_ranges` as
+    headline, the chat's agent. `EntryRow` makes every entry, including one that shows nothing (an inference whose
+    reply is the message after it), a row with `history-entry-{entry id}` that a link opens the history at and
+    highlights; a summary's `id` is its entry's. A summary entry's heading names every one of its `covered_ranges` as
     `chat {id} #{first}-#{last}` - each range's own chat_id and
     first_position, not only its last_position, since a summary made after a
     merge can cover ranges from more than one chat.

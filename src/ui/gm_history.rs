@@ -58,6 +58,7 @@ pub(super) fn GmHistoryView(
                 chat_id
                 form="path"
                 page
+                agents
                 selection
                 changed
                 row=move |row| match row {
