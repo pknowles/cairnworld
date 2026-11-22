@@ -265,22 +265,25 @@ ends up. The user proposed (2026-11-21) giving an activity a time at which the G
 it before it ends, which is built (plans/unified-game-time.md); what follows is how the real GM
 uses it.
 
-The first scenario contradicted itself: the bandits were listed "at the edge of the clearing",
-where the party starts, and only a note said they were five minutes along the path. With the
-bandits' own position saying so ("hidden in the brush beside the path, five minutes' walk toward
-the old mill"), 8 approvals gave a mid-move check in 2 (300 and 600) with the argument and
-description reworded, but with the simplest wording 0 of 12 did (all gave 3600 or 1800, which is
-past the end and means no check); before the fix the same wording was 0 of 16. A separate tool
-alone, with no argument on the approval, was called in 0 of 8. Rewording the argument three ways
-and the role text ("once the move is over") did not make it reliable, and I did not keep them.
-Forced to check at five minutes, the GM's narration names the brush or the bandits in 4 of 6 runs
-(the contradicting scenario) and 6 of 6 (the fixed one), but in 0 of 12 does it regroup, replace the
-activity or set the next check; asking it in the request whether the character has come to another
-group made no difference (0 of 6). Also: at approval it splits the mover off at once in most runs
-(`split_group`), as the role text says, which a long move should not do (design.md); not changed.
-Open: how to get the GM to set the check where the scenario puts the encounter, and to act on it.
-The party-meets-party measurements (above) show it regroups when the player's own words name the
-place, so authored checkpoints that the code turns into checks are an alternative to ask the user about.
+What made the GM use the check (2026-11-21 and 22, `the_gm_handles_a_long_move_that_meets_a_party`,
+bandits hidden in brush five minutes along a twenty minute path, 8 to 16 seeds each, approval only
+unless stated). The first scenario contradicted itself (the bandits were listed at the party's
+start), which alone kept the GM from noticing them. Then, one cause at a time:
+- The result the GM reads after approving a move said "Apply the move's group changes with
+  split_group or move_to_group", for every move, so it split the mover off at once in 12 of 16
+  runs; a long move now gets "The move has begun" and 0 of 16 split (a long move cannot change
+  groups until it is over). Found by giving a reviewer the complete input.
+- Writing down first what to look at (`check_for`) made the GM name the brush and the bandits in 16
+  of 16 runs, but it still gave the move's full length as the time in 13 of 16.
+- The scene says "five minutes along" and the argument wanted seconds: asking for minutes (`check_after_minutes`)
+  gave 5 in 16 of 16. Rewording the argument, a role sentence about not being asked again, and a
+  separate tool alone (0 of 8) had not moved it.
+- At the check the GM only narrated until the request said to apply what has changed with its tools;
+  then it said how far the character got with `update_position` in 8 of 8.
+Open: it never merges the character's group with the group it meets (0 of 8), even when its narration
+says the bandits are within reach (the scenario says so); that is the same gap as the one above
+("the GM does not turn now in range of another group into a merge"), not specific to checks. It also
+does not stop the walk (`replace_activity`) at the encounter.
 
 ## The GM underestimates how long long actions take
 

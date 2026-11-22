@@ -169,10 +169,12 @@ something reads it.
    path of `replace_activity`. A replacement begins where the interrupted activity did, because
    the GM has no clock to say when it was interrupted; revisit this here.
    Checks on a long move (user declaration UpdateActivityCheckTime, 2026-11-21; built): the GM's
-   approval of a move gives `check_after`, the world worker runs a GM turn at the check, and the
-   GM sets the next with `update_activity_check_time` (design.md). Only moves have checks, as the
-   user declared. Scripted tests pass; the real GM does not yet set a check by itself or act on
-   one (plans/agent-tuning.md). A check says how much of the activity has passed (`checked`),
+   approval of a move gives `check_for` and `check_after_minutes`, the world worker runs a GM turn at
+   the check, and the GM sets the next with `update_activity_check_time` and says how far the
+   character got with `update_position` (design.md). Only moves have checks, as the user declared.
+   The real GM sets a check at the encounter by itself and updates the position at it (8 of 8);
+   it does not yet merge the character's group with the group it meets (plans/agent-tuning.md).
+   A check says how much of the activity has passed (`checked`),
    which is what an interruption needs: a replacement still begins where the interrupted activity
    did, and partial progress of an interrupted move is not applied; revisit both here.
 6. Shared combat data and saves, then the straightforward single-attack rules

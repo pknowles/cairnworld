@@ -2046,7 +2046,7 @@ activities probably do not need one, because interruption is usually handled by 
 caused it. On the file's line endings: "the important thing is the content, its consistency and
 making it easy to read and maintain" (the user wants churn avoided for traceability).
 
-Agent findings, not said by the user: built as `approve_move`'s `check_after` and the GM's
-`update_activity_check_time`; scripted tests pass. The real GM did not set a check on its own (0 of 12
-with the simplest wording, 2 of 8 with reworded text that was not kept) and, when a check was forced
-at the right time, did not regroup (0 of 12). Details and what is open: plans/agent-tuning.md.
+Agent findings, not said by the user: built as `approve_move`'s `check_for` and `check_after_minutes`
+and the GM's `update_activity_check_time` and `update_position`. The real GM now sets the check at the
+encounter itself (16 of 16) and updates the position at it (8 of 8) but does not yet merge groups
+there (0 of 8); the causes found, one at a time, are in plans/agent-tuning.md.

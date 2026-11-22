@@ -335,10 +335,10 @@ impl Store {
     /// The check of the character's activity has come: take it, and note the activity as looked
     /// at up to its time, before anything is narrated, so a failure while narrating cannot check
     /// it a second time. Returns the activity and the time of the check.
-    pub async fn take_activity_check(&self, character_id: i64) -> Result<(Activity, i64)> {
+    pub async fn take_activity_check(&self, character_id: i64) -> Result<(Activity, i64, String)> {
         let mut transaction = self.pool.begin().await.context("taking a check")?;
-        let at = sqlx::query_scalar!(
-            "DELETE FROM activity_check WHERE character_id = ? RETURNING at",
+        let check = sqlx::query!(
+            "DELETE FROM activity_check WHERE character_id = ? RETURNING at, note",
             character_id,
         )
         .fetch_optional(&mut *transaction)
@@ -347,7 +347,7 @@ impl Store {
         .with_context(|| format!("character {character_id} has no check waiting"))?;
         sqlx::query!(
             "UPDATE character_activity SET checked = ? WHERE character_id = ?",
-            at,
+            check.at,
             character_id,
         )
         .execute(&mut *transaction)
@@ -360,7 +360,7 @@ impl Store {
             .commit()
             .await
             .context("committing a taken check")?;
-        Ok((activity, at))
+        Ok((activity, check.at, check.note))
     }
 
     /// The GM's UpdateActivityCheckTime: the next check of the character's activity is
@@ -369,7 +369,7 @@ impl Store {
     pub async fn set_activity_check(
         &self,
         character_id: i64,
-        seconds: i64,
+        (seconds, check_for): (i64, &str),
     ) -> Result<std::result::Result<i64, String>> {
         let mut transaction = self.pool.begin().await.context("setting a check")?;
         let Some(window) = sqlx::query!(
@@ -392,10 +392,11 @@ impl Store {
             )));
         }
         sqlx::query!(
-            "INSERT INTO activity_check (character_id, at) VALUES (?1, ?2) \
-             ON CONFLICT (character_id) DO UPDATE SET at = excluded.at",
+            "INSERT INTO activity_check (character_id, at, note) VALUES (?1, ?2, ?3) \
+             ON CONFLICT (character_id) DO UPDATE SET at = excluded.at, note = excluded.note",
             character_id,
             at,
+            check_for,
         )
         .execute(&mut *transaction)
         .await
