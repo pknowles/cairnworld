@@ -657,9 +657,11 @@ of graph paging. At a fork choose by recorded PC participants, then total
 participants; either path is valid after a final tie. Preserve that chosen edge
 for reverse paging. Split/merge markers name and link alternatives but require
 no click to continue. Respect source cuts and message identity; do not flatten
-the ancestry union into the selected chat. Deep-linked messages open directly;
-a cold graph seek may need paged metadata traversal to establish its lanes and
-must show progress without fetching all preceding transcripts. New chats appear in the
+the ancestry union into the selected chat. A chat's history opened from a URL or link
+opens directly at that chat or message. The graph can then show where that chat is: it
+loads graph pages until the chat is drawn and scrolls to it, showing progress, without
+fetching the transcripts of the chats it passes. This should be easy given the graph's
+foundations; if it is not, refactor them (the user, 2026-11-21). New chats appear in the
 network as they are made, without reloading what is shown.
 
 **Context order.** Like a git history with merges: every chat reachable from

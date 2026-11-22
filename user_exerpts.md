@@ -1758,3 +1758,10 @@ On a design item an agent had added, which the user did not recognise:
 On the Chats graph not updating itself (an agent said it did not):
 
 > that is unacceptable. make sure the plan cannot end without this. how is this not implied?? everything in the web ui must update when there is new data
+
+On the history view showing where its chat is in the graph (an agent had called it a "cold deep link"; the user's
+wording for it, and the wish):
+
+> "opening a chat's history from a URL, then making the graph scroll to where that chat is" this is a beautiful name. please communicate more like this from now on. "cold deep link" doesn't mean anything to me.
+
+> the idea sounds useful and easy to add provided the underlying foundations are implemented well. if it's difficult to implement, it probably means the underlying features are implemented badly and need a refactor

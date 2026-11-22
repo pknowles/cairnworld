@@ -7,8 +7,9 @@ chats, composed on it) and in the browser (`ui/history.rs`'s list and linear vie
 `ui/gm_history.rs`'s crossing rows), with both-end paging, scroll anchoring, a deep
 link to an entry, and an open history updating in place when the world changes; the
 stacked sections and the old per-agent raw-history API are removed. Remaining from
-the verification table: a deep link to a chat the graph has not reached seeks the
-graph with progress (the history and the graph are separate pane views today).
+the verification table: from a chat's history, the graph scrolls to where that chat is,
+loading older pages with progress as needed (the history and the graph are separate
+views of the pane today).
 
 ## Scheduling and scope
 
@@ -86,7 +87,7 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
   participant IDs recorded on the source chats when the groups were replaced,
   not a separately maintained preference or current-membership approximation. Split/merge boundary
   entries name and link the other related groups so every alternative path is
-  accessible. Preserve paging and message/inference deep links during navigation.
+  accessible. Preserve paging and links to a message or inference during navigation.
 
 ## History representation
 
@@ -216,13 +217,14 @@ wide graph shows a need.
 - Measure SQL work separately from the loaded rows' memory and the SVG size, on a long narrow graph and
   a wide one, before deciding whether any limit or eviction is needed.
 
-### Continuous message history and deep links
+### Continuous message history and opening a chat from a link
 
-- Open a chat or message deep link directly with its own indexed entries, even
+- Open a chat or message from a link directly with its own indexed entries, even
   if the graph has not reached that node. Graph layout cannot start halfway
-  through and claim the same lanes: advance through bounded
-  metadata pages to the target, showing cancellable progress. A cold graph seek can be proportional to preceding
-  graph nodes; do not hide that as constant-time access or load their messages.
+  through and claim the same lanes: to show where the chat is, advance through bounded
+  metadata pages to it, showing cancellable progress. Scrolling the graph to a chat far down can be
+  proportional to the graph nodes before it; do not hide that as constant-time access or load their
+  messages.
 - The history window has an independent continuation at each end. Each records
   the selected chat/position, direction, immutable cuts and chosen transition
   edges. Capture upper chat and history-entry IDs in one short read transaction
@@ -249,7 +251,7 @@ wide graph shows a need.
 
 Implement the paging query first, then the browser graph (the streaming renderer
 and SVG) consuming that exact response, and finally connect message-path
-scrolling and deep links. This is one complete inspector slice; its prerequisite
+scrolling and links to a message. This is one complete inspector slice; its prerequisite
 checks are not permission to ship a disconnected library demo as the feature.
 
 ## Build order
@@ -286,7 +288,7 @@ The graph is not part of the completion gate for ownership verification.
    above as one inspector slice. Reuse ordinary message rendering and scroll
    anchoring, not the old all-ancestor raw-history selector. Remove stacked
    sections and obsolete selection plumbing when this lands. Retained/new
-   selection fields and deep links use the agreed `chat`/`chat_id` names.
+   selection fields and URLs use the agreed `chat`/`chat_id` names.
 2. Exercise the graph, paging, navigation and authorization cases below through
    the real inspection endpoints and browser using stored scenario data; GPU
    inference is not needed for inspector changes. Keep ownership regression
@@ -332,6 +334,9 @@ before its fix.
   replaces itself whole on any change. The chat graph asks for the chats newer than the newest it
   holds, keeps its older pages, and adds the new chats above; the layout is recomputed from the nodes it
   holds, and a measurement must show how far existing lanes move.
+- The graph shows where a chat is. From a chat's history, a control scrolls the graph to that chat,
+  loading older pages until it is drawn and showing progress. The user expects this to be easy; if it is
+  hard, the graph's foundations are wrong and are refactored first (user, 2026-11-21).
 
 ## Verification
 
@@ -344,10 +349,10 @@ before its fix.
 | Graph and selection | Browser displays groups connected by split/merge edges. Selecting either group opens that group's own entries, not all ancestors' messages. |
 | Navigation | Scrolling across both kinds of boundary chooses by PC count, then total count, allowing either final tie. Named boundary links reach every other source/result. No messages are lost or duplicated across paged navigation. |
 | Layout and page continuation | With page sizes 1, 2 and 50, a diamond, independent heads, repeated split/merge and a multi-parent merge produce the same rows as one page. Also assert the fixture's explicit node/edge IDs independently: full and paged runs agreeing is insufficient if both omit or invent the same edge. Unloaded sources leave their lane open until the node arrives; crossings never invent joins. |
-| Bounded work | Compare early/late pages of a long narrow graph and a wide graph, including many interleaved foreign-world chats. Record SQL plans/rows, response bytes, loaded row memory, SVG size and elapsed work. Pages come without prefix replay or transcript fetches. Cold seeking to a deep-linked chat is a separate, cancellable operation. |
+| Bounded work | Compare early/late pages of a long narrow graph and a wide graph, including many interleaved foreign-world chats. Record SQL plans/rows, response bytes, loaded row memory, SVG size and elapsed work. Pages come without prefix replay or transcript fetches. Scrolling the graph to a chat opened from a link is a separate, cancellable operation. |
 | History page seams | Use tiny pages through empty chats and both sides of a merge, summary/failed-inference markers and repeated equal text with different IDs. Assert the chosen path/cuts and exactly the expected entry IDs, then reverse direction. No automatic ancestor-union traversal or pane reset. |
 | Browser scroll and live data | Scroll far in both directions, expand summaries and choose another fork. Preserve the visible entry and draft, ignore late requests for old selections, and update a running inference in place. New graph nodes require a refreshed snapshot; no changed lanes in the old snapshot. |
-| Deep links and containers | Open a message in an unloaded chat directly, then scroll both ways. Graph seeking shows progress when needed. Group containers/labels continue accurately across page edges without repeating a group name on each chat. |
+| Opening from a link, and containers | Open a message in a chat the graph has not loaded directly, then scroll both ways. The graph scrolls to that chat, loading pages with progress. Group containers/labels continue accurately across page edges without repeating a group name on each chat. |
 | New data appears | For every view in the inventory (graph, agent list, object browser, history, turn, inference, and the pages outside Developer Mode): make new data while it is open and see it appear with no reload or button, the scroll position and the rest of the view unchanged. A view without this check is not done. |
 | Authorization | Wrong-world, malformed and over-limit page requests fail visibly. Every request rechecks membership and Developer Mode. No foreign chat/participant metadata is returned. |
 | Scope | Foreign-world or unrelated-agent ancestry and inspection requests fail without exposing private content. |

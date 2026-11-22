@@ -1670,6 +1670,10 @@ agents - the Storyteller, GM and NPCs.
 This is the main page where the game is actually played. It is simple: one big
 chat history, a box at the bottom to enter text and a send button.
 
+Everything in the UI must automatically update incrementally. When there is new
+data, such as chat messages, it MUST be shown. This should go without saying.
+Same for all views, dev mode etc.
+
 There needs to be an interrupt button that may be used to pause NPC discussions
 or say something mid-combat - specifically, prevent future NPC replies until the
 player(s) acts. Like a toggle to put your hand up in a teams meeting. NPCs have
