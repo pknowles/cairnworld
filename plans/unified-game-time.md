@@ -163,7 +163,8 @@ something reads it.
    order and no response is pending. An idle NPC then holds time back like an idle player;
    ties go to activity ends, then players, then NPCs.
 4. Multiple generic AddEffect/RemoveEffect records, with timed GM resolution through
-   the same due-work step and untimed effects retained until explicitly resolved.
+   the same due-work step. Explore an indefinite version using lasting injury cases;
+   its representation does not require another user decision before proceeding.
 5. Eligibility published to the browser, and interruption: the voluntary stop of an activity,
    and a combat-length action interrupting a long one, both through the queued-replacement
    path of `replace_activity`. A replacement begins where the interrupted activity did, because
@@ -174,8 +175,9 @@ something reads it.
    data in this slice; do not build unused tables or a second inventory.
 7. Real combat actions and consequences through those same timing/activity
    owners: CombatMove, Attack, Retreat, TakeDamage, RecoverDamage, morale and death.
-   Settle each affected compatibility case below before exposing that behavior;
-   implement the already-defined cases first without temporary guessed rules.
+   Apply and verify the recorded combat adaptations below, porting straightforward
+   mechanics first. Explore the explicitly open implementation ideas through the
+   actual cases rather than treating settled gameplay as unanswered questions.
 8. Batched splits, then daylight narration.
 
 ## Checkpoint: time state and short-action admission
@@ -245,13 +247,15 @@ derived from them (the earliest ready time, or the activity end when busy) come 
   without waiting for an external event or activity completion. Do not turn
   this into general out-of-turn action queuing or automatic cancellation on typing.
 - Add multiple generic character effects alongside the current activity, using
-  explicit character/effect IDs, source and GM-facing description. Support a
-  game-time deadline or persistence until explicitly resolved. At a deadline,
+  explicit character/effect IDs, source and GM-facing description. Start with
+  game-time deadlines and GM resolution; explore an indefinite version where
+  lasting injuries need one, as the declaration allows. At a deadline,
   reuse activity due-work and ordinary recorded GM execution to present the
   effect, source and current situation for resolution. The effect does not
   silently disappear. The GM applies consequences through tools and explicitly
   resolves/removes/replaces the named effect; unrelated effects remain active.
-  Untimed scars/injuries remain until the GM resolves their recovery condition.
+  The actual scar/treatment cases should establish how lasting injuries are
+  retained until resolved; do not invent an expiry that silently heals them.
   Keep active effects in current context and retain their historical evidence.
   Record each resolution once with the existing failure behavior; do not
   automatically replay uncertain effects or lose them on inference failure.
@@ -396,12 +400,14 @@ both hands and one inventory slot; bulky worn armor uses two inventory slots
 and no hands. Count held and worn items as well as carried items, once per actual
 item; add Fatigue slots and apply the shared effective-HP read below.
 
-Provide the character's equipment-change operation through the existing GM
-approval/action-cost path. The GM judges the time/resource cost and situational
-feasibility, including injuries. Rust enforces ownership, exclusive hand-slot
-occupancy and the item's two-handed requirement in the approved mutation and
-again when an attack uses the named weapon(s). The state change and cost commit
-together. A shield cannot stay held alongside an item occupying both hands.
+Provide the declared Equip operation through the existing character/GM approval
+path. Initially it consumes no combat action or time; do not ask the GM to choose
+a cost or introduce the possible later combat-action cost now. The GM judges
+situational feasibility, including injuries. Equip replaces the items in its
+required slots, leaving those displaced items carried. Rust enforces ownership,
+exclusive hand-slot occupancy and the item's two-handed requirement in the
+approved mutation and again when an attack uses the named weapon(s). The
+placement changes commit together. A shield cannot stay held alongside an item occupying both hands.
 Dropping/transferring an item clears its old equipped placement in the same
 holder mutation; stale approvals cannot use an item that is no longer held.
 A carried shield gives no armor until in use; armor comes from appropriate
@@ -409,20 +415,40 @@ worn/held items. Reuse the same held-item data for dual wielding, retaining
 Cairn's highest-of-two-dice result. A large sack may occupy both hands even
 though it is not a weapon. Preserve GM adjudication for unusual situations.
 
-### Full inventory changes the HP read, not stored HP
+### Above ten occupied slots changes the HP read, not stored HP
 
-Derive effective HP from existing state: at ten occupied slots, including
-Fatigue, read zero; otherwise read stored current HP. Taking or dropping items
-leaves stored current/max HP unchanged. Dropping below ten slots immediately
-exposes stored HP again, with no recovery call needed. Implement this in the
-shared HP read used by combat, current model context, inspection and player
-display; this rule needs no migration, saved pre-encumbrance HP or extra flag.
+The user's rule deliberately permits all ten inventory slots at normal HP.
+Derive effective HP from existing state: above ten occupied slots, including
+Fatigue, read zero; at ten or fewer read stored current HP. Ordinary transfers
+may exceed ten slots with that penalty; do not import Cairn's hard carrying cap
+or its penalty at exactly ten. Taking or dropping items leaves stored current/max
+HP unchanged. Returning to ten or fewer exposes stored HP immediately, with no
+recovery call. Share this read across combat, current model context, inspection
+and player display; no additional HP state, saved pre-encumbrance HP or flag.
 
-Damage uses effective HP. With stored HP 6 and a full inventory, 4 attack damage
-after armor goes entirely to STR while stored HP remains 6. Dropping an item
-then exposes 6 HP, retaining the STR injury. Filling inventory is not an attack
-and causes no scar. RecoverDamage restores stored depleted values as usual;
-while inventory remains full, effective HP still reads zero.
+With stored HP 6 and eleven occupied slots, 4 attack damage after armor goes
+entirely to STR while stored HP remains 6. Freeing one ordinary slot returns the
+count to ten and exposes 6 HP, retaining the STR injury. Filling slot ten alone
+has no HP penalty. Encumbrance is not an attack and causes no scar. RecoverDamage
+updates stored depleted values as usual; effective HP stays zero only while the
+count remains above ten.
+
+### Fatigue and random forced drops
+
+AddFatigue/RemoveFatigue uses the same slot count, one per Fatigue. Keep the
+initial forced-drop selection mechanical and random. When adding Fatigue
+requires making room under Cairn's Fatigue rule, choose randomly among
+unequipped items with positive slot cost first; fall back to equipped items.
+Drop enough slot cost to make room, allowing a bulky item to free two slots.
+Petty items are not candidates, since dropping them would free no space.
+Clear any dropped equipment placement and change item holders atomically with
+the Fatigue change. Use the character's current location/position for their
+initial placement and return exactly what dropped for the GM to narrate.
+Do not require GM-selected item IDs or an extra GM call to choose the drops.
+If no eligible items remain, retain all Fatigue and report any remaining
+above-ten count/zero effective HP. Record random choices once; repeated tool
+execution cannot reroll drops or add Fatigue twice. RemoveFatigue frees slots
+and the shared effective-HP read changes accordingly.
 
 ### RecoverDamage after rest or treatment
 
@@ -435,7 +461,7 @@ rest/treatment performed and Cairn's rules; Rust applies the approved amount,
 capped at the missing amount, and returns the actual change and current/maximum
 values. Retain the maximum and enforce deprivation. For HP, restore the stored
 current value and report the effective value under the inventory rule above;
-full inventory changes the read, not the stored maximum or recovery amount.
+being above ten slots changes the read, not the stored maximum or recovery amount.
 
 Starting the activity grants no recovery. When it is due, its existing GM
 resolution can call RecoverDamage; interruption instead permits whatever full,
@@ -461,8 +487,10 @@ User decision (2026-11-21): use generic character effects, resolved by the GM,
 for scars and consequences such as dying in one hour without aid. Reuse the
 multiple-effect lifecycle above, not a separate scar/critical-injury state
 machine. The [recorded clarification](../user_exerpts.md#2026-11-21-generic-character-effects-resolved-by-the-gm)
-supersedes older AddEffect automatic-deletion wording; only the user may update
-user_declarations.md to match.
+is now reflected in the user's AddEffect update: resolve through the GM before
+removal. The user explicitly keeps the indefinite-version wording exploratory;
+work out its representation from real scar cases rather than requesting another
+policy decision or requiring a separate tool upfront.
 
 Rust still owns Cairn's original damage, reduced-STR save, scar-table selection
 and required rolls. Put their recorded outcome and relevant rule into the same
@@ -481,7 +509,7 @@ Moving unconsciousness into effects instead of the current activity remains a
 proposal (the user said 'might'). Record that possibility without implementing
 two authoritative representations or changing ReplaceActivity on that assumption.
 
-The earlier multiple-attacker, environmental-damage, equipment and full-inventory
+The earlier multiple-attacker, environmental-damage, equipment and inventory-HP
 cases are specified above. Retain their verification; they are not unanswered
 rule choices. Port straightforward mechanics first and follow AGENTS.md and the
 standards for the entire implementation, including real-model verification.
@@ -544,14 +572,14 @@ world or count an inference as proof that the intended outcome happened.
 | Shared activity completion | All members sharing an identical activity and end time receive one GM resolution together, without duplicate individual completion effects. |
 | Optional and forced interruption | Hearing a line and choosing DoNothing/compatible response preserves the activity. The player can request abandonment without an external event. An incompatible action, abandonment or imposed unconsciousness resolves interruption without a later full completion. Actual partial progress remains. |
 | Explicit waiting and idle players | Wait has the agreed duration; EndTurn advances a short opportunity. An inactive human receives the configured deadline and skips without blocking indefinitely; replies reset the AFK count. Wall-clock delay does not alter game duration. |
-| Character effects and resolution | Several effects coexist with the current activity. A timed dying effect requests GM resolution at its game-time deadline; it never merely disappears. Treatment removes/replaces it before the deadline without affecting an unrelated effect. An untimed scar remains until the GM resolves its condition. Verify current context, history, replacement of activities, one-time consequence application and visible failure without silent removal/replay. Same-time due work follows the agreed order. |
+| Character effects and resolution | Several effects coexist with the current activity. A timed dying effect requests GM resolution at its game-time deadline; it never merely disappears. Treatment removes/replaces it before the deadline without affecting an unrelated effect. Use lasting scar/treatment cases to evaluate indefinite effects while retaining the unresolved injury until the GM resolves its condition. Verify current context, history, replacement of activities, one-time consequence application and visible failure without silent removal/replay. Same-time due work follows the agreed order. |
 | Ordering and scope | Within each interaction group, next idle time accounts for current action completion and resource readiness; the oldest eligible time generally acts first. Verify initiative against the specified ranking/tie policy. An unused resource on a busy character does not stall progression. Activity ends and effects are processed as action-driven time reaches them, including an NPC choosing a response before its previous activity ends. Unrelated interaction groups do not receive private content or invented actions. |
 | Response during an activity | Hearing something offers a response or voluntary-stop choice. DoNothing or a conversational reply preserves the activity; agreeing to another action does not perform it. Combat movement, a combat action or conversation initiation interrupts the actor's long activity, while the recipient may ignore or reply. An imposed interruption can happen regardless of the character's choice. |
-| Equipment and slot counts | Through real equipment/attack/transfer paths, accept sword plus shield and two one-handed weapons, reject a two-handed weapon or spellbook with another held item, and reject an attack with a dropped/transferred weapon. Test carried versus used shield armor, bulky worn armor using two inventory slots and no hands, a one-slot two-handed spellbook, a sack occupying both hands, and no double-counting of a two-handed item. Exercise the GM's equipment-change cost/approval with the real model, then verify ten occupied slots expose zero HP and freeing one restores the stored HP read. |
+| Equipment and slot counts | Through real equipment/attack/transfer paths, accept sword plus shield and two one-handed weapons, reject a two-handed weapon or spellbook with another held item, and reject an attack with a dropped/transferred weapon. Test carried versus used shield armor, bulky worn armor using two inventory slots and no hands, a one-slot two-handed spellbook, a sack occupying both hands, and no double-counting of a two-handed item. Exercise the GM's equipment-change cost/approval with the real model, verify Equip does not consume the attack allowance, and check that ten occupied slots preserve normal HP while eleven expose zero and returning to ten restores the stored HP read. |
 | Combat calculations and item identity | Through real store/action paths, cover fully absorbed damage, HP loss, exact-zero PC scars, STR overflow and reduced-STR saves; verify equipped armor and cap, unarmed damage, and the actual weapon item becoming unavailable. Historical inputs remain reconstructable. |
 | Combat admission and effects | A player and NPC fight and retreat through actual tools. Movement/action costs commit with approved effects; second actions are refused; duplicate approval cannot roll or damage twice. A response, Interrupt or unused resource cannot bypass readiness. |
 | RecoverDamage | Complete a rest/treatment activity through the real GM tool path and restore the named HP/attribute up to its unchanged maximum. Verify no benefit at activity start, a healer treating someone else, blocked recovery while deprived, interruption with only the GM-awarded benefit, and no duplicate benefit after repeated execution/restart. Restoration alone does not remove a lasting injury or revive the dead; restrictions caused solely by a depleted attribute reflect its restored value. |
-| Full inventory HP | Start with stored HP 6: filling slot ten (also via Fatigue) makes effective HP 0 without changing stored current/max HP or causing a scar. Freeing a slot immediately exposes 6 HP. Damage while full bypasses stored HP; its STR loss remains after the drop and can recover normally. Recovery updates stored HP while effective HP remains 0 until space is freed. Verify shared combat/context/display reads and the required item drop when Fatigue cannot fit. |
+| Inventory HP and Fatigue | With stored HP 6, counts of nine and ten expose 6 HP; eleven exposes zero without changing stored current/max HP or causing a scar. Returning to ten restores the stored HP read. Attack damage while above ten reaches STR and remains after the drop; recovery updates stored HP under the same derived read. Add Fatigue and verify random positive-cost unequipped drops first, equipped fallback with slot clearing, bulky-item space, petty exclusion and current-position placement. If no eligible items remain, Fatigue persists and the HP penalty applies. Repeated execution cannot reroll or duplicate changes. |
 | Inventory, treatment and morale | Exercise capacity/Fatigue handling, GM-resolved treatment/stabilization through generic effects, blocked and successful stat recovery, a dying effect's game-time resolution through the existing death/replacement path and a scar's recovery benefit applied once. Failed NPC morale reaches its next inference; PCs get no morale roll/effect. |
 | Environmental armor | With 2 armor, a trap rolling 4 and `armor_applies=true` causes 2 damage to the named attribute; the same roll with false (such as gas against ordinary armor) causes 4. Damage fully absorbed by applicable armor causes no attribute loss. Preserve HP and attribute maxima, and exercise both flag choices through the real GM tool path with Cairn's applicability instruction. |
 | Combat compatibility | Verify the recorded answers for multiple attackers, environmental harm and equipment changes, including interruption of an incompatible activity. TakeDamage changes the named current attribute while preserving HP and the attribute maximum, both during a fight and while exploring; recovery restores the current attribute up to its maximum and is blocked by deprivation. No stock side-round or combat-mode rule is imported implicitly. |

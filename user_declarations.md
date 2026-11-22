@@ -967,6 +967,8 @@ Game objects
     This will be used by the GM to share GM-facing character context/chat
     history. E.g. when the party enter an ambush, all PCs and enemies merge into
     one group/chat that effectively has its own GM.
+  - Equipped/held and worn items matching Cairn rules - e.g. one one-handed, one
+    two-handed, two one-handed weapons, armor
 - Player characters
   - Character
   - Player-specific character sheet info
@@ -1005,6 +1007,8 @@ Game objects
 - ItemType
   - Description
   - Relevant stats, if weapons/armor etc. (type safe/structured)
+  - Bulky/Petty flag, used to consume zero or 2/10 inventory slots
+  - Two-handed flag, only applicable if it can be equipped
 - Item
   - ItemType
   - Location ID or Character ID and description - could be in a character's inventory or at a
@@ -1020,6 +1024,11 @@ fixed player inventory. Probably the former, since it'd be stored in the
 database, keeping the player inventory as an implicit query and making sure any
 modifications are implicitly validated to maintain inventory type/limit
 constraints appropriately.
+
+Per Cairn rules, players have 10 inventory slots (but some items consume
+different amounts). When above the limit their effective HP is zero (this
+doesn't update the current HP, but damage taken uses the effective number)
+making any damage taken risky.
 
 Rust union may be beneficial for handling/processing items.
 
@@ -1237,20 +1246,27 @@ indirectly explains why this happened to connect the character with the story.
   fits the game mechanics here better. Player agents must confirm with the
   player if they intend to be lying before making this tool call if there is
   possible ambiguity. NPC agents must use it appropriately/honestly.
-- Attack - using a particular weapon. Only available when ready (can't attack
-  twice per round) and updates the combat action next ready time. If approved,
-  the GM should add any weakness/advantage flags and modifies required by Cairn.
-  Damage rolls and effects are handled by the game code, not the GM. The result
-  is visible to the GM and the character receiving any damage. The GM then
-  narrates the result without giving away the numbers.
+- Attack - using a particular equipped weapon(s). Only available when ready
+  (can't attack twice per round) and updates the combat action next ready time.
+  If approved, the GM should add any weakness/advantage flags and modifies
+  required by Cairn. Damage rolls and effects are handled by the game code, not
+  the GM. We'll initially diverge from Cairn by having attacks apply damage
+  immediately and ignore group attack rules but we may change this later. Dual
+  weild uses the highest roll. The result is visible to the GM and the character
+  receiving any damage. The GM then narrates the result without giving away the
+  numbers.
 - Retreat - implies a DEX save; the GM should let the character Move/run without
   consequence only if successful.
+- Equip - equip an item from the character's inventory. We could require it to
+  consume the character's combat-action so it can't do both in a turn, but can
+  skip that for now. Replaces currently equipped items in its required slot(s).
 - Give/Drop/Place - initiates an item transfer. If placed/dropped at a location,
   the GM must approve and provide its new location description with the
   approval. If to a person it must be accepted. It may also be contested, e.g.
   when a character tries to leave something undesirable at a location. The GM
   may choose to not reject a committed drop as it's hard to force a character
-  not to drop something, but it may still lead to combat.
+  not to drop something, but it may still lead to combat. Dropping an item
+  clears its equipment slot if equipped.
 - Take/Request/Pickup - sends a request for an item; if from another character,
   the GM may forward that request to the character's agent for approval. If it's
   from a PC, the player's agent must ask for player approval. The triggering
@@ -1384,11 +1400,15 @@ the case may be.
   Like SpawnItem this must be approved by the Storyteller.
 - TakeDamage - characters may take environmental damage. For example from traps,
   falling, burning etc. This is strictly separate from damage from attacks and
-  allows the GM to create more interesting obstacles and situations. The damage
-  roll and possible save are programmable and decided by the GM. The GM should
-  be aware of how much damage would be lethal and know that they need to have
-  presented sufficient warning to players about consequences before applying
-  this.
+  allows the GM to create more interesting obstacles and situations. Affects
+  attributes, commonly STR, per out of combat Cairn rules; may add HP but only
+  if there is a need. Whichever, the current and maximum are recorded. The
+  damage roll and possible save are programmable and decided by the GM, also
+  whether armor applies. The GM should be aware of how much damage would be
+  lethal and know that they need to have presented sufficient warning to players
+  about consequences before applying this.
+- RecoverDamage - the GM may heal a player up to the character's maximum - HP or
+  attributes - after appropriate rest or treatment.
 - MoraleCheck - as per Cairn rules, the character(s) make a WIL save to avoid
   running away; handled by the code but visible in the characters' chat and the
   GM's. This is a rare case of a tool only affects NPCs. The GM does not know
@@ -1405,12 +1425,23 @@ the case may be.
   first resolve and then another to narrate (unless NarrateNothing) the next
   action starting.
 - AddEffect - appends a GM written effect to the player with a duration and
-  implied end time; this is the same as a GM note except it automatically gets
-  removed when time advances to the end time. Useful for example when a player
-  recieves a lasting injury that the GM needs to remember to apply modifiers for
-  later
+  implied end time; vaguely similar to a GM note and the current long activity.
+  The GM must resolve the effects when the duration ends, if any, and then it
+  gets removed. Useful for example when a player recieves a lasting injury that
+  the GM needs to remember to apply modifiers for later, scars etc. We probably
+  need a indefinite version too to handle lasting effects that require explicit
+  actions to remove. Action blocking effects such as unconscious may still use
+  the long term action slot instead of an effect.
 - RemoveEffect - prematurely removes an effect from a character, e.g. if they
-  heal, sleep or otherwise remove an effect.
+  heal, sleep, whatever the GM deems appropriate.
+- AddFatigue/RemoveFatigue - adds/removes fatigue points per Cairn rules,
+  immediately affecting inventry space and possibly causing the character to
+  drop items. Could be random (non-eqipped first). Ideally they would drop at
+  the feet of the character and we may be able to copy the character's location
+  description and prepend "dropped from character when they were at ..." or
+  something like that; otherwise the GM would need another inference to say
+  where the item falls. If we did then the GM could choose the item(s) which
+  might be better than random.
 - GroupTravel - Used by the GM to move a group of characters who have arrived at
   a Connection to the Location on the other side. Only valid if the group has a
   travel Connection ID set. Both the Connection and Location on the other side
