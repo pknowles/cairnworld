@@ -2975,11 +2975,50 @@ mod tests {
                 )
             }
         };
+        // An item made, and one renamed, while a browser is already open, for the check that the object list
+        // takes both in place.
+        let new_item_store = store.clone();
+        let create_item = move || {
+            let store = new_item_store.clone();
+            async move {
+                let item_id: i64 = sqlx::query_scalar(
+                    "INSERT INTO item (world_id, item_type_id, name, description) \
+                     VALUES (?, ?, 'made while open', '') RETURNING id",
+                )
+                .bind(world_id)
+                .bind(fixture_item_type)
+                .fetch_one(&store.pool())
+                .await
+                .unwrap();
+                sqlx::query("INSERT INTO item_location (item_id, location_id) VALUES (?, ?)")
+                    .bind(item_id)
+                    .bind(fixture_location)
+                    .execute(&store.pool())
+                    .await
+                    .unwrap();
+                Json(item_id)
+            }
+        };
+        let renamed_item_store = store.clone();
+        let rename_item = move |Path(item_id): Path<i64>, name: String| {
+            let store = renamed_item_store.clone();
+            async move {
+                sqlx::query("UPDATE item SET name = ? WHERE id = ?")
+                    .bind(name)
+                    .bind(item_id)
+                    .execute(&store.pool())
+                    .await
+                    .unwrap();
+                StatusCode::NO_CONTENT
+            }
+        };
         let making_store = store.clone();
         let lag_notifications = game_load.world(world_id).unwrap().broadcasts.clone();
         let app = app
             .route("/browser/agent", post(create_agent))
             .route("/browser/gm_chat", post(create_gm_chat))
+            .route("/browser/item", post(create_item))
+            .route("/browser/item/{id}/name", post(rename_item))
             .route("/browser/chat/{index}", get(chat_page))
             .route("/browser/chat/{index}/ws", get(chat_socket))
             .route("/browser/chat/action/{stage}", post(chat_action))

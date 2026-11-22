@@ -347,7 +347,7 @@ before its fix.
   | Inspector: history | `DataChanged`, read in place | already live |
   | Inspector: agent list | live: `DataChanged`, merged by id | already live |
   | Inspector: chat graph | live: `DataChanged`, newer chats and held current chats merged by id | already live |
-  | Inspector: object browser | replaces itself whole on any change | change only the objects that changed |
+  | Inspector: object browser | live: `DataChanged`, rows keyed by content | already live |
   | World page: member list, invitation list (owner), status badge | rendered once on the server | update as members join or leave, invitations are made or used, and the world finishes |
   | Landing page: the signed-in user's worlds | rendered once on the server | update as worlds are made or finish |
 

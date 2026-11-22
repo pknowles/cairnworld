@@ -11,7 +11,9 @@ use std::collections::HashMap;
 use leptos::prelude::*;
 
 use super::{
-    InspectSelection, fetch_json, refresh::refresh_when_changed, sentinel::watch_sentinel,
+    InspectSelection, fetch_json,
+    refresh::{keeping_place, refresh_when_changed},
+    sentinel::watch_sentinel,
 };
 use crate::{
     chat_graph_layout::{CELL_HEIGHT, CELL_WIDTH, ChatGraphRow, grid, group_bars},
@@ -44,22 +46,9 @@ fn read_updates(
         move |update: ChatGraphUpdate| {
             let more = update.more;
             if state.try_with_untracked(|state| state.is_news(&update)) == Some(true) {
-                let pane = root
-                    .try_get_untracked()
-                    .flatten()
-                    .and_then(|root| root.closest("aside").ok().flatten());
-                let before = pane
-                    .as_ref()
-                    .map(|pane| (pane.scroll_top(), pane.scroll_height()));
-                state.try_update(|state| state.apply_updates(update));
-                if let (Some(pane), Some((top, height))) = (pane, before)
-                    && top > 0
-                {
-                    // Once the new rows are laid out.
-                    request_animation_frame(move || {
-                        pane.set_scroll_top(top + pane.scroll_height() - height);
-                    });
-                }
+                keeping_place(root, || {
+                    state.try_update(|state| state.apply_updates(update));
+                });
             }
             if more {
                 read_updates(world_id, state, root, error, busy);
