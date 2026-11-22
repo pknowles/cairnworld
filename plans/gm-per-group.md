@@ -343,8 +343,8 @@ before its fix.
   | Generation progress panel (world page) | live connection | already live |
   | Developer Mode on/off | live event | already live |
   | Inspector: turn view, inference view | live events | already live |
-  | Inspector: history | live events, read in place | already live |
-  | Inspector: agent list | never | add agents as they are made |
+  | Inspector: history | `DataChanged`, read in place | already live |
+  | Inspector: agent list | live: `DataChanged`, merged by id | already live |
   | Inspector: chat graph | never; a Refresh button starts over | add chats as they are made |
   | Inspector: object browser | replaces itself whole on any change | change only the objects that changed |
   | World page: member list, invitation list (owner), status badge | rendered once on the server | update as members join or leave, invitations are made or used, and the world finishes |

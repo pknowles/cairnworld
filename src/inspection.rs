@@ -280,6 +280,8 @@ pub enum DevEvent {
         chat_turn_id: Option<i64>,
         inference_id: Option<i64>,
     },
+    /// Game data changed somewhere: a view asks for what it shows that is new. It names no world, chat or table.
+    DataChanged,
     ResyncRequired {
         skipped: u64,
     },

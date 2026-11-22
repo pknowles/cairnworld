@@ -1198,7 +1198,15 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   after `set_developer_mode`/`remove_member` commit, never itself an
   authorization decision), `ChangedObject { chat_turn_id, inference_id }` (published
   by the operation after its inference/action completion commits), and
-  `ResyncRequired { skipped }`; `Token` now carries `offset` (the emitted
+  `ResyncRequired { skipped }`, and `DataChanged`: the database reports each commit of game data (`Store::open` puts
+  a commit hook and an update hook on its one connection: a transaction that changed a table other than the session
+  library's `tower_sessions` bumps `Store::changes()` once at commit, a rollback forgets it), and
+  `dev_events_connection` forwards each bump as a content-free `DataChanged` (to a viewer still in Developer Mode, after
+  the same access recheck). The pool has one connection, so a reader woken by it cannot run before the commit is
+  complete. The pane counts them in `data_changes`; each view reads what is new when it counts up
+  (`ui/refresh.rs`'s `refresh_when_changed` runs a fetch once per burst, with one more after it if changes arrived
+  meanwhile). So far an open history (`HistoryList`) and the agent list the whole pane shares (`learn_agents`;
+  `AgentsList` renders it) update this way. `Token` now carries `offset` (the emitted
   UTF-8 byte count before this chunk, tracked by
   `context::run_prompt_parts` for every backend), letting a receiver that
   missed earlier chunks tell its accumulated text is short.

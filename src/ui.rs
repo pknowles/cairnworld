@@ -10,6 +10,8 @@ mod gm_history;
 #[cfg(feature = "hydrate")]
 mod history;
 #[cfg(feature = "hydrate")]
+mod refresh;
+#[cfg(feature = "hydrate")]
 mod sentinel;
 
 #[cfg(feature = "hydrate")]
@@ -397,7 +399,8 @@ enum InspectData {
         chat_id: i64,
         window: HistoryWindow,
     },
-    Agents(Vec<AgentInfo>),
+    /// The agent list is the one the whole pane shares, kept up to date as agents are made.
+    Agents,
     Chats(ChatGraphPage),
     Objects(WorldObjects),
 }
@@ -409,6 +412,7 @@ enum InspectData {
 #[derive(Clone, Copy)]
 struct FetchState {
     generation: RwSignal<u64>,
+    agents: RwSignal<Vec<AgentInfo>>,
     data: RwSignal<Option<InspectData>>,
     error: RwSignal<Option<String>>,
     invalidated_during_fetch: RwSignal<bool>,
@@ -656,7 +660,10 @@ fn fetch_selection(
         InspectSelection::Agents => fetch_json(
             format!("/world/{world_id}/inspect/agents"),
             "agent list",
-            move |agents| apply(InspectData::Agents(agents)),
+            move |items| {
+                learn_agents(state.agents, items);
+                apply(InspectData::Agents)
+            },
             state.error,
         ),
         InspectSelection::Chats { .. } => fetch_json(
@@ -702,13 +709,9 @@ fn changed_matches(
             }) || inference_id.is_some_and(|id| nodes.iter().any(|node| node.inference.id == id))
         }
         InspectData::Inference(inference) => inference_id == Some(inference.id),
-        // A history page is a durable timeline for this world. Changed
-        // events do not carry every affected chat, so an open history is
-        // told of any committed world change rather than left stale until
-        // the developer reopens it.
-        InspectData::History { .. } => true,
+        // These read what is new themselves when game data changes (DevEvent::DataChanged).
+        InspectData::History { .. } | InspectData::Agents => false,
         InspectData::Objects(_) => true,
-        InspectData::Agents(_) => false,
         // New chats do not move a graph that is partly drawn; its Refresh button starts a new snapshot.
         InspectData::Chats(_) => false,
     }
@@ -722,10 +725,8 @@ struct LiveInspector {
     selection: RwSignal<Option<InspectSelection>>,
     live_tokens: RwSignal<std::collections::HashMap<i64, String>>,
     resync_notice: RwSignal<Option<String>>,
-    /// Identifies which chat an agent's inference belongs to.
-    agents: RwSignal<Vec<AgentInfo>>,
-    /// Counts the changes an open history is to read; see `history::HistoryList`.
-    history_changed: RwSignal<u64>,
+    /// Counts the changes of game data a view is to read what is new for; see `refresh::refresh_when_changed`.
+    data_changes: RwSignal<u64>,
     fetch: FetchState,
 }
 
@@ -755,6 +756,7 @@ impl LiveInspector {
             } => self.on_changed(chat_turn_id, inference_id),
             DevEvent::ResyncRequired { skipped } => self.on_resync(skipped),
             DevEvent::DeveloperModeChanged { enabled } => self.on_developer_mode(enabled),
+            DevEvent::DataChanged => self.data_changes.update(|changes| *changes += 1),
             DevEvent::AccessChanged => {}
         }
     }
@@ -763,7 +765,7 @@ impl LiveInspector {
     /// keeps what the developer has scrolled through and reads what changed itself.
     fn refetch(self, selected: InspectSelection) {
         if matches!(selected, InspectSelection::History { .. }) {
-            self.history_changed.update(|changes| *changes += 1);
+            self.data_changes.update(|changes| *changes += 1);
             return;
         }
         let for_generation = self.fetch.generation.get_untracked();
@@ -791,15 +793,6 @@ impl LiveInspector {
         chat_turn_id: Option<i64>,
         parent_inference_id: Option<i64>,
     ) {
-        if let Some(selected @ InspectSelection::History { chat_id, .. }) =
-            self.selection.get_untracked()
-            && self.agents.with_untracked(|agents| {
-                agent_by_id(agent_id, agents).is_some_and(|agent| agent.chat_id == chat_id)
-            })
-        {
-            self.refetch(selected);
-            return;
-        }
         let Some(InspectSelection::ChatTurn {
             id: open_chat_turn_id,
             ..
@@ -984,7 +977,7 @@ fn inspect_pane(
     #[cfg(feature = "hydrate")]
     let live_tokens = RwSignal::new(std::collections::HashMap::<i64, String>::new());
     #[cfg(feature = "hydrate")]
-    let history_changed = RwSignal::new(0u64);
+    let data_changes = RwSignal::new(0u64);
     // Bumped on every selection change; an in-flight fetch tags itself with
     // the generation active when it started and is discarded on arrival if
     // the pane has since moved on (design.md: "a response applies only to
@@ -1008,6 +1001,7 @@ fn inspect_pane(
     #[cfg(feature = "hydrate")]
     let fetch_state = FetchState {
         generation,
+        agents,
         data,
         error,
         invalidated_during_fetch,
@@ -1032,7 +1026,7 @@ fn inspect_pane(
             fetch_json(
                 format!("/world/{world_id}/inspect/agents"),
                 "agent identities",
-                move |items| agents.set(items),
+                move |items| learn_agents(agents, items),
                 error,
             );
         }
@@ -1071,8 +1065,7 @@ fn inspect_pane(
             selection,
             live_tokens,
             resync_notice,
-            agents,
-            history_changed,
+            data_changes,
             fetch: fetch_state,
         };
         Effect::new(move |_| {
@@ -1081,6 +1074,20 @@ fn inspect_pane(
             }
         });
     }
+
+    // The agent list the whole pane shares keeps up with new agents, whichever view is open.
+    #[cfg(feature = "hydrate")]
+    refresh::refresh_when_changed(data_changes, error, move |busy| {
+        fetch_json(
+            format!("/world/{world_id}/inspect/agents"),
+            "agent identities",
+            move |items| {
+                learn_agents(agents, items);
+                busy.try_set(false);
+            },
+            error,
+        );
+    });
 
     #[cfg(feature = "hydrate")]
     let _ = developer_mode;
@@ -1214,12 +1221,12 @@ fn inspect_pane(
                             <InferenceCard inference selection agents live_tokens/>
                         }.into_any(),
                         Some(InspectData::History { chat_id, window: HistoryWindow::Linear(page) }) => view! {
-                            <history::AgentHistoryView world_id chat_id page agents selection changed=history_changed/>
+                            <history::AgentHistoryView world_id chat_id page agents selection changed=data_changes/>
                         }.into_any(),
                         Some(InspectData::History { chat_id, window: HistoryWindow::Path(page) }) => view! {
-                            <gm_history::GmHistoryView world_id chat_id page agents selection changed=history_changed/>
+                            <gm_history::GmHistoryView world_id chat_id page agents selection changed=data_changes/>
                         }.into_any(),
-                        Some(InspectData::Agents(agents)) => view! {
+                        Some(InspectData::Agents) => view! {
                             <AgentsList agents selection/>
                         }.into_any(),
                         Some(InspectData::Chats(page)) => view! {
@@ -1931,20 +1938,37 @@ fn running_text(
 #[cfg(feature = "hydrate")]
 #[component]
 fn AgentsList(
-    agents: Vec<AgentInfo>,
+    agents: RwSignal<Vec<AgentInfo>>,
     selection: RwSignal<Option<InspectSelection>>,
 ) -> impl IntoView {
     view! {
         <ul class="flex flex-col gap-1 text-sm">
-            {agents.into_iter().map(|agent| view! {
-                <li>
-                    <button class="btn btn-ghost btn-sm w-full justify-start" on:click=move |_| selection.set(Some(InspectSelection::History { chat_id: agent.chat_id, entry_id: None }))>
-                        {agent_info_label(&agent)}
-                    </button>
-                </li>
-            }).collect_view()}
+            <For
+                each=move || agents.get()
+                key=|agent| agent.id
+                children=move |agent| view! {
+                    <li>
+                        <button class="btn btn-ghost btn-sm w-full justify-start" on:click=move |_| selection.set(Some(InspectSelection::History { chat_id: agent.chat_id, entry_id: None }))>
+                            {agent_info_label(&agent)}
+                        </button>
+                    </li>
+                }
+            />
         </ul>
     }
+}
+
+/// Add the agents a page or the agent list names to those known, replacing the ones already known.
+#[cfg(feature = "hydrate")]
+fn learn_agents(known: RwSignal<Vec<AgentInfo>>, named: Vec<AgentInfo>) {
+    known.try_update(|known| {
+        for agent in named {
+            match known.iter_mut().find(|known| known.id == agent.id) {
+                Some(known) => *known = agent,
+                None => known.push(agent),
+            }
+        }
+    });
 }
 
 /// The world object browser (user_declarations.md: present objects and their

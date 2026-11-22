@@ -35,7 +35,14 @@ pub use crate::inspection::{
     RecordedAction, RecordedInference, RecordedOutcome, WorldObjectCursor, WorldObjects,
 };
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use anyhow::{Context, Result, ensure};
 use rand::{Rng, distr::Alphanumeric};
@@ -45,6 +52,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
     types::Json,
 };
+use tokio::sync::watch;
 
 use crate::llm::{
     Content, Message, MessageContent, Request, Response, Role, Sampling, ToolCall, ToolDefinition,
@@ -66,7 +74,13 @@ pub struct Access {
 #[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
+    /// Counts the commits that changed game data. The database reports each one itself (see `open`), so
+    /// nothing that writes has to announce it.
+    changes: Arc<watch::Sender<u64>>,
 }
+
+/// The session library's table: a request refreshes its session there, which is not game data.
+const SESSION_TABLE: &str = "tower_sessions";
 
 /// Hash model input without game-side provenance. Preserve the original wire
 /// shape so saved inference hashes still verify when inspection gains metadata.
@@ -1105,8 +1119,35 @@ impl Store {
         // another across parallel tests, made the suite twice as slow.
         #[cfg(test)]
         let options = options.synchronous(sqlx::sqlite::SqliteSynchronous::Off);
+        let changes = Arc::new(watch::channel(0).0);
+        let reported = Arc::clone(&changes);
+        // The pool has one connection, so a reader woken by a change cannot run until the commit that made it
+        // has finished and sees the change.
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
+            .after_connect(move |connection, _| {
+                let reported = Arc::clone(&reported);
+                Box::pin(async move {
+                    // Whether the transaction in progress has changed game data; a rollback forgets it.
+                    let touched = Arc::new(AtomicBool::new(false));
+                    let mut handle = connection.lock_handle().await?;
+                    let on_change = Arc::clone(&touched);
+                    handle.set_update_hook(move |change| {
+                        if change.table != SESSION_TABLE {
+                            on_change.store(true, Ordering::Relaxed);
+                        }
+                    });
+                    let on_rollback = Arc::clone(&touched);
+                    handle.set_rollback_hook(move || on_rollback.store(false, Ordering::Relaxed));
+                    handle.set_commit_hook(move || {
+                        if touched.swap(false, Ordering::Relaxed) {
+                            reported.send_modify(|commits| *commits += 1);
+                        }
+                        true
+                    });
+                    Ok(())
+                })
+            })
             .connect_with(options)
             .await
             .with_context(|| format!("opening SQLite database {}", path.display()))?;
@@ -1114,7 +1155,13 @@ impl Store {
             .run(&pool)
             .await
             .context("running database migrations")?;
-        Ok(Self { pool })
+        Ok(Self { pool, changes })
+    }
+
+    /// Changes whenever a commit has changed game data; the value only says that something did. A reader
+    /// that then queries sees the change.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
     }
 
     /// Sessions and game records intentionally share SQLite's durability and
@@ -7335,6 +7382,59 @@ mod tests {
             store.export_scenario(installed.world_id).await.unwrap(),
             scenario
         );
+    }
+
+    /// Open pages read what is new when this changes, so it must change for every commit of game data, once
+    /// for a transaction, and for nothing else.
+    #[tokio::test]
+    async fn the_database_reports_each_commit_of_game_data_and_nothing_else() {
+        let db = TestDatabase::new("changes");
+        let store = Store::open(db.path()).await.unwrap();
+        let changes = store.changes();
+        let commits = || *changes.borrow();
+        let start = commits();
+
+        store.create_world("alone").await.unwrap();
+        assert_eq!(commits(), start + 1, "a write on its own is a commit");
+
+        let mut transaction = store.pool().begin().await.unwrap();
+        for name in ["one", "two"] {
+            sqlx::query("INSERT INTO world (name) VALUES (?)")
+                .bind(name)
+                .execute(&mut *transaction)
+                .await
+                .unwrap();
+        }
+        transaction.commit().await.unwrap();
+        assert_eq!(commits(), start + 2, "a transaction is one commit");
+
+        let mut transaction = store.pool().begin().await.unwrap();
+        sqlx::query("INSERT INTO world (name) VALUES ('undone')")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        transaction.rollback().await.unwrap();
+        assert_eq!(
+            commits(),
+            start + 2,
+            "a write that is rolled back is not reported"
+        );
+
+        // The session library's table is not game data, and what a rollback undid leaves nothing behind
+        // that makes the next, unrelated commit report.
+        sqlx::query("CREATE TABLE tower_sessions (id TEXT PRIMARY KEY, data BLOB)")
+            .execute(&store.pool())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO tower_sessions (id, data) VALUES ('s', x'00')")
+            .execute(&store.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE tower_sessions SET data = x'01'")
+            .execute(&store.pool())
+            .await
+            .unwrap();
+        assert_eq!(commits(), start + 2, "a session write is not a change");
     }
 
     #[tokio::test]
