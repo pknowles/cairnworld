@@ -21,7 +21,7 @@
       {
         "name": "is_npc!: bool",
         "ordinal": 3,
-        "type_info": "Integer"
+        "type_info": "Null"
       }
     ],
     "parameters": {
@@ -31,7 +31,7 @@
       false,
       false,
       false,
-      false
+      null
     ]
   },
   "hash": "84174db18e6c12005c5b8365acaf6da3cf02bd837ecc34ae58fe47fdf0e8e261"

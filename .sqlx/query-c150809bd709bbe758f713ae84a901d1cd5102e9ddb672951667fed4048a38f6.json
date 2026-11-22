@@ -16,7 +16,7 @@
       {
         "name": "online!: bool",
         "ordinal": 2,
-        "type_info": "Integer"
+        "type_info": "Null"
       }
     ],
     "parameters": {
@@ -25,7 +25,7 @@
     "nullable": [
       false,
       false,
-      false
+      null
     ]
   },
   "hash": "c150809bd709bbe758f713ae84a901d1cd5102e9ddb672951667fed4048a38f6"

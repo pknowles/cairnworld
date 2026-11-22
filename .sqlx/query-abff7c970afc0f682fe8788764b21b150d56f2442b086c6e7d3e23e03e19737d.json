@@ -11,12 +11,12 @@
       {
         "name": "total!: i64",
         "ordinal": 1,
-        "type_info": "Integer"
+        "type_info": "Null"
       },
       {
         "name": "players!: i64",
         "ordinal": 2,
-        "type_info": "Integer"
+        "type_info": "Null"
       }
     ],
     "parameters": {
@@ -24,8 +24,8 @@
     },
     "nullable": [
       false,
-      false,
-      false
+      null,
+      null
     ]
   },
   "hash": "abff7c970afc0f682fe8788764b21b150d56f2442b086c6e7d3e23e03e19737d"

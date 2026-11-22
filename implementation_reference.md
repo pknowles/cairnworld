@@ -390,7 +390,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   data; a page holds at most its limit of rows plus the crossing that ends it, so a chain of empty chats
   still ends a page. Every request rechecks Developer Mode, membership and that the cursor's chat is in
   the world, and an exit must be a real edge. `chat_source_by_source` (migration 0032) serves the forward
-  lookup. `Store::chat_entries` (tests) reads a chat's own entries the way the browser does.
+  lookup. `character_interaction_group_by_group` and `interaction_group_by_chat` (migration 0033) serve the
+  participant counts of a page of chats; without them a page scanned every group. `build.rs` reruns when `migrations/`
+  changes, since the migrations are embedded at compile time. `Store::chat_entries` (tests) reads a chat's own entries the way
+  the browser does.
   `AgentInfo` (the agent list, `world_agents`) carries each agent's one chat (`chat_one_per_agent`), which is how
   the browser goes from an agent to its history. The list names a GM `Game Master - <interaction_group name>`,
   the name recorded when its chat closed.
