@@ -211,8 +211,10 @@ wide graph shows a need.
 - Preserve the visible row's ID and pixel offset when rows are added or content expands. Graph and
   message lists have separate loading state. Discard late responses for a replaced selection or snapshot
   and prevent duplicate requests per direction.
-- New chat nodes are announced as newer data; refreshing starts a new snapshot instead of inserting
-  nodes above a partially loaded layout. A running inference completing updates its existing
+- New chats appear as they are made: the graph asks for the chats newer than the newest it holds and for the state of
+  the chats it holds that were current, merges them by chat ID, and draws every row again from the chats held (a row's
+  lanes depend on the rows above it; measured 2026-11-22 on a chain-and-branch graph and on a merge of two held branches,
+  no chat already drawn changed lane). A running inference completing updates its existing
   message/history row by stable ID; it does not allocate a second visible row.
 - Measure SQL work separately from the loaded rows' memory and the SVG size, on a long narrow graph and
   a wide one, before deciding whether any limit or eviction is needed.
@@ -311,10 +313,9 @@ before its fix.
   share the entry reads, `HistoryList`, `EntryRow`, the heading and `watch_sentinel`. No object has
   an arm or a flag for the other's case. Done in 584a2b5 and 1f3a463.
 - An open history is updated in place by reading from its last entry on, not reloaded. Done.
-- Graph paging during a refresh. `ChatGraphState` owns whether an older page may be asked for (not
-  while a refresh is pending, not while one is in flight) and takes a page only if it continues the
-  current snapshot at the cursor it was asked for; the view derives "loading" from it. Test on the
-  host: an older page asked during a refresh from snapshot 100 to 101 is dropped, leaving 101, 100, 99.
+- Graph paging. `ChatGraphState` owns the older page on its way (one at a time) and takes only the response to
+  that request; the view derives "loading" from it. The Refresh button and its ordering rules are gone: chats made
+  since are merged in by the graph's own reads.
 - Every history entry is addressable. The shared `EntryRow` puts `history-entry-{entry id}` and the
   selection highlight on each entry, whatever its kind, and its content is the message, summary,
   inference status, or nothing. Browser check: opening a history from an inference's link scrolls to
@@ -345,7 +346,7 @@ before its fix.
   | Inspector: turn view, inference view | live events | already live |
   | Inspector: history | `DataChanged`, read in place | already live |
   | Inspector: agent list | live: `DataChanged`, merged by id | already live |
-  | Inspector: chat graph | never; a Refresh button starts over | add chats as they are made |
+  | Inspector: chat graph | live: `DataChanged`, newer chats and held current chats merged by id | already live |
   | Inspector: object browser | replaces itself whole on any change | change only the objects that changed |
   | World page: member list, invitation list (owner), status badge | rendered once on the server | update as members join or leave, invitations are made or used, and the world finishes |
   | Landing page: the signed-in user's worlds | rendered once on the server | update as worlds are made or finish |
@@ -408,7 +409,7 @@ Pages of 50, median of 15 runs, on a development machine, with the real queries 
 | Layout and page continuation | With page sizes 1, 2 and 50, a diamond, independent heads, repeated split/merge and a multi-parent merge produce the same rows as one page. Also assert the fixture's explicit node/edge IDs independently: full and paged runs agreeing is insufficient if both omit or invent the same edge. Unloaded sources leave their lane open until the node arrives; crossings never invent joins. |
 | Bounded work | Compare early/late pages of a long narrow graph and a wide graph, including many interleaved foreign-world chats. Record SQL plans/rows, response bytes, loaded row memory, SVG size and elapsed work. Pages come without prefix replay or transcript fetches. Scrolling the graph to a chat opened from a link is a separate, cancellable operation. |
 | History page seams | Use tiny pages through empty chats and both sides of a merge, summary/failed-inference markers and repeated equal text with different IDs. Assert the chosen path/cuts and exactly the expected entry IDs, then reverse direction. No automatic ancestor-union traversal or pane reset. |
-| Browser scroll and live data | Scroll far in both directions, expand summaries and choose another fork. Preserve the visible entry and draft, ignore late requests for old selections, and update a running inference in place. New graph nodes require a refreshed snapshot; no changed lanes in the old snapshot. |
+| Browser scroll and live data | Scroll far in both directions, expand summaries and choose another fork. Preserve the visible entry and draft, ignore late requests for old selections, and update a running inference in place. New chats appear with no button, no chat already drawn changes lane, and a graph scrolled down keeps what is on screen where it is. |
 | Opening from a link, and containers | Open a message in a chat the graph has not loaded directly, then scroll both ways. The graph scrolls to that chat, loading pages with progress. Group containers/labels continue accurately across page edges without repeating a group name on each chat. |
 | New data appears | For every view in the inventory (graph, agent list, object browser, history, turn, inference, and the pages outside Developer Mode): make new data while it is open and see it appear with no reload or button, the scroll position and the rest of the view unchanged. A view without this check is not done. |
 | Authorization | Wrong-world, malformed and over-limit page requests fail visibly. Every request rechecks membership and Developer Mode. No foreign chat/participant metadata is returned. |

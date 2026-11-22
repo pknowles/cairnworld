@@ -1,8 +1,8 @@
 //! Developer Mode's chat graph: the world's GM chats and how they continue one another, drawn as an SVG
 //! next to each chat's label and paged as the developer scrolls (design.md's "Developer navigation").
 //!
-//! The browser keeps the loaded pages and one streaming layout (`ChatGraphState`), so nothing about
-//! the drawing is stored on the server. Every cell of the drawing writes its joins onto its SVG group
+//! The browser keeps the loaded chats and their layout (`ChatGraphState`), so nothing about the drawing is
+//! stored on the server. Chats made while the view is open are added above as they are made. Every cell of the drawing writes its joins onto its SVG group
 //! (`data-joins`), so the lanes can be traced from the page itself. Selecting a chat opens its history
 //! in the same pane.
 
@@ -10,21 +10,76 @@ use std::collections::HashMap;
 
 use leptos::prelude::*;
 
-use super::{InspectSelection, fetch_json, sentinel::watch_sentinel};
+use super::{
+    InspectSelection, fetch_json, refresh::refresh_when_changed, sentinel::watch_sentinel,
+};
 use crate::{
     chat_graph_layout::{CELL_HEIGHT, CELL_WIDTH, ChatGraphRow, grid, group_bars},
     chat_graph_state::{ChatGraphState, DrawnChat, group_color},
-    inspection::ChatGraphPage,
+    inspection::{ChatGraphPage, ChatGraphUpdate},
 };
+
+/// Ask for the chats made since the newest one held, and for the chats held that were current as they are now,
+/// and merge the reply in; while more chats are newer, ask again. Rows added above what the developer has
+/// scrolled to keep what is on screen where it is.
+fn read_updates(
+    world_id: i64,
+    state: RwSignal<ChatGraphState, LocalStorage>,
+    root: NodeRef<leptos::html::Div>,
+    error: RwSignal<Option<String>>,
+    busy: RwSignal<bool>,
+) {
+    let Some((after, current)) =
+        state.try_with_untracked(|state| (state.newest(), state.current_ids()))
+    else {
+        return;
+    };
+    let current: Vec<String> = current.iter().map(i64::to_string).collect();
+    fetch_json(
+        format!(
+            "/world/{world_id}/inspect/chats/updates?after={after}&current={}",
+            current.join(",")
+        ),
+        "chat graph update",
+        move |update: ChatGraphUpdate| {
+            let more = update.more;
+            if state.try_with_untracked(|state| state.is_news(&update)) == Some(true) {
+                let pane = root
+                    .try_get_untracked()
+                    .flatten()
+                    .and_then(|root| root.closest("aside").ok().flatten());
+                let before = pane
+                    .as_ref()
+                    .map(|pane| (pane.scroll_top(), pane.scroll_height()));
+                state.try_update(|state| state.apply_updates(update));
+                if let (Some(pane), Some((top, height))) = (pane, before)
+                    && top > 0
+                {
+                    // Once the new rows are laid out.
+                    request_animation_frame(move || {
+                        pane.set_scroll_top(top + pane.scroll_height() - height);
+                    });
+                }
+            }
+            if more {
+                read_updates(world_id, state, root, error, busy);
+            } else {
+                busy.try_set(false);
+            }
+        },
+        error,
+    );
+}
 
 #[component]
 pub(super) fn ChatGraphView(
     world_id: i64,
     initial: ChatGraphPage,
     selection: RwSignal<Option<InspectSelection>>,
+    changed: RwSignal<u64>,
 ) -> impl IntoView {
-    // The loaded pages, the requests on their way and the rule for which responses still belong to the
-    // graph all live in `ChatGraphState`. A reply can arrive after the pane shows another view;
+    // The loaded chats, the older page on its way and the rule for which response belongs to the graph all
+    // live in `ChatGraphState`. A reply can arrive after the pane shows another view;
     // `try_update` then gives `None` and the reply is dropped, because the state is gone with the view.
     let state = RwSignal::new_local(ChatGraphState::new(initial));
     let loading = Signal::derive(move || state.with(ChatGraphState::loading));
@@ -52,21 +107,11 @@ pub(super) fn ChatGraphView(
             load_error,
         );
     };
-    // Chats made since the view opened are not in its pages: refreshing starts a new snapshot rather
-    // than inserting them above a layout that is partly drawn.
-    let refresh = move |_| {
-        let Some(asked_in) = state.try_update(ChatGraphState::begin_refresh) else {
-            return;
-        };
-        fetch_json(
-            format!("/world/{world_id}/inspect/chats"),
-            "chat graph",
-            move |page: ChatGraphPage| {
-                state.try_update(|state| state.finish_refresh(asked_in, page));
-            },
-            load_error,
-        );
-    };
+    // Chats made since the view opened are added above as they are made.
+    let root = NodeRef::<leptos::html::Div>::new();
+    refresh_when_changed(changed, load_error, move |busy| {
+        read_updates(world_id, state, root, load_error, busy);
+    });
 
     // A chat to show: older pages are loaded one after another until it is drawn, then it is scrolled to. Stop,
     // or leaving the view, ends the search.
@@ -130,11 +175,8 @@ pub(super) fn ChatGraphView(
     );
 
     view! {
-        <div class="flex flex-col gap-2 text-sm">
-            <div class="flex items-center gap-2">
-                <p class="font-semibold">"Chats"</p>
-                <button class="btn btn-outline btn-xs" on:click=refresh>"Refresh"</button>
-            </div>
+        <div node_ref=root class="flex flex-col gap-2 text-sm">
+            <p class="font-semibold">"Chats"</p>
             <ul class="text-xs text-base-content/70">
                 {move || state.with(|state| state.groups.clone()).into_iter().map(|group| view! {
                     <li class="flex items-center gap-1">

@@ -1,0 +1,32 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT chat.id, chat.interaction_group_id AS \"interaction_group_id!: i64\", chat.interaction_group_name IS NOT NULL AS \"closed!: bool\" FROM chat JOIN agent ON agent.id = chat.agent_id JOIN json_each(?) AS wanted ON wanted.value = chat.id WHERE agent.world_id = ? AND chat.interaction_group_id IS NOT NULL ORDER BY chat.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "interaction_group_id!: i64",
+        "ordinal": 1,
+        "type_info": "Integer"
+      },
+      {
+        "name": "closed!: bool",
+        "ordinal": 2,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "a0d92ccd3fad0bb0d6354545c9bc024b9ea41090e2161cd42b99286cd6da4538"
+}

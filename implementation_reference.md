@@ -353,16 +353,19 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   Vec<InteractionGroupLabel>, next_before}`. It keeps no layout state; the browser keeps the loaded
   pages. Closed chats count their recorded `chat_participant` characters, current chats their group's.
   `ui/chat_graph.rs`'s `ChatGraphView` (the pane's `Chats` selection, `?inspect=chats`) draws a
-  `chat_graph_state::ChatGraphState`: plain data holding the loaded pages, the snapshot, the group list and one
-  `chat_graph_layout::ChatGraphLayout`, and the requests on their way: `ask_older` hands out the one older page the
-  graph waits for (none while a refresh is pending or one is in flight), `add_older` draws only the response to
-  that exact request (its snapshot, cursor and refresh count), and `begin_refresh`/`finish_refresh` replace the
-  graph (unit-tested on the host). The layout streams each chat to `sapling-renderdag`'s `GraphRowRenderer` and
+  `chat_graph_state::ChatGraphState`: plain data holding the chats loaded (newest first), the snapshot, the group list
+  and one `chat_graph_layout::ChatGraphLayout`, and the older page on its way: `ask_older` hands out the one older page
+  the graph waits for and `add_older` draws only the response to that request. Chats made while the view is open come
+  from `GET /world/{id}/inspect/chats/updates?after=&current=` (`Store::chat_graph_updates`: the chats newer than
+  `after`, oldest first in batches with `more`, and the chats of `current` as they are now, since a chat stops being
+  current when a newer one replaces it); `is_news`/`apply_updates` merge them by chat ID and draw every row again from the
+  chats held, and the view keeps what is on screen where it was (all unit-tested on the host, including that no chat
+  already drawn changes lane). `ChatGraphView` reads updates whenever `DataChanged` counts up (`refresh_when_changed`). The layout streams each chat to `sapling-renderdag`'s `GraphRowRenderer` and
   reads that library's lane data (not its text output, whose glyphs can lose a line) into a grid of `Cell`s. A
   cell holds separate joins (`vertical`, `horizontal`, `fork_left/right`, `merge_left/right`); the view draws
   each as an SVG path next to the chat's label, and writes the joins onto the cell's `<g data-joins>`.
   Lanes stay open for sources not yet loaded. An `IntersectionObserver` sentinel (`ui/sentinel.rs`, which owns the observer and its callback together and releases both on disconnect) loads the next older page,
-  Refresh starts a new snapshot, and selecting a label opens that chat's history. `InspectSelection::Chats{chat}`
+  and selecting a label opens that chat's history. `InspectSelection::Chats{chat}`
   (`?inspect=chats&chat=`, opened by the GM history's "Show in graph" button) makes the graph load older pages one
   after another until that chat is drawn, showing "Finding chat N: M chats loaded so far" with a Stop button, then scroll to
   it and highlight it; a chat that is not in the graph is said not to be (`scripts/check_chat_graph.cjs` shortens the
