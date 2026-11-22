@@ -1941,3 +1941,15 @@ it. The GM had already said where the character ends up when it approved the mov
 applies that when the activity ends (`activity_destination`) and the tool was dropped. A tool for
 how far an interrupted move got is not needed until an interruption knows how much time has
 passed. Group changes (`split_group`, `move_to_group`) still happen when the move is approved.
+
+## 2026-11-21: Every GM turn has every GM tool
+
+After the turns for an activity's result were given only `replace_activity` and the narrate tools:
+
+> the GM should not have its tool list filtered. not sure why you decided it should in the first place. it must be able to apply results appropriately. in fact the move may cause the character to encounter another gorup along the way
+
+Agent design, not said by the user: the turns for an activity ending, being interrupted or beginning
+now run as the same GM turn as judging an action (`Game::activity_turn`), with the same tools and
+nothing presented to decide. The turn for a move that has just ended may call `split_group` and
+`move_to_group`. The other narration turns (entrance, presence, scene, arrival in a new
+interaction group) still have only the narrate tools; they are the same fault and not yet fixed.

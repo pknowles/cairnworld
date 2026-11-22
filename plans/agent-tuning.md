@@ -262,7 +262,8 @@ the passing time and the scene. The declaration says the GM narrates a finished 
 what the character saw), so `narrate_nothing` is probably the wrong answer. The wording "Narrate how
 it went" gave 2 of 8: no measurable difference, so it was not adopted. 2026-11-20: the request now
 says "Narrate the result of the activity" (the user asked for "result", matching the interrupted
-activity's request): 1 of 8 narrated nothing. Still open until a larger sample. Next to try, one at a time,
+activity's request): 1 of 8 narrated nothing; with the full GM tool list on the result turn
+(2026-11-21): 2 of 8. Still open until a larger sample. Next to try, one at a time,
 with more seeds: what the request says the GM may do (effects, partial results), and whether a
 real `wait` description from the character changes the rate.
 

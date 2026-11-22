@@ -9,15 +9,11 @@ use anyhow::Result;
 use schemars::{JsonSchema, schema_for};
 use serde::Deserialize;
 
-use super::{
-    Game,
-    chat_turn::ChatTurn,
-    narration::{NarrationScope, PresentedActions},
-};
+use super::{Game, chat_turn::ChatTurn};
 use crate::{
     llm::Backend,
     prompts,
-    store::{Activity, Replacement, game_clock},
+    store::{Activity, PendingAction, Replacement, game_clock},
     tools::{Tool, ToolOutcome, reject},
 };
 
@@ -103,11 +99,11 @@ where
     ) -> Result<()> {
         let turn = self.begin_chat_turn(world_id, "activity ends").await?;
         let result: Result<()> = async {
-            let ended = self.store.finish_activity(character_id).await?;
+            let (ended, moved) = self.store.finish_activity(character_id).await?;
             let request = self
                 .activity_request(character_id, &ended, Moment::Ended)
                 .await?;
-            self.narrate_activity(&turn, character_id, (request, Moment::Ended))
+            self.narrate_activity(&turn, (character_id, &ended), (request, moved))
                 .await
         }
         .await;
@@ -133,7 +129,7 @@ where
                 .activity_request(character_id, &interrupted, Moment::Interrupted)
                 .await?;
             started = Some(replacement);
-            self.narrate_activity(&turn, character_id, (request, Moment::Interrupted))
+            self.narrate_activity(&turn, (character_id, &interrupted), (request, false))
                 .await
         }
         .await;
@@ -146,7 +142,7 @@ where
             let request = self
                 .activity_request(character_id, &replacement, Moment::Begun)
                 .await?;
-            self.narrate_activity(&turn, character_id, (request, Moment::Begun))
+            self.narrate_activity(&turn, (character_id, &replacement), (request, false))
                 .await
         }
         .await;
@@ -178,42 +174,37 @@ where
     }
 
     /// One GM turn narrating a character's activity to its interaction group. The result of an
-    /// activity can change the game, so that turn offers the GM its tools as well.
+    /// activity can change the game, so the GM has all its tools; `moved` says the activity
+    /// was a move that has just ended, whose result may regroup the characters.
     async fn narrate_activity(
         self: &Arc<Self>,
         turn: &ChatTurn,
-        character_id: i64,
-        (request, moment): (String, Moment),
+        (character_id, activity): (i64, &Activity),
+        (request, moved): (String, bool),
     ) -> Result<()> {
         let world_id = turn.world.id;
         let interaction_group_id = self
             .store
             .character_interaction_group_id(character_id)
             .await?;
-        let tools = match moment {
-            Moment::Ended | Moment::Interrupted => {
-                let members = self
-                    .store
-                    .interaction_group_character_ids(interaction_group_id)
-                    .await?;
-                vec![replace_activity_tool(self, members)?]
-            }
-            Moment::Begun => Vec::new(),
+        let chat = self
+            .store
+            .interaction_group_chat(interaction_group_id)
+            .await?;
+        // The activity as the GM's turn knows it: id 0 matches no action to decide.
+        let acting = PendingAction {
+            world_id,
+            id: 0,
+            chat_turn_id: turn.chat_turn.id,
+            requesting_tool_execution_id: 0,
+            character_id,
+            gm_agent_id: chat.agent_id(),
+            gm_chat_id: chat.chat_id(),
+            tool: if moved { "move" } else { "wait" }.to_string(),
+            args: serde_json::json!({ "description": activity.description }).to_string(),
         };
         let narration = self
-            .narration_turn(
-                interaction_group_id,
-                NarrationScope {
-                    world_id,
-                    interaction_group_id,
-                    actor: Some(character_id),
-                    presented: PresentedActions::default(),
-                },
-                (request, &tools),
-                turn.chat_turn.id,
-                &turn.budget,
-                &turn.call,
-            )
+            .activity_turn((acting, moved), &request, (turn.budget.clone(), &turn.call))
             .await?;
         self.deliver_narration(world_id, &narration).await
     }

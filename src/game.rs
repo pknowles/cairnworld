@@ -792,7 +792,7 @@ where
                         actor: None,
                         presented: PresentedActions::default(),
                     },
-                    (request, &[]),
+                    request,
                     turn.chat_turn.id,
                     &turn.budget,
                     &turn.call,
@@ -1538,7 +1538,7 @@ where
         self.narration_turn(
             interaction_group_id,
             scope,
-            (request, &[]),
+            request,
             chat_turn_id,
             budget,
             call,
@@ -8553,6 +8553,57 @@ mod tests {
         ]);
         let_activities_end(&scene).await;
         assert_eq!(position().await, "by the far wall");
+        assert!(failed_chat_turns(&scene).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_gm_can_regroup_characters_when_the_move_they_were_busy_with_ends() {
+        let scene = speech_scene().await;
+        approved_action_then_activity(
+            &scene,
+            tool_call("move", serde_json::json!({"description": "the far wall"})),
+            tool_call(
+                "approve_move",
+                serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 300}),
+            ),
+        )
+        .await;
+        let groups = || async {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM interaction_group WHERE retired_at IS NULL",
+            )
+            .fetch_one(&scene.store.pool())
+            .await
+            .unwrap()
+        };
+        assert_eq!(
+            groups().await,
+            1,
+            "nobody regrouped while the move was running"
+        );
+
+        // On the way the mover met another party, which the result of the move shows.
+        set_ready_times(&scene.store, scene.second.character_id, 300).await;
+        scene.responses.lock().unwrap().extend([
+            tool_call(
+                "split_group",
+                serde_json::json!({
+                    "character_ids": [scene.first.character_id],
+                    "current_group_name": "outside the hut",
+                    "new_group_name": "at the far wall",
+                }),
+            ),
+            narrate("The traveller reaches the far wall."),
+            narrate("You reach the far wall."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+        let_activities_end(&scene).await;
+        assert_eq!(
+            groups().await,
+            2,
+            "the GM split the mover off when the move ended"
+        );
         assert!(failed_chat_turns(&scene).await.is_empty());
     }
 

@@ -310,8 +310,9 @@ impl Store {
 
     /// The activity's end has come: consume it and let the character act again from its end.
     /// Consumed before anything is narrated, so a failure while narrating cannot resolve it a
-    /// second time. Ready times only move forward.
-    pub async fn finish_activity(&self, character_id: i64) -> Result<Activity> {
+    /// second time. Ready times only move forward. Also whether it was a move, which has put
+    /// the character where the GM said it would end up.
+    pub async fn finish_activity(&self, character_id: i64) -> Result<(Activity, bool)> {
         let mut transaction = self.pool.begin().await.context("finishing an activity")?;
         // A move arrives where the GM said it would when it approved it.
         let destination = sqlx::query_scalar!(
@@ -339,6 +340,7 @@ impl Store {
         .execute(&mut *transaction)
         .await
         .with_context(|| format!("letting character {character_id} act after its activity"))?;
+        let moved = destination.is_some();
         if let Some(position) = destination {
             Self::set_position_in(&mut transaction, character_id, &position).await?;
         }
@@ -346,7 +348,7 @@ impl Store {
             .commit()
             .await
             .context("committing a finished activity")?;
-        Ok(ended)
+        Ok((ended, moved))
     }
 }
 
