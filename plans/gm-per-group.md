@@ -6,10 +6,10 @@ player, NPC or role agent's one chat; `store/history_path.rs`: a GM's path acros
 chats, composed on it) and in the browser (`ui/history.rs`'s list and linear view,
 `ui/gm_history.rs`'s crossing rows), with both-end paging, scroll anchoring, a deep
 link to an entry, and an open history updating in place when the world changes; the
-stacked sections and the old per-agent raw-history API are removed. Remaining from
-the verification table: from a chat's history, the graph scrolls to where that chat is,
-loading older pages with progress as needed (the history and the graph are separate
-views of the pane today).
+stacked sections and the old per-agent raw-history API are removed; from a GM chat's
+history, "Show in graph" scrolls the graph to where that chat is, loading older pages
+with progress. Remaining: every view updates when there is new data (below), the
+bounded-work measurements, and a check of each verification row against evidence.
 
 ## Scheduling and scope
 

@@ -41,6 +41,7 @@ checkBrowser(server, async (tab, port) => {
   await checkNavigation(tab, port, page);
   await checkRefreshRace(tab, port, page);
   await checkHistoryCrossing(tab, port, page);
+  await checkShowInGraph(tab, port, page);
 });
 
 // Waits for `locator`, and when it never appears says what the page showed instead.
@@ -231,6 +232,51 @@ async function checkRefreshRace(tab, port, page) {
   for (const { route, url } of held.splice(0)) await route.continue({ url });
   await tab.waitForFunction(count => document.querySelectorAll("[data-chat]").length === count, page.nodes.length);
   assert.deepEqual(await chatsDrawn(), page.nodes.map(node => String(node.chat_id)), "every chat once, newest first");
+}
+
+// From the oldest chat's history, "Show in graph" scrolls the graph to that chat. The graph pages one chat at a
+// time, so finding it takes several requests: the first is held while the progress is looked at. A chat that is
+// not in the graph is said not to be.
+async function checkShowInGraph(tab, port, page) {
+  const oldest = String(page.nodes.at(-1).chat_id);
+  // A pane too short to show the whole graph, so reaching the chat takes scrolling.
+  const size = tab.viewportSize();
+  await tab.setViewportSize({ width: size.width, height: 160 });
+  let holding = true;
+  let firstHeld;
+  const held = new Promise(resolve => { firstHeld = resolve; });
+  await tab.route(url => url.pathname.endsWith("/inspect/chats"), async route => {
+    const url = new URL(route.request().url());
+    url.searchParams.set("limit", "1");
+    if (holding && url.searchParams.has("before")) {
+      holding = false;
+      firstHeld({ route, url: url.toString() });
+      return;
+    }
+    await route.continue({ url: url.toString() });
+  });
+
+  await tab.goto(`http://127.0.0.1:${port}/?inspect=history&chat=${oldest}`);
+  await tab.locator("aside").getByRole("button", { name: "Show in graph" }).click();
+  assert.equal(tab.url(), `http://127.0.0.1:${port}/?inspect=chats&chat=${oldest}`, "the graph's URL names the chat to show");
+  const { route, url } = await held;
+  await appears(tab, tab.getByRole("status").filter({ hasText: `Finding chat ${oldest}` }));
+  assert.equal(await tab.locator(`[data-chat="${oldest}"]`).count(), 0, "the chat is not drawn before its page has loaded");
+  await route.continue({ url });
+
+  const label = tab.locator(`[data-chat="${oldest}"]`);
+  await appears(tab, label);
+  await tab.waitForFunction(chat => document.querySelector(`[data-chat="${chat}"]`)?.className.includes("ring-2"), oldest);
+  await tab.waitForFunction(() => !document.querySelector('[role="status"]'));
+  assert.ok(await label.evaluate(element => {
+    const row = element.getBoundingClientRect();
+    const pane = element.closest("aside");
+    return pane.scrollHeight > pane.clientHeight && row.top >= pane.getBoundingClientRect().top - 1 && row.bottom <= pane.getBoundingClientRect().bottom + 1;
+  }), "the pane is too short for the whole graph, and the graph is scrolled to the chat");
+
+  await tab.goto(`http://127.0.0.1:${port}/?inspect=chats&chat=999999999`);
+  await appears(tab, tab.getByText("Chat 999999999 is not in the graph."));
+  await tab.setViewportSize(size);
 }
 
 // The joins of `cell` that carry a line which came in from `entered`, and where each goes next. A merge

@@ -147,8 +147,11 @@ pub enum InspectSelection {
         entry_id: Option<i64>,
     },
     Agents,
-    /// The world-wide graph of GM chats; selecting a chat in it opens `History`.
-    Chats,
+    /// The world-wide graph of GM chats; selecting a chat in it opens `History`. Given a chat, the graph loads
+    /// older pages until that chat is drawn, then scrolls to it and highlights it.
+    Chats {
+        chat: Option<i64>,
+    },
     Objects {
         object_type: Option<ObjectType>,
         id: Option<i64>,
@@ -199,6 +202,12 @@ impl InspectParams<'_> {
         })
     }
 
+    fn chats(&self) -> Result<InspectSelection, String> {
+        Ok(InspectSelection::Chats {
+            chat: self.optional("chat")?,
+        })
+    }
+
     fn objects(&self) -> Result<InspectSelection, String> {
         let object_type = self
             .query
@@ -246,7 +255,7 @@ impl InspectSelection {
             "inference" => params.inference(),
             "history" => params.history(),
             "agents" => Ok(Self::Agents),
-            "chats" => Ok(Self::Chats),
+            "chats" => params.chats(),
             "objects" => params.objects(),
             _ => Err(format!("unknown inspect view {kind:?}")),
         }
@@ -293,7 +302,12 @@ impl InspectSelection {
                 }
             }
             Self::Agents => query.set("inspect", "agents"),
-            Self::Chats => query.set("inspect", "chats"),
+            Self::Chats { chat } => {
+                query.set("inspect", "chats");
+                if let Some(chat) = chat {
+                    query.set("chat", &chat.to_string());
+                }
+            }
             Self::Objects { object_type, id } => {
                 query.set("inspect", "objects");
                 if let Some(object_type) = object_type {
@@ -645,7 +659,7 @@ fn fetch_selection(
             move |agents| apply(InspectData::Agents(agents)),
             state.error,
         ),
-        InspectSelection::Chats => fetch_json(
+        InspectSelection::Chats { .. } => fetch_json(
             format!("/world/{world_id}/inspect/chats"),
             "chat graph",
             move |page| apply(InspectData::Chats(page)),
@@ -1109,7 +1123,7 @@ fn inspect_pane(
                 <h2 class="text-lg font-semibold">"Inspect"</h2>
                 <div class="flex gap-1">
                     <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Agents))>"Agents"</button>
-                    <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Chats))>"Chats"</button>
+                    <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Chats { chat: None }))>"Chats"</button>
                     <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Objects { object_type: None, id: None }))>"Objects"</button>
                     <button class="btn btn-ghost btn-sm" on:click=move |_| inspect_open.set(false)>
                         "Close"

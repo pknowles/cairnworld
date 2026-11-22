@@ -362,7 +362,11 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   cell holds separate joins (`vertical`, `horizontal`, `fork_left/right`, `merge_left/right`); the view draws
   each as an SVG path next to the chat's label, and writes the joins onto the cell's `<g data-joins>`.
   Lanes stay open for sources not yet loaded. An `IntersectionObserver` sentinel (`ui/sentinel.rs`, which owns the observer and its callback together and releases both on disconnect) loads the next older page,
-  Refresh starts a new snapshot, and selecting a label opens that chat's history. The layout's tests trace
+  Refresh starts a new snapshot, and selecting a label opens that chat's history. `InspectSelection::Chats{chat}`
+  (`?inspect=chats&chat=`, opened by the GM history's "Show in graph" button) makes the graph load older pages one
+  after another until that chat is drawn, showing "Finding chat N: M chats loaded so far" with a Stop button, then scroll to
+  it and highlight it; a chat that is not in the graph is said not to be (`scripts/check_chat_graph.cjs` shortens the
+  pane and the pages so the search and the scroll are real). The layout's tests trace
   the drawn lanes back into edges for hand-written and random graphs at several page sizes and require the
   chats' exact sources with no line left over; `scripts/check_chat_graph.cjs` repeats that trace from the
   page's own SVG against the server's real sources, checks each label is level with its dot, and saves
