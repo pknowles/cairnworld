@@ -5304,12 +5304,9 @@ mod tests {
     }
 
     /// The interaction groups of Rowan, Iris, Mara and the first bandit.
-    async fn party_interaction_groups(store: &Store) -> [i64; 4] {
+    async fn party_interaction_groups(store: &Store, other: &str) -> [i64; 4] {
         let mut interaction_groups = [0; 4];
-        for (slot, name) in ["Rowan", "Iris", "Mara", "Bandit 1"]
-            .into_iter()
-            .enumerate()
-        {
+        for (slot, name) in ["Rowan", "Iris", "Mara", other].into_iter().enumerate() {
             let character: i64 = sqlx::query_scalar("SELECT id FROM character WHERE name = ?")
                 .bind(name)
                 .fetch_one(&store.pool())
@@ -5389,7 +5386,7 @@ mod tests {
                     ("move", serde_json::json!({"description": party_move(case)})),
                 )
                 .await;
-                let interaction_groups = party_interaction_groups(&store).await;
+                let interaction_groups = party_interaction_groups(&store, "Bandit 1").await;
                 let right = party_regrouped_rightly(case, interaction_groups);
                 println!(
                     "PARTY #{repeat} {case}: {} | groups rowan {} iris {} mara {} bandits {}",
@@ -5431,31 +5428,57 @@ mod tests {
         .await;
     }
 
-    /// The clearing of the ambush with a long path out of it: the party starts at the head of
-    /// the path to an old mill, and bandits lie hidden in the brush the path passes five minutes
-    /// along its twenty minute walk.
-    fn meeting_on_the_way_scenario() -> Scenario {
+    /// The clearing with a long path out of it: the party starts at the village end of the path
+    /// to an old mill, and another group is five minutes along its twenty minute walk: bandits
+    /// lying hidden in the brush beside the path, or (`woodcutters`) a camp of woodcutters.
+    fn meeting_on_the_way_scenario(woodcutters: bool) -> Scenario {
         let mut scenario = ambush_scenario();
-        scenario.starting_position = "at the head of the path to the old mill".into();
+        scenario.starting_position = "in the clearing, at the village end of the path".into();
+        let (group, place) = if woodcutters {
+            (
+                "woodcutters at work",
+                "at a camp beside the path, five minutes' walk toward the old mill",
+            )
+        } else {
+            (
+                "bandits in wait",
+                "hidden in the brush beside the path, five minutes' walk toward the old mill",
+            )
+        };
+        scenario.interaction_groups[1].name = group.into();
         for npc in &mut scenario.npcs {
-            npc.position = if npc.name.starts_with("Bandit") {
-                "hidden in the brush beside the path, five minutes' walk toward the old mill"
+            if let Some(number) = npc.name.strip_prefix("Bandit ") {
+                if woodcutters {
+                    npc.name = format!("Woodcutter {number}");
+                    npc.description = "A woodcutter felling trees beside the path.".into();
+                }
+                npc.interaction_group = group.into();
+                npc.position = place.into();
             } else {
-                "at the head of the path to the old mill"
+                npc.position = "in the clearing, at the village end of the path".into();
             }
-            .into();
         }
-        scenario.locations[0].description = "A clearing where a path from the village leads on to an old mill, a twenty minute walk away. Thick brush grows beside the path five minutes along it.".into();
-        scenario.locations[0].notes.gm = serde_json::json!({
-            "path": "The path to the old mill passes through the brush five minutes along it, where the bandits lie hidden. Anyone on the path there is within their reach; beyond the brush the path is clear."
-        });
+        let (description, path) = if woodcutters {
+            (
+                "A clearing where a path from the village leads on to an old mill, a twenty minute walk away. A woodcutters' camp stands beside the path five minutes along it.",
+                "The path to the old mill passes the woodcutters' camp five minutes along it; beyond the camp the path is clear.",
+            )
+        } else {
+            (
+                "A clearing where a path from the village leads on to an old mill, a twenty minute walk away. Thick brush grows beside the path five minutes along it.",
+                "The path to the old mill passes through the brush five minutes along it, where the bandits lie hidden. Anyone on the path there is within their reach; beyond the brush the path is clear.",
+            )
+        };
+        scenario.locations[0].description = description.into();
+        scenario.locations[0].notes.gm = serde_json::json!({ "path": path });
         scenario
     }
 
     /// A long move that passes another party. The GM approves it, the character walks, and when
     /// its activity ends the GM resolves it. Prints what the GM did at each step: how long it
     /// said the move takes and when it is checked, then what it does at each check and at the end.
-    /// `CAIRNWORLD_REPEATS` varies the seed, `CAIRNWORLD_APPROVAL_ONLY` stops after the approval,
+    /// `CAIRNWORLD_REPEATS` varies the seed, `CAIRNWORLD_MEETING=woodcutters` meets a camp of
+    /// woodcutters instead of hidden bandits, `CAIRNWORLD_APPROVAL_ONLY` stops after the approval,
     /// and `CAIRNWORLD_FORCE_CHECK` sets the first check at that many seconds in whatever the GM
     /// chose, to see what it does when a check comes.
     async fn real_model_long_move_meets_a_party(model: &DeviceModel) {
@@ -5464,13 +5487,20 @@ mod tests {
             .and_then(|value| value.parse().ok())
             .unwrap_or(1);
         let (_, _, _, limits) = model.parts();
+        let woodcutters =
+            std::env::var("CAIRNWORLD_MEETING").is_ok_and(|kind| kind == "woodcutters");
+        let other = if woodcutters {
+            "Woodcutter 1"
+        } else {
+            "Bandit 1"
+        };
         for repeat in 0..repeats {
             let sampling = Sampling {
                 seed: model.sampling.seed.map(|seed| seed + repeat),
                 ..model.sampling.clone()
             };
             let (game, store, _db, first, second) = named_two_player_game_in(
-                meeting_on_the_way_scenario(),
+                meeting_on_the_way_scenario(woodcutters),
                 SharedModel(Arc::clone(&model.backend)),
                 limits,
                 sampling,
@@ -5503,7 +5533,7 @@ mod tests {
             .fetch_optional(&store.pool())
             .await
             .unwrap();
-            let groups = party_interaction_groups(&store).await;
+            let groups = party_interaction_groups(&store, other).await;
             println!(
                 "MEET #{repeat} approval {approval:?}: activity {activity:?} destination {destination:?} groups {groups:?}"
             );
@@ -5525,7 +5555,7 @@ mod tests {
                 .unwrap();
             }
             if std::env::var("CAIRNWORLD_APPROVAL_ONLY").is_err() {
-                follow_move_to_its_end(&game, &store, (&first, rowan, iris), repeat).await;
+                follow_move_to_its_end(&game, &store, (&first, rowan, iris), (other, repeat)).await;
             }
             game.shutdown().await.unwrap();
         }
@@ -5559,7 +5589,7 @@ mod tests {
         game: &Arc<Game<SharedModel>>,
         store: &Store,
         (first, rowan, iris): (&PlayerAgent, i64, i64),
-        repeat: u64,
+        (other, repeat): (&str, u64),
     ) {
         for step in 0..6 {
             let due: Option<(i64, Option<i64>)> = sqlx::query_as(
@@ -5600,7 +5630,7 @@ mod tests {
             .await;
             println!(
                 "MEET #{repeat} step {step} after: groups {:?}",
-                party_interaction_groups(store).await
+                party_interaction_groups(store, other).await
             );
         }
     }
@@ -6016,12 +6046,6 @@ mod tests {
             "player speech",
             120,
             real_model_player_agent_says_what_the_player_says_and_stops(&model),
-        )
-        .await;
-        scenario(
-            "other tools",
-            120,
-            real_model_every_tool_can_be_called(&model),
         )
         .await;
         println!(
@@ -14550,115 +14574,8 @@ mod tests {
         ]
     }
 
-    /// Tools the other real-model scenarios call themselves: the GM turns and the intervention
-    /// check (every GM turn ends with a narrate tool), the player routing and the regrouping check.
-    const TOOLS_WITH_THEIR_OWN_SCENARIOS: [&str; 11] = [
-        "approve_action",
-        "intervention_check",
-        "narrate_group",
-        "narrate_actor_and_others",
-        "narrate_characters",
-        "narrate_nothing",
-        "split_group",
-        "move_to_group",
-        "speak",
-        "attempt",
-        "take",
-    ];
-
-    /// The tools no other scenario calls are each asked for by name in the context of the
-    /// agent that has them (all of them with `CAIRNWORLD_ALL_TOOLS`, for a change to how
-    /// tools reach the model), and a player asked whether they intervene who says they do
-    /// not mind does nothing. The model's production sampling with a fixed seed.
-    async fn real_model_every_tool_can_be_called(model: &DeviceModel) {
-        let kinds = one_request_per_kind_of_agent().await;
-        let mut wrong = Vec::new();
-        let mut tried = std::collections::BTreeSet::new();
-        let every_tool = std::env::var_os("CAIRNWORLD_ALL_TOOLS").is_some();
-        for (kind, base) in &kinds {
-            for tool in &base.tools {
-                // Each kind of agent is asked for its own tools, since a tool read next to a
-                // different set of tools (`end_turn` beside an NPC's `do_nothing`) may be called
-                // differently. A tool with a scenario of its own is called there.
-                if !tried.insert((*kind, tool.name.clone()))
-                    || (!every_tool && TOOLS_WITH_THEIR_OWN_SCENARIOS.contains(&tool.name.as_str()))
-                {
-                    continue;
-                }
-                let called = tools_called_when_asked_for(model, base, tool).await;
-                if called.first() != Some(&tool.name) {
-                    wrong.push(format!("{kind} {}: called {called:?}", tool.name));
-                }
-            }
-        }
-        let asked = &kinds
-            .iter()
-            .find(|(kind, _)| *kind == "asked player")
-            .expect("the asked player's request")
-            .1;
-        let chose = tool_chosen_by_asked_player(model, asked).await;
-        if chose.as_deref() != Some("do_nothing") {
-            wrong.push(format!(
-                "asked player who does not mind: chose {chose:?}, not do_nothing"
-            ));
-        }
-        assert!(wrong.is_empty(), "tool calls went wrong: {wrong:#?}");
-    }
-
-    /// The tools the model calls when told to call this one, in the agent's own context.
-    async fn tools_called_when_asked_for(
-        model: &DeviceModel,
-        base: &crate::llm::Request,
-        tool: &crate::llm::ToolDefinition,
-    ) -> Vec<String> {
-        let mut request = base.clone();
-        request.sampling = model.sampling.clone();
-        // Only the agent's standing instructions: its earlier conversation would
-        // pull the choice toward what that conversation was about.
-        request
-            .messages
-            .retain(|message| message.role == Role::System);
-        request.messages.push(Message::text(
-            Role::User,
-            format!(
-                "Call the `{}` tool now ({}). Action 1 is presented, and groups 1 and 2 are at this location.",
-                tool.name, tool.description
-            ),
-        ));
-        let response = model
-            .backend
-            .complete(request, |_| {})
-            .await
-            .expect("the model answers");
-        match response.content {
-            Content::ToolCalls(calls) => calls.into_iter().map(|call| call.name).collect(),
-            Content::Text(_) => vec![],
-        }
-    }
-
-    /// The tool an asked player picks when they say they do not mind.
-    async fn tool_chosen_by_asked_player(
-        model: &DeviceModel,
-        asked: &crate::llm::Request,
-    ) -> Option<String> {
-        let mut request = asked.clone();
-        request.sampling = model.sampling.clone();
-        request
-            .messages
-            .push(Message::text(Role::User, "I don't mind. Let him take it."));
-        let response = model
-            .backend
-            .complete(request, |_| {})
-            .await
-            .expect("the model answers");
-        match response.content {
-            Content::ToolCalls(calls) => calls.first().map(|call| call.name.clone()),
-            Content::Text(_) => None,
-        }
-    }
-
     #[tokio::test]
-    async fn the_capture_for_the_every_tool_scenario_finds_all_four_kinds_of_agent() {
+    async fn each_kind_of_agent_is_offered_its_tools() {
         let kinds = one_request_per_kind_of_agent().await;
         let counts: Vec<(&str, usize)> = kinds
             .iter()
@@ -14678,13 +14595,6 @@ mod tests {
             &model.backend,
         )
         .await;
-    }
-
-    #[tokio::test]
-    #[ignore = "needs a CUDA GPU"]
-    async fn every_tool_can_be_called() {
-        let model = DeviceModel::load().await;
-        real_model_every_tool_can_be_called(&model).await;
     }
 
     async fn real_model_opening_reaches_a_stored_player_reply(model: &DeviceModel) {

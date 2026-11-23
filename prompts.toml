@@ -167,7 +167,7 @@ description = "Approve the presented move by its id, saying where the character 
 
 [gm.tools.approve_move.arguments]
 action_id = "The visible action id to approve."
-position = "Where the character is once the move is over."
+position = "The move's destination: where the character is when the whole move is over."
 seconds = "How long it takes, in seconds: 60 is a minute, 3600 an hour, 86400 a day. At least 10."
 check_for = "Anything on the move's path you must look at when you check on it, such as another group lying on it; say so if the way is clear."
 check_after_minutes = "Minutes after the move begins at which you are asked to look in on it, where that lies on its path; the move's full length if the way is clear."

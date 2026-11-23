@@ -9,7 +9,7 @@ a merged real-model scenario that calls every tool. Kept but off: two optional c
 text, -31%, changed the player agent's choices). Results and costs are in
 experiments/0006-context-size.md. To resume: find which change in the text rendering (type names,
 description position, parameter lines) altered the player agent's choices, one change at a time with no
-description edits, using `every_tool_can_be_called` and `CAIRNWORLD_CHAT_TEMPLATE`; then the scene
+description edits, using the real-request device scenarios and `CAIRNWORLD_CHAT_TEMPLATE`; then the scene
 packet. Every tool stays visible to the agent that can call it, so it can plan ahead (user, 2026-10-29);
 reduce definition overhead without restricting tool visibility.
 

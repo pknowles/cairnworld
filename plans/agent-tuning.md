@@ -188,8 +188,8 @@ Next to try, one at a time: those refused calls, one seed, and the summary's und
 
 Trims made: character creation ends at the GM opening (the GM-take coverage is in the GM and
 intervention scenarios), committed-take cases share the player-routing scenario, the compaction
-conversation has one plain turn, and tools that other scenarios call are left out of the
-tool-interface scenario unless `CAIRNWORLD_ALL_TOOLS` is set. Not yet timed on an idle GPU:
+conversation has one plain turn, and the scenario that asked the model to call each tool by name
+was removed (no real game asks that; tools are exercised by the real requests of the other scenarios). Not yet timed on an idle GPU:
 the untrimmed suite was about 270 seconds of device scenarios plus 25 seconds of scripted tests, and a
 run on a busy GPU took 467 seconds, so judge it from `nvidia-smi` showing the GPU idle.
 
@@ -280,6 +280,9 @@ start), which alone kept the GM from noticing them. Then, one cause at a time:
   separate tool alone (0 of 8) had not moved it.
 - At the check the GM only narrated until the request said to apply what has changed with its tools;
   then it said how far the character got with `update_position` in 8 of 8.
+- `approve_move`'s `position` described as "where the character is when the whole move is over" (was
+  "once the move is over") gave the destination as the end position in 8 of 11 runs, against about
+  4 of 12 before; about a quarter are still wrong.
 Open: it never merges the character's group with the group it meets (0 of 8), even when its narration
 says the bandits are within reach (the scenario says so); that is the same gap as the one above
 ("the GM does not turn now in range of another group into a merge"), not specific to checks. It also
