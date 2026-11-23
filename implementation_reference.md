@@ -641,7 +641,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `target/tmp/test-databases`, named `<test name>.<prefix>-<n>.test.sqlite`, apart from
   production's `cairnworld.sqlite`. A test's earlier file is replaced when that test runs again, a
   failing test's stays with a `.failed` marker beside it and every recorded inference in it, and
-  a passing test removes its own where the system allows. `scripts/run-tests.sh` keeps
+  a passing test removes its own where the system allows. `TestDatabase::new` copies a template
+  with every migration applied (`template-<hash of the migrations>.sqlite`, built once and reused
+  across runs) instead of migrating per test, which took the unit suite from 252 s to 7 s;
+  `TestDatabase::unmigrated` gives migration tests an empty path. `scripts/run-tests.sh` keeps
   `target/tmp/build.log` and `target/tmp/test.log`.
 
 ## Web play (design.md: Web server and UI; Auth)
@@ -1064,8 +1067,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   requires the built package and Chrome). Each script is timed (no limit of
   ours; Playwright's own waits report a stuck page by name);
   `CAIRNWORLD_BROWSER_ONLY=check_a.cjs,check_b.cjs` runs just those scripts.
-  Rust supplies the production `GamePage`,
-  `GameLoading`, page shell, loader and assets, plus a real store/session/router
+  Rust supplies the production `GamePage`, page shell, loader and assets, plus a real store/session/router
   for inspection. `scripts/browser_check.cjs` shares browser startup and error
   handling across the loading, player-chat, Developer Mode and world-detail
   scripts. Its `forward()` proxy relays a real incoming request's method,

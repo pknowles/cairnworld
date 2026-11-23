@@ -1,22 +1,16 @@
 const { createServer } = require("node:http");
-const { forward, checkBrowser } = require("./browser_check.cjs");
+const { forward, forwardWebSockets, checkBrowser } = require("./browser_check.cjs");
 
-let ready = false;
+// A hydrated page loads without a console error or a failed request (browser_check.cjs fails the script on
+// either). The landing page's island reads its worlds as soon as its socket opens, which only happens once the
+// wasm has run, so seeing that request is seeing the page hydrate.
 const server = createServer((request, response) => {
-  if (request.url === "/game-status") {
-    ready = true;
-    response.writeHead(204);
-    return response.end();
-  }
-  if (request.url === "/" && ready) {
-    response.writeHead(200, { "content-type": "text/html" });
-    return response.end("<!doctype html><p id=ready>hydration reloaded after game-ready response</p>");
-  }
-  forward(request, response, request.url === "/" ? "/browser/loading" : request.url)
-    .catch(error => server.emit("error", error));
+  forward(request, response).catch(error => server.emit("error", error));
 });
+server.on("upgrade", forwardWebSockets(server, "/changes/ws"));
 
 checkBrowser(server, async (tab, port) => {
+  const hydrated = tab.waitForResponse(response => new URL(response.url()).pathname === "/worlds/list");
   await tab.goto(`http://127.0.0.1:${port}/`);
-  await tab.locator("#ready").waitFor();
+  await hydrated;
 }).catch(error => { console.error(error); process.exitCode = 1; });

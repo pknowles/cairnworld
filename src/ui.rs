@@ -94,6 +94,8 @@ pub enum ServerEvent {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChatActivity {
+    /// The model is still loading, so the game cannot answer yet.
+    StartingGame,
     WorldBeingCreated,
     PreparingOpening,
     Responding,
@@ -2286,82 +2288,6 @@ fn fetch_json<T: serde::de::DeserializeOwned + 'static>(
     });
 }
 
-/// Waits once for the server's model lifecycle transition, then reloads into
-/// the server-rendered game page with its stored history.
-#[island]
-pub fn GameLoading() -> impl IntoView {
-    let message = RwSignal::new("Preparing the game world…".to_string());
-
-    #[cfg(feature = "hydrate")]
-    wait_for_game(message);
-
-    view! {
-        <main class="min-h-dvh bg-base-200 p-4 sm:p-8">
-            <section class="card mx-auto max-w-xl bg-base-100 shadow-xl">
-                <div class="card-body">
-                    <h1 class="card-title text-2xl">"Cairnworld"</h1>
-                    <span class="loading loading-spinner loading-md text-primary" aria-hidden="true"></span>
-                    <p role="status">{move || message.get()}</p>
-                </div>
-            </section>
-        </main>
-    }
-}
-
-#[cfg(feature = "hydrate")]
-fn wait_for_game(message: RwSignal<String>) {
-    let Some(window) = web_sys::window() else {
-        message.set("Could not start the game-ready check: no browser window is available.".into());
-        return;
-    };
-    let request = window.fetch_with_str("/game-status");
-    spawn_local(async move {
-        let response = match JsFuture::from(request).await {
-            Ok(response) => match response.dyn_into::<WebResponse>() {
-                Ok(response) => response,
-                Err(_) => {
-                    message
-                        .set("The game-ready check returned an invalid browser response.".into());
-                    return;
-                }
-            },
-            Err(error) => {
-                message.set(format!(
-                    "Could not check whether the game is ready: {error:?}"
-                ));
-                return;
-            }
-        };
-        if response.ok() {
-            if let Err(error) = window.location().reload() {
-                message.set(format!(
-                    "The game is ready, but this page could not reload: {error:?}"
-                ));
-            }
-        } else {
-            let status = response.status();
-            let body = match response.text() {
-                Ok(body) => body,
-                Err(error) => {
-                    message.set(format!(
-                        "The game could not start (HTTP {status}); obtaining the server error failed: {error:?}"
-                    ));
-                    return;
-                }
-            };
-            match JsFuture::from(body).await {
-                Ok(body) => message.set(format!(
-                    "The game could not start (HTTP {status}): {}",
-                    body.as_string().unwrap_or_else(|| "the server returned a non-text error".into())
-                )),
-                Err(error) => message.set(format!(
-                    "The game could not start (HTTP {status}); reading the server error failed: {error:?}"
-                )),
-            }
-        }
-    });
-}
-
 #[island]
 pub fn PlayerChat(
     world_id: i64,
@@ -2878,6 +2804,7 @@ fn chat_status_line(
 
 fn chat_activity_text(activity: ChatActivity) -> &'static str {
     match activity {
+        ChatActivity::StartingGame => "The game is starting: its model is still loading…",
         ChatActivity::WorldBeingCreated => {
             "This world is still being created. You can start once it is ready."
         }

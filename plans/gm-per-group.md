@@ -374,9 +374,9 @@ before its fix.
   worlds. Each view is its own slice with its own check; the signal is the first slice.
 - The game page is never a loading page. `game_page` always renders the real page; the game socket upgrades at
   once, sends the "starting" activity while the model loads, then runs the session; if the model failed to load it
-  sends the error and closes. The loading page, its `/game-status` route and its reload are removed. Checks: the
-  real page opens while the game is loading, the socket says starting and then reports the model's failure, and the
-  chat shows the starting activity and takes input once the game can act.
+  sends the error and closes. The loading page, its `/game-status` route and its reload are removed. Checks (server
+  tests): the real page opens while the game is loading, and the socket says starting and then reports the model's
+  failure. The chat's display of the starting activity is the same activity line every other activity uses.
 - The graph shows where a chat is. From a chat's history, a control scrolls the graph to that chat,
   loading older pages until it is drawn and showing progress. The user expects this to be easy; if it is
   hard, the graph's foundations are wrong and are refactored first (user, 2026-11-21).

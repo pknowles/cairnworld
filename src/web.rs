@@ -12,8 +12,8 @@ use axum::{
     routing::{get, post},
 };
 use cairnworld::ui::{
-    ChatActivity, ChatEntry, ChatRole, ChatTranscript, ClientEvent, GameLoading,
-    GenerationProgressPanel, LandingWorlds, PlayerChat, ServerEvent, WorldInspector, WorldPageLive,
+    ChatActivity, ChatEntry, ChatRole, ChatTranscript, ClientEvent, GenerationProgressPanel,
+    LandingWorlds, PlayerChat, ServerEvent, WorldInspector, WorldPageLive,
 };
 use hydration_context::SsrSharedContext;
 use leptos::prelude::*;
@@ -249,7 +249,6 @@ fn router(app: App, sessions: SqliteStore, secure_cookies: bool) -> Router {
         .route("/", get(landing))
         .route("/auth/google", get(begin_login))
         .route("/auth/google/callback", get(finish_login))
-        .route("/game-status", get(game_status))
         .route("/logout", post(logout))
         .route("/profile", post(update_display_name))
         .route("/worlds", post(create_bread_thief_world))
@@ -1444,41 +1443,26 @@ async fn accept_invitation(
     Ok(Redirect::to(&format!("/world/{}", member.world_id)))
 }
 
+/// The game page is the real page at once, whether or not the model has loaded: the chat says the game is starting
+/// until the socket reports it can act.
 async fn game_page(
     State(app): State<App>,
     session: Session,
     Path((world_id, character_id)): Path<(i64, i64)>,
-) -> Result<axum::response::Response, WebError> {
+) -> Result<Html<String>, WebError> {
     let member = active_player_character(&app.store, &session, world_id, character_id).await?;
-    Ok(Html(match app.game.availability().await {
-        GameAvailability::Loading => {
-            render_page("Cairnworld", true, || view! { <GameLoadingPage/> })
-        }
-        GameAvailability::Ready(_) => {
-            let history = app.store.player_chat(&member).await?;
-            let developer_mode = app
-                .store
-                .world(world_id)
-                .await?
-                .with_context(|| format!("active membership references missing world {world_id}"))?
-                .developer_mode;
-            render_page(
-                "Cairnworld",
-                true,
-                move || view! { <GamePage world_id=member.world_id character_id=member.character_id history=history developer_mode/> },
-            )
-        }
-        GameAvailability::Failed(error) => return Err(WebError::unavailable(error)),
-    })
-    .into_response())
-}
-
-async fn game_status(State(app): State<App>) -> Result<StatusCode, WebError> {
-    match app.game.wait_until_ready().await {
-        GameAvailability::Ready(_) => Ok(StatusCode::NO_CONTENT),
-        GameAvailability::Failed(error) => Err(WebError::unavailable(error)),
-        GameAvailability::Loading => unreachable!("GameLoad waits until it leaves Loading"),
-    }
+    let history = app.store.player_chat(&member).await?;
+    let developer_mode = app
+        .store
+        .world(world_id)
+        .await?
+        .with_context(|| format!("active membership references missing world {world_id}"))?
+        .developer_mode;
+    Ok(Html(render_page(
+        "Cairnworld",
+        true,
+        move || view! { <GamePage world_id=member.world_id character_id=member.character_id history=history developer_mode/> },
+    )))
 }
 
 async fn game_socket(
@@ -1494,16 +1478,55 @@ async fn game_socket(
         user_id = member.user_id,
         "player chat websocket requested"
     );
-    let game = match app.game.availability().await {
-        GameAvailability::Loading => {
-            return Err(WebError::unavailable("game model is still loading"));
-        }
-        GameAvailability::Ready(game) => game,
-        GameAvailability::Failed(error) => return Err(WebError::unavailable(error)),
-    };
     let stream = app.game.open_stream();
-    Ok(websocket
-        .on_upgrade(move |socket| play(socket, game, stream, member, cursor.after_message_id)))
+    let game_load = app.game.clone();
+    Ok(websocket.on_upgrade(move |mut socket| async move {
+        let mut stream = stream;
+        let Some(game) = game_when_ready(&mut socket, &game_load, &mut stream).await else {
+            return;
+        };
+        play(socket, game, stream, member, cursor.after_message_id).await
+    }))
+}
+
+/// The game once its model is loaded. While it loads the page is already open: it is told the game is starting
+/// and the connection waits. `None` ends the connection, after telling the player why: the model failed to load,
+/// or the server is stopping.
+async fn game_when_ready(
+    socket: &mut WebSocket,
+    game_load: &GameLoad,
+    stream: &mut OpenStream,
+) -> Option<Arc<Game<MistralRsBackend>>> {
+    let mut starting = false;
+    let availability = loop {
+        match game_load.availability().await {
+            GameAvailability::Loading if !starting => {
+                starting = true;
+                let event = ServerEvent::Activity {
+                    activity: ChatActivity::StartingGame,
+                };
+                send_event(socket, &event).await.ok()?;
+            }
+            GameAvailability::Loading => {
+                tokio::select! {
+                    _ = game_load.wait_until_ready() => {}
+                    _ = stream.stopped() => {
+                        let _ = send_event(socket, &ServerEvent::Stopping).await;
+                        return None;
+                    }
+                }
+            }
+            ready_or_failed => break ready_or_failed,
+        }
+    };
+    match availability {
+        GameAvailability::Ready(game) => Some(game),
+        GameAvailability::Failed(message) => {
+            let _ = send_event(socket, &ServerEvent::Error { message }).await;
+            None
+        }
+        GameAvailability::Loading => unreachable!("the loop above only leaves once not loading"),
+    }
 }
 
 #[derive(Deserialize)]
@@ -2211,11 +2234,6 @@ fn player_chat_entries(history: Vec<PlayerChatEntry>) -> Vec<ChatEntry> {
         .collect()
 }
 
-#[component]
-fn GameLoadingPage() -> impl IntoView {
-    view! { <GameLoading/> }
-}
-
 struct WebError {
     status: StatusCode,
     error: anyhow::Error,
@@ -2239,13 +2257,6 @@ impl WebError {
     fn forbidden(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::FORBIDDEN,
-            error: anyhow::anyhow!(message.into()),
-        }
-    }
-
-    fn unavailable(message: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::SERVICE_UNAVAILABLE,
             error: anyhow::anyhow!(message.into()),
         }
     }
@@ -3094,12 +3105,6 @@ mod tests {
                 }),
             )
             .route("/browser/render", post(render_browser_page))
-            .route(
-                "/browser/loading",
-                get(|| async {
-                    Html(render_page("Cairnworld", true, || view! { <GameLoading/> }))
-                }),
-            )
             // Moves the world being made on one step and announces it, as its worker would.
             .route(
                 "/browser/generation/advance",
@@ -3505,6 +3510,124 @@ mod tests {
 
     async fn test_app_with_game() -> (Router, Store, crate::store::TestDatabase, GameLoad) {
         test_app_with_options(false).await
+    }
+
+    /// A world owned by a new user with its one player character, and that user's cookie.
+    async fn owner_with_character(app: &Router, store: &Store) -> (i64, i64, String) {
+        let owner = store
+            .find_or_create_user("owner@example.test", "Owner")
+            .await
+            .unwrap();
+        let cookie = session_cookie(store, owner.id).await;
+        assert_eq!(
+            request(app, "POST", "/worlds", Some(&cookie)).await,
+            StatusCode::SEE_OTHER
+        );
+        let world_id = store.owned_worlds(owner.id).await.unwrap()[0].id;
+        let character_id = store.world_members(world_id).await.unwrap()[0].characters[0].id;
+        (world_id, character_id, cookie)
+    }
+
+    /// The page opens whether or not the model has loaded: it is never a separate loading page.
+    #[tokio::test]
+    async fn the_game_page_is_the_real_page_while_the_model_is_still_loading() {
+        let (app, store, _db, game) = test_app_with_game().await;
+        assert!(matches!(
+            game.availability().await,
+            GameAvailability::Loading
+        ));
+        let (world_id, character_id, cookie) = owner_with_character(&app, &store).await;
+        let (status, html) = page(
+            &app,
+            &format!("/world/{world_id}/characters/{character_id}/play"),
+            &cookie,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            html.contains("id=\"chat\"") && html.contains("id=\"message\""),
+            "{html}"
+        );
+    }
+
+    /// One server frame of a websocket, unmasked as a server sends them; `None` once the server closes it.
+    async fn websocket_text(stream: &mut tokio::net::TcpStream) -> Option<String> {
+        use tokio::io::AsyncReadExt;
+        let mut header = [0u8; 2];
+        stream.read_exact(&mut header).await.ok()?;
+        if header[0] & 0x0f == 0x8 {
+            return None;
+        }
+        assert_eq!(header[0] & 0x0f, 0x1, "a text frame");
+        let length = match header[1] & 0x7f {
+            126 => {
+                let mut extended = [0u8; 2];
+                stream.read_exact(&mut extended).await.ok()?;
+                usize::from(u16::from_be_bytes(extended))
+            }
+            127 => panic!("a frame this large is not expected"),
+            short => usize::from(short),
+        };
+        let mut payload = vec![0u8; length];
+        stream.read_exact(&mut payload).await.ok()?;
+        Some(String::from_utf8(payload).unwrap())
+    }
+
+    /// The chat opens while the model loads: the player is told the game is starting, and told why if it never does.
+    #[tokio::test]
+    async fn the_game_socket_says_the_game_is_starting_then_reports_a_model_that_failed_to_load() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (app, store, _db, game) = test_app_with_game().await;
+        let (world_id, character_id, cookie) = owner_with_character(&app, &store).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let handshake = [
+            format!("GET /world/{world_id}/characters/{character_id}/ws HTTP/1.1"),
+            format!("Host: {address}"),
+            "Upgrade: websocket".to_string(),
+            "Connection: Upgrade".to_string(),
+            "Sec-WebSocket-Version: 13".to_string(),
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==".to_string(),
+            format!("Cookie: {cookie}"),
+            String::new(),
+            String::new(),
+        ]
+        .join("\r\n");
+        stream.write_all(handshake.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        while !response.ends_with(b"\r\n\r\n") {
+            response.push(stream.read_u8().await.unwrap());
+        }
+        assert!(
+            String::from_utf8_lossy(&response).starts_with("HTTP/1.1 101"),
+            "the socket opens while the model loads: {}",
+            String::from_utf8_lossy(&response)
+        );
+
+        let starting = websocket_text(&mut stream).await.expect("the first frame");
+        assert!(
+            matches!(
+                serde_json::from_str::<ServerEvent>(&starting).unwrap(),
+                ServerEvent::Activity {
+                    activity: ChatActivity::StartingGame
+                }
+            ),
+            "{starting}"
+        );
+        game.finish(|| Err(anyhow::anyhow!("model startup failed")))
+            .await;
+        let failure = websocket_text(&mut stream).await.expect("the failure");
+        match serde_json::from_str::<ServerEvent>(&failure).unwrap() {
+            ServerEvent::Error { message } => assert!(message.contains("model startup failed")),
+            other => panic!("expected the model's failure, got {other:?}"),
+        }
+        assert!(
+            websocket_text(&mut stream).await.is_none(),
+            "the connection ends after saying why"
+        );
     }
 
     #[tokio::test]
@@ -4342,14 +4465,14 @@ mod tests {
 
     #[test]
     fn hydrated_pages_load_the_wasm_file_emitted_by_cargo_leptos() {
-        let html = render_page("Cairnworld", true, || view! { <GameLoadingPage/> });
+        let html = render_page("Cairnworld", true, || view! { <main></main> });
         assert!(html.contains("/pkg/cairnworld.wasm"));
         assert!(!html.contains("/pkg/cairnworld_bg.wasm"));
     }
 
     #[test]
     fn hydrated_page_explains_when_the_live_chat_cannot_start_without_javascript() {
-        let html = render_page("Cairnworld", true, || view! { <GameLoadingPage/> });
+        let html = render_page("Cairnworld", true, || view! { <main></main> });
         assert!(html.contains("Cairnworld's live chat requires JavaScript"));
     }
 
