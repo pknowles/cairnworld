@@ -159,6 +159,54 @@ impl Drop for ScratchDir {
     }
 }
 
+/// An empty database with every migration applied, named by the migrations it holds so a changed
+/// migration makes a new one. Running 33 migrations took a quarter of a second per test and slowed
+/// down further when tests ran at once, so tests copy this instead. Built once, by whichever test
+/// needs it first, in a file other test processes can reuse.
+#[cfg(test)]
+fn migrated_template(directory: &std::path::Path) -> &'static std::path::Path {
+    use std::hash::{Hash, Hasher};
+    static TEMPLATE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    TEMPLATE.get_or_init(|| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for migration in sqlx::migrate!("./migrations").iter() {
+            (migration.version, &*migration.checksum).hash(&mut hasher);
+        }
+        let template = directory.join(format!("template-{:016x}.sqlite", hasher.finish()));
+        if template.exists() {
+            return template;
+        }
+        for entry in std::fs::read_dir(directory).expect("listing test databases") {
+            let entry = entry.expect("reading a test database entry").path();
+            if entry
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("template-"))
+            {
+                // A template for older migrations, or another process's unfinished one.
+                let _ = std::fs::remove_file(entry);
+            }
+        }
+        let building = directory.join(format!("template-building-{}.sqlite", std::process::id()));
+        let built = building.clone();
+        // Its own thread and runtime: the test that needs this is already inside one.
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("building the template's runtime")
+                .block_on(async {
+                    let store = Store::open(&built).await.expect("migrating the template");
+                    store.pool.close().await;
+                })
+        })
+        .join()
+        .expect("migrating the template");
+        std::fs::rename(&building, &template).expect("publishing the migrated template");
+        template
+    })
+}
+
 /// A database for one test, kept apart from production's (`cairnworld.sqlite`) by its directory
 /// and its `.test.sqlite` name, which carries the test's own name. A failing test's stays, marked
 /// by a `.failed` file beside it, with every recorded inference, until that test runs again. A
@@ -170,7 +218,20 @@ pub(crate) struct TestDatabase {
 
 #[cfg(test)]
 impl TestDatabase {
+    /// A database with every migration applied.
     pub(crate) fn new(prefix: &str) -> Self {
+        let database = Self::unmigrated(prefix);
+        let directory = database
+            .path
+            .parent()
+            .expect("a test database has a directory");
+        std::fs::copy(migrated_template(directory), &database.path)
+            .expect("copying the migrated template");
+        database
+    }
+
+    /// A path where no database exists yet, for tests that apply migrations themselves.
+    pub(crate) fn unmigrated(prefix: &str) -> Self {
         use std::{cell::Cell, sync::Once};
         thread_local! {
             static OPENED_BY_THIS_TEST: Cell<u64> = const { Cell::new(0) };
@@ -6265,9 +6326,14 @@ mod tests {
         super::TestDatabase::new("store-test")
     }
 
+    /// For tests that apply migrations one at a time.
+    fn unmigrated_database() -> super::TestDatabase {
+        super::TestDatabase::unmigrated("store-test")
+    }
+
     #[tokio::test]
     async fn compaction_consolidation_migration_replaces_legacy_notice_schema() {
-        let db = database();
+        let db = unmigrated_database();
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(
@@ -6324,7 +6390,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_message_action_migration_keeps_which_action_each_speech_message_shows() {
-        let db = database();
+        let db = unmigrated_database();
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(
@@ -6383,7 +6449,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_response_source_migration_turns_speech_calls_into_the_messages_npcs_received() {
-        let db = database();
+        let db = unmigrated_database();
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(
@@ -6470,7 +6536,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_collection_rename_keeps_pending_npc_work() {
-        let db = database();
+        let db = unmigrated_database();
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(
@@ -6527,7 +6593,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_speech_batch_migration_keeps_every_utterance() {
-        let db = database();
+        let db = unmigrated_database();
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(
