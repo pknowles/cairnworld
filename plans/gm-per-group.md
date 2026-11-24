@@ -4,7 +4,7 @@ Pending remaining implementation and verification; not a completed plan.
 Done: Developer Mode's history in layers on the server (`store/chat_history.rs`: a
 player, NPC or role agent's one chat; `store/history_path.rs`: a GM's path across
 chats, composed on it) and in the browser (`ui/history.rs`'s list and linear view,
-`ui/gm_history.rs`'s crossing rows), with both-end paging, scroll anchoring, a deep
+`ui/gm_history.rs`'s junction rows), with both-end paging, scroll anchoring, a deep
 link to an entry, and an open history updating in place when the world changes; the
 stacked sections and the old per-agent raw-history API are removed; from a GM chat's
 history, "Show in graph" scrolls the graph to where that chat is, loading older pages
@@ -200,11 +200,11 @@ wide graph shows a need.
   `TileInner` draws them). Where a line crosses a lane, the lane is broken around the crossing, which
   Sapling draws the same way, so two edges are not mistaken for a junction. Every cell writes its joins
   onto its SVG group, so the lanes can be traced from the page itself.
-- Group containers are computed from the loaded nodes' group IDs, so they continue across page edges even
-  if their chats are interleaved: one bar for each group in a strip beside the drawing, from the group's
-  newest loaded chat to its oldest, in the group's colour; bars whose lines overlap take different tracks.
-  The chats' dots and the group's entry in the list of groups use the same colour. A name belongs only to
-  the object storing it: it is listed once with the group, not repeated on every chat.
+- Groups are shown by colour (user, 2026-11-23): every chat's dot is grey and each line is in the colour of
+  the group that travels along it (`chat_graph_state::edge_group`), found by following each chat's lanes
+  down the drawn cells (`chat_graph_layout::trace`), so a group can be followed across page edges and
+  interleaved chats. There is no strip of group bars. A name belongs only to the object storing it: each
+  chat's label names its group.
 - A page response is drawn only if no refresh happened since it was asked for. Each refresh counts a
   generation, so an older page still in flight when the developer refreshes cannot be drawn into the new
   graph.
@@ -418,7 +418,8 @@ Pages of 50, median of 15 runs, on a development machine, with the real queries 
 | Bounded work | Compare early/late pages of a long narrow graph and a wide graph, including many interleaved foreign-world chats. Record SQL plans/rows, response bytes, loaded row memory, SVG size and elapsed work. Pages come without prefix replay or transcript fetches. Scrolling the graph to a chat opened from a link is a separate, cancellable operation. |
 | History page seams | Use tiny pages through empty chats and both sides of a merge, summary/failed-inference markers and repeated equal text with different IDs. Assert the chosen path/cuts and exactly the expected entry IDs, then reverse direction. No automatic ancestor-union traversal or pane reset. |
 | Browser scroll and live data | Scroll far in both directions, expand summaries and choose another fork. Preserve the visible entry and draft, ignore late requests for old selections, and update a running inference in place. New chats appear with no button, no chat already drawn changes lane, and a graph scrolled down keeps what is on screen where it is. |
-| Opening from a link, and containers | Open a message in a chat the graph has not loaded directly, then scroll both ways. The graph scrolls to that chat, loading pages with progress. Group containers/labels continue accurately across page edges without repeating a group name on each chat. |
+| Opening from a link, and line colours | Open a message in a chat the graph has not loaded directly, then scroll both ways. The graph scrolls to that chat, loading pages with progress. Line colours and labels continue accurately across page edges; after a split each line is the colour of the group it leads to, into a merge the colour of the group it comes from. |
+| Junctions | A split or merge in a history is a barrier: the chat before above it, the chat after below it, an arrow for each other chat listing the characters who go or come (empty only for a group's continuation with other characters), and the first chat lists its starting members. Each arrow opens the other chat at its own side. Hover reacts on every arrow. |
 | New data appears | For every view in the inventory (graph, agent list, object browser, history, turn, inference, and the pages outside Developer Mode): make new data while it is open and see it appear with no reload or button, the scroll position and the rest of the view unchanged. A view without this check is not done. |
 | Authorization | Wrong-world, malformed and over-limit page requests fail visibly. Every request rechecks membership and Developer Mode. No foreign chat/participant metadata is returned. |
 | Scope | Foreign-world or unrelated-agent ancestry and inspection requests fail without exposing private content. |

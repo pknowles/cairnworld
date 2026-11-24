@@ -165,7 +165,7 @@ impl Cell {
         paths.join(" ")
     }
 
-    /// The same lines, each with the name of its join (`trace`'s `owner` keys), so each can be coloured as
+    /// The same lines, each with the name of its join (`trace`'s `edge` keys), so each can be coloured as
     /// the chat it belongs to.
     pub fn svg_segments(&self) -> Vec<(&'static str, String)> {
         let (w, h) = (f64::from(CELL_WIDTH), f64::from(CELL_HEIGHT));
@@ -258,10 +258,10 @@ pub fn grid(rows: &[ChatGraphRow]) -> Vec<Vec<Cell>> {
 pub struct Traced {
     pub sources: BTreeMap<i64, BTreeSet<i64>>,
     pub open_lanes: usize,
-    /// The chat whose lane each join of the drawing belongs to, keyed by line, column and join name
-    /// (`stub_up` and `stub_down` for a chat's own short lines). Where lanes of several chats run
-    /// together the one traced last owns the join.
-    pub owner: BTreeMap<(usize, usize, &'static str), i64>,
+    /// The edge each join of the drawing belongs to, as `(newer chat, its older source)`, keyed by line,
+    /// column and join name (`stub_up` and `stub_down` for a chat's own short lines). Where the lanes of
+    /// several edges run together the one traced last owns the join.
+    pub edge: BTreeMap<(usize, usize, &'static str), (i64, i64)>,
     /// Joins that are drawn but that no chat's lane uses: a line that belongs to no edge.
     pub unused: Vec<(usize, usize, &'static str)>,
 }
@@ -280,7 +280,9 @@ struct Walk<'a> {
     origin: i64,
     reached: BTreeSet<i64>,
     open: usize,
-    owner: &'a mut BTreeMap<(usize, usize, &'static str), i64>,
+    edge: &'a mut BTreeMap<(usize, usize, &'static str), (i64, i64)>,
+    /// The joins followed from the origin's node to the cell being visited.
+    path: Vec<(usize, usize, &'static str)>,
     seen: BTreeSet<(usize, usize, Entered)>,
 }
 
@@ -307,8 +309,14 @@ impl Walk<'_> {
                     "a lane reached the node at line {y} column {x} where it has no line"
                 ));
             }
-            self.reached.insert(self.node_at[&(y, x)]);
-            self.owner.insert((y, x, "stub_up"), self.origin);
+            let source = self.node_at[&(y, x)];
+            self.reached.insert(source);
+            // The whole way from the origin to this chat is the edge between them.
+            let edge = (self.origin, source);
+            for join in &self.path {
+                self.edge.insert(*join, edge);
+            }
+            self.edge.insert((y, x, "stub_up"), edge);
             return Ok(());
         }
         let next = Self::continues(&cell, y, x, entered);
@@ -318,8 +326,11 @@ impl Walk<'_> {
             ));
         }
         for (join, (to_y, to_x, how)) in next {
-            self.owner.insert((y, x, join), self.origin);
+            // Until it reaches a chat, a line is only known to leave the origin.
+            self.edge.insert((y, x, join), (self.origin, self.origin));
+            self.path.push((y, x, join));
             self.visit(to_y, to_x, how)?;
+            self.path.pop();
         }
         Ok(())
     }
@@ -380,7 +391,7 @@ pub fn trace(rows: &[ChatGraphRow]) -> Result<Traced, String> {
     }
     let mut sources = BTreeMap::new();
     let mut open_lanes = 0;
-    let mut owner = BTreeMap::new();
+    let mut edge = BTreeMap::new();
     for (&(y, x), &chat) in &node_at {
         let mut walk = Walk {
             grid: &grid,
@@ -388,11 +399,12 @@ pub fn trace(rows: &[ChatGraphRow]) -> Result<Traced, String> {
             origin: chat,
             reached: BTreeSet::new(),
             open: 0,
-            owner: &mut owner,
+            edge: &mut edge,
+            path: vec![(y, x, "stub_down")],
             seen: BTreeSet::new(),
         };
         if grid[y][x].stub_down {
-            walk.owner.insert((y, x, "stub_down"), chat);
+            walk.edge.insert((y, x, "stub_down"), (chat, chat));
             walk.visit(y + 1, x, Entered::Top)?;
         }
         sources.insert(chat, walk.reached);
@@ -402,7 +414,7 @@ pub fn trace(rows: &[ChatGraphRow]) -> Result<Traced, String> {
     for (y, line) in grid.iter().enumerate() {
         for (x, cell) in line.iter().enumerate() {
             for join in cell.joins() {
-                if !owner.contains_key(&(y, x, join)) {
+                if !edge.contains_key(&(y, x, join)) {
                     unused.push((y, x, join));
                 }
             }
@@ -411,7 +423,7 @@ pub fn trace(rows: &[ChatGraphRow]) -> Result<Traced, String> {
     Ok(Traced {
         sources,
         open_lanes,
-        owner,
+        edge,
         unused,
     })
 }

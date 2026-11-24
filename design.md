@@ -553,6 +553,13 @@ characters join. The interaction group keeps its identity and points at its newe
 one chat, so an interaction group that changes often has a chain of GM agents, each taking no further turns once
 replaced.
 
+An interaction group with no characters is invalid, and no object stands for one (user_exerpts.md, 2026-11-23). The
+new chat of a changed interaction group is made once all of the GM's calls in a reply are applied, and only for an
+interaction group that still has characters; one left with none is retired and its closed chat, which recorded who
+was in it, is its last, so the inspector still shows who was there and no chat exists that no request will reach.
+A group emptied by one call of a reply and refilled by a later one continues with other characters, so an arrow
+in a junction can have no character travelling along it; it says the chat continues the group with whoever is in it.
+
 **Merge.** There is no separate merge tool. When `move_to_group` names every character of the GM's
 interaction group, that interaction group is emptied and retired and the destination interaction group gains its history. With a
 merge tool beside `move_to_group` the GM chose to merge the whole interaction group when one character joined
@@ -644,9 +651,9 @@ chats loading as the top is reached, new chats added at the bottom (followed onl
 bottom). It is named "GM chats", since only game master chats and their groups are in it. There is no
 separate list of groups and no strip of group bars: each chat's label names its group, every chat's dot is the
 same grey, and the lines are in the colour of their group, so a group can be followed down the drawing
-(user_exerpts.md, 2026-11-23). TODO (needs the user): a line takes the colour of the group of the chat it leaves
-toward its sources, so each branch of a split shows which group it leads to; where lanes run together one chat's
-colour shows. A label cut short by the width has its whole text as hover text. Game Masters are not in the agent
+(user_exerpts.md, 2026-11-23). A line between two chats is in the colour of the group the characters travelling along it
+end up in after a split (the newer chat's group) and of the group they come from into a merge (the older chat's
+group); between two chats of one group it is that group's colour (user_exerpts.md, 2026-11-23). A label cut short by the width has its whole text as hover text. Game Masters are not in the agent
 list: they are reached only through this graph, because a group's chat is not one agent's history.
 
 Anything that can be clicked reacts to the pointer in one way everywhere, and a history with nothing in it says
@@ -658,9 +665,7 @@ A GM's history shows where its path passes from one chat into the next as a barr
 after and who is in it, and across the middle an arrow for each other chat, to the right where a group left
 (a split) and from the right where a group arrived (a merge), listing the characters who go or come. Clicking
 an arrow opens that other chat at its own side of the barrier. Above the very first message of a history, the
-chat's starting members are listed. TODO (needs the user): a group left with no characters still gets a chat
-(the group may be refilled by a later call of the same reply); its arrow says that chat has no characters.
-
+chat's starting members are listed. 
 A player, NPC or role agent's history and a GM's history are two separate objects,
 each complete for its own case: a linear chat has no crossings and a GM's has them. Neither
 is bent to serve the other and neither is built on the other (no inheritance). Both are

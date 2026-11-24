@@ -16,9 +16,24 @@ pub struct DrawnChat {
     pub group_id: i64,
 }
 
-/// A group's colour, the same wherever the group appears: its dots and its container. Spread by multiplying by a number coprime with 360, so neighbouring ids differ.
+/// A group's colour, the same wherever the group appears: its lines and its junction blocks. Spread by multiplying by a number coprime with 360, so neighbouring ids differ.
 pub fn group_color(group_id: i64) -> String {
     format!("hsl({} 65% 55%)", (group_id * 47).rem_euclid(360))
+}
+
+/// The group a line between a chat and the older chat it continues is drawn in: the group that travels along
+/// it. After a split that is the newer chat's group (the older chat has several successors), into a merge it is
+/// the older chat's (the newer chat has several sources), and between two chats of one group it is that group.
+/// `groups` are the newer and older chat's; `counts` are how many chats the newer one continues and how many
+/// continue the older one.
+pub fn edge_group(groups: (i64, i64), counts: (usize, usize)) -> i64 {
+    let (newer, older) = groups;
+    let (sources_of_newer, successors_of_older) = counts;
+    if successors_of_older <= 1 && sources_of_newer > 1 {
+        older
+    } else {
+        newer
+    }
 }
 
 /// Who was in a chat. Player characters and NPCs are both characters: "3 characters: 2 PCs, 1 NPC".
@@ -409,6 +424,22 @@ mod tests {
             chat_label(&one),
             "chat 4  player side (group 2)  2 characters: 2 PCs, 0 NPCs"
         );
+    }
+
+    #[test]
+    fn a_line_is_in_the_colour_of_the_group_that_travels_along_it() {
+        // Between two chats of one group.
+        assert_eq!(edge_group((4, 4), (1, 1)), 4);
+        // After a split: the older chat has two successors; each line is the group it leads to.
+        assert_eq!(edge_group((4, 9), (1, 2)), 4);
+        assert_eq!(edge_group((7, 9), (1, 2)), 7);
+        // Into a merge: the newer chat has two sources; the line from the other group is that group's.
+        assert_eq!(edge_group((4, 4), (2, 1)), 4);
+        assert_eq!(edge_group((4, 7), (2, 1)), 7);
+        // Both at once: the split decides.
+        assert_eq!(edge_group((4, 9), (2, 2)), 4);
+        // A chat that moves its whole group to a new one: the group it ends up in.
+        assert_eq!(edge_group((8, 9), (1, 1)), 8);
     }
 
     #[test]

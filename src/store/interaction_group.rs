@@ -229,10 +229,17 @@ impl Store {
             .begin()
             .await
             .context("starting membership change transaction")?;
+        let mut continuations = Continuations::default();
         for change in accepted.changes {
-            Self::apply_change(&mut transaction, change, presence_seconds).await?;
+            Self::apply_change(
+                &mut transaction,
+                change,
+                presence_seconds,
+                &mut continuations,
+            )
+            .await?;
         }
-        Self::retire_empty_interaction_groups(&mut transaction, world_id).await?;
+        Self::finish_membership_changes(&mut transaction, world_id, continuations).await?;
         transaction
             .commit()
             .await
@@ -260,6 +267,7 @@ impl Store {
         transaction: &mut Transaction<'_, Sqlite>,
         change: tools::MembershipChange<WorldInteractionGroup>,
         presence_seconds: u64,
+        continuations: &mut Continuations,
     ) -> Result<()> {
         Self::apply_split(
             transaction,
@@ -267,6 +275,7 @@ impl Store {
             change.target_interaction_group_id,
             change.split,
             presence_seconds,
+            continuations,
         )
         .await
     }
@@ -414,7 +423,39 @@ impl Store {
         Self::replace_chat(transaction, interaction_group_id, &[]).await
     }
 
+    /// Close the interaction group's chat and make the one that continues it, together with the `joining`
+    /// chats.
     async fn replace_chat(
+        transaction: &mut Transaction<'_, Sqlite>,
+        interaction_group_id: i64,
+        joining: &[(i64, i64)],
+    ) -> Result<()> {
+        Self::close_chat(transaction, interaction_group_id).await?;
+        Self::open_chat(transaction, interaction_group_id, joining).await
+    }
+
+    /// Record who is in the interaction group's chat and that it was the interaction group's, unless an earlier
+    /// call of the same reply already did: a chat's participants are those it had when it was closed.
+    async fn close_chat(
+        transaction: &mut Transaction<'_, Sqlite>,
+        interaction_group_id: i64,
+    ) -> Result<()> {
+        let closed: bool = sqlx::query_scalar!(
+            "SELECT chat.interaction_group_name IS NOT NULL AS \"closed!: bool\" FROM interaction_group \
+             JOIN chat ON chat.id = interaction_group.chat_id WHERE interaction_group.id = ?",
+            interaction_group_id,
+        )
+        .fetch_one(&mut **transaction)
+        .await
+        .with_context(|| format!("loading interaction group {interaction_group_id}'s chat"))?;
+        if closed {
+            return Ok(());
+        }
+        Self::record_chat_label(transaction, interaction_group_id).await
+    }
+
+    /// Make the chat that continues the interaction group's closed chat, together with the `joining` chats.
+    async fn open_chat(
         transaction: &mut Transaction<'_, Sqlite>,
         interaction_group_id: i64,
         joining: &[(i64, i64)],
@@ -427,7 +468,6 @@ impl Store {
         .fetch_one(&mut **transaction)
         .await
         .with_context(|| format!("loading interaction group {interaction_group_id}'s chat"))?;
-        Self::record_chat_label(transaction, interaction_group_id).await?;
         let through = Self::settled_position(transaction, closed).await?;
         let sources: Vec<(i64, i64)> = std::iter::once((closed, through))
             .chain(joining.iter().copied())
@@ -442,6 +482,29 @@ impl Store {
         .await
         .with_context(|| format!("giving interaction group {interaction_group_id} its new chat"))?;
         Self::attach_chat(transaction, new_chat, interaction_group_id).await
+    }
+
+    /// Once a reply's calls are all applied: an interaction group left with no characters ends, and each
+    /// other one whose characters changed gets the chat that continues its closed chat.
+    pub(super) async fn finish_membership_changes(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+        continuations: Continuations,
+    ) -> Result<()> {
+        Self::retire_empty_interaction_groups(transaction, world_id).await?;
+        for (interaction_group_id, joining) in continuations.0 {
+            let retired: bool = sqlx::query_scalar!(
+                "SELECT retired_at IS NOT NULL AS \"retired!: bool\" FROM interaction_group WHERE id = ?",
+                interaction_group_id,
+            )
+            .fetch_one(&mut **transaction)
+            .await
+            .with_context(|| format!("loading interaction group {interaction_group_id}"))?;
+            if !retired {
+                Self::open_chat(transaction, interaction_group_id, &joining).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Record the interaction group's name and current characters on its current chat.
@@ -509,6 +572,7 @@ impl Store {
             None => None,
         };
         let mut transaction = self.pool.begin().await.unwrap();
+        let mut continuations = Continuations::default();
         let result = Self::apply_split(
             &mut transaction,
             source,
@@ -520,6 +584,7 @@ impl Store {
                 continue_with_character_id: None,
             },
             60,
+            &mut continuations,
         )
         .await;
         let result = match result {
@@ -527,7 +592,7 @@ impl Store {
             Err(error) if error.is::<Rejection>() => Err(rejection_text(&error)),
             Err(error) => panic!("applying a split failed: {error:#}"),
         };
-        Self::retire_empty_interaction_groups(&mut transaction, world_id)
+        Self::finish_membership_changes(&mut transaction, world_id, continuations)
             .await
             .unwrap();
         transaction.commit().await.unwrap();
@@ -545,10 +610,11 @@ impl Store {
         target: Option<WorldInteractionGroup>,
         split: tools::SplitInteractionGroup,
         presence_seconds: u64,
+        continuations: &mut Continuations,
     ) -> Result<()> {
         SplitPlan::check(transaction, interaction_group, target, split)
             .await?
-            .apply(transaction, presence_seconds)
+            .apply(transaction, presence_seconds, continuations)
             .await
     }
 
@@ -642,7 +708,7 @@ impl Store {
         transaction: &mut Transaction<'_, Sqlite>,
         interaction_group_id: i64,
     ) -> Result<()> {
-        Self::record_chat_label(transaction, interaction_group_id).await?;
+        Self::close_chat(transaction, interaction_group_id).await?;
         sqlx::query!(
             "UPDATE interaction_group SET retired_at = CURRENT_TIMESTAMP, name = name || ' (retired ' || id || ')' \
              WHERE id = ?",
@@ -817,6 +883,28 @@ impl InteractionGroupSite {
     }
 }
 
+/// The interaction groups whose chats a reply's calls closed, each with the chats that join the chat that
+/// continues it: made once every call is applied, since a group emptied by one call may be refilled by a later one
+/// or end, and an interaction group that ends has no use for a new chat.
+#[derive(Default)]
+pub(super) struct Continuations(std::collections::BTreeMap<i64, Vec<(i64, i64)>>);
+
+impl Continuations {
+    fn continue_chat(&mut self, interaction_group_id: i64, joining: &[(i64, i64)]) {
+        self.0
+            .entry(interaction_group_id)
+            .or_default()
+            .extend_from_slice(joining);
+    }
+
+    fn joining(&self, interaction_group_id: i64) -> Vec<(i64, i64)> {
+        self.0
+            .get(&interaction_group_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
 /// A split that passed every check, ready to write.
 struct SplitPlan {
     site: InteractionGroupSite,
@@ -898,31 +986,38 @@ impl SplitPlan {
         self,
         transaction: &mut Transaction<'_, Sqlite>,
         presence_seconds: u64,
+        continuations: &mut Continuations,
     ) -> Result<()> {
         let destination = self
-            .update_interaction_groups_and_chats(transaction)
+            .update_interaction_groups_and_chats(transaction, continuations)
             .await?;
         Store::move_characters(transaction, &self.leaving, destination).await?;
         self.settle_interaction_groups(transaction, destination, presence_seconds)
             .await
     }
 
-    /// Replace the chat of each interaction group whose characters change, while it still records who was
-    /// in it, and make the interaction group they end up in. An interaction group left with nobody stays until the whole
-    /// reply is applied, since a later call may move characters into it. Returns the interaction group the
-    /// characters end up in.
+    /// Close the chat of each interaction group whose characters change, while it still records who was
+    /// in it, and make the interaction group they end up in. Each closed chat is continued once the whole reply is
+    /// applied (`Continuations`), and only if its interaction group still has characters: an interaction group left
+    /// with nobody stays until then, since a later call may move characters into it. Returns the interaction group
+    /// the characters end up in.
     async fn update_interaction_groups_and_chats(
         &self,
         transaction: &mut Transaction<'_, Sqlite>,
+        continuations: &mut Continuations,
     ) -> Result<i64> {
         let source = self.interaction_group.id;
-        // An earlier call in the same reply may already have replaced the interaction group's chat.
+        // What the characters carry with them: the source's chat as it settled, and what an earlier call of the same
+        // reply already brought into the source.
         let source_chat = Store::current_chat(transaction, source).await?;
-        let leaving_from = (
+        let leaving_from: Vec<(i64, i64)> = std::iter::once((
             source_chat,
             Store::settled_position(transaction, source_chat).await?,
-        );
-        Store::replace_chat(transaction, source, &[]).await?;
+        ))
+        .chain(continuations.joining(source))
+        .collect();
+        Store::close_chat(transaction, source).await?;
+        continuations.continue_chat(source, &[]);
         if !self.remaining.is_empty() {
             Store::rename_interaction_group(
                 transaction,
@@ -934,7 +1029,8 @@ impl SplitPlan {
         }
         match &self.target {
             Some(target) => {
-                Store::replace_chat(transaction, target.id, &[leaving_from]).await?;
+                Store::close_chat(transaction, target.id).await?;
+                continuations.continue_chat(target.id, &leaving_from);
                 Store::rename_interaction_group(
                     transaction,
                     self.site.world_id,
@@ -946,7 +1042,7 @@ impl SplitPlan {
             }
             None => {
                 self.site
-                    .spawn_named(transaction, &self.leave_name, &[leaving_from])
+                    .spawn_named(transaction, &self.leave_name, &leaving_from)
                     .await
             }
         }

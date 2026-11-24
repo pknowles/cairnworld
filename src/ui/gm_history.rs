@@ -126,20 +126,11 @@ fn CrossingRow(
             let ChatLink {
                 chat,
                 relation,
+                characters,
                 boundary_entry_id,
             } = link;
             let chat_id = chat.chat_id;
-            // Those who leave were in the chat before the barrier; those who arrive are in the chat after it.
-            let stays_with = match relation {
-                ChatRelation::Successor => &earlier.members,
-                ChatRelation::Source => &later.members,
-            };
-            let moving: Vec<String> = chat
-                .members
-                .iter()
-                .filter(|member| stays_with.contains(member))
-                .cloned()
-                .collect();
+            let members = chat.members.clone();
             let color = chat.interaction_group_id.map_or_else(|| "gray".to_string(), group_color);
             let arrow = match relation {
                 ChatRelation::Successor => "\u{2500}\u{2500}\u{25B6}",
@@ -147,13 +138,14 @@ fn CrossingRow(
             };
             let sentence = move || {
                 let other = name(chat_id);
-                match (relation, moving.len()) {
-                    // A group that lost all its characters still gets a chat, with nobody in it.
-                    (_, 0) => format!("{other} has no characters"),
-                    (ChatRelation::Successor, 1) => format!("{} goes to {other}", members_text(&moving)),
-                    (ChatRelation::Successor, _) => format!("{} go to {other}", members_text(&moving)),
-                    (ChatRelation::Source, 1) => format!("{} comes from {other}", members_text(&moving)),
-                    (ChatRelation::Source, _) => format!("{} come from {other}", members_text(&moving)),
+                let who = members_text(&characters);
+                match (relation, characters.len()) {
+                    // The group went on with other characters; say who is in that chat instead.
+                    (_, 0) => format!("{other} continues the group with {}", members_text(&members)),
+                    (ChatRelation::Successor, 1) => format!("{who} goes to {other}"),
+                    (ChatRelation::Successor, _) => format!("{who} go to {other}"),
+                    (ChatRelation::Source, 1) => format!("{who} comes from {other}"),
+                    (ChatRelation::Source, _) => format!("{who} come from {other}"),
                 }
             };
             view! {
