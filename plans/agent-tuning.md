@@ -286,19 +286,22 @@ start), which alone kept the GM from noticing them. Then, one cause at a time:
 It also does not stop the walk (`replace_activity`) at the encounter.
 
 Merging when characters cross paths (user, 2026-11-23: seeing another group is an interaction, the
-groups merge, the GM decides who sees whom first, those who see choose whether to respond). The GM
-role now says characters of different groups that could notice each other are joined with
-`move_to_group`, however it comes about, and the check and end requests say to apply what changed with
-its tools, such as which groups could now notice each other. Long move into hidden bandits (6 runs):
-0 of 8 before, 6 of 6 after; woodcutters (neutral camp): 1 of 6 before, 4 of 6 after. Both measured
-before the last round of rewording, which was then reverted. The wording "who could now notice whom
-and who no longer could" was worse (party test 1 of 12 against 6 of 12, regroup test 4 of 12 against
-8 of 12) and was dropped. The two regroup tests (`the_gm_regroups_characters_as_they_move`,
-`the_gm_regroups_a_party_that_meets_a_party`) now follow a long move to its end before checking the
-groups, since it changes groups there: 8 of 12 and 6 of 12. Still open: the GM approves a short (10
-second) move and makes no group call, sometimes both joins and splits; hidden notes leak into
-approval narration; about a quarter of end positions are wrong; whether those merged in then choose
-to respond is not examined.
+groups merge, the GM decides who sees whom first, those who see choose whether to respond). Reading the
+GM's context at the end of a move showed it understood the situation ("Rowan is now within reach of
+the bandits", "the bandits can now see them") yet only narrated it. Two causes: the role said a
+group's members "can all perceive each other", which contradicts hidden bandits Rowan cannot perceive,
+and the end request's "apply what has changed with your tools, such as ..." was optional-sounding
+next to "narrate". Now the role says members can interact with each other, the GM decides what each
+notices, and different groups that might notice or interact are joined with `move_to_group`; the end
+request names `move_to_group` and `split_group`. Passes by case: long move into hidden bandits
+6 of 6 (0 of 8 before); woodcutters 6 of 6 (1 of 6 before); `the_gm_regroups_a_party_that_meets_a_party`
+7 of 12 (the old wording 8 of 12, "who could now notice whom and who no longer could" 3 of 12);
+`the_gm_regroups_characters_as_they_move` 7 of 12 (old 7, latest-wording-without-role-change 3).
+Both regroup tests follow a long move to its end before checking, since it changes groups there.
+Still open: some runs of those tests join Rowan to nobody or split him into a new group instead of
+joining the bandits, and a few turns have a rejected model output; short (10 second) moves often get no
+group call; hidden notes leak into approval narration; about a quarter of end positions are wrong;
+whether those merged in then choose to respond is not examined.
 
 ## The GM underestimates how long long actions take
 
