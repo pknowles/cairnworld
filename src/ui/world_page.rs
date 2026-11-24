@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use super::DeveloperModeEnableButton;
 #[cfg(feature = "hydrate")]
 use super::{fetch_json, follow_changes, refresh::refresh_when_changed};
-use crate::world_page::{PageInvitation, PageMember, WorldLink, WorldPage};
+use crate::world_page::{InvitationStatus, PageInvitation, PageMember, WorldLink, WorldPage};
 
 const ROW_CLASSES: &str =
     "flex flex-wrap items-center justify-between gap-3 rounded-box bg-base-200 p-3";
@@ -155,6 +155,52 @@ fn InvitationRow(invitation: PageInvitation, invitation_path: String) -> impl In
         <li class=ROW_CLASSES><a class="link link-primary break-all" href=public_invitation_href>{public_invitation_path}</a>
         <span class="badge badge-ghost">{invitation.max_uses.map(|max| (max - invitation.uses).to_string()).unwrap_or_else(|| "unlimited".to_string())}</span>
         <form action=revoke_path method="post"><button class="btn btn-error btn-sm" type="submit">"Revoke"</button></form></li>
+    }
+}
+
+/// What an invitation link's page offers: to join, to log in first, or why the link does not work. A revoked or
+/// used-up link shows so while the page is open. A link that is gone stays gone, so such a page follows nothing.
+#[island]
+pub fn InvitationLive(
+    token: String,
+    status: InvitationStatus,
+    user_name: Option<String>,
+) -> impl IntoView {
+    let status = RwSignal::new(status);
+    let notice = RwSignal::new(None::<String>);
+    #[cfg(feature = "hydrate")]
+    if status.get_untracked() != InvitationStatus::Gone {
+        let changes = RwSignal::new(0u64);
+        follow_changes(format!("/invite/{token}/changes/ws"), changes, notice);
+        let status_path = format!("/invite/{token}/status");
+        refresh_when_changed(changes, notice, move |busy| {
+            fetch_json(
+                status_path.clone(),
+                "invitation",
+                move |read: InvitationStatus| {
+                    status.try_set(read);
+                    busy.try_set(false);
+                },
+                notice,
+            );
+        });
+    }
+    let join_path = format!("/invite/{token}");
+    let signed_in = user_name.is_some();
+    view! {
+        {user_name.map(|name| view! { <p>{format!("Signed in as {name}.")}</p> })}
+        {move || match (status.get(), signed_in) {
+            (InvitationStatus::Gone, _) => view! { <p class="alert alert-warning">"This invitation does not exist or was revoked."</p> }.into_any(),
+            (InvitationStatus::UsedUp, true) => view! { <p class="alert alert-warning">"This invitation has no uses left."</p> }.into_any(),
+            (InvitationStatus::UsedUp, false) => view! {
+                <p class="alert alert-warning">"This invitation has no uses left, unless you already play in its world."</p>
+                <a class="btn btn-primary" href="/auth/google">"Log in with Google to join"</a>
+            }.into_any(),
+            (InvitationStatus::Open, true) => view! { <form action=join_path.clone() method="post"><button class="btn btn-primary" type="submit">"Join world"</button></form> }.into_any(),
+            (InvitationStatus::Open, false) => view! { <a class="btn btn-primary" href="/auth/google">"Log in with Google to join"</a> }.into_any(),
+        }}
+        // A gone link has no socket to lose.
+        {move || notice.get().filter(|_| status.get() != InvitationStatus::Gone).map(|message| view! { <p class="alert alert-warning" role="status">{message}</p> })}
     }
 }
 

@@ -5,7 +5,9 @@ const { WebSocket, WebSocketServer } = require("ws");
 const fixture = JSON.parse(process.env.CAIRNWORLD_BROWSER_FIXTURE ?? "null");
 assert.ok(fixture, "Run npm run test:hydration: Rust supplies the real rendered pages and inspection routes");
 
-async function forward(request, response, path = request.url, data) {
+// `cookie` is the session the page acts as: the fixture's owner unless a check says otherwise (an empty one is
+// signed out).
+async function forward(request, response, path = request.url, data, cookie = fixture.cookie) {
   const init = data === undefined
     // No explicit JSON body: relay the real incoming request's own method
     // and body verbatim (e.g. a real HTML <form method="post"> submission),
@@ -13,7 +15,7 @@ async function forward(request, response, path = request.url, data) {
     // synthetic requests (the page shell, scripted fixture data).
     ? {
       method: request.method,
-      headers: { cookie: fixture.cookie, ...(request.headers["content-type"] ? { "content-type": request.headers["content-type"] } : {}) },
+      headers: { cookie, ...(request.headers["content-type"] ? { "content-type": request.headers["content-type"] } : {}) },
       body: request.method === "GET" || request.method === "HEAD" ? undefined : request,
       duplex: request.method === "GET" || request.method === "HEAD" ? undefined : "half",
     }
@@ -50,13 +52,13 @@ function forwardWebSockets(errorServer, ...paths) {
   };
 }
 
-function forwardWebSocket(errorServer, path, upstreamPath = path) {
+function forwardWebSocket(errorServer, path, upstreamPath = path, cookie = fixture.cookie) {
     const upstreamUrl = fixture.base.replace(/^http/, "ws") + upstreamPath;
     return (request, socket, head) => {
         assert.equal(request.url, path);
         const upgrader = new WebSocketServer({ noServer: true });
         upgrader.handleUpgrade(request, socket, head, downstream => {
-            const upstream = new WebSocket(upstreamUrl, { headers: { cookie: fixture.cookie } });
+            const upstream = new WebSocket(upstreamUrl, { headers: { cookie } });
             const pending = [];
             let upstreamOpen = false;
             upstream.on("open", () => {

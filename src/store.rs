@@ -62,6 +62,7 @@ use crate::scenario::{
     Connection as ScenarioConnection, InteractionGroup as ScenarioInteractionGroup, Item, ItemType,
     Location, Notes, Npc, Scenario,
 };
+use cairnworld::world_page::InvitationStatus;
 
 /// The result of `Store::access_for`, the one indexed query every inspection
 /// authorization decision is based on.
@@ -1439,6 +1440,31 @@ impl Store {
             world_id,
             max_uses,
             uses: 0,
+        })
+    }
+
+    /// Whether `accept_invitation` would let `user_id` (nobody, when not signed in) in through `token`: a
+    /// player of the world already can whatever the uses left.
+    pub async fn invitation_status(
+        &self,
+        token: &str,
+        user_id: Option<i64>,
+    ) -> Result<InvitationStatus> {
+        let row = sqlx::query!(
+            "SELECT (max_uses IS NULL OR uses < max_uses) AS \"has_slots!: bool\", \
+                    EXISTS (SELECT 1 FROM world_member WHERE world_member.world_id = world_invitation.world_id \
+                            AND world_member.user_id = ?) AS \"member!: bool\" \
+             FROM world_invitation WHERE token = ?",
+            user_id,
+            token,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .context("loading an invitation's status")?;
+        Ok(match row {
+            None => InvitationStatus::Gone,
+            Some(row) if row.has_slots || row.member => InvitationStatus::Open,
+            Some(_) => InvitationStatus::UsedUp,
         })
     }
 
@@ -7558,6 +7584,64 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(commits(), start + 2, "a session write is not a change");
+    }
+
+    #[tokio::test]
+    async fn an_invitation_page_is_told_whether_its_link_still_works_for_the_viewer() {
+        let db = database();
+        let store = Store::open(db.path()).await.unwrap();
+        let owner = store
+            .find_or_create_user("owner@example.test", "Owner")
+            .await
+            .unwrap();
+        let invited = store
+            .find_or_create_user("invited@example.test", "Invited")
+            .await
+            .unwrap();
+        let outsider = store
+            .find_or_create_user("outsider@example.test", "Outsider")
+            .await
+            .unwrap();
+        let world = store
+            .install_scenario(&owner, &test_scenario("invited world"))
+            .await
+            .unwrap();
+        let invite = store
+            .create_invitation(owner.id, world.world_id, Some(1))
+            .await
+            .unwrap();
+        let status = |user: Option<i64>| store.invitation_status(&invite.token, user);
+        assert_eq!(status(None).await.unwrap(), InvitationStatus::Open);
+        assert_eq!(
+            status(Some(outsider.id)).await.unwrap(),
+            InvitationStatus::Open
+        );
+        store
+            .accept_invitation(&invited, &invite.token)
+            .await
+            .unwrap();
+        assert_eq!(status(None).await.unwrap(), InvitationStatus::UsedUp);
+        assert_eq!(
+            status(Some(outsider.id)).await.unwrap(),
+            InvitationStatus::UsedUp
+        );
+        assert_eq!(
+            status(Some(invited.id)).await.unwrap(),
+            InvitationStatus::Open,
+            "a player of the world can come back through a link with no uses left"
+        );
+        store
+            .revoke_invitation(owner.id, world.world_id, &invite.token)
+            .await
+            .unwrap();
+        assert_eq!(
+            status(Some(invited.id)).await.unwrap(),
+            InvitationStatus::Gone
+        );
+        assert_eq!(
+            store.invitation_status("never-made", None).await.unwrap(),
+            InvitationStatus::Gone
+        );
     }
 
     #[tokio::test]

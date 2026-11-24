@@ -988,7 +988,9 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   otherwise), and every entry link names
   its exact character. Landing,
   world, invitation, and membership routes all resolve access through `Store`
-  rather than trusting a client user or agent id. `POST
+  rather than trusting a client user or agent id. The invitation page (`/invite/:token`, island
+  `InvitationLive`) shows `Store::invitation_status` (open, used up, gone) and keeps it current through
+  `/invite/:token/changes/ws` and `/invite/:token/status`; holding the link is the access. `POST
   /world/:id/developer-mode` is the owner-only toggle; the `GET
   /world/:id/inspect/*` routes (chat turns, one chat turn, one inference, agents,
   one agent's history, objects) each resolve the signed-in viewer and return
