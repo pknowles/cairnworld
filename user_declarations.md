@@ -18,7 +18,10 @@ becomes overrun, hallucinations destroy the experience and the chat is all too
 easily guided by the user's text simply allowing any action or plan to happen
 without good consequences. The hope is the structure introduced here allow
 better separation between characters, context management, fixed structure and
-real dice rolls.
+real dice rolls. Reducing required context and maintaining memory of important
+details is key since this game will use local LLMs run on regular individual
+GPUs. This is partly an exercise in working around LLM limitations. It'd be
+worth exploring the citation graph for https://arxiv.org/pdf/2511.12869v1.
 
 # Game setting and story narrative
 
