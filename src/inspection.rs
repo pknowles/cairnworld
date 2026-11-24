@@ -557,6 +557,9 @@ pub struct ChatSide {
 pub struct ChatLink {
     pub chat: ChatSide,
     pub relation: ChatRelation,
+    /// The characters who travel between the crossing and `chat`: who left for it after a split, who came
+    /// from it into a merge. Empty when the chat is a group's continuation with other characters.
+    pub characters: Vec<String>,
     pub boundary_entry_id: Option<i64>,
 }
 

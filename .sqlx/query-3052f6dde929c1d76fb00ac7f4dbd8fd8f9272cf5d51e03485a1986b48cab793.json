@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT chat.interaction_group_name IS NOT NULL AS \"closed!: bool\" FROM interaction_group JOIN chat ON chat.id = interaction_group.chat_id WHERE interaction_group.id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "closed!: bool",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3052f6dde929c1d76fb00ac7f4dbd8fd8f9272cf5d51e03485a1986b48cab793"
+}

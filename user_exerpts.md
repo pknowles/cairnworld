@@ -1801,3 +1801,13 @@ On the GM history's junctions, the graph's colours and the agent list (2026-11-2
 > please remove game masters from the agents tab. this is the whole reason we have the GM graph; because listing groups as separate GMs can't work in any useful way
 
 The 2026-11-22 remark above that a group's colour joins its dot and its container is superseded by the colour request of 2026-11-23.
+
+On groups left with no characters (2026-11-23):
+
+> groups without characters are invalid. they make no sense. a gm will never get requests; the groups is empty; I consider this state a bug. we must preserve history though. i.e. if a group has characters at some point we need to be able to see that in dev mode
+
+> don't hide invalid objects in my codebase. not displaying something is not the answer
+
+On the colour of the graph's lines (2026-11-23):
+
+> use the color of the destination group after a split and the source group going into a merge. does this handle it consistently and intuitively?

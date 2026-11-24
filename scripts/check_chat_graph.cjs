@@ -127,13 +127,14 @@ async function checkAlignment(tab, graph, page) {
   }
 }
 
-// Every chat's dot is the same grey; the line leaving a chat towards its sources is in its group's colour, the
-// same for every chat of a group and different between groups. There is no strip of group bars beside the drawing.
+// Every chat's dot is the same grey; the line from a chat to its one source is in the colour of the chat's own group (the
+// group that travels along it, after a split too), the same for every chat of a group and different between groups. There is no strip of group bars beside the drawing.
 async function checkGroupLines(tab, graph, page) {
   const dots = await graph.locator("g[data-node-chat] circle").evaluateAll(circles => circles.map(circle => getComputedStyle(circle).fill));
   assert.equal(new Set(dots).size, 1, "every chat's dot is the same colour");
   const lineColors = new Map();
-  for (const node of page.nodes.filter(node => node.sources.length > 0)) {
+  // A chat that merges several has a line in each source group's colour, so only chats with one source are compared.
+  for (const node of page.nodes.filter(node => node.sources.length === 1)) {
     const color = await graph.locator(`g[data-node-chat="${node.chat_id}"] path[data-join="stub_down"]`).evaluate(path => getComputedStyle(path).stroke);
     const seen = lineColors.get(node.interaction_group_id);
     assert.ok(seen === undefined || seen === color, `chat ${node.chat_id}: a group's lines are all one colour`);

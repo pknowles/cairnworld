@@ -4829,18 +4829,36 @@ mod tests {
         .fetch_all(&store.pool())
         .await
         .unwrap();
-        // The interaction group left with nobody got a final empty chat after the chat it brought.
-        let leavers_final_chat = store
+        // The interaction group left with nobody has no chat after the one it brought: that chat, which recorded who was
+        // in it, is its last, and only the joined chat continues it.
+        let leavers_last_chat = store
             .interaction_group_chat(adventurer_interaction_group)
             .await
             .unwrap()
             .chat_id();
-        let leavers_chat: i64 =
-            sqlx::query_scalar("SELECT source_chat_id FROM chat_source WHERE chat_id = ?")
-                .bind(leavers_final_chat)
+        let continued_by: Vec<i64> =
+            sqlx::query_scalar("SELECT chat_id FROM chat_source WHERE source_chat_id = ?")
+                .bind(leavers_last_chat)
+                .fetch_all(&store.pool())
+                .await
+                .unwrap();
+        assert_eq!(continued_by, vec![joined_chat]);
+        // Its history stays: the chat is closed with the group's name and the characters who were in it.
+        let recorded_name: Option<String> =
+            sqlx::query_scalar("SELECT interaction_group_name FROM chat WHERE id = ?")
+                .bind(leavers_last_chat)
                 .fetch_one(&store.pool())
                 .await
                 .unwrap();
+        let recorded_characters: Vec<i64> =
+            sqlx::query_scalar("SELECT character_id FROM chat_participant WHERE chat_id = ?")
+                .bind(leavers_last_chat)
+                .fetch_all(&store.pool())
+                .await
+                .unwrap();
+        assert!(recorded_name.is_some());
+        assert!(!recorded_characters.is_empty());
+        let leavers_chat = leavers_last_chat;
         assert_eq!(sources.len(), 2, "the new chat continues both chats");
         assert_eq!(sources[1], leavers_chat);
         // The chat the joined interaction group left behind says whose it was.

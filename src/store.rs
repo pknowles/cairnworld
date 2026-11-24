@@ -6256,7 +6256,7 @@ pub(crate) async fn record_tool_batch_for_test(
 
 #[cfg(test)]
 mod tests {
-    use super::interaction_group::WorldInteractionGroup;
+    use super::interaction_group::{Continuations, WorldInteractionGroup};
     use super::*;
     use crate::inspection::ChatSource;
     use crate::llm::{Content, ToolCall};
@@ -7349,16 +7349,31 @@ mod tests {
         let first = call(outside, inside, everyone_outside).await;
         let second = call(inside, outside, vec![toma]).await;
         let mut transaction = store.pool.begin().await.unwrap();
+        let mut continuations = Continuations::default();
         // Everyone outside goes in, which empties the interaction group outside; then Toma comes out to it.
         let (interaction_group, target, split) = first;
-        Store::apply_split(&mut transaction, interaction_group, target, split, 60)
-            .await
-            .unwrap();
+        Store::apply_split(
+            &mut transaction,
+            interaction_group,
+            target,
+            split,
+            60,
+            &mut continuations,
+        )
+        .await
+        .unwrap();
         let (interaction_group, target, split) = second;
-        Store::apply_split(&mut transaction, interaction_group, target, split, 60)
-            .await
-            .unwrap();
-        Store::retire_empty_interaction_groups(&mut transaction, installed.world_id)
+        Store::apply_split(
+            &mut transaction,
+            interaction_group,
+            target,
+            split,
+            60,
+            &mut continuations,
+        )
+        .await
+        .unwrap();
+        Store::finish_membership_changes(&mut transaction, installed.world_id, continuations)
             .await
             .unwrap();
         transaction.commit().await.unwrap();
@@ -7420,6 +7435,7 @@ mod tests {
                 continue_with_character_id: None,
             },
             60,
+            &mut Continuations::default(),
         )
         .await
         .unwrap();

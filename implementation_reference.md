@@ -300,8 +300,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   covers (`summary.covered_ranges`, JSON `[{chat_id, first_position,
   last_position}, ...]`). `chat_source(chat_id, ordinal, source_chat_id,
   through_position)` is the bounded source list `split_group`/`move_to_group` populate
-  (`Store::replace_chat`, `spawn_interaction_group_chat`): an interaction group whose characters change gets a new chat
-  continuing its old one (each chat is a new GM agent's), plus the source's chat when characters join; a new
+  (`Store::close_chat`/`open_chat`, `spawn_interaction_group_chat`): an interaction group whose characters change has its chat closed at once
+  and, once all of the reply's calls are applied (`Continuations`, `finish_membership_changes`), gets a new chat continuing it (each chat is a new GM agent's), plus the source's chat when characters join; an interaction group left with no characters is retired and gets none; a new
   interaction group's chat continues the source's. A chat records its interaction group's name (`chat.interaction_group_name`) and its characters as IDs
   (`chat_participant`, migration 0027) when it stops being the interaction group's current chat, for the history
   labels; `Store::live_prompt_parts_for` cuts a merged history to the chats the asking character (by ID) was in,
@@ -360,7 +360,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `after`, oldest first in batches with `more`, and the chats of `current` as they are now, since a chat stops being
   current when a newer one replaces it); `is_news`/`apply_updates` merge them by chat ID and draw every row again from the
   chats held (`chat_graph_layout::trace` follows each chat's lanes down the drawn cells and says which chat owns each join, so the
-  drawing colours each line as its chat's group; chat dots are one grey and there is no group strip), and the view keeps what is on screen where it was (all unit-tested on the host, including that no chat
+  drawing colours each line by `chat_graph_state::edge_group`: the group that travels along it; chat dots are one grey and there is no group strip), and the view keeps what is on screen where it was (all unit-tested on the host, including that no chat
   already drawn changes lane). `ChatGraphView` reads updates whenever `DataChanged` counts up (`refresh_when_changed`). The layout streams each chat to `sapling-renderdag`'s `GraphRowRenderer` and
   reads that library's lane data (not its text output, whose glyphs can lose a line) into a grid of `Cell`s. A
   cell holds separate joins (`vertical`, `horizontal`, `fork_left/right`, `merge_left/right`); the view draws
@@ -387,7 +387,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   chat (`GET .../inspect/history/path`, `?after=<HistoryCursor json>`):
   `HistoryPage{rows, earlier, later, agents}` where a row is a chat's entry, a `Start` (the first chat of the window, with its members) or a
   `Crossing{earlier, later, alternatives}`: the two chats as `ChatSide{chat_id, interaction_group_id, members}` and a `ChatLink`
-  (chat, `Successor` or `Source`, boundary entry) for each chat the path did not follow. At a split or merge the path takes
+  (chat, `Successor` or `Source`, the `characters` who travel between it and the crossing, which is empty for a group's continuation with other characters, boundary entry) for each chat the path did not follow. At a split or merge the path takes
   the chat with the most recorded player characters, then the most characters (`chat_participant`, or the
   group's own for a chat still in use), then the lowest chat ID (`choose`); a source's cut
   (`through_position`) bounds the rows read from it. A cursor records the exit chosen on entering a chat and

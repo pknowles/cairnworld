@@ -18,7 +18,7 @@ use super::{
 };
 use crate::{
     chat_graph_layout::{CELL_HEIGHT, CELL_WIDTH, ChatGraphRow, grid, trace},
-    chat_graph_state::{ChatGraphState, DrawnChat, group_color},
+    chat_graph_state::{ChatGraphState, DrawnChat, edge_group, group_color},
     inspection::{ChatGraphPage, ChatGraphUpdate},
 };
 
@@ -199,7 +199,7 @@ const CHAT_COLOR: &str = "gray";
 
 /// The drawing of every loaded chat, with each chat's label beside it. The layout is made newest first; the
 /// drawing is turned over so the oldest chat is at the top, and the labels follow it. Each line is in the
-/// colour of the group of the chat it leaves, so a group can be followed down the drawing.
+/// colour of the group that travels along it (`edge_group`), so a group can be followed down the drawing.
 #[component]
 fn ChatGraphDrawing(
     drawn: Vec<DrawnChat>,
@@ -220,6 +220,16 @@ fn ChatGraphDrawing(
         .iter()
         .map(|drawn| (drawn.row.chat_id, drawn.group_id))
         .collect();
+    // How many chats each chat continues, and how many continue it: a chat with several of either is a merge or a split.
+    let sources_of: HashMap<i64, usize> = traced
+        .sources
+        .iter()
+        .map(|(chat, sources)| (*chat, sources.len()))
+        .collect();
+    let mut successors_of: HashMap<i64, usize> = HashMap::new();
+    for source in traced.sources.values().flatten() {
+        *successors_of.entry(*source).or_default() += 1;
+    }
     // The chat whose node is on each line.
     let mut chat_of_line = vec![None; lines];
     let mut line = 0;
@@ -241,10 +251,15 @@ fn ChatGraphDrawing(
                 .svg_segments()
                 .into_iter()
                 .map(|(join, path)| {
-                    let color = traced
-                        .owner
-                        .get(&(y, x, join))
-                        .map_or_else(|| CHAT_COLOR.to_string(), |chat| group_color(group_of_chat[chat]));
+                    let color = traced.edge.get(&(y, x, join)).map_or_else(
+                        || CHAT_COLOR.to_string(),
+                        |&(newer, older)| {
+                            group_color(edge_group(
+                                (group_of_chat[&newer], group_of_chat[&older]),
+                                (sources_of[&newer], successors_of.get(&older).copied().unwrap_or(0)),
+                            ))
+                        },
+                    );
                     view! { <path d=path stroke=color data-join=join/> }
                 })
                 .collect_view();

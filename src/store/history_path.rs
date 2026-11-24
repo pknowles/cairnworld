@@ -299,26 +299,53 @@ impl Store {
                 others.push((neighbour, ChatRelation::Successor));
             }
         }
+        let earlier = self.chat_side(earlier_chat_id).await?;
+        let later = self.chat_side(later_chat_id).await?;
         let mut alternatives = Vec::with_capacity(others.len());
         for (neighbour, relation) in others {
-            // A source chat is entered at the last entry the later chat continues; a successor at its start.
-            let boundary_entry_id = match relation {
-                ChatRelation::Source => {
-                    self.entry_id_at_or_before(neighbour.chat_id, neighbour.through_position)
-                        .await?
-                }
-                ChatRelation::Successor => self.first_entry_id(neighbour.chat_id).await?,
-            };
-            alternatives.push(ChatLink {
-                chat: self.chat_side(neighbour.chat_id).await?,
-                relation,
-                boundary_entry_id,
-            });
+            alternatives.push(self.link(neighbour, relation, (&earlier, &later)).await?);
         }
         Ok(Crossing {
-            earlier: self.chat_side(earlier_chat_id).await?,
-            later: self.chat_side(later_chat_id).await?,
+            earlier,
+            later,
             alternatives,
+        })
+    }
+
+    /// A chat beside the crossing of the two chats `(earlier, later)`, with the characters who travel
+    /// between them. There can be none: a group emptied by one call of a reply and refilled by a later one
+    /// continues with different characters.
+    async fn link(
+        &self,
+        neighbour: Neighbour,
+        relation: ChatRelation,
+        (earlier, later): (&ChatSide, &ChatSide),
+    ) -> Result<ChatLink> {
+        // A source chat is entered at the last entry the later chat continues; a successor at its start.
+        let boundary_entry_id = match relation {
+            ChatRelation::Source => {
+                self.entry_id_at_or_before(neighbour.chat_id, neighbour.through_position)
+                    .await?
+            }
+            ChatRelation::Successor => self.first_entry_id(neighbour.chat_id).await?,
+        };
+        let chat = self.chat_side(neighbour.chat_id).await?;
+        // Those who leave were in the chat before the crossing; those who arrive are in the chat after it.
+        let beside = match relation {
+            ChatRelation::Successor => earlier,
+            ChatRelation::Source => later,
+        };
+        let characters: Vec<String> = chat
+            .members
+            .iter()
+            .filter(|member| beside.members.contains(member))
+            .cloned()
+            .collect();
+        Ok(ChatLink {
+            chat,
+            relation,
+            characters,
+            boundary_entry_id,
         })
     }
 
@@ -577,7 +604,9 @@ mod tests {
             self.world.installed.world_id
         }
 
-        /// A chat continuing `sources`, holding `texts` as its own messages, with `who` recorded in it.
+        /// A closed chat continuing `sources`, holding `texts` as its own messages, with `who` recorded in it as
+        /// the game does when it closes a chat. A chat after a split or into a merge shares characters with the
+        /// chat it continues, so `who` must too.
         async fn chat(
             &self,
             name: &str,
@@ -587,6 +616,12 @@ mod tests {
         ) -> i64 {
             let chat_id = add_test_chat(self.store(), self.world_id(), name, sources).await;
             self.append(chat_id, texts).await;
+            sqlx::query("UPDATE chat SET interaction_group_name = ? WHERE id = ?")
+                .bind(name)
+                .bind(chat_id)
+                .execute(&self.store().pool())
+                .await
+                .unwrap();
             for character_id in who {
                 sqlx::query("INSERT INTO chat_participant (chat_id, character_id) VALUES (?, ?)")
                     .bind(chat_id)
@@ -715,7 +750,14 @@ mod tests {
     #[tokio::test]
     async fn a_split_is_followed_into_the_chat_with_the_most_players_and_links_the_other() {
         let f = Fixture::new("path-split").await;
-        let source = f.chat("source", &[], &["s0", "s1", "s2"], &[]).await;
+        let source = f
+            .chat(
+                "source",
+                &[],
+                &["s0", "s1", "s2"],
+                &[f.player, f.mara, f.toma],
+            )
+            .await;
         let cut = f.end_of(source).await;
         // Two chats continue it: one with a player, and one with more characters but no player.
         let with_player = f
@@ -754,8 +796,13 @@ mod tests {
         };
         assert_eq!(
             crossing.alternatives[0].chat.members,
-            ["Member of c"],
-            "a chat still used by its group names the group's characters"
+            ["Mara", "Toma"],
+            "a chat names the characters who were in it"
+        );
+        assert_eq!(
+            crossing.alternatives[0].characters,
+            ["Mara", "Toma"],
+            "the arrow names who goes to the chat split off"
         );
         assert!(crossing.alternatives[0].chat.interaction_group_id.is_some());
         assert_eq!(
@@ -775,6 +822,33 @@ mod tests {
                 format!("{crowd}:c0"),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_chat_beside_a_crossing_with_no_character_from_it_is_still_shown() {
+        let f = Fixture::new("path-no-travellers").await;
+        let source = f.chat("source", &[], &["s0"], &[f.player]).await;
+        let cut = f.end_of(source).await;
+        f.chat("followed", &[(source, cut)], &["a0"], &[f.player])
+            .await;
+        // A group the source's last character left and another character joined, within one reply, continues
+        // with a chat that has none of the source's characters.
+        let refilled = f
+            .chat("refilled", &[(source, cut)], &["b0"], &[f.mara])
+            .await;
+
+        let page = f.open(source, None, 50).await.unwrap();
+        let link = page
+            .rows
+            .iter()
+            .find_map(|row| match row {
+                HistoryRow::Crossing(crossing) => crossing.alternatives.first(),
+                _ => None,
+            })
+            .expect("the crossing links the other chat");
+        assert_eq!(link.chat.chat_id, refilled);
+        assert!(link.characters.is_empty());
+        assert_eq!(link.chat.members, ["Mara"]);
     }
 
     #[tokio::test]
@@ -818,7 +892,9 @@ mod tests {
     async fn any_page_size_gives_the_same_rows_with_no_entry_twice() {
         let f = Fixture::new("path-sizes").await;
         // A diamond: a source, two chats continuing it, one chat merging them.
-        let root = f.chat("root", &[], &["r0", "r1"], &[]).await;
+        let root = f
+            .chat("root", &[], &["r0", "r1"], &[f.player, f.mara])
+            .await;
         let cut = f.end_of(root).await;
         let left = f
             .chat("left", &[(root, cut)], &["a0", "a1"], &[f.player])
@@ -978,7 +1054,9 @@ mod tests {
     #[tokio::test]
     async fn a_window_keeps_its_path_and_reaches_nothing_made_after_it_opened() {
         let f = Fixture::new("path-bounds").await;
-        let source = f.chat("source", &[], &["s0", "s1"], &[]).await;
+        let source = f
+            .chat("source", &[], &["s0", "s1"], &[f.player, f.mara])
+            .await;
         let cut = f.end_of(source).await;
         let first = f
             .chat("first", &[(source, cut)], &["f0", "f1"], &[f.mara])
