@@ -2,9 +2,11 @@
 //! activities). A character's own time is its activity end while it is busy, and otherwise the
 //! earliest of its short-action ready times.
 
+use std::collections::HashMap;
+
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use sqlx::{Executor, Sqlite, Transaction};
+use sqlx::{Executor, Sqlite, SqliteConnection, Transaction};
 
 use super::Store;
 use crate::tools::reject;
@@ -17,6 +19,55 @@ pub struct Activity {
     pub description: String,
     pub started: i64,
     pub ends: i64,
+}
+
+/// Everything that says when a character next needs the world: its two short-action ready
+/// times and, while it is busy, the end of its activity and the next check on it. No other time
+/// is stored; every time a character has is computed here.
+#[derive(Clone, Copy)]
+pub struct CharacterClock {
+    pub move_ready: i64,
+    pub action_ready: i64,
+    pub activity: Option<ActivityClock>,
+}
+
+/// The times of a character's current activity that decide when the world looks at it.
+#[derive(Clone, Copy)]
+pub struct ActivityClock {
+    pub ends: i64,
+    pub check: Option<i64>,
+}
+
+impl CharacterClock {
+    /// The earlier of the short-action ready times: when the character can next act, and when an
+    /// activity it starts now begins.
+    pub fn earliest_ready(&self) -> i64 {
+        self.move_ready.min(self.action_ready)
+    }
+
+    /// The character's own time: its activity's end while busy, otherwise when it can next act.
+    pub fn own_time(&self) -> i64 {
+        self.activity
+            .map_or(self.earliest_ready(), |activity| activity.ends)
+    }
+
+    /// When the world next has something to do for the character: a busy character's next check
+    /// or its end, otherwise its own time.
+    pub fn wake_time(&self) -> i64 {
+        self.activity.map_or(self.earliest_ready(), |activity| {
+            activity.check.unwrap_or(activity.ends)
+        })
+    }
+
+    /// The ready times after EndTurn: each at least a short turn after the earliest, and a later
+    /// one is kept.
+    fn ready_after_end_turn(&self) -> (i64, i64) {
+        let earliest = self.earliest_ready() + SHORT_TURN_SECONDS;
+        (
+            self.move_ready.max(earliest),
+            self.action_ready.max(earliest),
+        )
+    }
 }
 
 /// What the GM's ReplaceActivity did.
@@ -52,23 +103,49 @@ pub fn game_clock(seconds: i64) -> String {
 }
 
 impl Store {
-    /// EndTurn: every short-action ready time becomes at least ten seconds after the character's
-    /// own time. A later ready time is kept, so a ready time never decreases. Done in one
-    /// statement, so both columns are computed from the same starting time.
-    pub async fn end_turn(&self, character_id: i64) -> Result<()> {
-        let updated = sqlx::query!(
-            "UPDATE character \
-             SET move_ready = MAX(move_ready, MIN(move_ready, action_ready) + ?1), \
-                 action_ready = MAX(action_ready, MIN(move_ready, action_ready) + ?1) \
-             WHERE id = ?2",
-            SHORT_TURN_SECONDS,
+    /// The character's clock, read from the stored ready times, activity and check.
+    pub(super) async fn character_clock(
+        connection: &mut SqliteConnection,
+        character_id: i64,
+    ) -> Result<CharacterClock> {
+        let row = sqlx::query!(
+            "SELECT character.move_ready, character.action_ready,                     activity.ends AS \"activity_ends?: i64\", wake.at AS \"check_at?: i64\"              FROM character              LEFT JOIN character_activity AS activity ON activity.character_id = character.id              LEFT JOIN activity_check AS wake ON wake.character_id = character.id              WHERE character.id = ?",
             character_id,
         )
-        .execute(&self.pool)
+        .fetch_optional(connection)
         .await
-        .with_context(|| format!("ending the turn of character {character_id}"))?
-        .rows_affected();
-        ensure!(updated == 1, "character {character_id} does not exist");
+        .with_context(|| format!("reading the clock of character {character_id}"))?
+        .with_context(|| format!("character {character_id} does not exist"))?;
+        Ok(CharacterClock {
+            move_ready: row.move_ready,
+            action_ready: row.action_ready,
+            activity: row.activity_ends.map(|ends| ActivityClock {
+                ends,
+                check: row.check_at,
+            }),
+        })
+    }
+
+    /// EndTurn: every short-action ready time becomes at least ten seconds after the character's
+    /// own time. A later ready time is kept, so a ready time never decreases.
+    pub async fn end_turn(&self, character_id: i64) -> Result<()> {
+        let mut transaction = self.pool.begin().await.context("ending a turn")?;
+        let (move_ready, action_ready) = Self::character_clock(&mut transaction, character_id)
+            .await?
+            .ready_after_end_turn();
+        sqlx::query!(
+            "UPDATE character SET move_ready = ?, action_ready = ? WHERE id = ?",
+            move_ready,
+            action_ready,
+            character_id,
+        )
+        .execute(&mut *transaction)
+        .await
+        .with_context(|| format!("ending the turn of character {character_id}"))?;
+        transaction
+            .commit()
+            .await
+            .context("committing the end of a turn")?;
         Ok(())
     }
 
@@ -113,8 +190,8 @@ impl Store {
     /// Make an idle character busy for `seconds` from its own time. Its ready times stay where
     /// they were until the activity ends, so they still say when the activity began. Returns when
     /// it ends.
-    pub(super) async fn start_activity<'e>(
-        executor: impl Executor<'e, Database = Sqlite>,
+    pub(super) async fn start_activity(
+        connection: &mut SqliteConnection,
         character_id: i64,
         description: &str,
         seconds: i64,
@@ -123,20 +200,21 @@ impl Store {
             seconds > SHORT_TURN_SECONDS,
             "an activity lasts longer than {SHORT_TURN_SECONDS} seconds"
         );
-        sqlx::query_scalar!(
-            "INSERT INTO character_activity (character_id, description, started, ends, checked) \
-             SELECT id, ?2, MIN(move_ready, action_ready), MIN(move_ready, action_ready) + ?3, \
-                    MIN(move_ready, action_ready) \
-             FROM character WHERE id = ?1 \
-             RETURNING ends",
+        let started = Self::character_clock(&mut *connection, character_id)
+            .await?
+            .earliest_ready();
+        let ends = started + seconds;
+        sqlx::query!(
+            "INSERT INTO character_activity (character_id, description, started, ends, checked)              VALUES (?1, ?2, ?3, ?4, ?3)",
             character_id,
             description,
-            seconds,
+            started,
+            ends,
         )
-        .fetch_optional(executor)
+        .execute(connection)
         .await
-        .with_context(|| format!("starting an activity for character {character_id}"))?
-        .with_context(|| format!("character {character_id} does not exist"))
+        .with_context(|| format!("starting an activity for character {character_id}"))?;
+        Ok(ends)
     }
 
     /// The GM's ReplaceActivity. An idle character starts the activity now. A busy one has it
@@ -172,7 +250,7 @@ impl Store {
             Replacement::Queued
         } else {
             Replacement::Started {
-                ends: Self::start_activity(&mut *transaction, character_id, description, seconds)
+                ends: Self::start_activity(&mut transaction, character_id, description, seconds)
                     .await?,
             }
         };
@@ -253,7 +331,7 @@ impl Store {
         .await
         .with_context(|| format!("interrupting the activity of character {character_id}"))?;
         let ends = Self::start_activity(
-            &mut *transaction,
+            &mut transaction,
             character_id,
             &queued.description,
             queued.seconds,
@@ -273,51 +351,56 @@ impl Store {
 
     /// The next activity whose end, or whose next check, has come, in a world, outside the
     /// interaction groups where a player has a hand raised. Within an interaction group the
-    /// earliest time goes first: it is due when no idle player is earlier and no other activity
-    /// comes due first (ties go to the activity, then the lower character id). Idle NPCs do not
-    /// hold time back until they take turns of their own.
+    /// earliest wake-up goes first, whether a busy character's check or end or an idle player's
+    /// own time, and only an activity's is due: an idle player earlier than every activity is
+    /// waited for. Ties go to the activity, then the lower character id. Idle NPCs do not hold
+    /// time back until they take turns of their own.
     pub async fn next_due_activity(
         &self,
         world_id: i64,
         held_interaction_groups: &[i64],
     ) -> Result<Option<i64>> {
+        /// Activities sort before idle players at the same time.
+        const ACTIVITY: u8 = 0;
+        const IDLE_PLAYER: u8 = 1;
         let held = serde_json::to_string(held_interaction_groups)
             .context("encoding held interaction groups")?;
-        sqlx::query_scalar!(
-            "SELECT activity.character_id AS \"character_id!: i64\" \
-             FROM character_activity AS activity \
-             LEFT JOIN activity_check AS wake ON wake.character_id = activity.character_id \
-             JOIN character ON character.id = activity.character_id \
-             JOIN character_interaction_group AS member ON member.character_id = activity.character_id \
-             JOIN interaction_group AS grp ON grp.id = member.interaction_group_id \
-             WHERE grp.world_id = ?1 AND grp.retired_at IS NULL AND character.deleted = 0 \
-               AND grp.id NOT IN (SELECT value FROM json_each(?2)) \
-               AND NOT EXISTS ( \
-                   SELECT 1 FROM character_interaction_group AS other \
-                   JOIN character AS other_character ON other_character.id = other.character_id \
-                   JOIN player_character ON player_character.character_id = other.character_id \
-                   JOIN world_member ON world_member.id = player_character.member_id \
-                   WHERE other.interaction_group_id = grp.id AND other_character.deleted = 0 \
-                     AND world_member.access = 'active' \
-                     AND NOT EXISTS (SELECT 1 FROM character_activity AS busy \
-                                     WHERE busy.character_id = other.character_id) \
-                     AND MIN(other_character.move_ready, other_character.action_ready) \
-                         < COALESCE(wake.at, activity.ends)) \
-               AND NOT EXISTS ( \
-                   SELECT 1 FROM character_activity AS earlier \
-                   LEFT JOIN activity_check AS earlier_wake ON earlier_wake.character_id = earlier.character_id \
-                   JOIN character_interaction_group AS other ON other.character_id = earlier.character_id \
-                   WHERE other.interaction_group_id = grp.id \
-                     AND (COALESCE(earlier_wake.at, earlier.ends) < COALESCE(wake.at, activity.ends) \
-                          OR (COALESCE(earlier_wake.at, earlier.ends) = COALESCE(wake.at, activity.ends) \
-                              AND earlier.character_id < activity.character_id))) \
-             ORDER BY COALESCE(wake.at, activity.ends), activity.character_id LIMIT 1",
+        let members = sqlx::query!(
+            "SELECT member.interaction_group_id AS \"interaction_group_id!: i64\",                     character.id AS \"character_id!: i64\",                     character.move_ready, character.action_ready,                     activity.ends AS \"activity_ends?: i64\", wake.at AS \"check_at?: i64\",                     EXISTS (SELECT 1 FROM player_character                             JOIN world_member ON world_member.id = player_character.member_id                             WHERE player_character.character_id = character.id                               AND world_member.access = 'active') AS \"active_player!: bool\"              FROM character_interaction_group AS member              JOIN interaction_group AS grp ON grp.id = member.interaction_group_id              JOIN character ON character.id = member.character_id              LEFT JOIN character_activity AS activity ON activity.character_id = character.id              LEFT JOIN activity_check AS wake ON wake.character_id = character.id              WHERE grp.world_id = ?1 AND grp.retired_at IS NULL AND character.deleted = 0                AND grp.id NOT IN (SELECT value FROM json_each(?2))",
             world_id,
             held,
         )
-        .fetch_optional(&self.pool)
+        .fetch_all(&self.pool)
         .await
-        .context("looking for an activity that has come due")
+        .context("looking for an activity that has come due")?;
+        let mut first_in_group: HashMap<i64, (i64, u8, i64)> = HashMap::new();
+        for member in members {
+            let clock = CharacterClock {
+                move_ready: member.move_ready,
+                action_ready: member.action_ready,
+                activity: member.activity_ends.map(|ends| ActivityClock {
+                    ends,
+                    check: member.check_at,
+                }),
+            };
+            let wake = if clock.activity.is_some() {
+                (clock.wake_time(), ACTIVITY, member.character_id)
+            } else if member.active_player {
+                (clock.own_time(), IDLE_PLAYER, member.character_id)
+            } else {
+                continue;
+            };
+            first_in_group
+                .entry(member.interaction_group_id)
+                .and_modify(|first| *first = (*first).min(wake))
+                .or_insert(wake);
+        }
+        Ok(first_in_group
+            .into_values()
+            .filter(|(_, kind, _)| *kind == ACTIVITY)
+            .map(|(time, _, character_id)| (time, character_id))
+            .min()
+            .map(|(_, character_id)| character_id))
     }
 
     /// Whether the character's activity is waiting for a check before its end.
@@ -454,7 +537,36 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::game_clock;
+    use super::{ActivityClock, CharacterClock, game_clock};
+
+    #[test]
+    fn a_characters_times_come_from_its_ready_times_activity_and_check() {
+        let idle = CharacterClock {
+            move_ready: 30,
+            action_ready: 20,
+            activity: None,
+        };
+        assert_eq!((idle.own_time(), idle.wake_time()), (20, 20));
+        // A later ready time is kept, the earlier one moves a short turn past the earliest.
+        assert_eq!(idle.ready_after_end_turn(), (30, 30));
+
+        let busy = CharacterClock {
+            activity: Some(ActivityClock {
+                ends: 600,
+                check: None,
+            }),
+            ..idle
+        };
+        assert_eq!((busy.own_time(), busy.wake_time()), (600, 600));
+        let checked = CharacterClock {
+            activity: Some(ActivityClock {
+                ends: 600,
+                check: Some(90),
+            }),
+            ..idle
+        };
+        assert_eq!((checked.own_time(), checked.wake_time()), (600, 90));
+    }
 
     #[test]
     fn the_game_clock_reads_midnight_as_zero_and_counts_days() {
