@@ -5371,7 +5371,7 @@ mod tests {
                     seed: model.sampling.seed.map(|seed| seed + repeat),
                     ..model.sampling.clone()
                 };
-                let (game, store, _db, first, _second) = named_two_player_game_in(
+                let (game, store, _db, first, second) = named_two_player_game_in(
                     ambush_scenario(),
                     SharedModel(Arc::clone(&model.backend)),
                     limits,
@@ -5386,6 +5386,11 @@ mod tests {
                     ("move", serde_json::json!({"description": party_move(case)})),
                 )
                 .await;
+                // A move longer than ten seconds changes groups when it is over.
+                let rowan = store.player_actor(&first).await.unwrap().character_id();
+                let iris = store.player_actor(&second).await.unwrap().character_id();
+                follow_move_to_its_end(&game, &store, (&first, rowan, iris), ("Bandit 1", repeat))
+                    .await;
                 let interaction_groups = party_interaction_groups(&store, "Bandit 1").await;
                 let right = party_regrouped_rightly(case, interaction_groups);
                 println!(
@@ -6995,6 +7000,8 @@ mod tests {
             ("move", serde_json::json!({"description": description})),
         )
         .await;
+        // A move longer than ten seconds changes groups when it is over.
+        follow_move_to_its_end(&game, &store, (&first, rowan, iris), ("Toma", repeat)).await;
         let right = regrouped_rightly(case, &store, [rowan, iris, mara, toma]).await;
         let calls = recorded_interaction_group_calls(&store).await;
         println!(

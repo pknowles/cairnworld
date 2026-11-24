@@ -173,7 +173,8 @@ something reads it.
    the check, and the GM sets the next with `update_activity_check_time` and says how far the
    character got with `update_position` (design.md). Only moves have checks, as the user declared.
    The real GM sets a check at the encounter by itself and updates the position at it (8 of 8);
-   it does not yet merge the character's group with the group it meets (plans/agent-tuning.md).
+   it now merges the character's group with the group it meets in most runs (6 of 6 hidden bandits,
+   4 of 6 neutral woodcutters); the remaining regrouping gaps are in plans/agent-tuning.md.
    A check says how much of the activity has passed (`checked`),
    which is what an interruption needs: a replacement still begins where the interrupted activity
    did, and partial progress of an interrupted move is not applied; revisit both here.

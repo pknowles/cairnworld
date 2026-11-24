@@ -578,7 +578,8 @@ GM why, and the other calls still apply.
 interaction group's id and name and its characters (id, name and each character's own position text), and
 nothing else of them. An interaction group has a name and a location and no description or position of its
 own; where a character is within the location is that character's position text. A merge is due when characters of different interaction groups could perceive
-each other; a split is due when characters move away from an interaction group. Other interaction groups' NPCs and
+each other, which includes one seeing another in passing on a move (user, 2026-11-23): the GM decides who sees whom first and narrates
+accordingly, and the characters who see others choose whether to respond, as to any event; a split is due when characters move away from an interaction group. Other interaction groups' NPCs and
 players are shown alike.
 
 TODO (needs unified game time, plans/unified-game-time.md): batch splits so that a party
