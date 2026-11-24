@@ -16,8 +16,8 @@ Not done, as of 2026-11-23. Everything else in this plan is implemented and chec
 
 - The invitation page does not reflect a revoked or used-up invitation while it is open (every view must
   update with new data; see the Verification row "New data appears").
-- The bounded-work measurements (Verification row "Bounded work") have not been repeated since the junction
-  rows, the graph's line tracing and the lazily made chats were added.
+- The browser's time and memory with thousands of chats loaded (Verification row "Bounded work") are still not
+  measured. The server-side measurements were repeated on 2026-11-24 (above).
 - Each Verification row has not been checked against evidence one by one.
 - The user's report that a pane scrolled away from the bottom jumped on a live update (GM chat history and
   graph) is not reproduced. Measured: the graph kept its place; the history pane's height changed by a 24 px
@@ -422,6 +422,27 @@ Pages of 50, median of 15 runs, on a development machine, with the real queries 
   and 9 per chat). Extrapolated, a graph of 6000 chats scrolled all the way is about 3.6 MB of SVG and 54,000 DOM
   nodes; that is an extrapolation, not a measurement, and it does not show a need for a limit or eviction yet.
 - Not measured: the browser's time and memory with thousands of chats loaded.
+
+Repeated 2026-11-24 after the junction rows, the line tracing and the lazily made chats, with the same method
+(a temporary test, not kept; 6000-chat chain with a chat of another world between each, a wide graph of 300 heads
+and 10 chats each merging 30, pages of 50, median of 15 runs, same machine):
+
+| | graph page (50 chats) | history page (50 rows, 12 crossings) |
+| --- | --- | --- |
+| 6000-chat chain | 6.7 ms newest, 9.3 ms middle, 7.3 ms oldest | 54 ms from the first chat, 61 ms from the middle |
+| wide graph | 4.2 ms (merges, 18.2 KB), 2.3 ms (heads, 7.2 KB) | 3.1 ms at a 30-way merge (463 bytes) |
+
+- Still independent of where the page is: the first chat and the middle cost the same.
+- Slower than before on the chain: the history page about 2.3x (25 ms to 54-61 ms) and the graph page about 1.5-2x
+  (4-5 ms to 7-9 ms). Not profiled. The likely cause for the history page is the new work at each crossing: the
+  group and the members of every chat it shows. That is bounded by the page, not the chain, so it is left alone
+  unless it is felt; if it is, each crossing's later chat is the next crossing's earlier chat, so half of it can
+  be reused.
+- Page sizes: 9 KB for a graph page of 50 chats, 12.3-12.7 KB for a history page of 50 rows.
+- Drawing (host, not the browser): the layout of 6000 chats takes 38 ms and the lane tracing that colours the lines
+  75.7 ms, for 18,000 line pieces; for 50 chats the tracing takes 0.47 ms. The graph is drawn again from every loaded
+  chat on each live update, so an update costs roughly that, and more in the browser's WebAssembly (not measured).
+- Still not measured: the browser's time and memory with thousands of chats loaded.
 
 ## Verification
 
