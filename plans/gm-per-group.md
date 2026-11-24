@@ -8,8 +8,27 @@ chats, composed on it) and in the browser (`ui/history.rs`'s list and linear vie
 link to an entry, and an open history updating in place when the world changes; the
 stacked sections and the old per-agent raw-history API are removed; from a GM chat's
 history, "Show in graph" scrolls the graph to where that chat is, loading older pages
-with progress. Remaining: every view updates when there is new data (below), the
-bounded-work measurements, and a check of each verification row against evidence.
+with progress. Remaining: see Open items.
+
+## Open items
+
+Not done, as of 2026-11-23. Everything else in this plan is implemented and checked in a real browser.
+
+- The invitation page does not reflect a revoked or used-up invitation while it is open (every view must
+  update with new data; see the Verification row "New data appears").
+- The bounded-work measurements (Verification row "Bounded work") have not been repeated since the junction
+  rows, the graph's line tracing and the lazily made chats were added.
+- Each Verification row has not been checked against evidence one by one.
+- The user's report that a pane scrolled away from the bottom jumped on a live update (GM chat history and
+  graph) is not reproduced. Measured: the graph kept its place; the history pane's height changed by a 24 px
+  "Loading…" line during each read, which is fixed. Ask for the exact steps if it is seen again.
+- `check_player_chat.cjs` failed about 4 runs in 25 under heavy CPU load, on a 5 second wait for the reloaded
+  page's connection. The wait is now the server's own connection event, with no timer. Not run again under load,
+  so the cause is inferred, not proven.
+- Hover is one stylesheet rule for every button and heading; only the junction arrows have a check that it works.
+- The check that no history shows a running inference was not run against the unfixed test setup.
+- The database does not forbid a group's chat with no characters. The game no longer makes one, but a database
+  made by earlier code can hold one (user decision needed: a constraint, a migration, or leave it).
 
 ## Scheduling and scope
 
