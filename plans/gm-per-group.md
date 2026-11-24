@@ -29,8 +29,17 @@ Not done, as of 2026-11-23. Everything else in this plan is implemented and chec
   so the cause is inferred, not proven.
 - Hover is one stylesheet rule for every button and heading; only the junction arrows have a check that it works.
 - The check that no history shows a running inference was not run against the unfixed test setup.
-- The database does not forbid a group's chat with no characters. The game no longer makes one, but a database
-  made by earlier code can hold one (user decision needed: a constraint, a migration, or leave it).
+- Deferred by the user on 2026-11-24 until they decide whether groups keep names: deleting a group's row when its
+  last character leaves. The user declared deletion on 2026-11-09 (user_exerpts.md); the code retires the row
+  instead (`retired_at`, name suffixed). Readers checked on 2026-11-24: the graph, history and agent list need
+  only the group id and the name, and closed chats already record the name; the object browser lists retired
+  groups with their notes. User, 2026-11-24: groups should not hold GM or storyteller notes, so those two
+  columns are also to go. To settle when this is picked up: the group id is reused by SQLite when the newest
+  group is deleted (no `AUTOINCREMENT`), which would make two groups look like one in the graph; `chat`,
+  `npc_response_collection` and `presence_narration` reference the id; the world dump (`store.rs`
+  "SELECT interaction_group.name, location.name, gm_notes, storyteller_notes … deleted = 0") includes retired
+  groups. A database whose group chats have no characters (made by earlier code) is dealt with by that
+  migration, not by a constraint.
 
 ## Scheduling and scope
 
