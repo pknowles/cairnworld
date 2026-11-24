@@ -10,9 +10,7 @@ use std::collections::HashMap;
 use anyhow::{Context, Result};
 
 use super::Store;
-use crate::inspection::{
-    ChatGraphNode, ChatGraphPage, ChatGraphUpdate, ChatSource, InteractionGroupLabel, Participants,
-};
+use crate::inspection::{ChatGraphNode, ChatGraphPage, ChatGraphUpdate, ChatSource, Participants};
 
 impl Store {
     /// Up to `limit` GM chats of the world, newest first, older than `before` and no newer than
@@ -39,11 +37,10 @@ impl Store {
         chats.truncate(limit_len);
         let next_before = has_more.then(|| chats.last().map(|chat| chat.id)).flatten();
 
-        let (nodes, groups) = self.graph_nodes(world_id, chats).await?;
+        let nodes = self.graph_nodes(chats).await?;
         Ok(ChatGraphPage {
             snapshot,
             nodes,
-            groups,
             next_before,
         })
     }
@@ -63,41 +60,33 @@ impl Store {
         let mut newer = self.gm_chats_after(world_id, after, limit + 1).await?;
         let more = newer.len() > limit_len;
         newer.truncate(limit_len);
-        let (newer, groups) = self.graph_nodes(world_id, newer).await?;
+        let newer = self.graph_nodes(newer).await?;
         let held = self.gm_chats_with_ids(world_id, current).await?;
-        let (current, _) = self.graph_nodes(world_id, held).await?;
+        let current = self.graph_nodes(held).await?;
         Ok(ChatGraphUpdate {
             newer,
             more,
             current,
-            groups,
         })
     }
 
-    /// The nodes of `chats`, in their order, and the groups they belong to.
-    async fn graph_nodes(
-        &self,
-        world_id: i64,
-        chats: Vec<GmChatRow>,
-    ) -> Result<(Vec<ChatGraphNode>, Vec<InteractionGroupLabel>)> {
+    /// The nodes of `chats`, in their order.
+    async fn graph_nodes(&self, chats: Vec<GmChatRow>) -> Result<Vec<ChatGraphNode>> {
         let ids: Vec<i64> = chats.iter().map(|chat| chat.id).collect();
         let mut sources = self.sources_of(&ids).await?;
         let participants = self.participants_by_chat(&ids).await?;
-        let mut group_ids: Vec<i64> = chats.iter().map(|chat| chat.interaction_group_id).collect();
-        group_ids.sort_unstable();
-        group_ids.dedup();
-        let groups = self.group_labels(world_id, &group_ids).await?;
         let nodes = chats
             .into_iter()
             .map(|chat| ChatGraphNode {
                 chat_id: chat.id,
                 interaction_group_id: chat.interaction_group_id,
+                interaction_group_name: chat.interaction_group_name,
                 current: !chat.closed,
                 sources: sources.remove(&chat.id).unwrap_or_default(),
                 participants: participants.get(&chat.id).copied().unwrap_or_default(),
             })
             .collect();
-        Ok((nodes, groups))
+        Ok(nodes)
     }
 
     async fn gm_chats_after(
@@ -109,8 +98,10 @@ impl Store {
         sqlx::query_as!(
             GmChatRow,
             "SELECT chat.id, chat.interaction_group_id AS \"interaction_group_id!: i64\", \
+                    COALESCE(chat.interaction_group_name, interaction_group.name) AS \"interaction_group_name!: String\", \
                     chat.interaction_group_name IS NOT NULL AS \"closed!: bool\" \
              FROM chat JOIN agent ON agent.id = chat.agent_id \
+             JOIN interaction_group ON interaction_group.id = chat.interaction_group_id \
              WHERE agent.world_id = ? AND chat.interaction_group_id IS NOT NULL AND chat.id > ? \
              ORDER BY chat.id LIMIT ?",
             world_id,
@@ -127,8 +118,10 @@ impl Store {
         sqlx::query_as!(
             GmChatRow,
             "SELECT chat.id, chat.interaction_group_id AS \"interaction_group_id!: i64\", \
+                    COALESCE(chat.interaction_group_name, interaction_group.name) AS \"interaction_group_name!: String\", \
                     chat.interaction_group_name IS NOT NULL AS \"closed!: bool\" \
              FROM chat JOIN agent ON agent.id = chat.agent_id \
+             JOIN interaction_group ON interaction_group.id = chat.interaction_group_id \
              JOIN json_each(?) AS wanted ON wanted.value = chat.id \
              WHERE agent.world_id = ? AND chat.interaction_group_id IS NOT NULL \
              ORDER BY chat.id",
@@ -162,8 +155,10 @@ impl Store {
         sqlx::query_as!(
             GmChatRow,
             "SELECT chat.id, chat.interaction_group_id AS \"interaction_group_id!: i64\", \
+                    COALESCE(chat.interaction_group_name, interaction_group.name) AS \"interaction_group_name!: String\", \
                     chat.interaction_group_name IS NOT NULL AS \"closed!: bool\" \
              FROM chat JOIN agent ON agent.id = chat.agent_id \
+             JOIN interaction_group ON interaction_group.id = chat.interaction_group_id \
              WHERE agent.world_id = ? AND chat.interaction_group_id IS NOT NULL \
                AND chat.id <= ? AND chat.id < ? \
              ORDER BY chat.id DESC LIMIT ?",
@@ -273,32 +268,13 @@ impl Store {
         })
         .collect())
     }
-
-    async fn group_labels(
-        &self,
-        world_id: i64,
-        group_ids: &[i64],
-    ) -> Result<Vec<InteractionGroupLabel>> {
-        let ids = serde_json::to_string(group_ids).context("encoding group ids")?;
-        sqlx::query_as!(
-            InteractionGroupLabel,
-            "SELECT interaction_group.id AS interaction_group_id, \
-                    interaction_group.name AS interaction_group_name \
-             FROM interaction_group JOIN json_each(?) AS page ON page.value = interaction_group.id \
-             WHERE interaction_group.world_id = ? ORDER BY interaction_group.id",
-            ids,
-            world_id,
-        )
-        .fetch_all(&self.pool)
-        .await
-        .context("loading the interaction groups of a page of chats")
-    }
 }
 
 /// A GM chat as stored, before its sources and participants are attached.
 struct GmChatRow {
     id: i64,
     interaction_group_id: i64,
+    interaction_group_name: String,
     /// True once the chat was replaced and its characters recorded.
     closed: bool,
 }
@@ -538,12 +514,14 @@ mod tests {
         assert_eq!(by_chat(old).interaction_group_id, group_id);
         assert!(by_chat(current).current && !by_chat(old).current);
         assert_eq!(
-            page.groups,
-            vec![InteractionGroupLabel {
-                interaction_group_id: group_id,
-                interaction_group_name: "charcoal hut".into(),
-            }],
-            "the group stores the name once, however many chats it has"
+            by_chat(old).interaction_group_name,
+            "player and Mara",
+            "a closed chat keeps the name its group had when it ended"
+        );
+        assert_eq!(
+            by_chat(current).interaction_group_name,
+            "charcoal hut",
+            "a current chat has its group's name now"
         );
     }
 
@@ -642,7 +620,6 @@ mod tests {
             1,
             "a node carries its sources"
         );
-        assert_eq!(batch.groups.len(), 2, "and its groups come with the chats");
 
         let rest = store
             .chat_graph_updates(viewer, world_id, b, &[], 2)

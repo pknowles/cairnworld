@@ -54,7 +54,7 @@ checkBrowser(server, async (tab, port) => {
 
     // The world's own page hosts the inspection panel, listing its agents.
     await tab.getByRole("heading", { name: "Inspect", exact: true }).waitFor();
-    await tab.getByText("Game Master", { exact: false }).first().waitFor();
+    await tab.locator("aside").getByText("GM chats", { exact: true }).waitFor();
     // Its starting view is not a choice the visitor made, so it leaves the
     // address (and the Back button) alone; the panel is beside the page.
     assert.equal(tab.url(), `http://127.0.0.1:${port}/world/${fixture.modal_world_id}`, "opening the panel does not rewrite the address");
@@ -88,6 +88,11 @@ checkBrowser(server, async (tab, port) => {
     await tab.getByText("(active)", { exact: false }).nth(1).waitFor();
     assert.equal((await post(`${world}/members/${fixture.viewer_id}`, fixture.cookie)).status, 303);
     await tab.getByText("(removed)", { exact: false }).waitFor();
+    // The inspection panel comes and goes with Developer Mode, in place, when someone else changes the mode.
+    assert.equal((await post(`${world}/developer-mode`, fixture.cookie, "enabled=false")).status, 303);
+    await tab.waitForFunction(() => document.querySelector("aside") === null);
+    assert.equal((await post(`${world}/developer-mode`, fixture.cookie, "enabled=true")).status, 303);
+    await tab.locator("aside").waitFor();
     assert.equal(await tab.evaluate(() => window.worldPageMarker), "same page", "the page was updated in place, not reloaded");
   } finally {
     allowScripts();

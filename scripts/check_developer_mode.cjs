@@ -265,14 +265,17 @@ checkBrowser(server, async (tab, port) => {
   await tab.locator("aside").getByText("A chat made after the inspector opened.", { exact: true }).waitFor();
   await tab.locator("aside h3").getByText("Unknown agent role (unknown) chat history", { exact: true }).waitFor();
 
-  // The fixture split its starting group in two: the GM the split closed and one new GM per
-  // resulting group each have their own chat, listed under the group they are the GM of.
+  // The fixture split its starting group in two. Game Masters are not in the agent list: their chats belong
+  // to groups that split and merge, so they are reached through the chat graph.
   await tab.locator("aside").getByText("Agents", { exact: true }).click();
-  await tab.locator("aside button").getByText("Game Master — player side", { exact: true }).first().waitFor();
+  await tab.locator("aside button").getByText("Player agent", { exact: false }).first().waitFor();
+  assert.equal(await tab.locator("aside button").getByText(/^Game Master/).count(), 0, "the agent list has no Game Masters");
+  await tab.locator("aside").getByText("GM chats", { exact: true }).click();
   const chatsResponse = tab.waitForResponse(r => r.url().includes("/inspect/history?chat="));
-  await tab.locator("aside button").getByText("Game Master — Toma side", { exact: true }).click();
+  await tab.locator("aside [data-chat]").filter({ hasText: "Toma side" }).first().click();
   assert.equal((await chatsResponse).status(), 200);
   await tab.locator("aside").getByText("Game Master — Toma side chat history", { exact: true }).waitFor();
+  assert.equal(await tab.locator('aside li[id^="history-entry-"] [role="status"]').count(), 0, "no inference in the split group's history is shown as still running");
 
   // Rapid selection changes: switching Agents -> Objects -> Agents faster
   // than any one fetch can land must still end on Agents' own data, not a

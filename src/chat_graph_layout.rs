@@ -11,6 +11,8 @@
 //! draws the cells as SVG. The tests do not trust the drawing either: they follow the drawn lanes back
 //! into edges (`trace`) and require exactly the chats' real sources, with no line left over.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use renderdag::{Ancestor, GraphRowRenderer, LinkLine, NodeLine, PadLine, Renderer};
 
 /// One drawn chat: its graph lines and its label. A line is a row of cells, one per lane column.
@@ -155,46 +157,56 @@ impl Cell {
     /// chat's line leaves its lane and arrives at the lane of its source in one smooth stroke. A node's
     /// short lines to the lanes above and below it are part of the path; its dot is drawn separately.
     pub fn svg_path(&self) -> String {
-        let (w, h) = (CELL_WIDTH, CELL_HEIGHT);
-        let (w, h) = (f64::from(w), f64::from(h));
+        let paths: Vec<String> = self
+            .svg_segments()
+            .into_iter()
+            .map(|(_, path)| path)
+            .collect();
+        paths.join(" ")
+    }
+
+    /// The same lines, each with the name of its join (`trace`'s `owner` keys), so each can be coloured as
+    /// the chat it belongs to.
+    pub fn svg_segments(&self) -> Vec<(&'static str, String)> {
+        let (w, h) = (f64::from(CELL_WIDTH), f64::from(CELL_HEIGHT));
         let (cx, cy) = (w / 2.0, h / 2.0);
-        let mut path = String::new();
-        let mut line = |segment: String| {
-            if !path.is_empty() {
-                path.push(' ');
-            }
-            path.push_str(&segment);
-        };
+        let mut segments = Vec::new();
         if self.stub_up {
-            line(format!("M{cx} 0V{cy}"));
+            segments.push(("stub_up", format!("M{cx} 0V{cy}")));
         }
         if self.stub_down {
-            line(format!("M{cx} {cy}V{h}"));
+            segments.push(("stub_down", format!("M{cx} {cy}V{h}")));
         }
         if self.vertical && self.horizontal {
             // Another chat's line passes over this lane without joining it. The lane is broken around
             // the crossing, as Sapling's own drawing does, so the two do not look like a junction.
-            line(format!("M{cx} 0V{}", cy - CROSSING_GAP));
-            line(format!("M{cx} {}V{h}", cy + CROSSING_GAP));
+            segments.push((
+                "vertical",
+                format!(
+                    "M{cx} 0V{} M{cx} {}V{h}",
+                    cy - CROSSING_GAP,
+                    cy + CROSSING_GAP
+                ),
+            ));
         } else if self.vertical {
-            line(format!("M{cx} 0V{h}"));
+            segments.push(("vertical", format!("M{cx} 0V{h}")));
         }
         if self.horizontal {
-            line(format!("M0 {cy}H{w}"));
+            segments.push(("horizontal", format!("M0 {cy}H{w}")));
         }
         if self.fork_left {
-            line(format!("M0 {cy}Q{cx} {cy} {cx} {h}"));
+            segments.push(("fork_left", format!("M0 {cy}Q{cx} {cy} {cx} {h}")));
         }
         if self.fork_right {
-            line(format!("M{w} {cy}Q{cx} {cy} {cx} {h}"));
+            segments.push(("fork_right", format!("M{w} {cy}Q{cx} {cy} {cx} {h}")));
         }
         if self.merge_left {
-            line(format!("M{cx} 0Q{cx} {cy} 0 {cy}"));
+            segments.push(("merge_left", format!("M{cx} 0Q{cx} {cy} 0 {cy}")));
         }
         if self.merge_right {
-            line(format!("M{cx} 0Q{cx} {cy} {w} {cy}"));
+            segments.push(("merge_right", format!("M{cx} 0Q{cx} {cy} {w} {cy}")));
         }
-        path
+        segments
     }
 
     /// A line reaches the bottom of this cell.
@@ -240,52 +252,168 @@ pub fn grid(rows: &[ChatGraphRow]) -> Vec<Vec<Cell>> {
     cells
 }
 
-/// A group's container in the drawing: a bar down the lines from its newest chat to its oldest loaded
-/// chat. A group persists while it has characters, so its chats can be separated by other groups' chats
-/// and the bar still spans them; a name belongs to the group, shown once, not on every chat.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GroupBar {
-    pub group: i64,
-    pub from_line: usize,
-    pub to_line: usize,
-    /// Which side-by-side track the bar sits in. Bars whose lines overlap take different tracks; bars
-    /// that do not overlap share one, which keeps the strip narrow.
-    pub track: usize,
+/// Where the drawing's lanes lead, read back from the joins alone: for each chat, the chats its lanes
+/// reach going down. A lane that runs off the bottom of the loaded rows is `open`.
+#[derive(Debug)]
+pub struct Traced {
+    pub sources: BTreeMap<i64, BTreeSet<i64>>,
+    pub open_lanes: usize,
+    /// The chat whose lane each join of the drawing belongs to, keyed by line, column and join name
+    /// (`stub_up` and `stub_down` for a chat's own short lines). Where lanes of several chats run
+    /// together the one traced last owns the join.
+    pub owner: BTreeMap<(usize, usize, &'static str), i64>,
+    /// Joins that are drawn but that no chat's lane uses: a line that belongs to no edge.
+    pub unused: Vec<(usize, usize, &'static str)>,
 }
 
-/// The containers of the groups whose chats are drawn: `chats` gives each chat's group and the line of its
-/// node, in drawing order.
-pub fn group_bars(chats: &[(i64, usize)]) -> Vec<GroupBar> {
-    let mut spans: Vec<(i64, usize, usize)> = Vec::new();
-    for &(group, line) in chats {
-        match spans.iter_mut().find(|span| span.0 == group) {
-            Some(span) => span.2 = span.2.max(line),
-            None => spans.push((group, line, line)),
+/// How a line came into a cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Entered {
+    Top,
+    Left,
+    Right,
+}
+
+struct Walk<'a> {
+    grid: &'a [Vec<Cell>],
+    node_at: &'a BTreeMap<(usize, usize), i64>,
+    origin: i64,
+    reached: BTreeSet<i64>,
+    open: usize,
+    owner: &'a mut BTreeMap<(usize, usize, &'static str), i64>,
+    seen: BTreeSet<(usize, usize, Entered)>,
+}
+
+type Next = (&'static str, (usize, usize, Entered));
+
+impl Walk<'_> {
+    /// Enter the cell at `y`, `x` and follow each join that continues from where the line came in,
+    /// never upward.
+    fn visit(&mut self, y: usize, x: usize, entered: Entered) -> Result<(), String> {
+        let Some(cell) = self.grid.get(y).and_then(|line| line.get(x)).copied() else {
+            // Off the bottom of the loaded rows: the lane waits for a source not loaded yet.
+            if y >= self.grid.len() && entered == Entered::Top {
+                self.open += 1;
+                return Ok(());
+            }
+            return Err(format!("a lane left the drawing at line {y} column {x}"));
+        };
+        if !self.seen.insert((y, x, entered)) {
+            return Ok(());
+        }
+        if cell.node {
+            if entered != Entered::Top || !cell.stub_up {
+                return Err(format!(
+                    "a lane reached the node at line {y} column {x} where it has no line"
+                ));
+            }
+            self.reached.insert(self.node_at[&(y, x)]);
+            self.owner.insert((y, x, "stub_up"), self.origin);
+            return Ok(());
+        }
+        let next = Self::continues(&cell, y, x, entered);
+        if next.is_empty() {
+            return Err(format!(
+                "a lane ended at line {y} column {x}: it came in {entered:?} where nothing continues"
+            ));
+        }
+        for (join, (to_y, to_x, how)) in next {
+            self.owner.insert((y, x, join), self.origin);
+            self.visit(to_y, to_x, how)?;
+        }
+        Ok(())
+    }
+
+    /// The joins of `cell` that carry a line that came in as `entered`, and where each goes next.
+    fn continues(cell: &Cell, y: usize, x: usize, entered: Entered) -> Vec<Next> {
+        let left = x.wrapping_sub(1);
+        let mut next: Vec<Next> = Vec::new();
+        match entered {
+            Entered::Top => {
+                if cell.vertical {
+                    next.push(("vertical", (y + 1, x, Entered::Top)));
+                }
+                if cell.merge_left {
+                    next.push(("merge_left", (y, left, Entered::Right)));
+                }
+                if cell.merge_right {
+                    next.push(("merge_right", (y, x + 1, Entered::Left)));
+                }
+            }
+            Entered::Left => {
+                if cell.horizontal {
+                    next.push(("horizontal", (y, x + 1, Entered::Left)));
+                }
+                if cell.fork_left {
+                    next.push(("fork_left", (y + 1, x, Entered::Top)));
+                }
+            }
+            Entered::Right => {
+                if cell.horizontal {
+                    next.push(("horizontal", (y, left, Entered::Right)));
+                }
+                if cell.fork_right {
+                    next.push(("fork_right", (y + 1, x, Entered::Top)));
+                }
+            }
+        }
+        next
+    }
+}
+
+/// Follow every chat's lanes down the drawn rows, as a reader of the drawing would, and say which chat
+/// each line belongs to. An error means a lane that does not lead to a chat.
+pub fn trace(rows: &[ChatGraphRow]) -> Result<Traced, String> {
+    let grid = grid(rows);
+    let mut node_at = BTreeMap::new();
+    let mut y = 0;
+    for row in rows {
+        let x = grid[y].iter().position(|cell| cell.node);
+        node_at.insert(
+            (
+                y,
+                x.ok_or_else(|| format!("chat {} has no node", row.chat_id))?,
+            ),
+            row.chat_id,
+        );
+        y += row.lines.len();
+    }
+    let mut sources = BTreeMap::new();
+    let mut open_lanes = 0;
+    let mut owner = BTreeMap::new();
+    for (&(y, x), &chat) in &node_at {
+        let mut walk = Walk {
+            grid: &grid,
+            node_at: &node_at,
+            origin: chat,
+            reached: BTreeSet::new(),
+            open: 0,
+            owner: &mut owner,
+            seen: BTreeSet::new(),
+        };
+        if grid[y][x].stub_down {
+            walk.owner.insert((y, x, "stub_down"), chat);
+            walk.visit(y + 1, x, Entered::Top)?;
+        }
+        sources.insert(chat, walk.reached);
+        open_lanes += walk.open;
+    }
+    let mut unused = Vec::new();
+    for (y, line) in grid.iter().enumerate() {
+        for (x, cell) in line.iter().enumerate() {
+            for join in cell.joins() {
+                if !owner.contains_key(&(y, x, join)) {
+                    unused.push((y, x, join));
+                }
+            }
         }
     }
-    spans.sort_by_key(|&(group, from, _)| (from, group));
-    // The last line each track is occupied to.
-    let mut occupied_to: Vec<usize> = Vec::new();
-    spans
-        .into_iter()
-        .map(|(group, from_line, to_line)| {
-            let track = occupied_to
-                .iter()
-                .position(|&end| end < from_line)
-                .unwrap_or(occupied_to.len());
-            if track == occupied_to.len() {
-                occupied_to.push(to_line);
-            } else {
-                occupied_to[track] = to_line;
-            }
-            GroupBar {
-                group,
-                from_line,
-                to_line,
-                track,
-            }
-        })
-        .collect()
+    Ok(Traced {
+        sources,
+        open_lanes,
+        owner,
+        unused,
+    })
 }
 
 #[cfg(test)]
@@ -385,159 +513,6 @@ mod tests {
             .join("\n")
     }
 
-    /// Where the drawing's lanes lead, read back from the joins alone: for each chat, the chats its
-    /// lanes reach going down. A lane that runs off the bottom of the loaded rows is `open`.
-    struct Traced {
-        sources: BTreeMap<i64, BTreeSet<i64>>,
-        open_lanes: usize,
-        /// Joins that are drawn but that no chat's lane uses: a line that belongs to no edge.
-        unused: Vec<(usize, usize, &'static str)>,
-    }
-
-    /// How a line came into a cell.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-    enum Entered {
-        Top,
-        Left,
-        Right,
-    }
-
-    struct Walk<'a> {
-        grid: &'a [Vec<Cell>],
-        node_at: &'a BTreeMap<(usize, usize), i64>,
-        reached: BTreeSet<i64>,
-        open: usize,
-        used: &'a mut BTreeSet<(usize, usize, &'static str)>,
-        seen: BTreeSet<(usize, usize, Entered)>,
-    }
-
-    type Next = (&'static str, (usize, usize, Entered));
-
-    impl Walk<'_> {
-        /// Enter the cell at `y`, `x` and follow each join that continues from where the line came in,
-        /// never upward.
-        fn visit(&mut self, y: usize, x: usize, entered: Entered) -> Result<(), String> {
-            let Some(cell) = self.grid.get(y).and_then(|line| line.get(x)).copied() else {
-                // Off the bottom of the loaded rows: the lane waits for a source not loaded yet.
-                if y >= self.grid.len() && entered == Entered::Top {
-                    self.open += 1;
-                    return Ok(());
-                }
-                return Err(format!("a lane left the drawing at line {y} column {x}"));
-            };
-            if !self.seen.insert((y, x, entered)) {
-                return Ok(());
-            }
-            if cell.node {
-                if entered != Entered::Top || !cell.stub_up {
-                    return Err(format!(
-                        "a lane reached the node at line {y} column {x} where it has no line"
-                    ));
-                }
-                self.reached.insert(self.node_at[&(y, x)]);
-                self.used.insert((y, x, "node"));
-                return Ok(());
-            }
-            let next = Self::continues(&cell, y, x, entered);
-            if next.is_empty() {
-                return Err(format!(
-                    "a lane ended at line {y} column {x}: it came in {entered:?} where nothing continues"
-                ));
-            }
-            for (join, (to_y, to_x, how)) in next {
-                self.used.insert((y, x, join));
-                self.visit(to_y, to_x, how)?;
-            }
-            Ok(())
-        }
-
-        /// The joins of `cell` that carry a line that came in as `entered`, and where each goes next.
-        fn continues(cell: &Cell, y: usize, x: usize, entered: Entered) -> Vec<Next> {
-            let left = x.wrapping_sub(1);
-            let mut next: Vec<Next> = Vec::new();
-            match entered {
-                Entered::Top => {
-                    if cell.vertical {
-                        next.push(("vertical", (y + 1, x, Entered::Top)));
-                    }
-                    if cell.merge_left {
-                        next.push(("merge_left", (y, left, Entered::Right)));
-                    }
-                    if cell.merge_right {
-                        next.push(("merge_right", (y, x + 1, Entered::Left)));
-                    }
-                }
-                Entered::Left => {
-                    if cell.horizontal {
-                        next.push(("horizontal", (y, x + 1, Entered::Left)));
-                    }
-                    if cell.fork_left {
-                        next.push(("fork_left", (y + 1, x, Entered::Top)));
-                    }
-                }
-                Entered::Right => {
-                    if cell.horizontal {
-                        next.push(("horizontal", (y, left, Entered::Right)));
-                    }
-                    if cell.fork_right {
-                        next.push(("fork_right", (y + 1, x, Entered::Top)));
-                    }
-                }
-            }
-            next
-        }
-    }
-
-    fn trace(rows: &[ChatGraphRow]) -> Result<Traced, String> {
-        let grid = grid(rows);
-        let mut node_at = BTreeMap::new();
-        let mut y = 0;
-        for row in rows {
-            let x = grid[y].iter().position(|cell| cell.node);
-            node_at.insert(
-                (
-                    y,
-                    x.ok_or_else(|| format!("chat {} has no node", row.chat_id))?,
-                ),
-                row.chat_id,
-            );
-            y += row.lines.len();
-        }
-        let mut sources = BTreeMap::new();
-        let mut open_lanes = 0;
-        let mut used = BTreeSet::new();
-        for (&(y, x), &chat) in &node_at {
-            let mut walk = Walk {
-                grid: &grid,
-                node_at: &node_at,
-                reached: BTreeSet::new(),
-                open: 0,
-                used: &mut used,
-                seen: BTreeSet::new(),
-            };
-            if grid[y][x].stub_down {
-                walk.visit(y + 1, x, Entered::Top)?;
-            }
-            sources.insert(chat, walk.reached);
-            open_lanes += walk.open;
-        }
-        let mut unused = Vec::new();
-        for (y, line) in grid.iter().enumerate() {
-            for (x, cell) in line.iter().enumerate() {
-                for join in cell.joins() {
-                    if !used.contains(&(y, x, join)) {
-                        unused.push((y, x, join));
-                    }
-                }
-            }
-        }
-        Ok(Traced {
-            sources,
-            open_lanes,
-            unused,
-        })
-    }
-
     /// Each loaded chat's sources that are also loaded.
     fn expected(chats: &[(i64, Vec<i64>)], loaded: usize) -> BTreeMap<i64, BTreeSet<i64>> {
         let ids: BTreeSet<i64> = chats[..loaded].iter().map(|(id, _)| *id).collect();
@@ -617,48 +592,6 @@ o"
         };
         assert_eq!(cell.joins(), vec!["vertical", "fork_right"]);
         assert_eq!(cell.svg_path(), "M8 0V24 M16 12Q8 12 8 24");
-    }
-
-    #[test]
-    fn a_group_container_spans_its_chats_across_other_groups_chats() {
-        // Groups 1 and 2 are interleaved: group 1's chats are on lines 0 and 4, group 2's on line 2.
-        // Group 3 comes later, after group 1's bar has ended, so it can use group 1's track.
-        let bars = group_bars(&[(1, 0), (2, 2), (1, 4), (3, 6), (4, 8), (3, 9)]);
-        let bar = |group| *bars.iter().find(|bar| bar.group == group).unwrap();
-        assert_eq!((bar(1).from_line, bar(1).to_line, bar(1).track), (0, 4, 0));
-        assert_eq!(
-            (bar(2).from_line, bar(2).to_line, bar(2).track),
-            (2, 2, 1),
-            "overlaps group 1, so a second track"
-        );
-        assert_eq!(
-            (bar(3).from_line, bar(3).to_line, bar(3).track),
-            (6, 9, 0),
-            "starts after group 1's bar ended"
-        );
-        assert_eq!(
-            (bar(4).from_line, bar(4).to_line, bar(4).track),
-            (8, 8, 1),
-            "inside group 3's span, so not its track"
-        );
-        assert_eq!(
-            bars.len(),
-            4,
-            "one bar for each group, however many chats it has"
-        );
-    }
-
-    #[test]
-    fn a_group_with_one_chat_still_has_a_container() {
-        assert_eq!(
-            group_bars(&[(7, 3)]),
-            vec![GroupBar {
-                group: 7,
-                from_line: 3,
-                to_line: 3,
-                track: 0
-            }]
-        );
     }
 
     #[test]

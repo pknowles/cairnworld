@@ -35,7 +35,7 @@ checkBrowser(server, async (tab, port) => {
   const drawing = await readDrawing(graph);
   checkLanes(drawing, page);
   await checkAlignment(tab, graph, page);
-  await checkContainers(tab, graph, page, drawing);
+  await checkGroupLines(tab, graph, page, drawing);
   // Kept for looking at: the drawing is easier to judge as a picture than in assertions.
   await tab.locator("aside").screenshot({ path: "target/tmp/chat-graph.png" });
   await checkNavigation(tab, port, page);
@@ -68,13 +68,17 @@ async function realChats() {
   return page;
 }
 
-// Every chat has one label, saying which group it is in, and none is repeated.
+// Every chat has one label, saying which group it is in by name, and none is repeated. The oldest is at the
+// top and the newest at the bottom, as in a chat.
 async function showsEveryChat(tab, page) {
   for (const node of page.nodes) await appears(tab, tab.locator(`[data-chat="${node.chat_id}"]`));
   assert.equal(await tab.locator("[data-chat]").count(), page.nodes.length, "one row for each chat, none repeated");
   for (const node of page.nodes) {
-    assert.match(await tab.locator(`[data-chat="${node.chat_id}"]`).innerText(), new RegExp(`chat ${node.chat_id}  group ${node.interaction_group_id}`));
+    const label = await tab.locator(`[data-chat="${node.chat_id}"]`).innerText();
+    assert.ok(label.startsWith(`chat ${node.chat_id}  ${node.interaction_group_name} (group ${node.interaction_group_id})`), label);
   }
+  const shown = await tab.evaluate(() => [...document.querySelectorAll("[data-chat]")].map(button => Number(button.dataset.chat)));
+  assert.deepEqual(shown, page.nodes.map(node => node.chat_id).reverse(), "the oldest chat is at the top and the newest at the bottom");
 }
 
 // The page's own SVG: its size, its shapes and the joins each cell declares.
@@ -123,38 +127,33 @@ async function checkAlignment(tab, graph, page) {
   }
 }
 
-// Group containers: one bar for each group, spanning exactly the lines of its chats, in the colour of the
-// group's entry in the list and of its chats' dots. A group's name is listed once, with the group, and is
-// not repeated on its chats.
-async function checkContainers(tab, graph, page, drawing) {
-  const nodeLine = new Map(drawing.cells.filter(cell => cell.chat !== null).map(cell => [cell.chat, cell.y]));
-  const bars = await graph.locator("rect[data-group-bar]").evaluateAll(rects => rects.map(rect => ({
-    group: Number(rect.dataset.groupBar), from: Number(rect.dataset.fromLine), to: Number(rect.dataset.toLine),
-  })));
-  assert.equal(bars.length, page.groups.length, "one container for each group");
-  for (const group of page.groups) {
-    const id = group.interaction_group_id;
-    const chats = page.nodes.filter(node => node.interaction_group_id === id);
-    const lines = chats.map(node => nodeLine.get(node.chat_id));
-    const bar = bars.find(candidate => candidate.group === id);
-    assert.deepEqual([bar.from, bar.to], [Math.min(...lines), Math.max(...lines)], `group ${id}'s container spans exactly its chats`);
-    const swatch = await tab.locator(`[data-group-swatch="${id}"]`).evaluate(element => getComputedStyle(element).backgroundColor);
-    for (const node of chats) {
-      const dot = await graph.locator(`g[data-node-chat="${node.chat_id}"] circle`).evaluate(circle => getComputedStyle(circle).fill);
-      assert.equal(dot, swatch, `chat ${node.chat_id}'s dot is its group's colour`);
-      assert.doesNotMatch(await tab.locator(`[data-chat="${node.chat_id}"]`).innerText(), new RegExp(group.interaction_group_name), "a group's name is not repeated on its chats");
-    }
-    const listed = tab.locator("aside li", { hasText: `group ${id}: ${group.interaction_group_name}` });
-    assert.equal(await listed.count(), 1, `group ${id} is listed once`);
+// Every chat's dot is the same grey; the line leaving a chat towards its sources is in its group's colour, the
+// same for every chat of a group and different between groups. There is no strip of group bars beside the drawing.
+async function checkGroupLines(tab, graph, page) {
+  const dots = await graph.locator("g[data-node-chat] circle").evaluateAll(circles => circles.map(circle => getComputedStyle(circle).fill));
+  assert.equal(new Set(dots).size, 1, "every chat's dot is the same colour");
+  const lineColors = new Map();
+  for (const node of page.nodes.filter(node => node.sources.length > 0)) {
+    const color = await graph.locator(`g[data-node-chat="${node.chat_id}"] path[data-join="stub_down"]`).evaluate(path => getComputedStyle(path).stroke);
+    const seen = lineColors.get(node.interaction_group_id);
+    assert.ok(seen === undefined || seen === color, `chat ${node.chat_id}: a group's lines are all one colour`);
+    lineColors.set(node.interaction_group_id, color);
   }
+  assert.equal(new Set(lineColors.values()).size, lineColors.size, "different groups have different line colours");
+  assert.equal(await graph.locator("rect[data-group-bar]").count(), 0, "there is no strip of group bars");
+  assert.equal(await tab.locator("[data-group-swatch]").count(), 0, "there is no separate list of groups");
 }
 
 // Selecting a chat opens that chat's own history, and the graph can be opened again.
 async function checkNavigation(tab, port, page) {
   const newest = page.nodes[0];
-  await tab.locator(`[data-chat="${newest.chat_id}"]`).click();
+  const label = tab.locator(`[data-chat="${newest.chat_id}"]`);
+  await label.hover();
+  assert.equal(await label.evaluate(element => getComputedStyle(element).cursor), "pointer", "a chat looks clickable");
+  assert.equal(await label.getAttribute("title"), (await label.textContent()).trim(), "the whole label is there to read when the line is cut short");
+  await label.click();
   await tab.waitForURL(`http://127.0.0.1:${port}/?inspect=history&chat=${newest.chat_id}`);
-  await tab.locator("aside").getByRole("button", { name: "Chats", exact: true }).click();
+  await tab.locator("aside").getByRole("button", { name: "GM chats", exact: true }).click();
   await tab.locator("[data-chat-graph]").waitFor();
   await tab.waitForFunction(count => document.querySelectorAll("[data-chat]").length === count, page.nodes.length);
   assert.equal(await tab.locator("[data-chat]").count(), page.nodes.length, "opening it again draws each chat once");
@@ -180,49 +179,58 @@ async function checkHistoryCrossing(tab, port, page) {
   assert.equal(await crossing.getAttribute("data-crossing"), `${source.chat_id}-${followed}`, "the crossing names the chat the path continues into");
   const entries = await tab.locator("aside li[id^=history-entry-]").evaluateAll(rows => rows.map(row => row.id));
   assert.equal(new Set(entries).size, entries.length, "no entry is shown twice");
+  const background = () => alternatives.evaluate(element => getComputedStyle(element).backgroundColor);
+  const resting = await background();
+  await alternatives.hover();
+  assert.notEqual(await background(), resting, "the link to the other chat reacts to the pointer");
+  assert.ok(!(await alternatives.innerText()).includes("no characters"), `the link says who goes: ${await alternatives.innerText()}`);
   await alternatives.click();
   await tab.waitForURL(`http://127.0.0.1:${port}/?inspect=history&chat=${other}`);
   await tab.locator("aside h3").getByText(/ chat history$/).waitFor();
 }
 
-// Chats made while the graph is open appear above the ones drawn, with nothing to press, and nothing already
-// drawn moves to another lane. A graph scrolled down stays where it was when a chat is added above it.
+// Chats made while the graph is open appear below the ones drawn, with nothing to press, and nothing already
+// drawn moves to another lane. The graph opens scrolled to its bottom, and a pane at its bottom follows a new
+// chat; one scrolled up stays where it was.
 async function checkNewChatsAppear(tab, port, page) {
+  const size = tab.viewportSize();
+  await tab.setViewportSize({ width: size.width, height: 160 });
   await tab.goto(`http://127.0.0.1:${port}/?inspect=chats`);
   await appears(tab, tab.locator("[data-chat-graph]"));
   assert.equal(await tab.getByRole("button", { name: "Refresh" }).count(), 0, "nothing needs refreshing");
   const lanes = () => tab.evaluate(() => Object.fromEntries([...document.querySelectorAll("[data-node-chat]")].map(node => [node.dataset.nodeChat, node.dataset.x])));
   const drawn = () => tab.evaluate(() => [...document.querySelectorAll("[data-chat]")].map(button => button.dataset.chat));
+  const aside = tab.locator("aside").first();
+  const atBottom = () => aside.evaluate(element => element.scrollHeight - element.scrollTop - element.clientHeight <= 24);
   const makeChat = async () => {
     const response = await fetch(`${fixture.base}/browser/gm_chat`, { method: "POST" });
     assert.equal(response.status, 200);
     return String(await response.json());
   };
 
+  await tab.waitForFunction(() => { const pane = document.querySelector("aside"); return pane.scrollHeight > pane.clientHeight && pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 24; });
   const held = await drawn();
   const lanesHeld = await lanes();
   const first = await makeChat();
   await appears(tab, tab.locator(`[data-chat="${first}"]`));
-  assert.deepEqual(await drawn(), [first, ...held], "the new chat is the newest, above the ones drawn");
+  assert.deepEqual(await drawn(), [...held, first], "the new chat is the newest, below the ones drawn");
   const lanesNow = await lanes();
   for (const [chat, lane] of Object.entries(lanesHeld)) {
     assert.equal(lanesNow[chat], lane, `chat ${chat} stayed in its lane`);
   }
+  await tab.waitForFunction(chat => { const row = document.querySelector(`[data-chat="${chat}"]`).getBoundingClientRect(); return row.bottom <= document.querySelector("aside").getBoundingClientRect().bottom + 1; }, first);
+  assert.ok(await atBottom(), "a pane at its bottom follows the new chat");
 
-  // Scrolled to the bottom of a pane too short for the graph: a chat added above leaves what is on screen where it was.
-  const size = tab.viewportSize();
-  await tab.setViewportSize({ width: size.width, height: 160 });
-  const oldest = held.at(-1);
-  const label = tab.locator(`[data-chat="${oldest}"]`);
-  const aside = tab.locator("aside").first();
-  await aside.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  // Scrolled up: a chat added below leaves what is on screen where it was.
+  await aside.evaluate(element => { element.scrollTop = 0; });
+  const label = tab.locator(`[data-chat="${held[0]}"]`);
   const offset = () => label.evaluate(element => element.getBoundingClientRect().top - element.closest("aside").getBoundingClientRect().top);
   const placed = await offset();
-  assert.ok(await aside.evaluate(element => element.scrollTop > 0), "the pane is scrolled down");
   const second = await makeChat();
   await appears(tab, tab.locator(`[data-chat="${second}"]`));
   await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  assert.ok(Math.abs(await offset() - placed) <= 2, "a chat added above does not move the chats on screen");
+  assert.ok(Math.abs(await offset() - placed) <= 2, "a chat added below does not move the chats on screen");
+  assert.ok(await aside.evaluate(element => element.scrollTop === 0), "a pane scrolled to the top stays there");
   await tab.setViewportSize(size);
 }
 

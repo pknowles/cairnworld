@@ -638,6 +638,29 @@ Reuse `chat.id` for chat IDs and filter worlds through the existing `chat.agent_
 `agent.world_id` relationship. The inspector does not require another world column or composite
 agent/world foreign key. Measure SQL work separately from loaded rows and page size.
 
+The graph is presented like a chat, because that is the convention the user has set (user_exerpts.md,
+2026-11-22): the oldest chat at the top and the newest at the bottom, opening scrolled to the bottom, older
+chats loading as the top is reached, new chats added at the bottom (followed only by a pane already at its
+bottom). It is named "GM chats", since only game master chats and their groups are in it. There is no
+separate list of groups and no strip of group bars: each chat's label names its group, every chat's dot is the
+same grey, and the lines are in the colour of their group, so a group can be followed down the drawing
+(user_exerpts.md, 2026-11-23). TODO (needs the user): a line takes the colour of the group of the chat it leaves
+toward its sources, so each branch of a split shows which group it leads to; where lanes run together one chat's
+colour shows. A label cut short by the width has its whole text as hover text. Game Masters are not in the agent
+list: they are reached only through this graph, because a group's chat is not one agent's history.
+
+Anything that can be clicked reacts to the pointer in one way everywhere, and a history with nothing in it says
+so. Every view that follows new data follows it only while its pane is near the bottom; a pane scrolled up
+stays where it is.
+
+A GM's history shows where its path passes from one chat into the next as a barrier (user_exerpts.md,
+2026-11-23): above it a section naming the chat before and who was in it, below it a section naming the chat
+after and who is in it, and across the middle an arrow for each other chat, to the right where a group left
+(a split) and from the right where a group arrived (a merge), listing the characters who go or come. Clicking
+an arrow opens that other chat at its own side of the barrier. Above the very first message of a history, the
+chat's starting members are listed. TODO (needs the user): a group left with no characters still gets a chat
+(the group may be refilled by a later call of the same reply); its arrow says that chat has no characters.
+
 A player, NPC or role agent's history and a GM's history are two separate objects,
 each complete for its own case: a linear chat has no crossings and a GM's has them. Neither
 is bent to serve the other and neither is built on the other (no inheritance). Both are

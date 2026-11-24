@@ -6,9 +6,7 @@ use std::cmp::Reverse;
 
 use crate::{
     chat_graph_layout::{ChatGraphLayout, ChatGraphRow},
-    inspection::{
-        ChatGraphNode, ChatGraphPage, ChatGraphUpdate, InteractionGroupLabel, Participants,
-    },
+    inspection::{ChatGraphNode, ChatGraphPage, ChatGraphUpdate, Participants},
 };
 
 /// One drawn chat and the group it belongs to.
@@ -18,27 +16,28 @@ pub struct DrawnChat {
     pub group_id: i64,
 }
 
-/// A group's colour, the same wherever the group appears: its dot, its container and its entry in the
-/// list of groups. Spread by multiplying by a number coprime with 360, so neighbouring ids differ.
+/// A group's colour, the same wherever the group appears: its dots and its container. Spread by multiplying by a number coprime with 360, so neighbouring ids differ.
 pub fn group_color(group_id: i64) -> String {
     format!("hsl({} 65% 55%)", (group_id * 47).rem_euclid(360))
 }
 
-/// Who was in a chat: "1 player, 3 characters".
+/// Who was in a chat. Player characters and NPCs are both characters: "3 characters: 2 PCs, 1 NPC".
 pub fn participants_label(participants: &Participants) -> String {
-    let players = if participants.players == 1 {
-        "1 player".to_string()
-    } else {
-        format!("{} players", participants.players)
-    };
-    format!("{players}, {} characters", participants.total)
+    let count = |n: i64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    format!(
+        "{}: {}, {}",
+        count(participants.total, "character", "characters"),
+        count(participants.players, "PC", "PCs"),
+        count(participants.total - participants.players, "NPC", "NPCs"),
+    )
 }
 
-/// What the row of a chat says about it, beside the drawing.
+/// What the row of a chat says about it, beside the drawing: its group by the name the group had then.
 pub fn chat_label(node: &ChatGraphNode) -> String {
     format!(
-        "chat {}  group {}  {}{}",
+        "chat {}  {} (group {})  {}{}",
         node.chat_id,
+        node.interaction_group_name,
         node.interaction_group_id,
         participants_label(&node.participants),
         if node.current { "  (current)" } else { "" }
@@ -59,7 +58,6 @@ pub struct ChatGraphState {
     layout: ChatGraphLayout,
     nodes: Vec<ChatGraphNode>,
     pub rows: Vec<DrawnChat>,
-    pub groups: Vec<InteractionGroupLabel>,
     pub snapshot: i64,
     pub next_before: Option<i64>,
     /// The older page on its way.
@@ -72,7 +70,6 @@ impl ChatGraphState {
             layout: ChatGraphLayout::new(),
             nodes: Vec::new(),
             rows: Vec::new(),
-            groups: Vec::new(),
             snapshot: first.snapshot,
             next_before: None,
             older: None,
@@ -118,7 +115,6 @@ impl ChatGraphState {
             self.rows.push(drawn);
             self.nodes.push(node);
         }
-        self.add_groups(page.groups);
         self.next_before = page.next_before;
     }
 
@@ -128,19 +124,6 @@ impl ChatGraphState {
             row: self.layout.push(node.chat_id, &sources, chat_label(node)),
             group_id: node.interaction_group_id,
         }
-    }
-
-    fn add_groups(&mut self, groups: Vec<InteractionGroupLabel>) {
-        for group in groups {
-            if !self
-                .groups
-                .iter()
-                .any(|known| known.interaction_group_id == group.interaction_group_id)
-            {
-                self.groups.push(group);
-            }
-        }
-        self.groups.sort_by_key(|group| group.interaction_group_id);
     }
 
     /// Add the older page that answers `request`; false, and nothing drawn, if it is not the request the
@@ -202,7 +185,6 @@ impl ChatGraphState {
             .collect();
         newer.sort_by_key(|node| Reverse(node.chat_id));
         self.nodes.splice(0..0, newer);
-        self.add_groups(update.groups);
 
         self.layout = ChatGraphLayout::new();
         let nodes = std::mem::take(&mut self.nodes);
@@ -220,6 +202,7 @@ mod tests {
         ChatGraphNode {
             chat_id,
             interaction_group_id: group,
+            interaction_group_name: "player side".to_string(),
             current: false,
             sources: sources
                 .iter()
@@ -236,34 +219,18 @@ mod tests {
     }
 
     fn page(snapshot: i64, nodes: Vec<ChatGraphNode>, next_before: Option<i64>) -> ChatGraphPage {
-        let groups = nodes
-            .iter()
-            .map(|node| InteractionGroupLabel {
-                interaction_group_id: node.interaction_group_id,
-                interaction_group_name: format!("group {}", node.interaction_group_id),
-            })
-            .collect();
         ChatGraphPage {
             snapshot,
             nodes,
-            groups,
             next_before,
         }
     }
 
     fn update(newer: Vec<ChatGraphNode>, current: Vec<ChatGraphNode>) -> ChatGraphUpdate {
-        let groups = newer
-            .iter()
-            .map(|node| InteractionGroupLabel {
-                interaction_group_id: node.interaction_group_id,
-                interaction_group_name: format!("group {}", node.interaction_group_id),
-            })
-            .collect();
         ChatGraphUpdate {
             newer,
             more: false,
             current,
-            groups,
         }
     }
 
@@ -301,22 +268,6 @@ mod tests {
             state.ask_older().is_none(),
             "nothing is older than the oldest"
         );
-    }
-
-    #[test]
-    fn a_group_is_listed_once_in_order_however_many_pages_mention_it() {
-        let mut state = ChatGraphState::new(page(9, vec![node(9, 3, &[5])], Some(9)));
-        let request = state.ask_older().unwrap();
-        state.add_older(
-            request,
-            page(9, vec![node(5, 3, &[2]), node(2, 1, &[])], None),
-        );
-        let ids: Vec<i64> = state
-            .groups
-            .iter()
-            .map(|g| g.interaction_group_id)
-            .collect();
-        assert_eq!(ids, [1, 3]);
     }
 
     #[test]
@@ -372,14 +323,6 @@ mod tests {
             .filter(|(chat, _)| before.iter().any(|(held, _)| held == chat))
             .collect();
         assert_eq!(after, before, "no chat already drawn moved to another lane");
-        assert_eq!(
-            state
-                .groups
-                .iter()
-                .map(|g| g.interaction_group_id)
-                .collect::<Vec<_>>(),
-            [1, 2]
-        );
     }
 
     #[test]
@@ -434,7 +377,12 @@ mod tests {
         assert!(state.is_news(&replaced));
         state.apply_updates(replaced);
         assert!(!state.rows[0].row.label.contains("(current)"));
-        assert!(state.rows[0].row.label.contains("0 players, 3 characters"));
+        assert!(
+            state.rows[0]
+                .row
+                .label
+                .contains("3 characters: 0 PCs, 3 NPCs")
+        );
         assert!(state.current_ids().is_empty());
     }
 
@@ -453,11 +401,14 @@ mod tests {
         one.current = true;
         assert_eq!(
             chat_label(&one),
-            "chat 4  group 2  1 player, 2 characters  (current)"
+            "chat 4  player side (group 2)  2 characters: 1 PC, 1 NPC  (current)"
         );
         one.current = false;
-        one.participants.players = 3;
-        assert_eq!(chat_label(&one), "chat 4  group 2  3 players, 2 characters");
+        one.participants.players = 2;
+        assert_eq!(
+            chat_label(&one),
+            "chat 4  player side (group 2)  2 characters: 2 PCs, 0 NPCs"
+        );
     }
 
     #[test]

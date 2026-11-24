@@ -8,7 +8,7 @@ const { fixture, forward, forwardWebSockets, checkBrowser } = require("./browser
 const server = createServer((request, response) => {
   forward(request, response).catch(error => server.emit("error", error));
 });
-server.on("upgrade", forwardWebSockets(server, `/world/${fixture.making_world_id}/progress/ws`, `/world/${fixture.making_world_id}/changes/ws`));
+server.on("upgrade", forwardWebSockets(server, `/world/${fixture.making_world_id}/progress/ws`, `/world/${fixture.making_world_id}/changes/ws`, `/world/${fixture.making_world_id}/inspect/events`));
 
 checkBrowser(server, async (tab, port) => {
   await tab.goto(`http://127.0.0.1:${port}/world/${fixture.making_world_id}`);

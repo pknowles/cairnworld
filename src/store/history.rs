@@ -11,9 +11,9 @@ use sqlx::{FromRow, Sqlite, SqliteConnection, Transaction};
 use super::Store;
 
 /// A character in a chat, by the ID that identifies them and the name a model reads.
-struct Member {
+pub(super) struct Member {
     id: i64,
-    name: String,
+    pub(super) name: String,
 }
 
 // `PositionRange` and `PromptPart` live in `crate::inspection` (shared with the
@@ -191,7 +191,7 @@ impl Store {
     /// The characters a chat belongs to: as recorded when it stopped being its interaction group's current
     /// chat, or read from the interaction group while it still is. The interaction group's own name is for Developer
     /// Mode; a model is told who was there.
-    async fn chat_members(&self, chat_id: i64) -> Result<Vec<Member>> {
+    pub(super) async fn chat_members(&self, chat_id: i64) -> Result<Vec<Member>> {
         let closed = sqlx::query_scalar!(
             "SELECT interaction_group_name IS NOT NULL AS \"closed!: bool\" FROM chat WHERE id = ?",
             chat_id,
