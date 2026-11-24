@@ -815,8 +815,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `src/store/character_time.rs`, `src/game/activity.rs`). There is no world clock:
   `character.move_ready` and `action_ready` are a character's short-action ready times in whole
   seconds (0 is midnight), and `character_activity` has a row only while the character is busy
-  with a long activity. A character's own time is its activity end while busy, otherwise the earlier
-  ready time. `end_turn` (`[shared_tools.end_turn]`, not a GM-judged action) calls
+  with a long activity. No other time is stored: `CharacterClock` (read by `Store::character_clock`
+  from the ready times, activity and check) computes a character's own time (its activity end while
+  busy, otherwise the earlier ready time) and its wake time (a busy character's next check or end),
+  and `next_due_activity` orders the clocks of a group in Rust. `end_turn` (`[shared_tools.end_turn]`, not a GM-judged action) calls
   `Store::end_turn`, which moves both ready times to at least ten seconds after the character's time
   and never earlier. A player agent calls it in `Game::action_tools`; an NPC offers it as one of its
   decisions (`Decision::EndTurn`), applied once in `Game::ask_npc`. A busy character's actions other

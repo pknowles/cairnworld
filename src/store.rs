@@ -3709,7 +3709,7 @@ impl Store {
         (doing, approval): (&str, &Approval),
     ) -> Result<Vec<String>> {
         let seconds = approval.seconds();
-        let ends = Self::start_activity(&mut **transaction, character_id, doing, seconds).await?;
+        let ends = Self::start_activity(transaction, character_id, doing, seconds).await?;
         let mut told = vec![format!("busy until {}", game_clock(ends))];
         let Approval::Move {
             position,
