@@ -44,6 +44,17 @@ pub struct PageInvitation {
     pub uses: i64,
 }
 
+/// Whether an invitation link works for whoever opens it, as the invitation page shows it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum InvitationStatus {
+    /// The viewer can join, or return, through it.
+    Open,
+    /// Every use is taken, and the viewer is not already a player of its world.
+    UsedUp,
+    /// There is no such invitation: it was revoked, or never existed.
+    Gone,
+}
+
 /// A world the signed-in user owns, as the landing page lists it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct WorldLink {

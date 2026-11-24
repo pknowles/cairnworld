@@ -13,7 +13,7 @@ use axum::{
 };
 use cairnworld::ui::{
     ChatActivity, ChatEntry, ChatRole, ChatTranscript, ClientEvent, GenerationProgressPanel,
-    LandingWorlds, PlayerChat, ServerEvent, WorldInspector, WorldPageLive,
+    InvitationLive, LandingWorlds, PlayerChat, ServerEvent, WorldInspector, WorldPageLive,
 };
 use hydration_context::SsrSharedContext;
 use leptos::prelude::*;
@@ -303,6 +303,8 @@ fn router(app: App, sessions: SqliteStore, secure_cookies: bool) -> Router {
             "/invite/{token}",
             get(invitation_page).post(accept_invitation),
         )
+        .route("/invite/{token}/status", get(invitation_status_json))
+        .route("/invite/{token}/changes/ws", get(invitation_changes_socket))
         .route(
             "/world/{world_id}/characters/{character_id}/play",
             get(game_page),
@@ -1417,20 +1419,68 @@ async fn create_player_character(
     Ok(Redirect::to(&format!("/world/{world_id}")))
 }
 
+/// Whoever opened an invitation link, who need not be signed in.
+async fn viewer_of_invitation(
+    app: &App,
+    session: &Session,
+) -> Result<Option<crate::store::User>, WebError> {
+    Ok(match session.get::<i64>(USER_ID).await? {
+        Some(id) => app.store.user(id).await?,
+        None => None,
+    })
+}
+
 async fn invitation_page(
     State(app): State<App>,
     session: Session,
     Path(token): Path<String>,
 ) -> Result<Html<String>, WebError> {
-    let user = match session.get::<i64>(USER_ID).await? {
-        Some(id) => app.store.user(id).await?,
-        None => None,
-    };
+    let user = viewer_of_invitation(&app, &session).await?;
+    let status = app
+        .store
+        .invitation_status(&token, user.as_ref().map(|user| user.id))
+        .await?;
     Ok(Html(render_page(
         "Cairnworld invitation",
-        false,
-        move || view! { <InvitationPage token=token user=user/> },
+        true,
+        move || view! { <InvitationPage token status user/> },
     )))
+}
+
+/// Whether the invitation works for the viewer, which an open invitation page reads again when game data changes.
+async fn invitation_status_json(
+    State(app): State<App>,
+    session: Session,
+    Path(token): Path<String>,
+) -> Result<impl IntoResponse, WebError> {
+    let user = viewer_of_invitation(&app, &session).await?;
+    Ok(Json(
+        app.store
+            .invitation_status(&token, user.map(|user| user.id))
+            .await?,
+    ))
+}
+
+/// An invitation page that is showing a working invitation hears when game data changes. Holding the link is the
+/// access, as for the page itself. A page opened just before its link was revoked still connects, to read that the
+/// link is gone as every page does when its socket opens; a link that is gone has nothing to follow, so the
+/// socket ends at once.
+async fn invitation_changes_socket(
+    State(app): State<App>,
+    session: Session,
+    Path(token): Path<String>,
+    websocket: WebSocketUpgrade,
+) -> Result<axum::response::Response, WebError> {
+    let user = viewer_of_invitation(&app, &session).await?;
+    let status = app
+        .store
+        .invitation_status(&token, user.map(|user| user.id))
+        .await?;
+    if status == cairnworld::world_page::InvitationStatus::Gone {
+        return Ok(websocket.on_upgrade(|_| async {}));
+    }
+    let stream = app.game.open_stream();
+    Ok(websocket.on_upgrade(move |socket| changes_connection(socket, stream, app.store, None)))
 }
 
 async fn accept_invitation(
@@ -2179,13 +2229,15 @@ fn WorldDetail(
 }
 
 #[component]
-fn InvitationPage(token: String, user: Option<crate::store::User>) -> impl IntoView {
+fn InvitationPage(
+    token: String,
+    status: cairnworld::world_page::InvitationStatus,
+    user: Option<crate::store::User>,
+) -> impl IntoView {
+    let user_name = user.map(|user| user.display_name);
     view! { <main class="min-h-dvh bg-base-200 p-4 sm:p-8"><section class="card mx-auto max-w-xl bg-base-100 shadow-xl"><div class="card-body">
         <h1 class="card-title text-3xl">"Cairnworld invitation"</h1>
-        {match user {
-            Some(user) => view! { <p>{format!("Signed in as {}.", user.display_name)}</p><form action=format!("/invite/{token}") method="post"><button class="btn btn-primary" type="submit">"Join world"</button></form> }.into_any(),
-            None => view! { <a class="btn btn-primary" href="/auth/google">"Log in with Google to join"</a> }.into_any(),
-        }}
+        <InvitationLive token status user_name/>
     </div></section></main> }
 }
 
@@ -2434,6 +2486,11 @@ mod tests {
             .unwrap();
         store
             .accept_invitation(&viewer, &invitation.token)
+            .await
+            .unwrap();
+        // Belongs to no world, so using up an invitation is possible: check_invitation_page.cjs.
+        let joiner = store
+            .find_or_create_user("browser-joiner@example.test", "Browser joiner")
             .await
             .unwrap();
 
@@ -3156,6 +3213,7 @@ mod tests {
         let fixture = serde_json::json!({
             "base": base, "cookie": session_cookie(&store, owner.id).await,
             "viewer_id": viewer.id, "viewer_cookie": session_cookie(&store, viewer.id).await,
+            "joiner_cookie": session_cookie(&store, joiner.id).await,
             "world_id": world_id, "chat_turn_id": chat_turn.id,
             "inference_id": inference_id,
             "request": recorded_request,
@@ -3188,6 +3246,7 @@ mod tests {
             "check_chat_graph.cjs",
             "check_history_scroll.cjs",
             "check_world_detail.cjs",
+            "check_invitation_page.cjs",
             "check_landing.cjs",
             "check_generation_progress.cjs",
             "check_presence_chat.cjs",

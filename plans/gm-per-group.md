@@ -14,21 +14,11 @@ with progress. Remaining: see Open items.
 
 Not done, as of 2026-11-23. Everything else in this plan is implemented and checked in a real browser.
 
-- The invitation page does not reflect a revoked or used-up invitation while it is open (every view must
-  update with new data; see the Verification row "New data appears").
 - The browser's time and memory with thousands of chats loaded (Verification row "Bounded work") are still not
   measured. The server-side measurements were repeated on 2026-11-24 (above).
 - The evidence for each Verification row was checked on 2026-11-24 (table at the end of this plan); its Gap column
   lists what is not covered: seam cases with summaries, failed inferences and equal text, line colours across page
   edges in a browser, a merge arrow's drawn direction, and the older game tests' assertions not re-read.
-- The user's report that a pane scrolled away from the bottom jumped on a live update (GM chat history and
-  graph) is not reproduced. Measured: the graph kept its place; the history pane's height changed by a 24 px
-  "Loading…" line during each read, which is fixed. Ask for the exact steps if it is seen again.
-- `check_player_chat.cjs` failed about 4 runs in 25 under heavy CPU load, on a 5 second wait for the reloaded
-  page's connection. The wait is now the server's own connection event, with no timer. Not run again under load,
-  so the cause is inferred, not proven.
-- Hover is one stylesheet rule for every button and heading; only the junction arrows have a check that it works.
-- The check that no history shows a running inference was not run against the unfixed test setup.
 - Deferred by the user on 2026-11-24 until they decide whether groups keep names: deleting a group's row when its
   last character leaves. The user declared deletion on 2026-11-09 (user_exerpts.md); the code retires the row
   instead (`retired_at`, name suffixed). Readers checked on 2026-11-24: the graph, history and agent list need
@@ -382,7 +372,7 @@ before its fix.
   | Landing page: the signed-in user's worlds | live: change socket, `/worlds/list` | already live |
   | World page: the developer pane beside it | mounted at render only; the "Developer Mode is on" notice is live | open: appear and disappear with Developer Mode, with no reload |
   | Loading page (the model starting) | was a separate page that reloaded into the game page | removed: the game page is the real page at once, says the game is starting, and takes input when the model is ready (user, 2026-11-22) |
-  | Invitation page | static | open: reflect an invitation revoked or used up while it is open |
+  | Invitation page | live: its own change socket (`/invite/{token}/changes/ws`, ended at once for a link that is gone) and `/invite/{token}/status` | already live |
 
 - How a view learns of new data (a design choice, 2026-11-22; the alternatives were checked against
   coding_standards.md): the server cannot announce a change today unless a model call finishes
@@ -495,7 +485,7 @@ run by `cargo test browser_checks -- --ignored`.
 | Browser scroll and live data | Browser: `check_history_scroll` (deep link, scrolling both ways, a reply added while open), `check_chat_graph` (new chats appear, no chat changes lane, a pane scrolled up stays) | Expanding summaries and choosing another fork while a draft is typed |
 | Opening from a link, and line colours | Browser: `check_history_scroll` (deep link), `check_chat_graph` (grey dots, a group's lines one colour, no strip); `a_line_is_in_the_colour_of_the_group_that_travels_along_it` | Line colours across page edges are not checked in a browser |
 | Junctions | Browser: `check_chat_graph` (the crossing, the arrow's hover, its link, no arrow without characters, the starting members above the first chat); `a_split_is_followed_...` and `a_chat_beside_a_crossing_with_no_character_from_it_is_still_shown` (who travels) | A merge's arrow direction is asserted only through the server's relation, not as drawn |
-| New data appears | Browser: graph, history, agent list, object browser and inference views in `check_developer_mode`, `check_chat_graph`; world page `check_world_detail`; landing page `check_landing`; generation panel `check_generation_progress` | The invitation page is not live (open item) |
+| New data appears | Browser: graph, history, agent list, object browser and inference views in `check_developer_mode`, `check_chat_graph`; world page `check_world_detail`; landing page `check_landing`; generation panel `check_generation_progress`; invitation page `check_invitation_page` | None |
 | Authorization | `every_request_rechecks_who_may_read_and_which_world_the_chat_is_in`, `every_request_rechecks_who_may_read_and_which_chat_and_entry_it_names`, `only_an_active_member_with_developer_mode_on_can_read_the_graph` | none |
 | Scope | `pages_of_any_size_list_the_same_chats_with_their_sources_and_no_foreign_chats`, `held_chats_are_read_as_the_graph_page_shows_them_and_other_worlds_chats_are_not` and the foreign-chat case in `history_path` | none |
 

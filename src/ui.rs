@@ -14,7 +14,7 @@ mod refresh;
 #[cfg(feature = "hydrate")]
 mod sentinel;
 mod world_page;
-pub use world_page::{LandingWorlds, WorldPageLive};
+pub use world_page::{InvitationLive, LandingWorlds, WorldPageLive};
 
 #[cfg(feature = "hydrate")]
 use {
