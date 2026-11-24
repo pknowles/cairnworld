@@ -1811,3 +1811,13 @@ On groups left with no characters (2026-11-23):
 On the colour of the graph's lines (2026-11-23):
 
 > use the color of the destination group after a split and the source group going into a merge. does this handle it consistently and intuitively?
+
+On deleting groups and group notes (2026-11-24, replying to a check of what reads a retired group's row):
+
+> groups shouldn't hold GM or storyteller notes
+
+> so the group name is all that's really needed
+
+> lets delay this idea of deleting groups until after I decide to drop group names. I expect that'll happen eventually. please update the plan
+
+Agent note, not said by the user: this defers, and does not replace, the 2026-11-09 declaration that a replaced group is deleted; the code still retires the row (plans/gm-per-group.md, Open items).
