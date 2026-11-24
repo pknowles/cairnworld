@@ -16,3 +16,16 @@
     display: contents;
   }
 }
+
+/* Everything that can be clicked reacts to the pointer the same way, unless a component styles its own hover. */
+@layer components {
+  button:not(.btn):not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+
+  button:not(.btn):not(:disabled):hover,
+  summary:hover {
+    background-color: color-mix(in oklab, currentColor 18%, transparent);
+  }
+}

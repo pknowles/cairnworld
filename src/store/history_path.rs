@@ -14,8 +14,8 @@ use anyhow::{Context, Result, ensure};
 
 use super::{Store, history::HistoryEntry};
 use crate::inspection::{
-    ChatLink, ChatRelation, Crossing, HistoryCursor, HistoryPage, HistoryRow, Participants,
-    PathBounds, PathWay,
+    ChatLink, ChatRelation, ChatSide, Crossing, HistoryCursor, HistoryPage, HistoryRow,
+    Participants, PathBounds, PathWay,
 };
 
 /// A chat next to the one a path is in, and where the two meet: the last position of the older chat that
@@ -90,7 +90,7 @@ impl Store {
             None => 0,
         };
         let start = self.enter_later(chat_id, position, bounds).await?;
-        let (rows, later) = self.read_later(start, bounds, limit).await?;
+        let (mut rows, later) = self.read_later(start, bounds, limit).await?;
         let has_earlier = position > 0 || !self.sources(chat_id).await?.is_empty();
         let earlier = has_earlier.then_some(HistoryCursor {
             chat_id,
@@ -98,6 +98,10 @@ impl Store {
             bounds,
             way: PathWay::Earlier,
         });
+        if earlier.is_none() {
+            // Nothing is before this chat, so the window starts at the start of the path.
+            rows.insert(0, HistoryRow::Start(self.chat_side(chat_id).await?));
+        }
         self.path_page(world_id, rows, earlier, later).await
     }
 
@@ -152,10 +156,11 @@ impl Store {
             match row {
                 HistoryRow::Entry { chat_id, .. } => chat_ids.push(*chat_id),
                 HistoryRow::Crossing(crossing) => {
-                    chat_ids.push(crossing.earlier_chat_id);
-                    chat_ids.push(crossing.later_chat_id);
-                    chat_ids.extend(crossing.alternatives.iter().map(|link| link.chat_id));
+                    chat_ids.push(crossing.earlier.chat_id);
+                    chat_ids.push(crossing.later.chat_id);
+                    chat_ids.extend(crossing.alternatives.iter().map(|link| link.chat.chat_id));
                 }
+                HistoryRow::Start(side) => chat_ids.push(side.chat_id),
             }
         }
         chat_ids.sort_unstable();
@@ -237,6 +242,7 @@ impl Store {
                 break Some(earlier_cursor(chat_id, next, bounds));
             }
             let Some(source) = choose(&self.sources(chat_id).await?) else {
+                newest_first.push(HistoryRow::Start(self.chat_side(chat_id).await?));
                 break None;
             };
             newest_first.push(HistoryRow::Crossing(
@@ -282,33 +288,81 @@ impl Store {
         later_chat_id: i64,
         bounds: PathBounds,
     ) -> Result<Crossing> {
-        let mut others: Vec<(i64, ChatRelation)> = Vec::new();
+        let mut others: Vec<(Neighbour, ChatRelation)> = Vec::new();
         for neighbour in self.sources(later_chat_id).await? {
             if neighbour.chat_id != earlier_chat_id {
-                others.push((neighbour.chat_id, ChatRelation::Source));
+                others.push((neighbour, ChatRelation::Source));
             }
         }
         for neighbour in self.successors(earlier_chat_id, bounds).await? {
             if neighbour.chat_id != later_chat_id {
-                others.push((neighbour.chat_id, ChatRelation::Successor));
+                others.push((neighbour, ChatRelation::Successor));
             }
         }
-        let ids: Vec<i64> = others.iter().map(|(chat_id, _)| *chat_id).collect();
-        let participants = self.participants_by_chat(&ids).await?;
-        let groups = self.interaction_group_of_chats(&ids).await?;
+        let mut alternatives = Vec::with_capacity(others.len());
+        for (neighbour, relation) in others {
+            // A source chat is entered at the last entry the later chat continues; a successor at its start.
+            let boundary_entry_id = match relation {
+                ChatRelation::Source => {
+                    self.entry_id_at_or_before(neighbour.chat_id, neighbour.through_position)
+                        .await?
+                }
+                ChatRelation::Successor => self.first_entry_id(neighbour.chat_id).await?,
+            };
+            alternatives.push(ChatLink {
+                chat: self.chat_side(neighbour.chat_id).await?,
+                relation,
+                boundary_entry_id,
+            });
+        }
         Ok(Crossing {
-            earlier_chat_id,
-            later_chat_id,
-            alternatives: others
-                .into_iter()
-                .map(|(chat_id, relation)| ChatLink {
-                    chat_id,
-                    relation,
-                    interaction_group_id: groups.get(&chat_id).copied().flatten(),
-                    participants: participants.get(&chat_id).copied().unwrap_or_default(),
-                })
-                .collect(),
+            earlier: self.chat_side(earlier_chat_id).await?,
+            later: self.chat_side(later_chat_id).await?,
+            alternatives,
         })
+    }
+
+    /// A chat with its group and the names of who was in it.
+    async fn chat_side(&self, chat_id: i64) -> Result<ChatSide> {
+        let interaction_group_id = self
+            .interaction_group_of_chats(&[chat_id])
+            .await?
+            .get(&chat_id)
+            .copied()
+            .flatten();
+        let members = self
+            .chat_members(chat_id)
+            .await?
+            .into_iter()
+            .map(|member| member.name)
+            .collect();
+        Ok(ChatSide {
+            chat_id,
+            interaction_group_id,
+            members,
+        })
+    }
+
+    async fn first_entry_id(&self, chat_id: i64) -> Result<Option<i64>> {
+        sqlx::query_scalar!(
+            "SELECT id FROM history_entry WHERE chat_id = ? ORDER BY position LIMIT 1",
+            chat_id,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .with_context(|| format!("loading the first entry of chat {chat_id}"))
+    }
+
+    async fn entry_id_at_or_before(&self, chat_id: i64, position: i64) -> Result<Option<i64>> {
+        sqlx::query_scalar!(
+            "SELECT id FROM history_entry WHERE chat_id = ? AND position <= ? \
+             ORDER BY position DESC LIMIT 1",
+            chat_id,
+            position,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .with_context(|| format!("loading an entry of chat {chat_id} at position {position}"))
     }
 
     /// The older chats `chat_id` continues, in order, each with who was in it.
@@ -563,6 +617,16 @@ mod tests {
                 .unwrap()
         }
 
+        async fn first_entry(&self, chat_id: i64) -> Option<i64> {
+            sqlx::query_scalar(
+                "SELECT id FROM history_entry WHERE chat_id = ? ORDER BY position LIMIT 1",
+            )
+            .bind(chat_id)
+            .fetch_optional(&self.store().pool())
+            .await
+            .unwrap()
+        }
+
         async fn open(&self, chat_id: i64, entry: Option<i64>, limit: i64) -> Result<HistoryPage> {
             self.store()
                 .history_window(self.world.owner.id, self.world_id(), chat_id, entry, limit)
@@ -576,9 +640,10 @@ mod tests {
         }
 
         /// The whole path through `chat_id`, opened at its start and paged `limit` rows at a time in
-        /// both directions, oldest first. A page holds at most `limit` rows and the crossing after them.
+        /// both directions, oldest first. A page holds at most `limit` rows, the crossing after them and, at
+        /// the very start, the start of the path.
         async fn whole(&self, chat_id: i64, limit: i64) -> Vec<HistoryRow> {
-            let most = usize::try_from(limit).unwrap() + 1;
+            let most = usize::try_from(limit).unwrap() + 2;
             let first = self.open(chat_id, None, limit).await.unwrap();
             assert!(first.rows.len() <= most);
             let mut later = first.rows;
@@ -606,7 +671,7 @@ mod tests {
     /// and the links beside them.
     fn shown(rows: &[HistoryRow]) -> Vec<String> {
         rows.iter()
-            .map(|row| match row {
+            .filter_map(|row| match row {
                 HistoryRow::Entry {
                     chat_id,
                     entry:
@@ -614,21 +679,23 @@ mod tests {
                             content: MessageContent::Text(text),
                             ..
                         },
-                } => format!("{chat_id}:{text}"),
-                HistoryRow::Entry { chat_id, .. } => format!("{chat_id}:other"),
+                } => Some(format!("{chat_id}:{text}")),
+                HistoryRow::Entry { chat_id, .. } => Some(format!("{chat_id}:other")),
                 HistoryRow::Crossing(crossing) => {
                     let links: Vec<String> = crossing
                         .alternatives
                         .iter()
-                        .map(|link| format!("{:?} {}", link.relation, link.chat_id))
+                        .map(|link| format!("{:?} {}", link.relation, link.chat.chat_id))
                         .collect();
-                    format!(
+                    Some(format!(
                         "cross {}->{} [{}]",
-                        crossing.earlier_chat_id,
-                        crossing.later_chat_id,
+                        crossing.earlier.chat_id,
+                        crossing.later.chat_id,
                         links.join(", ")
-                    )
+                    ))
                 }
+                // The start of the path is checked on its own, so the other expectations stay about the path.
+                HistoryRow::Start(_) => None,
             })
             .collect()
     }
@@ -678,17 +745,24 @@ mod tests {
                 "the page names the agent of chat {chat}, a crossing's alternative included: {named:?}"
             );
         }
-        let HistoryRow::Crossing(crossing) = &page.rows[3] else {
-            panic!("the fourth row is the crossing");
+        let HistoryRow::Start(start) = &page.rows[0] else {
+            panic!("the first row is the start of the first chat");
+        };
+        assert_eq!(start.chat_id, source);
+        let HistoryRow::Crossing(crossing) = &page.rows[4] else {
+            panic!("the fifth row is the crossing");
         };
         assert_eq!(
-            crossing.alternatives[0].participants,
-            Participants {
-                players: 0,
-                total: 2
-            }
+            crossing.alternatives[0].chat.members,
+            ["Member of c"],
+            "a chat still used by its group names the group's characters"
         );
-        assert!(crossing.alternatives[0].interaction_group_id.is_some());
+        assert!(crossing.alternatives[0].chat.interaction_group_id.is_some());
+        assert_eq!(
+            crossing.alternatives[0].boundary_entry_id,
+            f.first_entry(crowd).await,
+            "a chat split off is opened at its start"
+        );
 
         // The other branch is reached by opening it; it runs back into the same source.
         assert_eq!(

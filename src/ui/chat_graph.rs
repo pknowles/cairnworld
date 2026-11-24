@@ -2,9 +2,10 @@
 //! next to each chat's label and paged as the developer scrolls (design.md's "Developer navigation").
 //!
 //! The browser keeps the loaded chats and their layout (`ChatGraphState`), so nothing about the drawing is
-//! stored on the server. Chats made while the view is open are added above as they are made. Every cell of the drawing writes its joins onto its SVG group
-//! (`data-joins`), so the lanes can be traced from the page itself. Selecting a chat opens its history
-//! in the same pane.
+//! stored on the server. The oldest chat is at the top and the newest at the bottom, as in a chat: the view opens
+//! scrolled to the bottom, older chats load as the top is reached, and chats made while the view is open are
+//! added at the bottom. Every cell of the drawing writes its joins onto its SVG group (`data-joins`), so the
+//! lanes can be traced from the page itself. Selecting a chat opens its history in the same pane.
 
 use std::collections::HashMap;
 
@@ -12,18 +13,17 @@ use leptos::prelude::*;
 
 use super::{
     InspectSelection, fetch_json,
-    refresh::{keeping_place, refresh_when_changed},
+    refresh::{adding_above, following_bottom, refresh_when_changed, scroll_to_bottom},
     sentinel::watch_sentinel,
 };
 use crate::{
-    chat_graph_layout::{CELL_HEIGHT, CELL_WIDTH, ChatGraphRow, grid, group_bars},
+    chat_graph_layout::{CELL_HEIGHT, CELL_WIDTH, ChatGraphRow, grid, trace},
     chat_graph_state::{ChatGraphState, DrawnChat, group_color},
     inspection::{ChatGraphPage, ChatGraphUpdate},
 };
 
 /// Ask for the chats made since the newest one held, and for the chats held that were current as they are now,
-/// and merge the reply in; while more chats are newer, ask again. Rows added above what the developer has
-/// scrolled to keep what is on screen where it is.
+/// and merge the reply in; while more chats are newer, ask again. A pane at its bottom follows the new chats.
 fn read_updates(
     world_id: i64,
     state: RwSignal<ChatGraphState, LocalStorage>,
@@ -46,7 +46,7 @@ fn read_updates(
         move |update: ChatGraphUpdate| {
             let more = update.more;
             if state.try_with_untracked(|state| state.is_news(&update)) == Some(true) {
-                keeping_place(root, || {
+                following_bottom(root, || {
                     state.try_update(|state| state.apply_updates(update));
                 });
             }
@@ -73,6 +73,7 @@ pub(super) fn ChatGraphView(
     let state = RwSignal::new_local(ChatGraphState::new(initial));
     let loading = Signal::derive(move || state.with(ChatGraphState::loading));
     let load_error = RwSignal::new(None::<String>);
+    let root = NodeRef::<leptos::html::Div>::new();
     // A failed request ends the wait, so paging can ask again.
     Effect::new(move |_| {
         if load_error.get().is_some() {
@@ -91,13 +92,15 @@ pub(super) fn ChatGraphView(
             ),
             "older chats",
             move |page: ChatGraphPage| {
-                state.try_update(|state| state.add_older(request, page));
+                adding_above(root, || {
+                    state.try_update(|state| state.add_older(request, page));
+                });
             },
             load_error,
         );
     };
-    // Chats made since the view opened are added above as they are made.
-    let root = NodeRef::<leptos::html::Div>::new();
+    // Chats made since the view opened are added below as they are made.
+    scroll_to_bottom(root);
     refresh_when_changed(changed, load_error, move |busy| {
         read_updates(world_id, state, root, load_error, busy);
     });
@@ -165,19 +168,13 @@ pub(super) fn ChatGraphView(
 
     view! {
         <div node_ref=root class="flex flex-col gap-2 text-sm">
-            <p class="font-semibold">"Chats"</p>
-            <ul class="text-xs text-base-content/70">
-                {move || state.with(|state| state.groups.clone()).into_iter().map(|group| view! {
-                    <li class="flex items-center gap-1">
-                        <span
-                            class="inline-block h-2 w-2 rounded-sm"
-                            data-group-swatch=group.interaction_group_id
-                            style=format!("background: {}", group_color(group.interaction_group_id))
-                        ></span>
-                        {format!("group {}: {}", group.interaction_group_id, group.interaction_group_name)}
-                    </li>
-                }).collect_view()}
-            </ul>
+            <p class="font-semibold">"GM chats, oldest first"</p>
+            <div node_ref=sentinel class="h-px" aria-hidden="true"></div>
+            {move || more().map(|_| view! {
+                <button class="btn btn-outline btn-sm self-start" disabled=move || loading.get() on:click=move |_| load_older()>
+                    "Load older chats"
+                </button>
+            })}
             {move || load_error.get().map(|error| view! { <p class="text-error">{error}</p> })}
             {move || searching().map(|(chat_id, loaded)| view! {
                 <p class="flex items-center gap-2" role="status">
@@ -189,12 +186,6 @@ pub(super) fn ChatGraphView(
                 <p class="text-error">{format!("Chat {chat_id} is not in the graph.")}</p>
             })}
             {move || view! { <ChatGraphDrawing drawn=state.with(|state| state.rows.clone()) selection/> }}
-            <div node_ref=sentinel class="h-px" aria-hidden="true"></div>
-            {move || more().map(|_| view! {
-                <button class="btn btn-outline btn-sm self-start" disabled=move || loading.get() on:click=move |_| load_older()>
-                    "Load older chats"
-                </button>
-            })}
         </div>
     }
 }
@@ -203,60 +194,39 @@ pub(super) fn ChatGraphView(
 /// [`CELL_WIDTH`] by [`CELL_HEIGHT`] drawing units, sixteen to the `rem`.
 const LINE_REM: f32 = 1.5;
 
-/// The width of one track of group containers, in drawing units, and how far a bar is inset from the
-/// edges of its lines.
-const TRACK_WIDTH: u32 = 8;
-const BAR_WIDTH: u32 = 4;
-const BAR_INSET: u32 = 4;
+/// The colour of a chat's own dot: every chat the same, so the colours of the lines are the groups.
+const CHAT_COLOR: &str = "gray";
 
-/// The drawing of every loaded chat, with each chat's label beside it. A strip of group containers runs
-/// down the left: one bar for each group, from its newest loaded chat to its oldest, in the group's colour.
+/// The drawing of every loaded chat, with each chat's label beside it. The layout is made newest first; the
+/// drawing is turned over so the oldest chat is at the top, and the labels follow it. Each line is in the
+/// colour of the group of the chat it leaves, so a group can be followed down the drawing.
 #[component]
 fn ChatGraphDrawing(
     drawn: Vec<DrawnChat>,
     selection: RwSignal<Option<InspectSelection>>,
 ) -> impl IntoView {
     let rows: Vec<ChatGraphRow> = drawn.iter().map(|drawn| drawn.row.clone()).collect();
+    let traced = match trace(&rows) {
+        Ok(traced) => traced,
+        Err(error) => {
+            return view! { <p class="text-error">{format!("The chat graph could not be drawn: {error}")}</p> }
+                .into_any();
+        }
+    };
     let cells = grid(&rows);
     let columns = cells.iter().map(Vec::len).max().unwrap_or(0);
     let lines = cells.len();
-    // The chat whose node is on each line, and each chat's group and node line for the containers.
+    let group_of_chat: HashMap<i64, i64> = drawn
+        .iter()
+        .map(|drawn| (drawn.row.chat_id, drawn.group_id))
+        .collect();
+    // The chat whose node is on each line.
     let mut chat_of_line = vec![None; lines];
-    let mut group_of_chat = HashMap::new();
-    let mut chat_lines = Vec::new();
     let mut line = 0;
     for drawn in &drawn {
         chat_of_line[line] = Some(drawn.row.chat_id);
-        group_of_chat.insert(drawn.row.chat_id, drawn.group_id);
-        chat_lines.push((drawn.group_id, line));
         line += drawn.row.lines.len();
     }
-    let bars = group_bars(&chat_lines);
-    let tracks = bars
-        .iter()
-        .map(|bar| bar.track as u32 + 1)
-        .max()
-        .unwrap_or(0);
-    let lanes_x = tracks * TRACK_WIDTH;
-    let containers = bars
-        .iter()
-        .map(|bar| {
-            view! {
-                <rect
-                    data-group-bar=bar.group
-                    data-from-line=bar.from_line
-                    data-to-line=bar.to_line
-                    x=bar.track as u32 * TRACK_WIDTH + (TRACK_WIDTH - BAR_WIDTH) / 2
-                    y=bar.from_line as u32 * CELL_HEIGHT + BAR_INSET
-                    width=BAR_WIDTH
-                    height=(bar.to_line - bar.from_line + 1) as u32 * CELL_HEIGHT - 2 * BAR_INSET
-                    rx="2"
-                    fill=group_color(bar.group)
-                    stroke="none"
-                />
-            }
-        })
-        .collect_view();
     let drawing = cells
         .iter()
         .enumerate()
@@ -264,13 +234,23 @@ fn ChatGraphDrawing(
         .filter(|(_, _, cell)| cell.node || !cell.joins().is_empty())
         .map(|(y, x, cell)| {
             let chat = if cell.node { chat_of_line[y] } else { None };
-            let dot = chat.map(|chat| {
-                let color = group_color(group_of_chat[&chat]);
-                view! { <circle cx=CELL_WIDTH / 2 cy=CELL_HEIGHT / 2 r="4.5" fill=color stroke="none"/> }
+            let dot = chat.map(|_| {
+                view! { <circle cx=CELL_WIDTH / 2 cy=CELL_HEIGHT / 2 r="4.5" fill=CHAT_COLOR stroke="none"/> }
             });
+            let segments = cell
+                .svg_segments()
+                .into_iter()
+                .map(|(join, path)| {
+                    let color = traced
+                        .owner
+                        .get(&(y, x, join))
+                        .map_or_else(|| CHAT_COLOR.to_string(), |chat| group_color(group_of_chat[chat]));
+                    view! { <path d=path stroke=color data-join=join/> }
+                })
+                .collect_view();
             view! {
                 <g
-                    transform=format!("translate({} {})", lanes_x + x as u32 * CELL_WIDTH, y as u32 * CELL_HEIGHT)
+                    transform=format!("translate({} {})", x as u32 * CELL_WIDTH, y as u32 * CELL_HEIGHT)
                     data-x=x
                     data-y=y
                     data-joins=cell.joins().join(" ")
@@ -278,7 +258,7 @@ fn ChatGraphDrawing(
                     data-stub-up=cell.node.then(|| cell.stub_up.to_string())
                     data-stub-down=cell.node.then(|| cell.stub_down.to_string())
                 >
-                    <path d=cell.svg_path()/>
+                    {segments}
                     {dot}
                 </g>
             }
@@ -286,30 +266,32 @@ fn ChatGraphDrawing(
         .collect_view();
     let labels = drawn
         .into_iter()
+        .rev()
         .map(|drawn| view! { <ChatGraphLabel drawn selection/> })
         .collect_view();
-    let width = lanes_x + columns as u32 * CELL_WIDTH;
+    let width = columns as u32 * CELL_WIDTH;
     view! {
         <div class="flex font-mono text-xs" data-chat-graph>
             <svg
-                class="shrink-0 text-base-content"
+                class="shrink-0"
                 viewBox=format!("0 0 {width} {}", lines as u32 * CELL_HEIGHT)
                 style=format!("width: {}rem; height: {}rem", width as f32 / CELL_WIDTH as f32, lines as f32 * LINE_REM)
                 fill="none"
-                stroke="currentColor"
                 stroke-width="2"
                 stroke-linecap="round"
             >
-                {containers}
-                {drawing}
+                <g transform=format!("translate(0 {}) scale(1 -1)", lines as u32 * CELL_HEIGHT)>
+                    {drawing}
+                </g>
             </svg>
             <div class="min-w-0 flex-1">{labels}</div>
         </div>
     }
+    .into_any()
 }
 
 /// A chat's label, which opens its history, and a blank for each further line of its row so the labels
-/// stay level with the drawing.
+/// stay level with the drawing. The drawing is turned over, so a row's node is on its last line.
 #[component]
 fn ChatGraphLabel(
     drawn: DrawnChat,
@@ -317,13 +299,15 @@ fn ChatGraphLabel(
 ) -> impl IntoView {
     let row = drawn.row;
     let chat_id = row.chat_id;
+    let label = row.label.clone();
     let blanks = (1..row.lines.len())
         .map(|_| view! { <div class="h-6"></div> })
         .collect_view();
     view! {
+        {blanks}
         <button
             class=move || format!(
-                "block h-6 w-full truncate whitespace-pre text-left leading-6 hover:bg-base-200 {}",
+                "block h-6 w-full cursor-pointer truncate whitespace-pre text-left leading-6 hover:bg-primary/20 hover:underline focus-visible:ring-2 focus-visible:ring-primary {}",
                 if matches!(selection.get(), Some(InspectSelection::Chats { chat: Some(chat) }) if chat == chat_id) {
                     "bg-primary/20 ring-2 ring-primary"
                 } else {
@@ -331,6 +315,7 @@ fn ChatGraphLabel(
                 },
             )
             data-chat=chat_id
+            title=label
             on:click=move |_| selection.set(Some(InspectSelection::History {
                 chat_id,
                 entry_id: None,
@@ -338,6 +323,5 @@ fn ChatGraphLabel(
         >
             {row.label}
         </button>
-        {blanks}
     }
 }

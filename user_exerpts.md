@@ -1768,4 +1768,36 @@ wording for it, and the wish):
 
 > "opening a chat's history from a URL, then making the graph scroll to where that chat is" this is a beautiful name. please communicate more like this from now on. "cold deep link" doesn't mean anything to me.
 
+On the graph as first shown to the user (2026-11-22), after looking at it live:
+
+> groups are all at the top. chats are at the bottom. how are there groups without chats? cant click on the groups. clicking on chats works but there's ZERO indication you can (no hover effects). it goes to a chat page but it's empty; makes no sense. there are colors but I don't see a connection.
+
+> the split is backwards though (higher/newest index is on the top but bottom is obviously newest because that's the convention set by the main chat box
+
+> why is it called "chats" when groups are shown there which are only GM related??
+
 > the idea sounds useful and easy to add provided the underlying foundations are implemented well. if it's difficult to implement, it probably means the underlying features are implemented badly and need a refactor
+
+On the GM history's junctions, the graph's colours and the agent list (2026-11-23), after looking at the graph and history live:
+
+> this is a junction in the chat graph. it should be shown as such, clearly marking the boundary and the other paths. maybe with arrows and using the same theme/colors as the gm graph
+
+> treat the barrier between chats as a barrier. give it an above section naming the chat, a below section naming the chat and an exiting or entering arrow in the middle: to the right or from the right, depending on split or merge and listing characters coming or going (clicking it takes you to the relevant split/merge boundary in the other chat. above the very first message of a chat you need to list the starting group members.
+
+> how can I find which characters are in the chat? I'd expect to see who comes and goes in the actual chat view at the boundaries
+
+> don't auto-scroll if the scroll isn't near the bottom. it's super frustrating
+
+> it was the gm chat and the graph view that was auto scrolling; I expect everything does it
+
+> hovering the arrow does nothing. why are you not applying visual hover rules to everything?
+
+> you chop off the chat names with "..." but there's literally no way to see the rest, like hovering with title text
+
+> please color the lines based on their groups and give all chats a generic grey in the graph. then you could remove the group lines on the left, which are taking up a lot of space when many exist at once
+
+> how can "no characters" be an item???
+
+> please remove game masters from the agents tab. this is the whole reason we have the GM graph; because listing groups as separate GMs can't work in any useful way
+
+The 2026-11-22 remark above that a group's colour joins its dot and its container is superseded by the colour request of 2026-11-23.

@@ -457,8 +457,6 @@ pub struct ChatGraphPage {
     /// since then do not shift the pages.
     pub snapshot: i64,
     pub nodes: Vec<ChatGraphNode>,
-    /// The interaction groups the nodes belong to, each once. A name is shown on the group that stores it.
-    pub groups: Vec<InteractionGroupLabel>,
     /// Ask for the next, older page with `before` set to this; absent on the oldest page.
     pub next_before: Option<i64>,
 }
@@ -469,6 +467,9 @@ pub struct ChatGraphPage {
 pub struct ChatGraphNode {
     pub chat_id: i64,
     pub interaction_group_id: i64,
+    /// The group's name when this chat ended, or its name now while the chat is current: a group can be renamed,
+    /// and each chat says what the group was called then.
+    pub interaction_group_name: String,
     /// True while the group still uses this chat; false once its characters changed and a newer chat
     /// replaced it.
     pub current: bool,
@@ -485,13 +486,14 @@ pub struct ChatGraphUpdate {
     /// More chats are newer than the last of `newer`: the next request continues from it.
     pub more: bool,
     pub current: Vec<ChatGraphNode>,
-    /// The groups of `newer`.
-    pub groups: Vec<InteractionGroupLabel>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Participants {
+    /// Characters whose role is player character (PC); the rest of `total` are NPCs. A player, like an NPC's
+    /// agent, controls a character; it is not another kind of participant.
     pub players: i64,
+    /// Every character: player characters and NPCs.
     pub total: i64,
 }
 
@@ -499,14 +501,6 @@ pub struct Participants {
 pub struct ChatSource {
     pub chat_id: i64,
     pub through_position: i64,
-}
-
-/// An interaction group's id and name, shown by Developer Mode on a chat it uses or used. The name is
-/// for developers; models read which characters were in the group instead.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct InteractionGroupLabel {
-    pub interaction_group_id: i64,
-    pub interaction_group_name: String,
 }
 
 /// How far a history path may read: the newest chat and history entry when its window opened. Every
@@ -549,25 +543,34 @@ pub enum ChatRelation {
     Successor,
 }
 
-/// A chat the path did not follow, which a developer can open instead.
+/// A chat as a junction shows it: the group that used it, and the names of the characters who were in it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ChatSide {
+    pub chat_id: i64,
+    pub interaction_group_id: Option<i64>,
+    pub members: Vec<String>,
+}
+
+/// A chat the path did not follow, which a developer can open instead, at the end or start of it that
+/// meets the crossing (`boundary_entry_id`; none when that chat has no entry there).
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ChatLink {
-    pub chat_id: i64,
+    pub chat: ChatSide,
     pub relation: ChatRelation,
-    pub interaction_group_id: Option<i64>,
-    pub participants: Participants,
+    pub boundary_entry_id: Option<i64>,
 }
 
 /// The place in a history where it passes from one chat to the next: the path's own two chats and the
 /// other chats around them.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Crossing {
-    pub earlier_chat_id: i64,
-    pub later_chat_id: i64,
+    pub earlier: ChatSide,
+    pub later: ChatSide,
     pub alternatives: Vec<ChatLink>,
 }
 
-/// One row of a continuous history: an entry of a chat, or a crossing between two chats.
+/// One row of a continuous history: an entry of a chat, a crossing between two chats, or the start of the
+/// first chat, which says who was in it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub enum HistoryRow {
     Entry {
@@ -575,6 +578,7 @@ pub enum HistoryRow {
         entry: RawHistoryEntry,
     },
     Crossing(Crossing),
+    Start(ChatSide),
 }
 
 /// Rows of a history in reading order, oldest first, with where each end continues. Opening a window

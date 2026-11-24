@@ -353,13 +353,14 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   Vec<InteractionGroupLabel>, next_before}`. It keeps no layout state; the browser keeps the loaded
   pages. Closed chats count their recorded `chat_participant` characters, current chats their group's.
   `ui/chat_graph.rs`'s `ChatGraphView` (the pane's `Chats` selection, `?inspect=chats`) draws a
-  `chat_graph_state::ChatGraphState`: plain data holding the chats loaded (newest first), the snapshot, the group list
+  `chat_graph_state::ChatGraphState`: plain data holding the chats loaded (newest first; the view turns the drawing over so the oldest shows at the top), the snapshot, the group names
   and one `chat_graph_layout::ChatGraphLayout`, and the older page on its way: `ask_older` hands out the one older page
   the graph waits for and `add_older` draws only the response to that request. Chats made while the view is open come
   from `GET /world/{id}/inspect/chats/updates?after=&current=` (`Store::chat_graph_updates`: the chats newer than
   `after`, oldest first in batches with `more`, and the chats of `current` as they are now, since a chat stops being
   current when a newer one replaces it); `is_news`/`apply_updates` merge them by chat ID and draw every row again from the
-  chats held, and the view keeps what is on screen where it was (all unit-tested on the host, including that no chat
+  chats held (`chat_graph_layout::trace` follows each chat's lanes down the drawn cells and says which chat owns each join, so the
+  drawing colours each line as its chat's group; chat dots are one grey and there is no group strip), and the view keeps what is on screen where it was (all unit-tested on the host, including that no chat
   already drawn changes lane). `ChatGraphView` reads updates whenever `DataChanged` counts up (`refresh_when_changed`). The layout streams each chat to `sapling-renderdag`'s `GraphRowRenderer` and
   reads that library's lane data (not its text output, whose glyphs can lose a line) into a grid of `Cell`s. A
   cell holds separate joins (`vertical`, `horizontal`, `fork_left/right`, `merge_left/right`); the view draws
@@ -384,8 +385,9 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   chats its rows name (`Store::agents_of_chats`, the query `world_agents` uses without a filter), which the browser adds to
   what it knows, so a chat made after the inspector opened is named by its own page. `store/history_path.rs` composes them for a GM's
   chat (`GET .../inspect/history/path`, `?after=<HistoryCursor json>`):
-  `HistoryPage{rows, earlier, later, agents}` where a row is a chat's entry or a `Crossing{earlier_chat_id,
-  later_chat_id, alternatives}` linking the chats the path did not follow. At a split or merge the path takes
+  `HistoryPage{rows, earlier, later, agents}` where a row is a chat's entry, a `Start` (the first chat of the window, with its members) or a
+  `Crossing{earlier, later, alternatives}`: the two chats as `ChatSide{chat_id, interaction_group_id, members}` and a `ChatLink`
+  (chat, `Successor` or `Source`, boundary entry) for each chat the path did not follow. At a split or merge the path takes
   the chat with the most recorded player characters, then the most characters (`chat_participant`, or the
   group's own for a chat still in use), then the lowest chat ID (`choose`); a source's cut
   (`through_position`) bounds the rows read from it. A cursor records the exit chosen on entering a chat and
@@ -398,8 +400,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   changes, since the migrations are embedded at compile time. `Store::chat_entries` (tests) reads a chat's own entries the way
   the browser does.
   `AgentInfo` (the agent list, `world_agents`) carries each agent's one chat (`chat_one_per_agent`), which is how
-  the browser goes from an agent to its history. The list names a GM `Game Master - <interaction_group name>`,
-  the name recorded when its chat closed.
+  the browser goes from an agent to its history. The browser keeps every agent it learns, GMs included, to name chats
+  (`Game Master - <interaction_group name>`, recorded when its chat closed), but `AgentsList` lists no GMs: a GM chat is reached through the chat graph.
 - `src/store/content.rs` - `recorded_content.body` serializes one event's
   whole `MessageContent` and reasoning together (`ContentBody`), written
   fresh on every `content_in` call with **no uniqueness constraint**: two
@@ -1153,9 +1155,11 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
     last entry, to the end, leaving the rows before it and the scroll position alone (the same script adds a
     reply to the long chat and checks both). A caller passes the row renderer. A player, NPC or role agent is one
     chat, shown by `AgentHistoryView` with entries only. A GM chat is shown by `ui/gm_history.rs`'s
-    `GmHistoryView`, which implements `HistoryItem` for path rows and adds a crossing row (`data-crossing`) where
-    the path passes into another chat, naming both chats' groups with a button (`data-alternative-chat`) for each
-    chat the path did not follow. Both share the entry rows
+    `GmHistoryView`, which implements `HistoryItem` for path rows and adds a junction row (`data-crossing`) where
+    the path passes into another chat, as a barrier: the chat before above it, the chat after below it (each with its
+    group's colour and members, `ChatBlock`) and between them a button (`data-alternative-chat`) for each chat the path did
+    not follow, an arrow to the right for a split or from the right for a merge, with the characters who go or come, opening
+    that chat at its side of the barrier. `StartRow` (`data-start`) lists the first chat's starting members. Both share the entry rows
     (raw messages with compaction summaries and inference failures inlined where they occurred) and the
     headline, the chat's agent. `EntryRow` makes every entry, including one that shows nothing (an inference whose
     reply is the message after it), a row with `history-entry-{entry id}` that a link opens the history at and

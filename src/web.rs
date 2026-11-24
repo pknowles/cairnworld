@@ -2172,13 +2172,8 @@ fn WorldDetail(
                     {making.then(|| view! { <GenerationProgressPanel world_id progress=library_progress(progress)/> })}
                 </WorldPageLive>
             </div></section>
-            // Beside the page on wide screens, below it on narrow ones; the
-            // island element itself takes no box so the panel is the flex item.
-            {developer_mode.then(|| view! {
-                <div class="w-full lg:sticky lg:top-8 lg:flex lg:h-[calc(100dvh-4rem)] lg:w-auto lg:shrink-0 [&>leptos-island]:contents">
-                    <WorldInspector world_id developer_mode/>
-                </div>
-            })}
+            // The island element itself takes no box, so the panel it shows is the flex item.
+            <div class="contents [&>leptos-island]:contents"><WorldInspector world_id developer_mode/></div>
         </main>
     }
 }
@@ -2487,6 +2482,30 @@ mod tests {
                 },
                 model: "browser-test",
             })
+            .await
+            .unwrap();
+        // The inference finishes, so it does not show as running in every chat that continues this one.
+        store
+            .finish_chat_inference(
+                split_inference,
+                gm_history.agent_id(),
+                crate::store::InferenceOutcome::Response(crate::llm::Response {
+                    content: crate::llm::Content::Text("The group splits.".to_string()),
+                    reasoning: String::new(),
+                    usage: crate::llm::Usage {
+                        input_tokens: 1,
+                        output_tokens: 1,
+                    },
+                }),
+                1,
+                crate::store::CompactionPolicy {
+                    chat_turn_id: Some(split_trigger.id),
+                    compact_before_next_input_tokens: usize::MAX,
+                    sampling: &Sampling::default(),
+                    model: "browser-test",
+                    ending_tools: &[],
+                },
+            )
             .await
             .unwrap();
         let split_executions = store
@@ -3712,7 +3731,7 @@ mod tests {
             "players can enter, but not make a character yet"
         );
         assert!(
-            !html.contains("WorldInspector"),
+            !html.contains("<aside"),
             "inspection is Developer Mode only"
         );
 
@@ -3726,7 +3745,7 @@ mod tests {
         .await;
         let (_, html) = page(&app, &path, &cookie).await;
         assert!(
-            html.contains("WorldInspector"),
+            html.contains("<aside"),
             "Developer Mode puts the inspection panel on the world's own page"
         );
 

@@ -268,11 +268,15 @@ where
     view! {
         <div class="flex flex-col gap-2">
             <div node_ref=top class="h-px" aria-hidden="true"></div>
+            {move || rows.with(Vec::is_empty).then(|| view! {
+                <p class="text-sm text-base-content/60">"Nothing has been said or done in this chat yet."</p>
+            })}
             <ul node_ref=list class="flex flex-col gap-1 text-sm">
                 <For each=move || rows.get() key=|row: &Row| row.key() children=row/>
             </ul>
             <div node_ref=bottom class="h-px" aria-hidden="true"></div>
-            {move || loading.get().then(|| view! { <div class="text-center text-xs text-base-content/60">"Loading…"</div> })}
+            // Always there, so a read does not change the height of what the reader is looking at.
+            <div class=move || if loading.get() { "text-center text-xs text-base-content/60" } else { "invisible text-center text-xs" }>"Loading…"</div>
             {move || load_error.get().map(|message| view! {
                 <div class="alert alert-error text-sm">{message}</div>
             })}

@@ -1127,7 +1127,7 @@ fn inspect_pane(
                 <h2 class="text-lg font-semibold">"Inspect"</h2>
                 <div class="flex gap-1">
                     <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Agents))>"Agents"</button>
-                    <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Chats { chat: None }))>"Chats"</button>
+                    <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Chats { chat: None }))>"GM chats"</button>
                     <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Objects { object_type: None, id: None }))>"Objects"</button>
                     <button class="btn btn-ghost btn-sm" on:click=move |_| inspect_open.set(false)>
                         "Close"
@@ -1931,17 +1931,27 @@ fn running_text(
 }
 
 /// The world agents/GMs navigator (user_declarations.md: "Browseable world
-/// objects, descriptions, tools, agents and links to their chat histories").
+/// objects, descriptions, tools, agents and links to their chat histories"). Game Masters are not
+/// listed: a GM chat belongs to a group that splits and merges, so they are reached through the chat graph.
 #[cfg(feature = "hydrate")]
 #[component]
 fn AgentsList(
     agents: RwSignal<Vec<AgentInfo>>,
     selection: RwSignal<Option<InspectSelection>>,
 ) -> impl IntoView {
+    let listed = move || -> Vec<AgentInfo> {
+        agents.with(|agents| {
+            agents
+                .iter()
+                .filter(|agent| agent.role != "gm")
+                .cloned()
+                .collect()
+        })
+    };
     view! {
         <ul class="flex flex-col gap-1 text-sm">
             <For
-                each=move || agents.get()
+                each=listed
                 key=|agent| agent.id
                 children=move |agent| view! {
                     <li>
@@ -2752,8 +2762,9 @@ fn websocket_url(path: &str) -> Result<String, String> {
     Ok(format!("{scheme}://{host}{path}"))
 }
 
-/// The Inspect panel on a world's own page, so Developer Mode can follow a
-/// world that has no interaction group to play in yet. It starts open on the agent list.
+/// The Inspect panel on a world's own page, so Developer Mode can follow a world that has no interaction
+/// group to play in yet. It is on the page whether or not Developer Mode is on and appears or disappears as the
+/// mode changes; it starts open on the agent list. Beside the page on wide screens, below it on narrow ones.
 #[island]
 pub fn WorldInspector(world_id: i64, developer_mode: bool) -> impl IntoView {
     let inspector = Inspector::new(world_id, developer_mode, Some(InspectSelection::Agents));
@@ -2764,7 +2775,13 @@ pub fn WorldInspector(world_id: i64, developer_mode: bool) -> impl IntoView {
             inspector.narrow.set(true);
         }
     });
-    inspector.panel()
+    move || {
+        inspector.developer_mode.get().then(|| view! {
+            <div class="w-full lg:sticky lg:top-8 lg:flex lg:h-[calc(100dvh-4rem)] lg:w-auto lg:shrink-0">
+                {inspector.panel()}
+            </div>
+        })
+    }
 }
 
 fn chat_status_line(

@@ -336,7 +336,8 @@ impl TestWorld {
 }
 
 /// A new interaction group in the world's first location, with its own chat continuing `sources`
-/// (each a chat and the last position of it that this chat continues). Returns the new chat's ID.
+/// (each a chat and the last position of it that this chat continues). A group always has a character, so
+/// the group has one new NPC named for it. Returns the new chat's ID.
 #[cfg(test)]
 pub(crate) async fn add_test_chat(
     store: &Store,
@@ -344,6 +345,26 @@ pub(crate) async fn add_test_chat(
     name: &str,
     sources: &[(i64, i64)],
 ) -> i64 {
+    add_test_group(
+        store,
+        world_id,
+        name,
+        &[&format!("Member of {name}")],
+        sources,
+    )
+    .await
+    .1
+}
+
+/// `add_test_chat` with the given named characters as the group's members. Returns the group and its chat.
+#[cfg(test)]
+pub(crate) async fn add_test_group(
+    store: &Store,
+    world_id: i64,
+    name: &str,
+    members: &[&str],
+    sources: &[(i64, i64)],
+) -> (i64, i64) {
     let location_id: i64 =
         sqlx::query_scalar("SELECT id FROM location WHERE world_id = ? ORDER BY id LIMIT 1")
             .bind(world_id)
@@ -351,12 +372,32 @@ pub(crate) async fn add_test_chat(
             .await
             .unwrap();
     let mut transaction = store.pool().begin().await.unwrap();
-    let (_, chat_id) =
+    let (interaction_group_id, chat_id) =
         Store::spawn_interaction_group_chat(&mut transaction, world_id, location_id, name, sources)
             .await
             .unwrap();
+    for member in members {
+        Store::insert_npc(
+            &mut transaction,
+            world_id,
+            interaction_group_id,
+            &crate::scenario::Npc {
+                name: member.to_string(),
+                interaction_group: name.to_string(),
+                position: "in the middle of the room".to_string(),
+                description: "A test character.".to_string(),
+                background: String::new(),
+                motive: String::new(),
+                ambition: String::new(),
+                sheet: serde_json::json!({}),
+                notes: Notes::default(),
+            },
+        )
+        .await
+        .unwrap();
+    }
     transaction.commit().await.unwrap();
-    chat_id
+    (interaction_group_id, chat_id)
 }
 
 #[derive(Clone, Debug, FromRow, PartialEq)]
