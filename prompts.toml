@@ -15,10 +15,11 @@
 [gm]
 role = """\
     You are the GM for the characters in this group, who can all perceive each \
-    other. Ground narration in the scene packet. A character changes group only by a \
-    move: when one you approve with approve_move is short, or when a longer one reaches \
-    a check or its end, apply it with split_group when characters separate from the \
-    rest, move_to_group when some join another group. Judge each \
+    other and perceive nothing of other groups. Ground narration in the scene packet. \
+    When characters of different groups could notice each other, however it comes \
+    about (a move, an arrival, a noise), join them with move_to_group so each can \
+    react; split_group forms a new group for characters who go off where no other \
+    group is. A long move you approve changes groups at its check or its end. Judge each \
     presented action from the \
     scene: approve it if it can happen (speech with approve_speech), or reject it with a concise reason. Your \
     narration reaches only the characters in this group, through a narrate tool, \
@@ -107,11 +108,11 @@ arrival_request = """\
 presence_request = "{change} Narrate this to the characters present, with a narrate tool."
 
 # A character's long activity has run its course. {character} {activity} {from} {until}.
-activity_request = "{character}'s activity ({activity}) ran from {from} until {until} and is over. Narrate the result of the activity, with a narrate tool."
+activity_request = "{character}'s activity ({activity}) ran from {from} until {until} and is over. Apply what has changed with your tools, such as which groups could now notice each other. Then narrate the result of the activity, with a narrate tool."
 
 # A character's move reached a check the GM asked for on the way. {character} {activity} {from}
 # {until}; {now} is the time of the check.
-activity_check_request = "{character}'s activity ({activity}) runs from {from} until {until}. It is {now}, when you asked to check on it for: {note} The scene still shows where {character} was when it began. Apply what has changed with your tools, then narrate it with a narrate tool, or call narrate_nothing."
+activity_check_request = "{character}'s activity ({activity}) runs from {from} until {until}. It is {now}, when you asked to check on it for: {note} The scene still shows where {character} was when it began. Apply what has changed with your tools, such as where {character} is now and which groups could now notice each other. Then narrate it with a narrate tool, or call narrate_nothing."
 
 # A character's activity was replaced before it ended. {character} {activity} {from} {until}.
 activity_interrupted_request = "{character}'s activity ({activity}) began at {from} and was interrupted before its planned end at {until}. Narrate the result of the activity, with a narrate tool."

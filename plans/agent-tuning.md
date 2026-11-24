@@ -283,10 +283,22 @@ start), which alone kept the GM from noticing them. Then, one cause at a time:
 - `approve_move`'s `position` described as "where the character is when the whole move is over" (was
   "once the move is over") gave the destination as the end position in 8 of 11 runs, against about
   4 of 12 before; about a quarter are still wrong.
-Open: it never merges the character's group with the group it meets (0 of 8), even when its narration
-says the bandits are within reach (the scenario says so); that is the same gap as the one above
-("the GM does not turn now in range of another group into a merge"), not specific to checks. It also
-does not stop the walk (`replace_activity`) at the encounter.
+It also does not stop the walk (`replace_activity`) at the encounter.
+
+Merging when characters cross paths (user, 2026-11-23: seeing another group is an interaction, the
+groups merge, the GM decides who sees whom first, those who see choose whether to respond). The GM
+role now says characters of different groups that could notice each other are joined with
+`move_to_group`, however it comes about, and the check and end requests say to apply what changed with
+its tools, such as which groups could now notice each other. Long move into hidden bandits (6 runs):
+0 of 8 before, 6 of 6 after; woodcutters (neutral camp): 1 of 6 before, 4 of 6 after. Both measured
+before the last round of rewording, which was then reverted. The wording "who could now notice whom
+and who no longer could" was worse (party test 1 of 12 against 6 of 12, regroup test 4 of 12 against
+8 of 12) and was dropped. The two regroup tests (`the_gm_regroups_characters_as_they_move`,
+`the_gm_regroups_a_party_that_meets_a_party`) now follow a long move to its end before checking the
+groups, since it changes groups there: 8 of 12 and 6 of 12. Still open: the GM approves a short (10
+second) move and makes no group call, sometimes both joins and splits; hidden notes leak into
+approval narration; about a quarter of end positions are wrong; whether those merged in then choose
+to respond is not examined.
 
 ## The GM underestimates how long long actions take
 

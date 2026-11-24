@@ -2050,3 +2050,11 @@ Agent findings, not said by the user: built as `approve_move`'s `check_for` and 
 and the GM's `update_activity_check_time` and `update_position`. The real GM now sets the check at the
 encounter itself (16 of 16) and updates the position at it (8 of 8) but does not yet merge groups
 there (0 of 8); the causes found, one at a time, are in plans/agent-tuning.md.
+
+## 2026-11-23: Characters who cross paths are interacting, so their groups merge
+
+> seeing another character in another group is considered an interaction. the groups must be merged when characters cross paths. the GM should then decide who sees who first and narrate accordingly. characters that see other characters then get to choose if they want to respond, just like seeing any other event in the game
+
+This settles the open question from 2026-11-22 (whether a moving party reaching hidden bandits, or
+passing a neutral camp, merges): both merge, whoever sees whom. It is a rule for the GM, not a
+hostile-ambush case.
