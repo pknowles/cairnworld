@@ -14,8 +14,9 @@ with progress. Remaining: see Open items.
 
 Not done, as of 2026-11-23. Everything else in this plan is implemented and checked in a real browser.
 
-- The browser's time and memory with thousands of chats loaded (Verification row "Bounded work") are still not
-  measured. The server-side measurements were repeated on 2026-11-24 (above).
+- The graph's time in the browser grows with the square of the chats loaded: 3000 chats take 28 s to load down to the
+  oldest, and a page arriving with 3000 loaded blocks the browser for up to 0.5 s (measured 2026-11-24, in "Bounded
+  work" above). Not profiled and no fix chosen; a measured performance problem needs its own concrete proposal.
 - The evidence for each Verification row was checked on 2026-11-24 (table at the end of this plan); its Gap column
   lists what is not covered: seam cases with summaries, failed inferences and equal text, line colours across page
   edges in a browser, a merge arrow's drawn direction, and the older game tests' assertions not re-read.
@@ -422,7 +423,6 @@ Pages of 50, median of 15 runs, on a development machine, with the real queries 
 - In the browser, the fixture's graph of 4 chats is 2.4 KB of SVG, 28 SVG elements and 37 DOM nodes (about 600 bytes, 7
   and 9 per chat). Extrapolated, a graph of 6000 chats scrolled all the way is about 3.6 MB of SVG and 54,000 DOM
   nodes; that is an extrapolation, not a measurement, and it does not show a need for a limit or eviction yet.
-- Not measured: the browser's time and memory with thousands of chats loaded.
 
 Repeated 2026-11-24 after the junction rows, the line tracing and the lazily made chats, with the same method
 (a temporary test, not kept; 6000-chat chain with a chat of another world between each, a wide graph of 300 heads
@@ -443,7 +443,22 @@ and 10 chats each merging 30, pages of 50, median of 15 runs, same machine):
 - Drawing (host, not the browser): the layout of 6000 chats takes 38 ms and the lane tracing that colours the lines
   75.7 ms, for 18,000 line pieces; for 50 chats the tracing takes 0.47 ms. The graph is drawn again from every loaded
   chat on each live update, so an update costs roughly that, and more in the browser's WebAssembly (not measured).
-- Still not measured: the browser's time and memory with thousands of chats loaded.
+Browser, measured 2026-11-24 with a temporary fixture (not kept): a world with a chain of chats, headless Chrome opening
+`?inspect=chats&chat=<oldest chat>`, so the graph loads pages of 50 one after another until the oldest is drawn. One run
+each; a first 1000-chat run took 45 s while another build was using the machine and is discarded. Each run includes
+about 4 s of the page starting.
+
+| chats | requests | time to draw the oldest | time between the last requests | JS heap | DOM nodes | longest single task |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1000 | 21 | 9.5 s | 56 ms at 50 loaded, 266 ms at 950 | 4.9 MB | 18,092 | 167 ms |
+| 3000 | 61 | 28.3 s | 270 ms at 1000 loaded, 820 ms at 2950 | 7.7 MB | 54,094 | 509 ms |
+
+- Memory is small: under 8 MB and 18 DOM nodes per chat (the earlier extrapolation of 9 was low).
+- Time is not bounded: each arriving page costs in proportion to the chats already loaded, so loading n chats takes time
+  in proportion to n squared (3 times the chats took about 8 times as long once the 4 s start is taken out). Cause not
+  profiled; the likely one is that each page draws every loaded chat again, in the layout, the lane tracing and the DOM.
+  A page that arrives with 3000 chats loaded blocks the browser for up to about half a second.
+- Reaching a chat far down by a link is the case that loads many pages; scrolling a few pages costs little.
 
 ## Verification
 
@@ -480,7 +495,7 @@ run by `cargo test browser_checks -- --ignored`.
 | Graph and selection | Browser: `check_chat_graph` (drawn from the real split, a label opens its chat), `check_developer_mode` (the Toma side GM chat opens from the graph) | none |
 | Navigation | `the_path_follows_the_most_players_then_the_most_characters_then_the_lowest_chat`, the split and merge path tests (`history_path`), `any_page_size_gives_the_same_rows_with_no_entry_twice`; browser: a junction arrow opens the other chat | none |
 | Layout and page continuation | `chat_graph_layout` (a hand-written diamond, 60 random graphs at every page size compared with the generated edges, partly loaded graphs), `chat_graph_state`, `store/chat_graph` paging tests | none |
-| Bounded work | Measured on the server 2026-11-24 (above) | The browser's time and memory with thousands of chats |
+| Bounded work | Measured on the server and in the browser 2026-11-24 (above) | Browser time is not bounded (open item) |
 | History page seams | `a_chain_of_empty_chats_still_makes_progress_a_page_at_a_time`, `any_page_size_...`, `a_window_opened_at_an_entry_reaches_everything_before_it_by_scrolling_back` | No test puts a compaction summary, a failed inference or repeated equal text with different IDs at a page seam |
 | Browser scroll and live data | Browser: `check_history_scroll` (deep link, scrolling both ways, a reply added while open), `check_chat_graph` (new chats appear, no chat changes lane, a pane scrolled up stays) | Expanding summaries and choosing another fork while a draft is typed |
 | Opening from a link, and line colours | Browser: `check_history_scroll` (deep link), `check_chat_graph` (grey dots, a group's lines one colour, no strip); `a_line_is_in_the_colour_of_the_group_that_travels_along_it` | Line colours across page edges are not checked in a browser |
