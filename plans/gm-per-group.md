@@ -18,7 +18,9 @@ Not done, as of 2026-11-23. Everything else in this plan is implemented and chec
   update with new data; see the Verification row "New data appears").
 - The browser's time and memory with thousands of chats loaded (Verification row "Bounded work") are still not
   measured. The server-side measurements were repeated on 2026-11-24 (above).
-- Each Verification row has not been checked against evidence one by one.
+- The evidence for each Verification row was checked on 2026-11-24 (table at the end of this plan); its Gap column
+  lists what is not covered: seam cases with summaries, failed inferences and equal text, line colours across page
+  edges in a browser, a merge arrow's drawn direction, and the older game tests' assertions not re-read.
 - The user's report that a pane scrolled away from the bottom jumped on a live update (GM chat history and
   graph) is not reproduced. Measured: the graph kept its place; the history pane's height changed by a 24 px
   "Loading…" line during each read, which is fixed. Ask for the exact steps if it is seen again.
@@ -463,6 +465,30 @@ and 10 chats each merging 30, pages of 50, median of 15 runs, same machine):
 | New data appears | For every view in the inventory (graph, agent list, object browser, history, turn, inference, and the pages outside Developer Mode): make new data while it is open and see it appear with no reload or button, the scroll position and the rest of the view unchanged. A view without this check is not done. |
 | Authorization | Wrong-world, malformed and over-limit page requests fail visibly. Every request rechecks membership and Developer Mode. No foreign chat/participant metadata is returned. |
 | Scope | Foreign-world or unrelated-agent ancestry and inspection requests fail without exposing private content. |
+
+### Evidence for each row, checked 2026-11-24
+
+Found by reading the test and check names and the assertions of those written for this plan; the older game and
+store tests were matched by name, with their assertions not re-read. "Browser" means a `scripts/check_*.cjs`
+run by `cargo test browser_checks -- --ignored`.
+
+| Row | Evidence | Gap |
+| --- | --- | --- |
+| Group deletion and retained history | `moving_everyone_into_a_interaction_group_keeps_that_interaction_group_and_retires_the_one_left_empty` (the retired group's last chat is closed with its name and characters); `a_interaction_group_goes_with_its_last_npc_whether_moved_or_deleted` | Inference evidence of a retired group's chats is not checked specifically |
+| Calls in one reply | `a_interaction_group_emptied_by_one_call_can_be_refilled_by_the_next`; `characters_split_off_to_a_new_interaction_group_or_an_existing_one`; `an_invalid_split_is_rejected_and_changes_nothing` | That the other calls still apply when one is refused is not asserted by name |
+| Joining brings history | `the_merged_gm_history_holds_both_sides_and_nothing_from_another_world`; `live_prompt_parts_after_a_merge_carries_each_parent_chats_own_summary` | Not re-read |
+| Split then merge | `split_then_merge_interaction_groups` (fixture) with `the_gm_keeps_each_side_private_after_a_merge` and `a_merged_gm_history_for_one_character_leaves_out_the_interaction_groups_they_were_not_in` | Not re-read |
+| Graph and selection | Browser: `check_chat_graph` (drawn from the real split, a label opens its chat), `check_developer_mode` (the Toma side GM chat opens from the graph) | none |
+| Navigation | `the_path_follows_the_most_players_then_the_most_characters_then_the_lowest_chat`, the split and merge path tests (`history_path`), `any_page_size_gives_the_same_rows_with_no_entry_twice`; browser: a junction arrow opens the other chat | none |
+| Layout and page continuation | `chat_graph_layout` (a hand-written diamond, 60 random graphs at every page size compared with the generated edges, partly loaded graphs), `chat_graph_state`, `store/chat_graph` paging tests | none |
+| Bounded work | Measured on the server 2026-11-24 (above) | The browser's time and memory with thousands of chats |
+| History page seams | `a_chain_of_empty_chats_still_makes_progress_a_page_at_a_time`, `any_page_size_...`, `a_window_opened_at_an_entry_reaches_everything_before_it_by_scrolling_back` | No test puts a compaction summary, a failed inference or repeated equal text with different IDs at a page seam |
+| Browser scroll and live data | Browser: `check_history_scroll` (deep link, scrolling both ways, a reply added while open), `check_chat_graph` (new chats appear, no chat changes lane, a pane scrolled up stays) | Expanding summaries and choosing another fork while a draft is typed |
+| Opening from a link, and line colours | Browser: `check_history_scroll` (deep link), `check_chat_graph` (grey dots, a group's lines one colour, no strip); `a_line_is_in_the_colour_of_the_group_that_travels_along_it` | Line colours across page edges are not checked in a browser |
+| Junctions | Browser: `check_chat_graph` (the crossing, the arrow's hover, its link, no arrow without characters, the starting members above the first chat); `a_split_is_followed_...` and `a_chat_beside_a_crossing_with_no_character_from_it_is_still_shown` (who travels) | A merge's arrow direction is asserted only through the server's relation, not as drawn |
+| New data appears | Browser: graph, history, agent list, object browser and inference views in `check_developer_mode`, `check_chat_graph`; world page `check_world_detail`; landing page `check_landing`; generation panel `check_generation_progress` | The invitation page is not live (open item) |
+| Authorization | `every_request_rechecks_who_may_read_and_which_world_the_chat_is_in`, `every_request_rechecks_who_may_read_and_which_chat_and_entry_it_names`, `only_an_active_member_with_developer_mode_on_can_read_the_graph` | none |
+| Scope | `pages_of_any_size_list_the_same_chats_with_their_sources_and_no_foreign_chats`, `held_chats_are_read_as_the_graph_page_shows_them_and_other_worlds_chats_are_not` and the foreign-chat case in `history_path` | none |
 
 Reuse existing split/merge/presence tests and the Developer Mode browser check.
 Ownership or model-context changes require actual requests from a real GM scene

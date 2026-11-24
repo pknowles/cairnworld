@@ -171,6 +171,11 @@ async function checkHistoryCrossing(tab, port, page) {
   // The path goes on through the chats after it too, each with its own crossing.
   const crossing = tab.locator(`aside [data-crossing^="${source.chat_id}-"]`);
   await crossing.waitFor();
+  // Above the very first message of the history, the starting members are listed.
+  const start = tab.locator(`aside [data-start="${source.chat_id}"]`);
+  assert.equal(await start.count(), 1, "the first chat of the history says who was in it");
+  assert.match(await start.innerText(), /Start of chat \d+[\s\S]*\S/, "the start names the chat");
+  assert.ok(!(await start.innerText()).includes("no characters"), `the start lists its members: ${await start.innerText()}`);
   assert.equal(await crossing.count(), 1, "one crossing out of the split chat, into the chat the path follows");
   const alternatives = crossing.locator("[data-alternative-chat]");
   assert.equal(await alternatives.count(), 1, "the other chat that continues the split chat is linked");
