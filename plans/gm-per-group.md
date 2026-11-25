@@ -14,9 +14,10 @@ with progress. Remaining: see Open items.
 
 Not done, as of 2026-11-23. Everything else in this plan is implemented and checked in a real browser.
 
-- The graph's time in the browser grows with the square of the chats loaded: 3000 chats take 28 s to load down to the
-  oldest, and a page arriving with 3000 loaded blocks the browser for up to 0.5 s (measured 2026-11-24, in "Bounded
-  work" above). Not profiled and no fix chosen; a measured performance problem needs its own concrete proposal.
+- The graph's time in the browser grows with the square of the chats loaded: 3000 chats take 13.5 s to load down to the
+  oldest, and each page arriving at that size freezes the browser for 100-290 ms (profiled 2026-11-24, in "Bounded
+  work" above). A fix needs the user's decision on whether it is worth it: a link to a chat 3000 chats back is rare.
+  Proposal if so: append the new page's rows to the drawing instead of building every chat again.
 - The evidence for each Verification row was checked on 2026-11-24 (table at the end of this plan); its Gap column
   lists what is not covered: seam cases with summaries, failed inferences and equal text, line colours across page
   edges in a browser, a merge arrow's drawn direction, and the older game tests' assertions not re-read.
@@ -448,16 +449,25 @@ Browser, measured 2026-11-24 with a temporary fixture (not kept): a world with a
 each; a first 1000-chat run took 45 s while another build was using the machine and is discarded. Each run includes
 about 4 s of the page starting.
 
-| chats | requests | time to draw the oldest | time between the last requests | JS heap | DOM nodes | longest single task |
-| --- | --- | --- | --- | --- | --- | --- |
-| 1000 | 21 | 9.5 s | 56 ms at 50 loaded, 266 ms at 950 | 4.9 MB | 18,092 | 167 ms |
-| 3000 | 61 | 28.3 s | 270 ms at 1000 loaded, 820 ms at 2950 | 7.7 MB | 54,094 | 509 ms |
+| chats | requests | time to draw the oldest | JS heap | DOM nodes |
+| --- | --- | --- | --- | --- |
+| 1000 | 21 | 9.5 s | 4.9 MB | 18,092 |
+| 3000 | 61 | 28.3 s | 7.7 MB | 54,094 |
 
-- Memory is small: under 8 MB and 18 DOM nodes per chat (the earlier extrapolation of 9 was low).
-- Time is not bounded: each arriving page costs in proportion to the chats already loaded, so loading n chats takes time
-  in proportion to n squared (3 times the chats took about 8 times as long once the 4 s start is taken out). Cause not
-  profiled; the likely one is that each page draws every loaded chat again, in the layout, the lane tracing and the DOM.
-  A page that arrives with 3000 chats loaded blocks the browser for up to about half a second.
+Those two runs were taken with the machine busy and are superseded by the profile below (same pages, same chain
+shape): 1000 chats took 1.7 s and 3000 chats 13.5 s.
+
+Profile, 2026-11-24, with temporary timing around the graph's redraw (not kept), no other build running, one run each:
+
+| chats loaded | time to draw the oldest | redraw work in Rust per page (layout, lane tracing, view tree) | longest single freeze |
+| --- | --- | --- | --- |
+| 1000 | 1.7 s (21 pages) | 21 ms at 1000 | 66 ms |
+| 3000 | 13.5 s (61 pages) | 30 ms at 1000, 56 ms at 1800, 96 ms at 3000 | 386 ms; about 100-290 ms for the last 30 pages |
+
+- Memory is small: under 8 MB and 18 DOM nodes per chat.
+- Time is not bounded: every arriving page builds all loaded chats again, so loading n chats takes time in proportion
+  to n squared (3 times the chats took 8 times as long). The Rust part is about 100 ms of the 100-290 ms freeze per
+  page at 3000 chats; the rest, which this does not separate, is the browser replacing the 54,000 DOM nodes.
 - Reaching a chat far down by a link is the case that loads many pages; scrolling a few pages costs little.
 
 ## Verification
