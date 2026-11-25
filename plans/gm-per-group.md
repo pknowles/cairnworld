@@ -167,9 +167,11 @@ not introduce a new summarization or history-filtering policy.
 The authoritative replacement recipe is [GM chat graph: bounded scrolling and
 direct navigation](gm-chat-graph-bounded-scrolling.md). It supersedes this plan's
 browser-owned streaming layout, accumulated redraw, prefix seek, and prohibition
-on storing layout. The canonical chat/source graph and the existing Sapling lane
-algorithm remain; the change is where completed geometry is indexed and how
-the browser reads and displays it.
+on storing layout. Canonical chats/source links remain. The layout now appends
+fixed coordinates and routes with each new chat, using gitk's separation of
+incremental topology changes from visible drawing as an architecture reference.
+The replacement specifies the required oldest-first routing adaptation; it does
+not claim gitk or Sapling already supplies that entire algorithm.
 
 The earlier Dolt Workbench and VS Code Git Graph examples established infinite
 loading, not bounded work or direct access to an arbitrary layout row. They
@@ -178,27 +180,24 @@ the verified source/API evidence and the trade-offs.
 
 ### Graph pages and layout
 
-- Build and atomically publish a derived, world/revision-scoped layout index
-  using `sapling-renderdag`'s structured `GraphRowShaper` output and line identities.
-  Canonical metadata is streamed newest first; source IDs precede their children
-  in storage, so no full-graph topological sort is necessary.
-- The builder may read canonical metadata through `chat.agent_id -> agent.world_id`.
-  Interactive reads use the layout index's world/revision/ordinal and chat lookup
-  indexes. Do not add `world_id` to canonical `chat` or a second chat identifier.
-  Keep the existing reverse source-edge index for history navigation.
-- Return complete geometry and only the requested chats' metadata. Direct jumps
-  locate the target's indexed ordinal. Continuations read the adjacent indexed
-  range. They never replay earlier pages or trace accumulated browser geometry.
-- The browser owns only its viewport plus bounded overscan, rendered as keyed
-  row/page components. Recycling or rereading pages of one revision preserves
-  columns, through-lines and the visible pixel anchor.
-- A real topology change builds a new index outside page requests, then patches
-  the active bounded window in place when published. Metadata-only changes
-  update visible records without rebuilding geometry. Follow new chats only
-  while already at the bottom; stale responses never mix revisions.
-- Index construction is graph-sized maintenance, explicitly measured separately
-  from interactive page work. It is not permission to disguise a graph-sized
-  walk inside an endpoint, an update callback, or a lazy first jump.
+- Append each new chat's position, routed edges and affected column/degree
+  records in its existing creation transaction. Existing positions/routes are
+  immutable. No per-change full index rebuild, background rebuild queue,
+  renderer checkpoint or browser topology replay is part of the recipe.
+- Keep world/ordinal and chat-ID node lookups, plus an R*Tree for edges crossing
+  a world's requested row interval. Canonical metadata still derives its world
+  through `chat.agent_id -> agent.world_id`; do not add a world column to
+  canonical `chat` or a second chat identifier. Keep the reverse source index.
+- Read positioned nodes, clipped intersecting edges and bounded metadata in one
+  snapshot. A target chat opens its indexed window without intervening pages.
+  This includes through-lines with both endpoints outside the window.
+- The browser owns its viewport plus bounded overscan and keyed components.
+  Repeated scrolling and new chats preserve old coordinates and the visible
+  pixel anchor. The existing change signal patches that window after the write;
+  no explicit refresh operation or waiting for a layout rebuild is required.
+- Only one-time migration/backfill handles existing history in bulk. Verify
+  sustained additions, scrolling and direct navigation at 100k/300k chats,
+  including actual committed write latency, database visits and browser tasks.
 
 ### Continuous message history and opening a chat from a link
 
@@ -347,8 +346,8 @@ before its fix.
      writes; one missed leaves a view silently stale, which is the bug being fixed, and every new write has to remember.
   3. Rejected: views ask every few seconds. coding_standards.md prefers callbacks to polling; it shows new data late
      and makes requests when nothing changed.
-  A view asks only for what is new: the agent list asks for the agents and merges them by id; the graph checks its
-  index revision and updates the active bounded window and its metadata; the object browser
+  A view reads only the data it needs: the agent list asks for the agents and merges them by id; the graph reads its
+  bounded positioned window and crossing edges/metadata after a commit; the object browser
   merges the objects it shows by id; the world page and the landing page do the same for members, invitations and
   worlds. Each view is its own slice with its own check; the signal is the first slice.
 - The game page is never a loading page. `game_page` always renders the real page; the game socket upgrades at
@@ -442,10 +441,10 @@ Profile, 2026-11-24, with temporary timing around the graph's redraw (not kept),
 | Split then merge | New own messages appear only in their group's chat; captured GM input contains the required source context, with the shared ancestor once. Expandable compaction and old inference reconstruction remain valid. |
 | Graph and selection | Browser displays groups connected by split/merge edges. Selecting either group opens that group's own entries, not all ancestors' messages. |
 | Navigation | Scrolling across both kinds of boundary chooses by PC count, then total count, allowing either final tie. Named boundary links reach every other source/result. No messages are lost or duplicated across paged navigation. |
-| Layout and page continuation | Run the bounded-scrolling plan's shape/colour and both-way scrolling checks. Indexed windows of sizes 1, 2 and 50 preserve canonical connectivity, including through-lines with both endpoints outside the window. Paging one revision never changes columns. |
-| Bounded work | Run the replacement plan's operation-count, database-index, DOM-budget and build-isolation checks. Direct chat lookup and either scroll direction read indexed windows without prefix replay, accumulated redraw or transcript fetches. |
+| Layout and page continuation | Run the bounded-scrolling plan's geometry/colour and both-way scrolling checks. Indexed windows of sizes 1, 2 and 50 preserve canonical connectivity, including through-lines with both endpoints outside the window. Paging and new chats never move existing coordinates. |
+| Bounded work | Run the replacement plan's incremental-write, spatial/node index, DOM-budget and sustained-load checks. Direct chat lookup and either scroll direction read indexed windows without prefix replay, accumulated redraw or transcript fetches. |
 | History page seams | Use tiny pages through empty chats and both sides of a merge, summary/failed-inference markers and repeated equal text with different IDs. Assert the chosen path/cuts and exactly the expected entry IDs, then reverse direction. No automatic ancestor-union traversal or pane reset. |
-| Browser scroll and live data | Preserve the history entry/draft and update running inference in place. For the graph, verify bounded keyed revision updates, no column changes from paging, preserved visible anchor, automatic new data and bottom-follow only while already at the bottom. |
+| Browser scroll and live data | Preserve the history entry/draft and update running inference in place. For the graph, verify bounded keyed window updates, unchanged old coordinates, preserved visible anchor, automatic new data and bottom-follow only while already at the bottom. |
 | Opening from a link, and line colours | Open a message directly and scroll both ways; open its indexed graph window directly. Line colours and labels continue across page edges; after a split a line is coloured for its destination group, into a merge for its source group. |
 | Junctions | A split or merge in a history is a barrier: the chat before above it, the chat after below it, an arrow for each other chat listing the characters who go or come (empty only for a group's continuation with other characters), and the first chat lists its starting members. Each arrow opens the other chat at its own side. Hover reacts on every arrow. |
 | New data appears | For every view in the inventory (graph, agent list, object browser, history, turn, inference, and the pages outside Developer Mode): make new data while it is open and see it appear with no reload or button, the scroll position and the rest of the view unchanged. A view without this check is not done. |

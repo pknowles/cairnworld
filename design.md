@@ -631,28 +631,35 @@ compaction markers and inference links. Additional prompt/context belongs in the
 inference view. Use the same recorded source edges and cuts as context assembly,
 not another canonical graph or copied transcript.
 
-Keep an indexed, derived layout of the world's GM chats in SQLite. A background
-build reads one consistent topology revision, feeds the existing source edges
-newest first to `sapling-renderdag`'s `GraphRowShaper`, and stores the resulting
-geometry and line identities. Publish only complete layouts. Canonical chats and
-source edges remain authoritative; the index stores no transcript or copied
-group names. It reuses `chat.id`, with indexes by world/revision/row and by
-world/revision/chat. No new world column on canonical `chat` is required.
+Keep an indexed, derived layout of the world's GM chats in SQLite. The operation
+that creates a chat and its complete source links also appends its position and
+routed connections in the same transaction. World-local row ordinals increase
+from oldest to newest. Existing positions and routes never move: greedy column
+allocation checks each column's latest occupied row to route new edges without
+crossing unrelated dots. Canonical chats and source edges remain authoritative;
+the layout stores no transcript or copied name and reuses `chat.id`. Index nodes
+by world/row and chat ID, and use SQLite's R*Tree to find edges overlapping a
+world's visible row interval, including edges with both endpoints outside it.
+No new world column on canonical `chat` is required.
 
 The browser reads and renders only its visible window plus bounded overscan,
 recycling pages as the developer scrolls. A chat lookup opens the corresponding
 indexed page directly, without loading or laying out intervening history.
-Stored geometry includes through-lines whose endpoints are outside that page.
-All pages of one revision use the same columns; scrolling either direction
-never rearranges an existing row. Building an index is graph-sized work,
-performed separately from page reads, not a promise of constant-time maintenance.
-Publish genuine topology changes to the existing view through bounded, keyed
-updates around its visible anchor; preserve selection and pixel offset and
-follow new chats only if already at the bottom. A real topology change may
-change connections; fetching more of the same topology never changes layout.
+Each response reads rows and intersecting routes in one consistent snapshot.
+The existing post-commit notification updates the bounded window around its
+visible anchor; layout is already committed, with no explicit refresh operation.
+Preserve selection and pixel offset, and follow new chats only if already at the
+bottom. An edge newly drawn from an old chat may cross a historical window;
+read intersecting edges on updates even if that new chat is off-screen. Ordinary
+chat additions never rebuild the world's layout or renumber old rows. Only
+initial migration/backfill processes existing history in bulk. Message-only
+changes do no layout work. Measure loading, scrolling, jumps and sustained
+additions at hundreds of thousands of chats; width and visible output still
+affect cost, so this is not a claim of literal constant time for every operation.
 The [bounded-scrolling plan](plans/gm-chat-graph-bounded-scrolling.md) specifies
-construction, publication, cursor/revision handling and verification. The earlier
-examples of infinite loading did not establish these performance guarantees.
+transactional appends, interval reads, browser composition and verification.
+It records which parts of gitk's incremental architecture are reused and which
+require adaptation; the reference alone does not establish our performance.
 
 The graph is presented like a chat, because that is the convention the user has set (user_exerpts.md,
 2026-11-22): the oldest chat at the top and the newest at the bottom, opening scrolled to the bottom, older
