@@ -61,8 +61,9 @@ there yet". Remove and archive only verified completions.
 
 ## Independent inspector work
 
-- [GM chat graph and continuous history](gm-per-group.md#inspector-implementation-decision-api-review-2026-11-17):
-  implement the full infinitely scrolling graph and cross-chat history view
+- [GM chat graph: bounded scrolling and direct navigation](gm-chat-graph-bounded-scrolling.md),
+  with remaining [GM/history verification](gm-per-group.md#open-items):
+  finish indexed graph windows, direct chat lookup and the remaining cross-chat history checks
   independently of the ordered gameplay work above. The user explicitly
   prioritized game time over waiting for this view (2026-11-17). It can run in
   a separately assigned worktree only after the rename plan above is completed,
@@ -72,9 +73,9 @@ there yet". Remove and archive only verified completions.
   existing chat browsing until its replacement is verified; do not build an
   intermediate interface just to discard it. Graph completion does not gate
   game time, and its pending status must remain visible until verified. It
-  is not complete until every view in the web UI updates when there is new
-  data, with no reload or button (the user, 2026-11-21): the graph, the agent
-  list and the object browser do not today.
+  is not complete until bounded scrolling/navigation and the remaining checks
+  pass, including live graph updates without a reload, button or lost scroll
+  position. Existing live agent/object updates remain required.
 
 Pending user choices are concrete proposals in
 [design.md / Product decisions](../design.md#product-decisions). They block only
