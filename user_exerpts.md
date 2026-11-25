@@ -1821,3 +1821,17 @@ On deleting groups and group notes (2026-11-24, replying to a check of what read
 > lets delay this idea of deleting groups until after I decide to drop group names. I expect that'll happen eventually. please update the plan
 
 Agent note, not said by the user: this defers, and does not replace, the 2026-11-09 declaration that a replaced group is deleted; the code still retires the row (plans/gm-per-group.md, Open items).
+
+## 2026-11-24: bounded GM graph scrolling and navigation
+
+On discovering that later pages still rebuild accumulated history:
+
+> continuous scrolling isn't constant time still
+
+The user rejected a proposal that retained growing work and let columns shift
+when more existing history was loaded, and instructed the reviewing agent to
+correct the design. Agent interpretation: work per visible page must not grow
+with the history already traversed, and showing a distant chat must not replay
+intervening pages. `plans/gm-chat-graph-bounded-scrolling.md` records the derived
+layout index and bounded browser window selected to meet those requirements;
+index construction remains separate, graph-sized maintenance work.

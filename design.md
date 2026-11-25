@@ -631,19 +631,28 @@ compaction markers and inference links. Additional prompt/context belongs in the
 inference view. Use the same recorded source edges and cuts as context assembly,
 not another canonical graph or copied transcript.
 
-Page the world's GM nodes by descending chat ID under a fixed snapshot (the highest chat ID
-when the view opened); sources precede children in storage, so no full-graph sort is required. The
-browser keeps the loaded nodes and feeds them, newest first, to a streaming graph renderer
-(`sapling-renderdag`'s `GraphRowRenderer`, which turns each node and its sources into rows of lanes,
-nodes and links that Leptos draws as SVG). A source whose node has not loaded leaves its lane open
-until it arrives. Infinite-scrolling commit graphs such as Dolt Workbench and VS Code Git Graph work
-the same way: pages of metadata are accumulated in the browser and redrawn, and contents are fetched
-separately. The server stores no layout state. The
-[implementation plan](plans/gm-per-group.md#inspector-implementation-decision-library-evidence-2026-11-17)
-records the library evidence. Add eviction or limits only if a measurement shows a need.
-Reuse `chat.id` for chat IDs and filter worlds through the existing `chat.agent_id` to
-`agent.world_id` relationship. The inspector does not require another world column or composite
-agent/world foreign key. Measure SQL work separately from loaded rows and page size.
+Keep an indexed, derived layout of the world's GM chats in SQLite. A background
+build reads one consistent topology revision, feeds the existing source edges
+newest first to `sapling-renderdag`'s `GraphRowShaper`, and stores the resulting
+geometry and line identities. Publish only complete layouts. Canonical chats and
+source edges remain authoritative; the index stores no transcript or copied
+group names. It reuses `chat.id`, with indexes by world/revision/row and by
+world/revision/chat. No new world column on canonical `chat` is required.
+
+The browser reads and renders only its visible window plus bounded overscan,
+recycling pages as the developer scrolls. A chat lookup opens the corresponding
+indexed page directly, without loading or laying out intervening history.
+Stored geometry includes through-lines whose endpoints are outside that page.
+All pages of one revision use the same columns; scrolling either direction
+never rearranges an existing row. Building an index is graph-sized work,
+performed separately from page reads, not a promise of constant-time maintenance.
+Publish genuine topology changes to the existing view through bounded, keyed
+updates around its visible anchor; preserve selection and pixel offset and
+follow new chats only if already at the bottom. A real topology change may
+change connections; fetching more of the same topology never changes layout.
+The [bounded-scrolling plan](plans/gm-chat-graph-bounded-scrolling.md) specifies
+construction, publication, cursor/revision handling and verification. The earlier
+examples of infinite loading did not establish these performance guarantees.
 
 The graph is presented like a chat, because that is the convention the user has set (user_exerpts.md,
 2026-11-22): the oldest chat at the top and the newest at the bottom, opening scrolled to the bottom, older
@@ -696,11 +705,13 @@ participants; either path is valid after a final tie. Preserve that chosen edge
 for reverse paging. Split/merge markers name and link alternatives but require
 no click to continue. Respect source cuts and message identity; do not flatten
 the ancestry union into the selected chat. A chat's history opened from a URL or link
-opens directly at that chat or message. The graph can then show where that chat is: it
-loads graph pages until the chat is drawn and scrolls to it, showing progress, without
-fetching the transcripts of the chats it passes. This should be easy given the graph's
-foundations; if it is not, refactor them (the user, 2026-11-21). New chats appear in the
-network as they are made, without reloading what is shown.
+opens directly at that chat or message. The graph shows where that chat is by
+looking up its indexed layout row and opening the surrounding window. It does
+not traverse earlier pages or fetch their transcripts. If a new chat's layout is
+still being prepared, show that state in the existing pane. New chats appear
+when their complete layout is published, without replacing the view or losing
+the reader's position. Refactor the foundations rather than accepting a linear
+walk to a distant chat (the user, 2026-11-21 and 2026-11-24).
 
 **Context order.** Like a git history with merges: every chat reachable from
 the head appears once, with the longest prefix any path reaches, in chat
