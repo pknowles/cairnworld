@@ -1,229 +1,286 @@
-# GM chat graph: bounded scrolling and direct navigation
+# GM chat graph: incremental layout, scrolling and direct navigation
 
-Pending implementation and verification. This replaces the graph loading/layout
-recipe in `gm-per-group.md`; it does not mark that plan or this feature complete.
+Pending implementation and verification. This is the authoritative graph recipe
+for `gm-per-group.md`. Gameplay and continuous message-history traversal remain
+independent. Follow `AGENTS.md`'s implementation loop and pre-commit self-review,
+`coding_standards.md` and `prompt_standards.md`. No inference or GPU is required.
 
 ## Required result
 
-For comparable page size and graph width, interactive reads and browser work for
-opening a chat anywhere, scrolling either way, and displaying an update must not
-grow with the history already traversed. Reading more of one graph revision never changes
-an existing chat's column. Preserve all edges, including a line crossing a window
-whose two endpoints are outside it. Keep the declared oldest-at-top presentation,
-group line colours, grey chat dots, hover behaviour and automatic live updates.
+Developer Mode browses the complete GM chat DAG, oldest at the top, with grey
+chat dots, group-coloured connections, existing labels/hover behaviour and links
+to chat history. Open at the newest chats or directly at a requested chat.
+Scrolling either way never moves existing nodes to different columns. Preserve
+connections through a window even when both endpoints are outside it.
 
-Authority: `user_declarations.md`, Developer Mode; the graph clarifications in
-`user_exerpts.md`, including 2026-11-24; `design.md`, Developer navigation.
-Follow `AGENTS.md`'s implementation loop and pre-commit self-review,
-`coding_standards.md` and `prompt_standards.md`. No model-facing change or GPU
-inference is needed. Keep game-time implementation independent.
+Chats continuously arrive. Adding a chat must not rebuild historical layout,
+renumber historical rows, duplicate a long connection into every row it crosses,
+or leave a queue of whole-world rebuilds. No refresh button, polling loop or
+user-triggered reload is involved. Message-only changes do no layout work.
 
-## Decision and evidence
+Measure practical responsiveness at 100,000 and 300,000 chats, including ongoing
+insertions, rather than claiming every operation is mathematically constant
+time. Work may depend on actual lane width, new sources and visible output;
+scroll distance and an already traversed history must not grow browser work.
 
-| Approach | Result |
+Authority: `user_declarations.md`, Developer Mode; the graph and incremental UI
+clarifications in `user_exerpts.md`, including 2026-11-24; `design.md`, Developer
+navigation. This plan describes desired code, not a claim that it exists.
+
+## Reference audit and choice
+
+[gitk, revision 6fc42f7](https://github.com/j6t/gitk/blob/6fc42f7a53b37e33b7334fe0729fb1b025b44ee4/gitk)
+is the principal architecture reference. The source separates topology changes,
+layout and drawing. `updatecommits` excludes known history where possible;
+`addnewchild`/`splitarc` modify retained topology. `drawvisible` requests visible
+rows and maintains a commit/pixel anchor. F5 invokes Update, distinct from Reload.
+Those mechanisms do not require an automatic filesystem watcher.
+
+**Limits of that evidence:** gitk's `modify_arc`/`undolayout` invalidate a layout
+suffix, `update_arcrows` can revisit later arcs, and splitting a retained arc
+can relabel its old tail. Its row layout can replace long connections with
+arrows. It is incremental topology maintenance and visible
+drawing, not proof of bounded full-line layout for our append workload. Do not
+copy its invalidation, truncation, Tcl global state or ordering machinery.
+
+[Gitamine's visible-edge rendering](https://github.com/pvigier/gitamine/blob/master/src/renderer/components/graph-canvas.tsx)
+queries an interval index, including edges with neither endpoint visible. Its
+[algorithm description](https://pvigier.github.io/2019/05/06/commit-graph-drawing-algorithms.html#optimizations)
+explains this separately from node placement. Its full layout rebuild is not
+our update algorithm. Use SQLite's existing
+[R*Tree range index](https://www.sqlite.org/rtree.html) for the database equivalent.
+
+| Alternative | Decision |
 | --- | --- |
-| Keep one browser streaming renderer and virtualize its output | Fixes drawing already-computed rows, but a first jump still needs the earlier lane state. Not the complete solution. |
-| Lay out each fetched window independently | Fast local reads, but incompatible columns at its boundaries and missing through-lines without additional context. Rejected. |
-| Index the complete layout once per topology revision; read and display windows of that index | Selected. Global layout context is computed outside page requests. Pages and jumps read existing geometry; no independent window layout, prefix replay or server-side renderer checkpoint codec is needed. |
+| Rebuild the complete Sapling layout on every topology revision, even in a background task | Rejected: recurring work grows with history, and a continuous stream can outpace rebuilding. |
+| Copy gitk's lazy row layout and invalidation | Useful architecture reference, but its shortened long edges and suffix invalidation do not satisfy our complete, stable lines. |
+| Append fixed node coordinates and routed edges when the application creates a chat; query positioned nodes and intersecting edges | Selected. We own creation, source links are complete then, and source IDs precede their child. Older positions/routes remain fixed; no traversal order repair or renderer checkpoints are required. |
 
-The earlier references were evidence of infinite loading, not proof of all these
-guarantees. Do not repeat that claim:
+The oldest-first routing below is a **project adaptation**, not an algorithm
+claimed to be present in gitk or a ready-made Rust library. It uses greedy free
+columns and range-indexed edges. Sapling's newest-first streaming API cannot
+append newly created children while leaving earlier coordinates fixed. Do not
+force it with synthetic nodes or persist its private state. Replace its graph
+path at the complete feature switch; remove the dependency if then unused.
 
-- [VS Code Git Graph's renderer](https://github.com/mhutchie/vscode-git-graph/blob/d7f43f429a9e024e896bac9fc65fdc530935c812/web/graph.ts)
-  redraws the loaded graph. It is not a bounded-rendering example.
-- [Git-Vista's viewport](https://github.com/tom2025b/git-vista/blob/main/crates/git-vista/src/viewport.rs)
-  restricts rendered rows; its [render components](https://github.com/tom2025b/git-vista/blob/main/crates/git-vista/src/render/mod.rs)
-  consume positioned graph data. This is a concrete Rust/Leptos/SVG example of
-  separating layout from visible rendering. Its [history server](https://github.com/tom2025b/git-vista/blob/main/crates/git-vista-server/src/history.rs)
-  explicitly replays from seeds for offset pages: do not copy that paging rule.
-- The installed `sapling-renderdag` 0.3.0 provides
-  `pipeline::GraphRowShaper::with_line_id_allocator`, `next_row_shape`,
-  `GraphRowShape::line_ids` and `GraphRowLineIds`. Use its existing lane algorithm
-  and per-segment line identities, rather than reconstructing identities by
-  tracing all previously drawn rows. The compatibility `GraphRowRenderer` output
-  does not expose these identities. The crate's default `coloring` feature is
-  already enabled in this project's resolved dependency.
+## Positions and routes: the append algorithm
 
-API probe executed on 2026-11-24 with the installed library, without a Cargo
-build: page sizes 1, 2 and 50 give identical geometry and identities; the rows
-for chats 4 and 3 retain the line 6 -> 1 with neither endpoint present. Source
-and passing output are `target/tmp/graph-layout-index-probe.rs` and `.log`.
-This verifies the library mechanism, not the unimplemented database or browser.
+Use world-local ascending row ordinals, one fixed-height row per chat, and the
+existing horizontal/vertical drawing units. Coordinates are logical row/column
+integers, not absolute browser pixels. Existing chat IDs identify nodes.
 
-A separate SQLite query experiment used 3,000- and 30,000-row worlds alongside
-30,000 foreign-world rows. Equivalent cold requests at the newest, middle and
-oldest positions each used 35 VM instructions for the chat lookup and 386 for
-the 50-row range, with indexed SEARCH plans. Source/data and passing output are
-`target/tmp/graph-index-read-probe.py`, `.sqlite3` and
-`target/tmp/graph-index-read-probe-verified.log`. This tests the proposed index
-keys, not production endpoints; VM instructions are not physical B-tree reads.
+Persist, per allocated column, the latest row used by a node or vertical edge.
+An edge created now always ends on the new, last row. Therefore a vertical rail
+from source row `s` to that row is clear exactly when that column's latest used
+row is at most `s`. This reduces searching the occupied interval to checking one
+integer per candidate column; no historical row scan is necessary.
 
-## Layout index and its cost
+For each new GM chat, after its ordered sources are complete:
 
-Add a derived SQLite index in the existing database, not another canonical graph:
+1. Load source coordinates in one set query, preserving canonical source order.
+   Missing/foreign/non-older sources are errors, not omitted edges.
+2. For its first source, prefer the source's own column if clear over that span;
+   otherwise take the leftmost clear column, allocating one if none is clear.
+   Place the new dot on that rail. A root uses column zero.
+3. Mark that column used through the new row. For each other source, choose a
+   clear rail by the same rule and mark it through the new row. Consequently
+   unrelated vertical paths cannot overlap or pass through existing dots.
+4. Route each edge from the source dot, down a quarter row, horizontally to its
+   rail, vertically to a quarter row before the child, then horizontally and
+   vertically into the child dot. Remove zero-length/collinear pieces. Aligned
+   edges remain straight. The first source ends in the new dot's column.
+   Quarter-row bends keep horizontal crossings clear of unrelated dots.
+5. Store only the new dot, new rails/routes and changed column-use values.
+   Increment the affected sources' successor counts; never move old coordinates
+   or rewrite old routes. Columns become reusable for subsequent non-overlapping
+   intervals. A late child of an ancient source uses another clear rail; it does
+   not require that source to have remained an active group or graph head.
 
-- One world index record holds its requested topology revision, published
-  revision, row/line totals, maximum column, layout format version and the
-  revision/error of a failed build. Revision 0
-  is a complete empty layout. A world with existing chats and no built index is
-  explicitly preparing its graph, not silently empty.
-- Layout rows hold `(world_id, revision, ordinal, chat_id, line_start,
-  line_count, geometry)`. Ordinals and line offsets count from the newest end,
-  matching Sapling's input order. Geometry contains finished cell joins, node
-  stubs and segment colour identities. It contains no transcript, copied group
-  name, member list or independently maintained source relationship.
-- Use primary key `(world_id, revision, ordinal)` and unique index
-  `(world_id, revision, chat_id)`. `chat_id` remains the existing chat ID. A
-  world's page must not scan other worlds' chats to find 50 matching records.
-  This does not require adding `world_id` to canonical `chat`.
+Horizontal paths may cross unrelated vertical paths, as in a Git graph. Paint
+in four layers: vertical segments; horizontal segments with narrow background
+halos; short vertical connection ports at real source/destination bends and dot
+stems; then grey dots. The ports restore genuine fork/merge joins that a halo
+would otherwise erase. A clipped window boundary never creates a new port.
+Unrelated crossings lie inside vertical segments, away from these ports, and
+retain the crossing gap. Keep each edge's identity even where same-endpoint
+stems share pixels; stable canonical edge order determines overlapping colours.
+Do not simply halo every complete path: visual review showed dangling forks.
+With the existing 24px row unit, 2px coloured strokes, 6px horizontal halos and
+4px vertical ports leave room between different rows' connection bands. Keep
+these dimensions in the same SVG coordinate units.
 
-The migration seeds empty worlds at revision 0 and worlds with existing GM
-chats as awaiting their first build. Create the empty index record with each
-new world, and remove derived rows with their world. A layout-format change
-requires preparation of a compatible index, not decoding old geometry as if it
-were current or rebuilding it inside a page request.
+Keep the existing `edge_group` colour rule. Source/child group IDs and source
+counts come from the canonical metadata plus projection degree counters. A new
+successor can change a visible edge's colour under that rule, but cannot move
+its route. No accumulated geometry tracing is needed to discover colours.
 
-Constructing this index is graph-sized work. It is **not constant time** and must
-not be charged to each page or hidden behind a page endpoint. Measure build
-work separately. Initial preparation and a real topology change may require a
-complete pass; repeated scrolling and jumps against a published index never do.
-This is the explicit maintenance cost of the selected design, not a claim that
-the entire system's work is independent of its stored graph.
+### Executed feasibility probe, not production acceptance
 
-1. Advance the world's requested revision transactionally when its GM chats or
-   source edges are inserted/deleted/changed. Use database triggers at these
-   canonical tables so callers cannot forget it. Names, current-status labels
-   and participant-only metadata changes do not require recalculating geometry.
-2. One notification-driven background task builds pending world indexes. Reuse
-   the existing post-commit notification mechanism; no timer polling, inference
-   queue, generic job framework or work on the game world's execution thread.
-   Coalesce changes to the newest requested revision. A revision already being
-   built finishes and publishes; continuing writes must not starve publication.
-3. Read a consistent SQLite snapshot of canonical graph metadata using the
-   database's existing WAL mode (required so the reader can coexist with staged
-   writes). Stream chats
-   newest first and load each batch's ordered sources and group/degree metadata
-   in set queries. Feed this to `GraphRowShaper` once. Each node key carries its
-   chat ID, group ID and successor count from that same snapshot; the allocator
-   can use the existing `edge_group` rule and `LineIdContext::parent_count`.
-4. Line IDs are palette indices in `0..360`, matching the existing deterministic
-   group hue calculation, not sparse database IDs: Sapling stores them in
-   bitsets. Persist the IDs on each segment. Shared geometry retains its set of
-   contributing colours; where one stroke needs one colour, select the lowest
-   palette index consistently. Distinct joins/edges must not be collapsed.
-5. Reuse the existing cell-to-SVG adapter. Finalize node stubs with one row of
-   look-behind/look-ahead, then write completed geometry in bounded batches.
-   Carry provenance from Sapling; remove production calls to the whole-graph
-   `trace` function. Keep tracing as an independent test oracle. Builder memory
-   is its current batch and active lanes, not all emitted SVG or all row bodies.
-6. Stage rows under the captured revision while the previous index remains
-   readable. Use short write transactions with yields between batches. Derived
-   writes use one owned writer connection, configured from the same database
-   options without the canonical commit-broadcast hook. Staging and cleanup
-   must not cause an update storm or recursively schedule builds.
-7. Publish totals and the complete revision with one short transaction, then
-   send the existing change signal once. No request observes a half-built
-   revision. Clean obsolete and abandoned staging rows in bounded transactions;
-   finish cleanup before starting another build for that world. Keep at most the
-   published layout and one build/cleanup generation. A crash retains the last
-   published index; restart discards incomplete staging and resumes preparation.
-8. Persist and expose build failures with context and emit one change signal
-   for that failure. Keep an existing published
-   graph usable with a visible failure notice. Do not retry continuously with
-   the same failed inputs; a new topology revision or explicit retry is needed.
+`target/tmp/gm-graph-append-probe.py`, `.sqlite3` and `.log` retain a Python/SQLite
+probe of this exact column-use rule and indexed windows. It constructed a
+100,000-chat chain in 1.85 seconds; 50-row windows at either end and the middle
+took about 0.6-1.3 ms with the SQLite instruction counter enabled. Appending
+1,000 more chats left all earlier positions/routes unchanged. A new edge from
+the first chat crossed the middle window with both endpoints absent. One
+thousand diamonds reused two columns, and a 16-way merge used 16 columns.
+The retained `gm-graph-append-probe-review.py`/`.log` also checked 3,000 randomized
+nodes against an independent geometric oracle. The retained sample drawing is
+`target/tmp/gm-graph-append-probe.png`; production SVG/clipping still needs its
+own visual and connectivity checks.
 
-## Page and jump contract
+These are feasibility results: the probe keeps column-use values in memory and
+uses batched transactions. Its per-append figures exclude individual commit
+durability, Rust integration, authorization, network and browser work. They
+are not application latency claims. Production verification below is mandatory.
 
-Use the existing authenticated inspection boundary. Every initial, continuation,
-target-chat and revision request rechecks membership, Developer Mode and world
-ownership. Validate page limits and cursor fields before database work.
-Read the published header, target lookup, rows and metadata in one short read
-transaction. Publication/cleanup racing that read must not produce half a page;
-WAL retains that reader's consistent version until its transaction finishes.
-Finish the bounded read transaction before waiting on network delivery.
+## Storage and transactional ownership
 
-- Default page size is 50 chat rows, maximum 200. Initial open reads the newest
-  page. A target-chat open first finds its ordinal using the unique index, then
-  reads the containing page directly. It never asks for intervening pages.
-- Older/newer cursors carry `(world_id, revision, ordinal, direction)`. Both
-  directions use indexed ordinal ranges and `LIMIT`, never `OFFSET`. Fetch at
-  most one look-ahead row to indicate another page. Fetch metadata for returned
-  chats in one set query through the canonical records; do not send every agent
-  or group in the world.
-- A response includes revision/totals, absolute line offsets, finished geometry,
-  chat metadata and the two continuations. A line crossing the page is already
-  present in its cells even if neither endpoint is returned. Page boundaries
-  neither terminate lines nor invent junctions.
-- Requests for a superseded revision return an explicit revision-changed
-  response. They never mix geometry from two revisions. If a requested new chat
-  is awaiting indexing, return that preparation state, not not-found and not a
-  walk from the newest chat. Chat history remains directly available meanwhile.
-- The read bound is B-tree lookup plus the requested rows/geometry and their
-  metadata: `O(log N + P*W + E_page)`, with page size P, actual lane width W and
-  relevant edge metadata E_page. Do not claim literal O(1) for arbitrary width,
-  edge count or database size. There is no work proportional to earlier pages.
+Keep the canonical `chat` and `chat_source` model. Add one derived layout, not
+complete generations of geometry for each update:
 
-## Browser composition and live updates
+- A world layout record owns next row, allocated column count and format version.
+  Create its empty record in the world's creation transaction; seed existing
+  worlds before startup backfill. An empty world is immediately readable.
+- Positioned chats reference `chat.id`, with world, row, column, source count
+  and successor count. Index uniquely by `(world_id, row)` and by chat ID.
+  Counts avoid recounting all historical successors to colour one visible edge.
+- Routed edges reference the canonical `(chat_id, source ordinal)` key, with
+  their rail and exact integer row bounds. Their endpoints are positioned chats.
+  No transcript, copied name or new public chat identifier is stored.
+- Column-use rows have primary key `(world_id, column)` and latest occupied row.
+  Load/update the relevant world's column state, not other worlds or all nodes.
+- An R*Tree indexes the edge's world identity and first/last row. World is an
+  indexed coordinate, not only a post-filter over other worlds' edges. Use three
+  exact coordinate pairs for the world's i64 bit pattern: `id & 0xffffff`,
+  `(id >> 24) & 0xffffff`, `(id >> 48) & 0xffff`. Every part is exactly
+  representable by the R*Tree's 32-bit floats. The fourth pair is the row range;
+  this fits SQLite's five-dimension limit. Query all three world parts plus row
+  overlap. An internal edge-row key links the virtual table to its backing row;
+  it is not another chat ID or a separate world identifier.
 
-`ChatGraphView` owns selection, requests and a **bounded deque of pages**.
-Drawing components consume finished rows and contain no layout or graph-walk
-algorithm. A small page component owns keyed chat row components; each row
-composes its SVG geometry and existing label. Keep loading observation and its
-callback in the existing shared, lifetime-owned sentinel component.
+Normal SQLite tables retain exact i64 world/row values and foreign keys. R*Tree
+row bounds round outward; repeat exact world and overlap predicates against
+the backing row so rounding cannot leak another world or fabricate an edge.
+Do not store a whole i64 world ID in one floating-point coordinate: the review
+probe showed 51,227 VM instructions with 9,999 adjacent large foreign-world IDs,
+versus 68 with the exact three-part key, for the same one returned edge.
+Use overlap predicates, not contained-within queries. Backing-row insert/delete
+triggers maintain its R*Tree entry, including world deletion cascades. Confirm
+`ENABLE_RTREE` through the application's SQLx connection; the installed
+`libsqlite3-sys` bundled build enables it, but the application smoke test must
+exercise the actual linked SQLite. No new database or Rust graph framework.
 
-- Retain enough pages to cover the viewport plus two pages of overscan on each
-  side, calculated from viewport height and the 24px minimum row height. Recycle
-  pages outside that band. Do not retain every page or render a document whose
-  DOM grows with scroll distance. Adjacent requests prefetch before the visible
-  band reaches an edge. A resize adjusts the budget to the new viewport.
-- Prepend/append only incoming pages; keep existing row DOM keys. Before removal
-  or insertion capture the visible chat ID and pixel offset, then restore that
-  anchor using the known row heights. Recycle the local scroll range rather than
-  creating a full-history spacer of unbounded pixel height. No whole-world scan
-  is needed to find the visible rows.
-- Convert stored newest-first line offsets to oldest-at-top coordinates. Use
-  the index's fixed horizontal extent for this revision, not the widest page
-  loaded so far. Neighbouring pages use identical cell sizes and boundary ports.
-- A jump replaces the active window around the target, cancels its previous
-  selection generation, and highlights/scrolls to the target directly. Leaving
-  and returning to an evicted region rereads indexed rows, never layout state.
-  Navigation away/back retains the anchor chat ID and its pixel offset in the
-  existing navigation state, not just a scrollTop from a recycled local range;
-  returning reopens that indexed window directly.
-- On a published revision change, read the active bounded window around the
-  visible anchor (or newest chat if already following the bottom). Update common
-  chat components in place and preserve expansions, selection and pixel anchor.
-  A genuine topology change can change geometry; merely loading another part of
-  the **same** revision cannot change columns. No independent per-window layout.
-  Drop stale successes and failures by selection, revision and request identity.
-- Use the current change socket to check the small index header. Ordinary
-  metadata changes update only visible rows; publication updates the bounded
-  window. Do not send all historically loaded chat IDs on each change. Never
-  replace the pane or auto-scroll a reader who was away from the bottom.
+`new_interaction_group_chat` already inserts all sources before `attach_chat`.
+Make positioning part of that common attachment operation, in the **same SQLite
+transaction** as the chat/group/source writes. Verify all creation, continuation,
+split, merge, character-creation and import paths use it. Multiple chats created
+in a transaction are positioned in their existing creation order. SQLite writer
+serialization protects the row/column counters. Rollback removes the entire
+change. A projection failure fails the write with context; it cannot silently
+publish an unpositioned chat. No transaction spans inference.
+Use the borrowed transaction for every query in that operation. The Store pool
+currently has one connection: acquiring it again inside a transaction deadlocks.
+That same serialization ensures a notification-woken reader runs after the
+signalling commit finishes. Keep both properties when integrating the read API.
 
-## Implementation order and verification gate
+One ordinary append changes one node, its incident source-edge records/counts,
+and the rails it uses. Persistent data is `O(N + E + W)`, not a dense `N*W` cell
+grid. Greedy rail selection costs at most `O(d*W)` for d sources and allocated
+width W; indexed record access and spatial insertions add database costs.
+It never processes every old chat just because a node arrived. Measure actual
+allocated width on realistic interleaved groups as well as operation counts;
+do not substitute ever-new columns for proper reuse.
 
-Build the index and indexed read contract first, then consume it with the bounded
-browser view. Switch the existing graph path as one complete feature; remove the
-superseded prefix-seeking and whole-graph rendering paths, rather than maintaining
-two implementations. Leave continuous message-history traversal and gameplay
-unchanged. Update `implementation_reference.md` only after the code exists.
+Existing databases receive a one-time startup backfill, ascending canonical chat
+ID, through the same append operation before the Store is exposed to writers.
+Read canonical chats globally by ID in batches and derive their world through
+their agent; do not repeatedly sort each world's full history. Commit bounded
+batches. Resume after the highest projected ID after a crash; completed batches
+must contain every eligible earlier chat. A format-changing migration may
+explicitly regenerate this derived data at startup. This is the only bulk
+construction path; page reads and normal live writes never call it. Record its
+time separately. No background rebuild queue, publication generations, stale
+layout state or retry UI is needed.
 
-Verify through the actual SQLite queries and real browser, with stored fixture
-data and no GPU. Follow the `AGENTS.md` self-review before committing; do not mark
-this plan complete until these outcomes are demonstrated:
+## Indexed windows and browser composition
+
+Every request rechecks membership, Developer Mode and world identity, including
+target-chat links and continuations. Default page size is 50, maximum 200. A
+bounded active window covers the viewport plus two pages of overscan each side;
+validate a maximum of 1,000 requested rows. Consume that window in one short
+SQLite read transaction, finishing all R*Tree reads before network delivery.
+Run authorization and window queries on that same borrowed connection, without
+nested pool acquisition. Complete the read promptly so game writes can proceed.
+
+1. A chat-ID lookup finds its positioned row directly. Otherwise start at the
+   world's latest rows or the retained visible anchor. Read the requested
+   ordinal range through `(world_id, row)`, with at most one look-ahead row.
+   Continuations are world/ordinal/direction; use keyset ranges, never OFFSET.
+2. Query the R*Tree for **all edges intersecting the window**, even if neither
+   endpoint is returned. Fetch their endpoint coordinates/colour metadata by
+   indexed IDs in set queries. Clip each constant-size route to the window's
+   vertical bounds. Do not load endpoint transcripts, replay prior pages, scan
+   all edges or expand a long edge into historical cells.
+3. Return rows, clipped keyed edge paths, continuations and the world's latest
+   row/width from that same snapshot. Spatial-query work depends on the index
+   and matching output; do not call it a strict worst-case O(1) guarantee.
+
+`ChatGraphView` owns the bounded row window and selected/visible chat. A pure
+SVG layer paints positioned paths/dots; keyed label rows compose existing chat
+navigation. Reuse the shared sentinel and anchoring components. No layout,
+topology walk, graph-wide tracing or retained renderer lives in the browser.
+
+Read the complete bounded window on extension or a relevant change, and merge
+unchanged row/edge components by canonical key. This avoids stitching edge
+pages from different snapshots while commits arrive. Recycle rows beyond the
+overscan band; payload, DOM and edge storage never accumulate with scrolling.
+Use window-local coordinates and a recycled local scroll range, not an enormous
+full-history SVG or spacer. Keep fixed drawing units and left origin as width
+grows, rather than rescaling previously positioned nodes.
+
+The existing post-commit change signal is the notification. Layout is already
+committed when it fires: there is no separate graph rebuild or refresh task.
+Fetch the current bounded window around its visible chat; a newly added long
+edge may cross that window even though the new chat is off-screen. Patch common
+components in place and preserve selection and pixel offset. Follow the latest
+chats only when already at the bottom. Labels/current status are read canonically
+in the same bounded response, so a rename/close needs no geometry rewrite.
+Reject stale responses by navigation/request identity. Save chat ID and pixel
+offset for back-navigation, not a bare scrollTop from the recycled range.
+Allow one window request in flight per view; changes during it request one
+subsequent latest read, not an unbounded queue and not repeated cancellation
+that prevents any response being displayed. Subscribe before the initial read
+and reread on an existing socket's reconnection so no intervening commit is lost.
+
+## Implementation order and acceptance gate
+
+Implement one complete replacement, preserving chat browsing until the switch.
+Do not layer this alongside another live layout implementation. Coordinate the
+store/UI/API files with the implementing agent; this plan change edits no code.
+
+1. Implement and test the append coordinates/routes, projection migration and
+   transactional writer integration together. Include direct SQLx window reads
+   and target lookup, rollback/restart/backfill and actual linked R*Tree checks.
+2. Consume those positioned windows in the bounded SVG/label view; switch normal
+   scrolling, jumps and live changes together. Remove the accumulated renderer,
+   prefix-seek loop, graph-wide colour tracing and superseded API paths. Preserve
+   existing message-history traversal and all authorization boundaries.
+3. Exercise the real endpoints and browser with stored data, no inference.
+   Update `implementation_reference.md` only to describe verified code. Run the
+   `AGENTS.md` pre-commit checklist, including standards and completeness review.
 
 | Case | Required evidence |
 | --- | --- |
-| Shape and colours | Diamond, repeated split/merge, independent heads, multi-parent merge, long edge 3000 -> 1 through a middle window, and shared coloured segments. Trace the stored geometry back to canonical edges; compare pixel/port continuity across pages of sizes 1, 2 and 50. |
-| Direct jump | Open the oldest and middle chats in graphs of 3,000 and 30,000 chats, including many interleaved foreign-world records. Only the target window's rows are returned; no prefix page requests, recursive graph walk, layout calls or transcript reads. |
-| Both-way scrolling | Repeatedly scroll forward/backward past more pages than the retention budget. Count rows constructed/removed and assert the DOM/page budget. Common chats keep their columns and the visible chat keeps its pixel offset; revisiting evicted rows is identical. |
-| Counts, not only timing | Record safe SQLx progress-handler VM-step counts, query plans, returned row counts, layout calls, row/DOM construction counts and retained pages. Compare equivalent cold requests or equivalent prepared requests. Increasing total history or distance traversed must not increase per-page rendering work at equal P/W; database work is indexed lookup plus the page, not a claimed exactly-50 physical reads. |
-| Live data | Add a new chat and a split/merge while reading at the bottom and while scrolled up. Publication patches the bounded view without a pane reset; only a view already at the bottom follows new chats. Metadata-only edits do not rebuild the layout. Late replies cannot mix revisions. |
-| Build isolation | Measure initial/rebuild cost separately on long, wide and many-shared-ancestor fixtures. No build runs in a page request or blocks game work with a graph-sized write transaction. Staging commits emit no view-update storm; publication emits one update. |
-| Recovery and access | Restart during staging; old published reads still work and incomplete data is not served. Exercise visible build failure, revision advancement during a read, missing target, malformed/oversized cursors, wrong world and revoked Developer Mode. No failure becomes an empty graph or an automatic retry loop. |
+| Incremental writes | At 10k, 100k and 300k existing chats, add chains, forks, multi-source merges and a late child of an ancient chat. Only new positions/routes and affected column/count records change. Count rows read/written and allocation checks; historical geometry must remain byte-for-byte unchanged. |
+| Geometry | Chains, 1,000 repeated diamonds, interleaved independent groups, 16/30-way merges and randomized DAGs. No vertical route crosses an unrelated dot or shares an unrelated vertical rail. Trace rendered paths back to canonical edges, treating crossings as crossings. Verify source/destination colours and shared stems visually. Width must be reused after merges, not grow with each diamond. |
+| Navigation and edges | Open oldest/middle/latest directly and scroll both ways at page sizes 1, 2 and 50. A long edge across the whole fixture remains present through a middle window without endpoints. Repeated eviction/revisit produces the same coordinates, routes and boundary ports. No prefix requests, transcript reads or full-table edge scans. |
+| Database scale | Inspect node B-tree and spatial query plans, VM steps and returned/output rows at 10k/100k/300k, with 300k interleaved foreign-world records. Keep actual width/output comparable. Include adjacent large i64 world IDs to verify indexed exclusion, and row bounds beyond exact float integer precision to verify overlap filtering. Query-plan `SCAN ... VIRTUAL TABLE INDEX` denotes a spatial search; verify its constraints and measured visits rather than rejecting the word SCAN. |
+| Live load | Feed ten chat additions per second for 60 seconds into a 100k/300k history while scrolling and jumping; include forks/merges and an ancient-source edge crossing the current view. No growing backlog, pane reset, column movement or lost anchor. Add messages/rename/close chats too: only genuine new graph nodes/edges allocate routes. |
+| Browser bounds | Traverse/revisit at least 100 windows and append while away from the bottom. At fixed viewport/width/output, retained rows, paths, DOM and heap plateau. At a 50-row viewport and up to 300 concurrent connections, keep graph DOM below 10,000 elements; explain output-size growth for wider fixtures rather than dropping edges. |
+| Practical latency | On an otherwise idle machine record distributions, not one screenshot: p95 window API <100 ms and append projection <100 ms including its committed transaction; p95 visible update <200 ms, no graph-attributable browser task >50 ms. Measure startup/backfill separately, targeting <10 s at 300k; record machine, fixture, query/layout/paint breakdown and raw logs. These are implementation acceptance budgets, not measurements already achieved. |
+| Integrity and access | Fail/rollback during positioning and restart during backfill. Verify counts, ordinals and R*Tree entries agree with canonical sources; no partial graph is served. Check wrong world, revoked membership/Developer Mode, non-GM/missing target, malformed bounds and stale in-flight replies. |
 
-Also record browser timings on an otherwise idle machine. Operation-count and
-connectivity checks establish the intended bounds; timings show whether the
-chosen constants make the UI responsive. A fast 50-row screenshot alone is not
-evidence that continuous scrolling works.
+Keep the complete project suite within `AGENTS.md`'s five-minute testing budget.
+Use fast representative cases in routine checks and one retained large-fixture
+browser run at the acceptance checkpoint. A source audit and feasibility probe
+do not mark this feature complete; all production gates above remain required.

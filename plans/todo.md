@@ -61,15 +61,15 @@ there yet". Remove and archive only verified completions.
 
 ## Independent inspector work
 
-- [GM chat graph: bounded scrolling and direct navigation](gm-chat-graph-bounded-scrolling.md),
+- [GM chat graph: incremental layout, scrolling and direct navigation](gm-chat-graph-bounded-scrolling.md),
   with remaining [GM/history verification](gm-per-group.md#open-items):
-  finish indexed graph windows, direct chat lookup and the remaining cross-chat history checks
+  append graph positions/routes in chat-creation transactions, finish bounded
+  indexed windows/direct chat lookup and the remaining cross-chat history checks
   independently of the ordered gameplay work above. The user explicitly
   prioritized game time over waiting for this view (2026-11-17). It can run in
-  a separately assigned worktree only after the rename plan above is completed,
-  verified and committed, with those commits included before implementation
-  starts. Coordinate shared inspection APIs; all new inspector schema/API/UI
-  uses the canonical chat/source names. It does not require GPU inference. Preserve
+  a separately assigned worktree with the completed InteractionGroup/chat naming
+  changes included. Coordinate shared inspection APIs; all new inspector
+  schema/API/UI uses the canonical chat/source names. It does not require GPU inference. Preserve
   existing chat browsing until its replacement is verified; do not build an
   intermediate interface just to discard it. Graph completion does not gate
   game time, and its pending status must remain visible until verified. It

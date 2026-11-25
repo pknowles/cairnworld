@@ -1833,5 +1833,26 @@ when more existing history was loaded, and instructed the reviewing agent to
 correct the design. Agent interpretation: work per visible page must not grow
 with the history already traversed, and showing a distant chat must not replay
 intervening pages. `plans/gm-chat-graph-bounded-scrolling.md` records the derived
-layout index and bounded browser window selected to meet those requirements;
-index construction remains separate, graph-sized maintenance work.
+layout index and bounded browser window selected to meet those requirements.
+Agent note, updated 2026-11-24: the earlier complete-layout rebuild on each
+topology revision was superseded by the incremental-write recipe below; moving
+growing work to a background task did not solve continuous additions.
+
+On practical scale and selecting an established implementation as a reference:
+
+> so one place to get architecture ideas. find something that can run in reasonable time. if it can display git it's presumably good. i.e. repositories can have hundreds of thousands of patches. if a tool freezes when loading or displaying that, then it's garbage and nobody would use it. do you need to keep looking?
+
+> one difference to git is we are continuously adding nodes to our graph as chats
+
+On adapting gitk's incremental mechanisms to an application that owns the data:
+
+> please verify these are in fact incremental. we don't need an F5 and maybe not even an explicit refresh. the code that does the incremental updating may simply just happen. remember we control both writing and reading whereas gitk is a reader only. make sense?
+
+> please work on updating the plan to correctly handle the DAG without scalability issues using the implementation handed to you as a reference
+
+Agent design decision, not a user quote: use gitk's separation of incremental
+topology changes and visible drawing, but do not copy its suffix invalidation
+or shortened long edges. The plan specifies append-only positioned nodes and
+routed edges in the chat's own transaction, plus indexed visible-edge reads.
+This adaptation has a retained SQLite feasibility probe; the Rust/browser
+implementation and its sustained-load verification remain pending.
