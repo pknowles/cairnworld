@@ -6865,9 +6865,9 @@ mod tests {
     }
 
     /// The real model is asked what Mara would like to do, with both players waiting: she must
-    /// act or advance her time, and `do_nothing` is refused. With a `goal` as her motive she
-    /// has something to achieve and must start on it; without one she is idle. Each seed's
-    /// choices are printed to be read; `CAIRNWORLD_REPEATS` sets how many seeds.
+    /// act or advance her time, and `do_nothing` is refused. With a `goal` as her motive, one
+    /// whose talking is already done, her first call must be the move that starts it; without
+    /// one she is idle. Each seed's first call is printed; `CAIRNWORLD_REPEATS` sets how many.
     async fn real_model_an_npc_asked_what_to_do_chooses(model: &DeviceModel, goal: Option<&str>) {
         let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
             .ok()
@@ -6893,10 +6893,26 @@ mod tests {
                 .await
                 .unwrap();
             if let Some(goal) = goal {
-                sqlx::query("UPDATE character SET motive = ? WHERE id = ?")
-                    .bind(goal)
-                    .bind(mara)
+                // The scenario's text is about the Adventurer and Toma, who are not here.
+                sqlx::query(
+                    "UPDATE character SET motive = ?, description = 'The village storehouse keeper.' WHERE id = ?",
+                )
+                .bind(goal)
+                .bind(mara)
+                .execute(&store.pool())
+                .await
+                .unwrap();
+                sqlx::query("UPDATE location SET description = 'A low charcoal-burner''s hut of warped boards.'")
                     .execute(&store.pool())
+                    .await
+                    .unwrap();
+                // The talk before a trip has happened: only the trip is left.
+                store
+                    .seed_npc_narration(
+                        mara,
+                        "Mara tells Rowan and Iris she is going to the storehouse for the village \
+                         cart, half an hour's walk away. They say they will stay here.",
+                    )
                     .await
                     .unwrap();
             }
@@ -6904,20 +6920,24 @@ mod tests {
             set_ready_times(&store, first.character_id, 60).await;
             set_ready_times(&store, second.character_id, 60).await;
             let_presence_handlers_run(&game, &first).await;
-            // Mara's first four decisions, what she is asked and her answers to what follows.
+            // Her first answer is what she is asked for.
             let mut names = Vec::new();
-            for _ in 0..9_600 {
+            for _ in 0..2_400 {
                 names = mara_decision_names(&store, mara).await;
-                if names.len() >= 4 || ready_times(&store, mara).await.0 >= 10 {
+                if !names.is_empty() {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
             }
-            println!(
-                "OWN #{repeat}: {names:?}, ready {:?}",
-                ready_times(&store, mara).await
-            );
-            // Only the first is what she is asked; the rest may answer what followed.
+            let first_call: Option<i64> = sqlx::query_scalar("SELECT inference.id FROM inference JOIN npc_agent ON npc_agent.agent_id = inference.agent_id WHERE npc_agent.character_id = ? AND inference.output IS NOT NULL ORDER BY inference.id LIMIT 1").bind(mara).fetch_optional(&store.pool()).await.unwrap();
+            let first_call = match first_call {
+                Some(id) => format!(
+                    "{:?}",
+                    store.reconstruct_inference(id).await.unwrap().outcome
+                ),
+                None => String::new(),
+            };
+            println!("OWN #{repeat}: {names:?} {first_call}");
             chose.extend(names.into_iter().take(1));
             game.shutdown().await.unwrap();
         }
@@ -6928,8 +6948,8 @@ mod tests {
         );
         if goal.is_some() {
             assert!(
-                chose.iter().all(|name| name != "end_turn"),
-                "an NPC with a goal starts on it instead of passing time: {chose:?}"
+                chose.iter().all(|name| name == "move"),
+                "the goal needs a trip and the talk before it has happened, so the next step is the move: {chose:?}"
             );
         }
     }
