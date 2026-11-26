@@ -752,10 +752,13 @@ impl LiveInspector {
         }
     }
 
-    /// Fetch `selected` again for the current generation. An open history is not fetched again: it
-    /// keeps what the developer has scrolled through and reads what changed itself.
+    /// Fetch `selected` again for the current generation. An open history or chat graph is not fetched
+    /// again: it keeps what the developer has scrolled through and reads what changed itself.
     fn refetch(self, selected: InspectSelection) {
-        if matches!(selected, InspectSelection::History { .. }) {
+        if matches!(
+            selected,
+            InspectSelection::History { .. } | InspectSelection::Chats { .. }
+        ) {
             self.data_changes.update(|changes| *changes += 1);
             return;
         }

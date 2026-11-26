@@ -5,11 +5,10 @@ writer integration, startup backfill, the window read and route, and the browser
 paging API, the Sapling layout and its dependency are removed). Checked: the full gate, including
 `scripts/check_chat_graph.cjs` (the drawing against the real route), `scripts/check_chat_graph_window.cjs` (a
 400-chat world: the window never passes 150 rows, a link makes one request, dots are where the server placed
-them, what was on screen stays put) and two counting tests. Not done, so this plan is not complete:
+them, what was on screen stays put), `scripts/check_chat_graph_live.cjs` (the socket activation event, reconnect,
+a change during an in-flight request and a resync, each shown to fail without its fix) and two counting tests. Not done, so this plan is not complete:
 - The acceptance table's large-fixture rows: 10k/100k/300k chats, sustained live load, 100-window browser
   traversal, latency distributions, backfill time. The counting tests compare 300/500 chats with 3000 only.
-- The socket race fix (one `DataChanged` on activation, subscribe before the access snapshot), and `ResyncRequired`
-  and reconnect invalidating the graph's window.
 - Saving the chat and pixel offset for back-navigation.
 - The window is a fixed 150 rows with pages of 50, not computed from the viewport, and there is no prefetch.
 - A window returns each edge's endpoints and rail and the client builds the route and lets the SVG clip it, not

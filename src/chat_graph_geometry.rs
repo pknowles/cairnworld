@@ -215,8 +215,6 @@ pub struct Drawing {
     pub end_row: i64,
     /// The world's width in columns, so the drawing keeps its width however much of it is in the window.
     pub width: i64,
-    /// The chat a link named that is not in the graph.
-    pub missing_chat: Option<i64>,
     pub chats: Vec<WindowChat>,
     pub dots: Vec<Dot>,
     pub verticals: Vec<Stroke>,
@@ -230,7 +228,6 @@ impl Drawing {
             first_row: window.first_row,
             end_row: window.end_row,
             width: window.width,
-            missing_chat: window.missing_chat,
             chats: window.chats.clone(),
             dots: window
                 .chats

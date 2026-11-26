@@ -39,6 +39,12 @@ struct Graph {
     error: RwSignal<Option<String>>,
     /// A change arrived while a request was on its way: read again once it is answered.
     stale: RwSignal<bool>,
+    /// The chat a link named that is not in the graph, which stays said until the link changes, however often the
+    /// window is read again.
+    missing: RwSignal<Option<i64>>,
+    /// The scroll that follows opening, to the linked chat or to the newest, has been asked for and has not happened
+    /// yet. An update that lands before it must not keep the pane where it is, which would undo it.
+    opening: RwSignal<bool>,
 }
 
 impl Graph {
@@ -59,6 +65,7 @@ impl Graph {
     /// Show the reply to request `id`; one that is not the request on its way is dropped.
     fn take(self, id: u64, read: ChatGraphWindow, how: How) {
         let drawing = Drawing::of(&read);
+        let missing = read.missing_chat;
         if self.state.try_update(|state| state.finish(id, read)) != Some(true) {
             return;
         }
@@ -68,9 +75,11 @@ impl Graph {
         match how {
             How::Open(linked) => {
                 set();
+                self.missing.try_set(missing);
                 self.show(linked);
             }
             How::Extend => anchored(self.root, set),
+            How::Refresh if self.opening.try_get_untracked() == Some(true) => set(),
             How::Refresh => keeping_view(self.root, set),
         }
         if self.stale.try_get_untracked() == Some(true) {
@@ -91,8 +100,12 @@ impl Graph {
 
     /// Scroll to a linked chat, or to the newest chats at the bottom.
     fn show(self, linked: Option<i64>) {
+        self.opening.try_set(true);
+        let opening = self.opening;
         let Some(chat_id) = linked else {
-            scroll_to_bottom(self.root);
+            scroll_to_bottom(self.root, move || {
+                opening.try_set(false);
+            });
             return;
         };
         // Once the page has drawn it.
@@ -102,6 +115,7 @@ impl Graph {
             {
                 label.scroll_into_view();
             }
+            opening.try_set(false);
         });
     }
 }
@@ -119,6 +133,8 @@ pub(super) fn ChatGraphView(
         root: NodeRef::new(),
         error: RwSignal::new(None),
         stale: RwSignal::new(false),
+        missing: RwSignal::new(None),
+        opening: RwSignal::new(false),
     };
     let Graph {
         state,
@@ -193,7 +209,7 @@ pub(super) fn ChatGraphView(
             <div node_ref=older_sentinel class="h-px" aria-hidden="true"></div>
             {move || error.get().map(|message| view! { <p class="text-error">{message}</p> })}
             {move || loading.get().then(|| view! { <p role="status">"Loading chats"</p> })}
-            {move || drawing.with(|drawing| drawing.missing_chat).map(|chat_id| view! { <p class="text-error">{format!("Chat {chat_id} is not in the graph.")}</p> })}
+            {move || graph.missing.get().map(|chat_id| view! { <p class="text-error">{format!("Chat {chat_id} is not in the graph.")}</p> })}
             <ChatGraphDrawing drawing selection/>
             <div node_ref=newer_sentinel class="h-px" aria-hidden="true"></div>
         </div>
