@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO npc_discussion (root_chat_turn_id, spent_total, state)                  SELECT ?1, ?2, 'ready' WHERE EXISTS (SELECT 1 FROM npc_response_collection WHERE root_chat_turn_id = ?1)                  ON CONFLICT(root_chat_turn_id) DO UPDATE SET spent_total = excluded.spent_total",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "0a09c2cc558114a28d472ceab9caa2999dc63294775249996515eef5065682c5"
+}

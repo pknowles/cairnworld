@@ -157,10 +157,18 @@ something reads it.
       turn has every GM tool, whatever starts it (`Game::event_turn`). The GM's underestimate of long actions is recorded in plans/agent-tuning.md.
    Speech still costs no time (dialogue initiation is shelved), so a player who only talks
    does not advance time.
-3. NPC turns in the same ordering. Decided by the user (2026-11-18): NPC responses to what
-   they observe stay as they are, and an NPC gets a turn of its own when it is next in time
-   order and no response is pending. An idle NPC then holds time back like an idle player;
-   ties go to activity ends, then players, then NPCs.
+3. Built: NPC turns in the same ordering. Decided by the user (2026-11-18): NPC responses to what
+   they observe stay as they are, and an NPC gets a turn when it is next in time order and no
+   response is pending: it is asked "What would you like to do?" and its background decides. An idle
+   NPC then holds time back like an idle player; ties go to activity ends, then players, then NPCs.
+   The user (2026-11-24): `do_nothing` is only an answer to an event, so when asked what to do it is
+   a failure in tests; in production the failed turn ends the NPC's turn so time moves on (to
+   confirm with the user). A character moves once and acts once per ten seconds (user,
+   2026-11-24: any action but a move is an action; to pick something up in combat it gives up its
+   attack), and `end_turn` or `wait` passes the rest. Speech is not yet counted against the action
+   (shelved). Idle NPCs take turns only in a group with an active player, or a world with no player
+   would run its NPCs forever. Open: the test scene (Mara and an injured Toma) invites speech, and
+   with it every seed spoke first; try a scene that does not (user, 2026-11-24).
 4. Multiple generic AddEffect/RemoveEffect records, with timed GM resolution through
    the same due-work step. Explore an indefinite version using lasting injury cases;
    its representation does not require another user decision before proceeding.

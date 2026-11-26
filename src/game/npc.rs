@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 
 use super::{Budget, CallContext, Game};
 use crate::{
@@ -48,6 +48,10 @@ where
         };
         let Err(error) = result else { return };
         let message = format!("{error:#}");
+        // A turn that failed must not come round again at the same time.
+        if let Err(failure) = self.store.end_failed_npc_turns(&collection).await {
+            tracing::error!(world_id = world.id, error = %format!("{failure:#}"), "ending the turn of an NPC whose turn failed");
+        }
         tracing::error!(world_id = world.id, collection_id = collection.id, interaction_group_id = collection.interaction_group_id, error = %message, "NPC step failed");
         // A step that failed before it had a chat turn of its own (or whose
         // own failure could not be recorded) must still stop the discussion,
@@ -86,12 +90,19 @@ where
         let mut inference_id = None;
         let result: Result<()> = async {
             budget.spend(0).context("the discussion's budget")?;
-            // The last thing the NPC reads before it chooses, whoever it is
-            // answering, so a character that has said its piece lets others act.
+            // The last thing the NPC reads before it chooses: whoever it is answering,
+            // so a character that has said its piece lets others act, or that it is
+            // its turn and nothing has happened.
+            let npc_prompts = &prompts::current()?.npc;
+            let before_deciding = if claim.unprompted {
+                &npc_prompts.what_to_do
+            } else {
+                &npc_prompts.before_deciding
+            };
             self.store
                 .append_instruction(
                     claim.chat,
-                    &Message::text(Role::User, &prompts::current()?.npc.before_deciding),
+                    &Message::text(Role::User, before_deciding),
                     claim.chat_turn_id,
                 )
                 .await?;
@@ -99,10 +110,10 @@ where
                 .ask_npc(
                     world,
                     claim.chat,
-                    claim.chat_turn_id,
-                    claim.agent_turn_id,
+                    (claim.chat_turn_id, claim.agent_turn_id),
                     character_id,
                     &mut inference_id,
+                    claim.unprompted,
                 )
                 .await?;
             self.store
@@ -126,17 +137,18 @@ where
     }
 
     /// Ask an NPC for one decision from its own history: exactly one
-    /// `do_nothing`, `end_turn` or action. `end_turn` takes effect here, once, as the
+    /// `do_nothing`, `end_turn` or action. When `unprompted` it is asked what to do with no event to answer, so
+    /// `do_nothing` is an error: the character must advance its time. `end_turn` takes effect here, once, as the
     /// decision is made; an action is only proposed. `inference_id` is set as soon as the
     /// model has answered, so a caller can close a call that then fails.
     pub(super) async fn ask_npc(
         self: &Arc<Self>,
         world: &Arc<World>,
         chat: AgentChat,
-        chat_turn_id: i64,
-        agent_turn_id: i64,
+        (chat_turn_id, agent_turn_id): (i64, i64),
         character_id: i64,
         inference_id: &mut Option<i64>,
+        unprompted: bool,
     ) -> Result<(i64, ToolCall, Decision)> {
         self.backend
             .before_agent(&self.store, chat, &world.events)
@@ -147,17 +159,8 @@ where
         let prompts = prompts::current()?;
         let facts = prompts::fill(&prompts.npc.situation, &[("scene", &scene)])?;
         let kinds = super::action_kinds()?;
-        let mut tools = vec![
-            prompts
-                .npc
-                .tools
-                .tool("do_nothing", prompts::no_arguments())?,
-            prompts
-                .shared_tools
-                .tool("end_turn", prompts::no_arguments())?,
-        ];
         let busy = self.store.is_busy(character_id).await?;
-        tools.extend(offered_actions(&kinds, busy, &prompts.npc.eagerness));
+        let tools = decision_tools(&prompts, &kinds, busy)?;
         let completion = context::complete_recorded(
             &self.store,
             &self.backend,
@@ -181,20 +184,13 @@ where
         .context("running the NPC's decision inference")?;
         *inference_id = Some(completion.inference_id);
         let (call, decision) = Decision::parse(&completion.response.content)?;
+        check_offered(&call, &decision, &tools, &kinds)?;
+        ensure!(
+            !(unprompted && matches!(decision, Decision::Nothing)),
+            "the NPC called do_nothing when asked what to do, but must advance its time"
+        );
         if matches!(decision, Decision::EndTurn) {
             self.store.end_turn(character_id).await?;
-        }
-        if let Decision::Propose(proposal) = &decision {
-            let kind = kinds
-                .iter()
-                .find(|kind| kind.definition.name == proposal.tool)
-                .with_context(|| {
-                    format!(
-                        "the NPC called `{}`, which it was not offered",
-                        proposal.tool
-                    )
-                })?;
-            (kind.validate)(&proposal.arguments)?;
         }
         Ok((completion.inference_id, call, decision))
     }
@@ -274,6 +270,47 @@ where
 }
 
 /// What an NPC is told once its decision is recorded.
+/// What an NPC decides with: `do_nothing`, `end_turn` and the actions it may take.
+fn decision_tools(
+    prompts: &prompts::Prompts,
+    kinds: &[super::ActionKind],
+    busy: bool,
+) -> Result<Vec<crate::llm::ToolDefinition>> {
+    let mut tools = vec![
+        prompts
+            .npc
+            .tools
+            .tool("do_nothing", prompts::no_arguments())?,
+        prompts
+            .shared_tools
+            .tool("end_turn", prompts::no_arguments())?,
+    ];
+    tools.extend(offered_actions(kinds, busy, &prompts.npc.eagerness));
+    Ok(tools)
+}
+
+/// The decision must be a tool the NPC was offered, and an action must be valid.
+fn check_offered(
+    call: &ToolCall,
+    decision: &Decision,
+    tools: &[crate::llm::ToolDefinition],
+    kinds: &[super::ActionKind],
+) -> Result<()> {
+    ensure!(
+        tools.iter().any(|tool| tool.name == call.name),
+        "the NPC called `{}`, which it was not offered",
+        call.name
+    );
+    if let Decision::Propose(proposal) = decision {
+        let kind = kinds
+            .iter()
+            .find(|kind| kind.definition.name == proposal.tool)
+            .with_context(|| format!("`{}` is not an action", proposal.tool))?;
+        (kind.validate)(&proposal.arguments)?;
+    }
+    Ok(())
+}
+
 /// The actions an NPC is offered, each with its eagerness. A busy NPC can only speak or ask the
 /// GM, so it is not offered what it would be refused.
 fn offered_actions(

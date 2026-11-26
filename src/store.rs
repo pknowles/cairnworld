@@ -13,7 +13,7 @@ mod review;
 mod speech;
 use authoring::Holder;
 pub use authoring::{Fields, ObjectKind};
-pub use character_time::{Activity, Replacement, SHORT_TURN_SECONDS, game_clock};
+pub use character_time::{Activity, DueWork, Replacement, SHORT_TURN_SECONDS, game_clock};
 pub use editing::ObjectChange;
 pub use generation::{FinishedStep, Generation, GenerationStage};
 use history::EntryKind;
@@ -250,6 +250,13 @@ impl TestWorld {
             .unwrap();
         let scenario = crate::scenario::Scenario::hut();
         let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        // An idle NPC is asked what to do when its time comes, so a test that is not about
+        // that parks its NPCs far in the future.
+        sqlx::query("UPDATE character SET move_ready = ?1, action_ready = ?1 WHERE role = 'npc'")
+            .bind(NPCS_PARKED)
+            .execute(&store.pool())
+            .await
+            .unwrap();
         Self {
             db,
             store,
@@ -259,6 +266,10 @@ impl TestWorld {
         }
     }
 }
+
+/// When parked NPCs next need the world: never, within a test.
+#[cfg(test)]
+pub(crate) const NPCS_PARKED: i64 = 1_000_000;
 
 #[derive(Clone, Debug, FromRow, PartialEq)]
 pub struct User {
@@ -3585,6 +3596,10 @@ impl Store {
         if let Some(reason) = Self::busy_reason(transaction, action.character_id, seconds).await? {
             return Ok(Err(reason));
         }
+        let used = match Self::short_action_ready_times(transaction, action, lasting).await? {
+            Ok(used) => used,
+            Err(reason) => return Ok(Err(reason)),
+        };
         let (mut effects, doing) = match Self::apply_action(transaction, action).await? {
             Ok(applied) => applied,
             Err(reason) => return Ok(Err(reason)),
@@ -3593,13 +3608,51 @@ impl Store {
             effects.extend(
                 Self::begin_activity(transaction, action.character_id, (&doing, approval)).await?,
             );
-        } else if let Approval::Move { position, .. } = approval {
-            Self::set_position_in(transaction, action.character_id, position).await?;
+        } else {
+            Self::finish_short_action(transaction, action, (approval, used)).await?;
         }
         Ok(Ok(match effects.as_slice() {
             [] => "approved".to_string(),
             effects => format!("approved: {}", effects.join(", ")),
         }))
+    }
+
+    /// A short move arrives at once, and the move or action it used is spent.
+    async fn finish_short_action(
+        transaction: &mut Transaction<'_, Sqlite>,
+        action: &PendingAction,
+        (approval, used): (&Approval, Option<(i64, i64)>),
+    ) -> Result<()> {
+        if let Approval::Move { position, .. } = approval {
+            Self::set_position_in(transaction, action.character_id, position).await?;
+        }
+        if let Some(ready) = used {
+            Self::set_ready_times(transaction, action.character_id, ready).await?;
+        }
+        Ok(())
+    }
+
+    /// A short action other than a question to the GM uses the character's move (a move) or its
+    /// action (anything else), each once in a short turn: the ready times afterwards, or why it
+    /// cannot be used yet. A long action starts an activity instead.
+    async fn short_action_ready_times(
+        transaction: &mut Transaction<'_, Sqlite>,
+        action: &PendingAction,
+        lasting: bool,
+    ) -> Result<std::result::Result<Option<(i64, i64)>, String>> {
+        if lasting || action.tool == "ask_gm" {
+            return Ok(Ok(None));
+        }
+        let slot = if action.tool == "move" {
+            character_time::Slot::Move
+        } else {
+            character_time::Slot::Action
+        };
+        Ok(
+            Self::ready_times_after_using(transaction, action.character_id, slot)
+                .await?
+                .map(Some),
+        )
     }
 
     /// What a stored action does to the world, apart from taking time: what it changed, and what

@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT character_id FROM npc_candidate WHERE collection_id = ?1 AND NOT EXISTS (SELECT 1 FROM npc_response_source WHERE collection_id = ?1)",
+  "describe": {
+    "columns": [
+      {
+        "name": "character_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8402167a7a186758c77e819974fe2b5553f3b5363cbe2dbd8d8a2912493f9d2b"
+}
