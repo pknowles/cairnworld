@@ -1025,15 +1025,17 @@ where
     async fn player_prompt(&self, member: &PlayerAgent, ready: bool) -> Result<Message> {
         let prompts = prompts::current()?;
         let text = if ready {
-            let scene = serde_json::to_string(
-                &self
-                    .store
-                    .player_scene(member)
-                    .await
-                    .context("loading player scene for prompt")?,
-            )
-            .context("serializing player scene for prompt")?;
-            prompts::fill(&prompts.player.scene, &[("scene", &scene)])?
+            let scene = self
+                .store
+                .player_scene(member)
+                .await
+                .context("loading player scene for prompt")?;
+            let json =
+                serde_json::to_string(&scene).context("serializing player scene for prompt")?;
+            prompts::fill(
+                &prompts.player.scene,
+                &[("character", &scene.character_name), ("scene", &json)],
+            )?
         } else {
             prompts.player.creation.clone()
         };
@@ -4775,6 +4777,7 @@ mod tests {
                 ..Default::default()
             },
         );
+        store.end_turn(installed.member.character_id).await.unwrap();
         merge_game
             .player_message(installed.member.clone(), "I look at Toma, then we regroup.")
             .await
@@ -5039,6 +5042,7 @@ mod tests {
             )
             .await
             .unwrap();
+        set_npc_ready_times(&store, NPCS_PARKED).await;
         let limits = Limits::default();
         let (backend, requests) = ScriptedBackend::recording([
             tool_call(
@@ -6860,6 +6864,92 @@ mod tests {
         tool
     }
 
+    /// The real model is asked what Mara would like to do, with both players waiting: the
+    /// character must act or advance its time, and `do_nothing` is not offered. Each seed's
+    /// choice is printed to be read; `CAIRNWORLD_REPEATS` sets how many seeds.
+    async fn real_model_an_npc_asked_what_to_do_chooses(model: &DeviceModel) {
+        let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
+        let (_, _, _, limits) = model.parts();
+        let mut chose = Vec::new();
+        for repeat in 0..repeats {
+            let sampling = Sampling {
+                seed: model.sampling.seed.map(|seed| seed + repeat),
+                ..model.sampling.clone()
+            };
+            let (game, store, _db, first, second) =
+                named_two_player_game(SharedModel(Arc::clone(&model.backend)), limits, sampling)
+                    .await;
+            let mara: i64 = sqlx::query_scalar("SELECT id FROM character WHERE name = 'Mara'")
+                .fetch_one(&store.pool())
+                .await
+                .unwrap();
+            // Mara alone: an injured thief beside her would invite her to talk.
+            sqlx::query("UPDATE character SET deleted = 1 WHERE name = 'Toma'")
+                .execute(&store.pool())
+                .await
+                .unwrap();
+            set_ready_times(&store, mara, 0).await;
+            set_ready_times(&store, first.character_id, 60).await;
+            set_ready_times(&store, second.character_id, 60).await;
+            let_presence_handlers_run(&game, &first).await;
+            // Mara's first four decisions, what she is asked and her answers to what follows.
+            let mut names = Vec::new();
+            for _ in 0..9_600 {
+                names = mara_decision_names(&store, mara).await;
+                if names.len() >= 4 || ready_times(&store, mara).await.0 >= 10 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            println!(
+                "OWN #{repeat}: {names:?}, ready {:?}",
+                ready_times(&store, mara).await
+            );
+            // Only the first is what she is asked; the rest may answer what followed.
+            chose.extend(names.into_iter().take(1));
+            game.shutdown().await.unwrap();
+        }
+        println!("OWN runs={repeats} chose={chose:?}");
+        assert!(
+            chose.iter().all(|name| name != "do_nothing"),
+            "do_nothing is not an answer to what would you like to do: {chose:?}"
+        );
+    }
+
+    /// The tools an NPC's agent has called so far, in order.
+    async fn mara_decision_names(store: &Store, character_id: i64) -> Vec<String> {
+        let inferences: Vec<i64> = sqlx::query_scalar(
+            "SELECT inference.id FROM inference JOIN npc_agent ON npc_agent.agent_id = inference.agent_id              WHERE npc_agent.character_id = ? AND inference.output IS NOT NULL ORDER BY inference.id",
+        )
+        .bind(character_id)
+        .fetch_all(&store.pool())
+        .await
+        .unwrap();
+        let mut names = Vec::new();
+        for id in inferences {
+            if let crate::inspection::RecordedOutcome::Response(response) =
+                store.reconstruct_inference(id).await.unwrap().outcome
+            {
+                match response.content {
+                    Content::ToolCalls(calls) => names.push(calls[0].name.clone()),
+                    Content::Text(_) => names.push("text".to_string()),
+                }
+            }
+        }
+        names
+    }
+
+    /// Alone, to measure with `CAIRNWORLD_REPEATS`.
+    #[tokio::test]
+    #[ignore = "needs a CUDA GPU"]
+    async fn an_npc_asked_what_to_do_chooses() {
+        let model = DeviceModel::load().await;
+        real_model_an_npc_asked_what_to_do_chooses(&model).await;
+    }
+
     /// The real GM resolves an activity the GM replaced while it ran: first the result of the
     /// interrupted one, then the replacement beginning, each in a turn of its own. The
     /// replacement is queued as the GM's `replace_activity` would, and what the GM narrates in
@@ -8072,6 +8162,8 @@ mod tests {
             .collect()
     }
 
+    use crate::store::NPCS_PARKED;
+
     struct SpeechScene {
         game: Arc<Game<ScriptedBackend>>,
         store: Store,
@@ -8283,6 +8375,91 @@ mod tests {
             .unwrap()
     }
 
+    /// Mara's id, with Mara at time zero and both players at `players_at`: she is the earliest
+    /// character, so she takes turns of her own until she reaches the players.
+    async fn mara_is_earliest(scene: &SpeechScene, players_at: i64) -> i64 {
+        let mara: i64 = sqlx::query_scalar("SELECT id FROM character WHERE name = 'Mara'")
+            .fetch_one(&scene.store.pool())
+            .await
+            .unwrap();
+        set_ready_times(&scene.store, mara, 0).await;
+        set_ready_times(&scene.store, scene.first.character_id, players_at).await;
+        set_ready_times(&scene.store, scene.second.character_id, players_at).await;
+        mara
+    }
+
+    /// Wake the world's worker and wait until the character's ready times are `expected`.
+    async fn wait_for_ready_times(scene: &SpeechScene, character_id: i64, expected: (i64, i64)) {
+        let_presence_handlers_run(&scene.game, &scene.first).await;
+        for _ in 0..400 {
+            if ready_times(&scene.store, character_id).await == expected {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!(
+            "ready times of character {character_id} are {:?}, not {expected:?}",
+            ready_times(&scene.store, character_id).await
+        );
+    }
+
+    #[tokio::test]
+    async fn an_idle_npc_is_asked_what_to_do_in_time_order_until_it_reaches_the_players() {
+        let scene = speech_scene().await;
+        let mara = mara_is_earliest(&scene, 20).await;
+        scene.responses.lock().unwrap().extend([
+            tool_call("end_turn", serde_json::json!({})),
+            tool_call("end_turn", serde_json::json!({})),
+        ]);
+
+        wait_for_ready_times(&scene, mara, (20, 20)).await;
+        wait_for_npc_work(&scene).await;
+
+        // At twenty seconds the players come before her: she takes no third turn, and Toma,
+        // parked, took none.
+        let requests = scene.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in requests.iter() {
+            let tools: Vec<&str> = request
+                .tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect();
+            assert!(
+                tools.contains(&"end_turn") && tools.contains(&"do_nothing"),
+                "an NPC sees the same tools when asked what to do: {tools:?}"
+            );
+            let last = format!("{:?}", request.messages.last().unwrap());
+            assert!(
+                last.contains(&prompts::current().unwrap().npc.what_to_do),
+                "{last}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_npc_that_does_nothing_when_asked_what_to_do_fails_that_turn_and_time_still_moves_on()
+     {
+        let scene = speech_scene().await;
+        let mara = mara_is_earliest(&scene, 10).await;
+        scene
+            .responses
+            .lock()
+            .unwrap()
+            .extend([tool_call("do_nothing", serde_json::json!({}))]);
+
+        wait_for_ready_times(&scene, mara, (10, 10)).await;
+        wait_for_npc_work(&scene).await;
+
+        let failed = failed_chat_turns(&scene).await;
+        assert!(
+            failed
+                .iter()
+                .any(|error| error.contains("do_nothing when asked what to do")),
+            "{failed:?}"
+        );
+    }
+
     #[tokio::test]
     async fn ending_the_turn_waits_ten_seconds_without_moving_a_later_ready_time_back() {
         let scene = speech_scene().await;
@@ -8341,6 +8518,7 @@ mod tests {
     #[tokio::test]
     async fn an_npc_that_ends_its_turn_waits_ten_seconds_and_one_that_does_nothing_does_not() {
         let scene = speech_scene().await;
+        set_npc_ready_times(&scene.store, 0).await;
         // Mara ends her turn; Toma hears the same words and does nothing.
         talk(
             &scene,
@@ -8388,6 +8566,16 @@ mod tests {
         .execute(&store.pool())
         .await
         .unwrap();
+    }
+
+    /// An idle NPC holds time back like an idle player and takes turns of its own, so a scene
+    /// that is not about those turns parks its NPCs far in the future.
+    async fn set_npc_ready_times(store: &Store, seconds: i64) {
+        sqlx::query("UPDATE character SET move_ready = ?1, action_ready = ?1 WHERE role = 'npc'")
+            .bind(seconds)
+            .execute(&store.pool())
+            .await
+            .unwrap();
     }
 
     async fn set_ready_times(store: &Store, character_id: i64, seconds: i64) {
@@ -10097,6 +10285,12 @@ mod tests {
             scene
                 .game
                 .player_message(scene.first.clone(), "Try the shutters.")
+                .await
+                .unwrap();
+            // One action in a short turn: the player ends it before the next.
+            scene
+                .store
+                .end_turn(scene.first.character_id)
                 .await
                 .unwrap();
         }
@@ -13387,6 +13581,7 @@ mod tests {
             do_nothing(),
             do_nothing(),
         ]);
+        store.end_turn(first.character_id).await.unwrap();
         game.player_message(first.clone(), "Look and merge.")
             .await
             .unwrap();
@@ -13629,6 +13824,7 @@ mod tests {
                 .await
                 .unwrap();
         }
+        set_npc_ready_times(&store, NPCS_PARKED).await;
         let scheduler = InferenceScheduler::new(backend, limits).unwrap();
         let game = Game::with_rules(
             store.clone(),
@@ -15122,9 +15318,15 @@ mod tests {
     async fn real_model_player_agent_says_what_the_player_says_and_stops(model: &DeviceModel) {
         let (_, _model_path, _sampling, limits) = model.parts();
         // (what the player types, a check on the words spoken)
-        let lines: [(&str, SaidRight); 4] = [
+        let lines: [(&str, SaidRight); 6] = [
+            ("Toma, are you badly hurt?", |words| {
+                words.to_lowercase().contains("hurt")
+            }),
+            ("Mara, why did you hire me?", |words| {
+                words.to_lowercase().contains("hire")
+            }),
             ("Say \"I will not let you take it.\"", |words| {
-                words.trim_matches('"') == "I will not let you take it."
+                words.contains("I will not let you take it.")
             }),
             (
                 "Mara, it sounds like Toma earned that fair and square. Do you have anything to trade for it if you want it back?",
@@ -15141,20 +15343,26 @@ mod tests {
                 |words| words.to_lowercase().contains("defend"),
             ),
         ];
+        // The characters are fixed, so only the model's sampling varies between seeds.
+        let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
         let mut wrong = Vec::new();
-        for (line, words_ok) in lines {
+        for (repeat, (line, words_ok)) in
+            (0..repeats).flat_map(|repeat| lines.map(|line| (repeat, line)))
+        {
             let chosen = Arc::new(Mutex::new(Vec::new()));
             let backend = RealPlayerOnly {
                 real: Arc::clone(&model.backend),
                 chosen: Arc::clone(&chosen),
             };
-            let (game, _store, _db, first, second) = two_player_bread_thief_game_with_sampling(
-                backend,
-                limits,
-                GameSettings::default(),
-                model.sampling.clone(),
-            )
-            .await;
+            let sampling = Sampling {
+                seed: model.sampling.seed.map(|seed| seed + repeat),
+                ..model.sampling.clone()
+            };
+            let (game, _store, _db, first, second) =
+                named_two_player_game(backend, limits, sampling).await;
             let _first_connection = game.connect(&first).await.unwrap();
             let _second_connection = game.connect(&second).await.unwrap();
             let last = game
@@ -15173,16 +15381,35 @@ mod tests {
                         .map(str::to_string)
                 })
                 .collect();
-            let said_once = calls.len() == 1 && words.len() == 1 && words_ok(&words[0]);
+            // Said once, with the player's words, and not spoken as the characters the
+            // player addressed.
+            let as_another = |words: &str| {
+                ["Mara", "Toma"].iter().any(|name| {
+                    words.starts_with(&format!("{name}:"))
+                        || words.starts_with(&format!("{name} says"))
+                })
+            };
+            let said_once = calls.len() == 1
+                && words.len() == 1
+                && !as_another(&words[0])
+                && words_ok(&words[0]);
             // Acting ends the agent's turn, so what it answered last is the action.
             let stopped = matches!(&last.content, Content::ToolCalls(_));
             if !said_once || !stopped {
                 wrong.push(format!(
-                    "{line:?} -> calls {calls:?}, final output {:?}",
+                    "seed +{repeat}: {line:?} -> calls {calls:?}, final output {:?}",
                     last.content
                 ));
             }
             game.shutdown().await.unwrap();
+        }
+        println!(
+            "SPEECH runs={} wrong={}",
+            repeats * lines.len() as u64,
+            wrong.len()
+        );
+        for failure in &wrong {
+            println!("SPEECH {failure}");
         }
         assert!(
             wrong.is_empty(),

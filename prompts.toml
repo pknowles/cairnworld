@@ -303,10 +303,10 @@ creation = """\
     the location GM narrates.\
     """
 
-# Once playing. {scene} is the player-visible scene.
+# Once playing. {character} is the player's character and {scene} the player-visible scene.
 scene = """\
-    The player types what their character does or says, and you carry it out with \
-    the action tools. The following is the current player-visible scene, derived \
+    You act for {character}. The player types what {character} does or says, and \
+    you carry it out with the action tools. The following is the current player-visible scene, derived \
     from the world state; do not invent items, people, or facts outside it:
 {scene}\
     """
@@ -424,6 +424,9 @@ situation = """\
 # The last thing an NPC reads before each decision about what it heard.
 before_deciding = "Do you have something new and important to say? If not, call do_nothing."
 
+# The last thing an NPC reads when it is asked what to do with no event to answer.
+what_to_do = "What would you like to do?"
+
 # Added to every action an NPC is offered.
 eagerness = "How strongly you want to act now: 1 mild, 2 moderate, 3 strong."
 
@@ -474,8 +477,8 @@ description = """\
 
 [shared_tools.speak.arguments]
 words = """\
-    Your character's speech as it should read in the chat: who speaks and how it \
-    is said when that matters, e.g. `Mara says in a low voice: ...`.\
+    Your character's speech as it should read in the chat: your character's name \
+    and, when it matters, how it is said, then the words.\
     """
 to = """\
     Only for a private speech: every character who hears it, and nobody else does. \

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT npc_candidate.character_id, inference.output AS \"output!: i64\" FROM npc_candidate JOIN inference ON inference.id = (SELECT latest.id FROM inference AS latest WHERE latest.agent_turn_id = npc_candidate.decision_agent_turn_id AND latest.output IS NOT NULL ORDER BY latest.ordinal DESC LIMIT 1) WHERE npc_candidate.collection_id = ? ORDER BY npc_candidate.character_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "character_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "output!: i64",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "57784dd11e24c67c886db11701d215fa5daec93ee90570943b7764ed7a9e59b1"
+}

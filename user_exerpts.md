@@ -2058,3 +2058,23 @@ there (0 of 8); the causes found, one at a time, are in plans/agent-tuning.md.
 This settles the open question from 2026-11-22 (whether a moving party reaching hidden bandits, or
 passing a neutral camp, merges): both merge, whoever sees whom. It is a rule for the GM, not a
 hostile-ambush case.
+
+## 2026-11-24: Time belongs to characters, so NPCs take turns of their own
+
+> I would hope you have modelled time on characters, not players, then NPCs which are inherently Cs simly get all the same mechanics  the difference is that NPCs need an ordered inference rather than waiting for players to type a message to their player agents.  make sure we aren't storing time redundantly. the earliest time can generally be computed implicitly based on the next action finished or check times, like the earliest next wake-up-time. this could be implemented like a member function on a character object. no database time storage needed. then run inference in order of earliest time.
+
+> that should be an action available in a response to an event. when the character needs to advance time it must use either wait or end_turn; do_nothing should continue the turn as a recovery in production but during testing would be a failure if it's their turn to advance time.
+
+> "turn" is more combat phrasing. the classic phrase is "what would you like to do?" and the character's background should dictate what happens
+
+> anything other than a move is an action. typically players move and attack. if a player really wants to pick something up mid combat then they trade their attack. same as every other RPG
+
+> the point is to only allow moving and an action simultaneously for combat length turns. anything more than that you must choose between moving and acting and is intended for characters operating more independently like exploring a city, shopping, investigating whatever
+
+> NPCs should themselves not blabber or speak too much. your testing environment should not necessarily invite speach either
+
+Speech counting against the action is shelved (user, 2026-11-24). Agent finding, not said by the user:
+the recovery for `do_nothing` when an NPC is asked what to do is built as the turn failing and the
+NPC's ten seconds passing, which production survives and tests see as a failed turn; whether
+"continue the turn" meant that or asking the NPC again is to be confirmed. An earlier agent's
+`attempt` tool merges Look, Investigate, Open and gesture; the declarations name only the first three.

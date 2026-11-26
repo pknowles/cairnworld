@@ -364,6 +364,20 @@ turn). The real-model check (`the_gm_keeps_each_side_private_after_a_merge`, in 
 "merge privacy") passes, and a scripted test checks the cut. Narration to several characters
 still relies on the GM's recipients; only the answers to asks are cut this way.
 
+## The player's agent answers as the character it was asked about (fixed)
+
+The scenario "player speech" typed lines such as "Mara, why did you hire me?" and the agent
+called `speak` with `Mara says: "Because …"`, putting words in the NPC's mouth. The scenario's
+characters were rolled at random, so the failure looked like luck (1 run in 6 failing); with fixed
+characters it is repeatable. Cause, from the input the agent saw: its system message never said
+whose character it carries out (the name was only a JSON field of the scene), and the `words`
+argument's example, `Mara says in a low voice: ...`, named an NPC of the scene as the speaker.
+Naming the character alone (`You act for {character}`): 9 wrong of 48 (6 before). Also replacing
+the example with "your character's name and, when it matters, how it is said, then the words":
+1 wrong of 48 (an answer as Toma on one seed). The scenario now uses fixed characters and 6
+lines (two addressed to NPCs) over `CAIRNWORLD_REPEATS` seeds, and fails when the speech starts as
+another character, not when it lacks a prefix.
+
 ## Model-facing interaction group wording
 
 Moved from the naming plan (user, 2026-11-17: defer it to this tuning work so all the testing

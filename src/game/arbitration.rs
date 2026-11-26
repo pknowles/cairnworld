@@ -1104,10 +1104,10 @@ where
                 .ask_npc(
                     &world,
                     chat,
-                    pending.chat_turn_id,
-                    agent_turn_id,
+                    (pending.chat_turn_id, agent_turn_id),
                     character_id,
                     &mut inference_id,
+                    false,
                 )
                 .await
             {

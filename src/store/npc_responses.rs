@@ -156,6 +156,8 @@ impl NpcResponseStep {
 
 /// A started decision: its own chat turn and agent turn, claimed before inference.
 pub struct DecisionClaim {
+    /// The NPC is asked what to do with no event to answer.
+    pub unprompted: bool,
     pub root_chat_turn_id: i64,
     pub chat_turn_id: i64,
     pub agent_turn_id: i64,
@@ -397,33 +399,83 @@ impl Store {
         spent: u32,
     ) -> Result<()> {
         let mut transaction = self.pool.begin().await.context("finishing a human turn")?;
-        Self::finish_chat_turn_in(&mut transaction, chat_turn_id, error).await?;
+        Self::finish_turn_and_open_discussion(&mut transaction, chat_turn_id, error, spent).await?;
+        transaction
+            .commit()
+            .await
+            .context("committing a human turn's end")
+    }
+
+    async fn finish_turn_and_open_discussion(
+        transaction: &mut Transaction<'_, Sqlite>,
+        chat_turn_id: i64,
+        error: Option<&str>,
+        spent: u32,
+    ) -> Result<()> {
+        Self::finish_chat_turn_in(transaction, chat_turn_id, error).await?;
         if error.is_some() {
             sqlx::query!(
-                "UPDATE npc_response_collection SET state = 'failed' \
-                 WHERE root_chat_turn_id = ? AND state IN ('collecting', 'selected', 'executing')",
+                "UPDATE npc_response_collection SET state = 'failed'                  WHERE root_chat_turn_id = ? AND state IN ('collecting', 'selected', 'executing')",
                 chat_turn_id,
             )
-            .execute(&mut *transaction)
+            .execute(&mut **transaction)
             .await
             .context("failing the collections of a failed turn")?;
         } else {
             let spent = i64::from(spent);
             sqlx::query!(
-                "INSERT INTO npc_discussion (root_chat_turn_id, spent_total, state) \
-                 SELECT ?1, ?2, 'ready' WHERE EXISTS (SELECT 1 FROM npc_response_collection WHERE root_chat_turn_id = ?1) \
-                 ON CONFLICT(root_chat_turn_id) DO UPDATE SET spent_total = excluded.spent_total",
+                "INSERT INTO npc_discussion (root_chat_turn_id, spent_total, state)                  SELECT ?1, ?2, 'ready' WHERE EXISTS (SELECT 1 FROM npc_response_collection WHERE root_chat_turn_id = ?1)                  ON CONFLICT(root_chat_turn_id) DO UPDATE SET spent_total = excluded.spent_total",
                 chat_turn_id,
                 spent,
             )
-            .execute(&mut *transaction)
+            .execute(&mut **transaction)
             .await
             .context("saving the discussion budget")?;
         }
+        Ok(())
+    }
+
+    /// An idle NPC whose time is the earliest takes a turn of its own: a discussion with no
+    /// message to answer, whose one candidate is this NPC, decided and executed by the same
+    /// steps as a response.
+    pub async fn begin_npc_turn(&self, world_id: i64, character_id: i64) -> Result<()> {
+        let mut transaction = self.pool.begin().await.context("beginning an NPC turn")?;
+        let group = sqlx::query!(
+            "SELECT interaction_group.id, interaction_group.scene_revision FROM interaction_group              JOIN character_interaction_group ON character_interaction_group.interaction_group_id = interaction_group.id              WHERE character_interaction_group.character_id = ?",
+            character_id,
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .with_context(|| format!("finding the interaction group of NPC {character_id}"))?;
+        let root = sqlx::query_scalar!(
+            "INSERT INTO chat_turn (world_id, trigger) VALUES (?, 'npc turn') RETURNING id",
+            world_id,
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .context("starting an NPC's own chat turn")?;
+        let collection = sqlx::query_scalar!(
+            "INSERT INTO npc_response_collection (root_chat_turn_id, interaction_group_id, scene_revision, state)              VALUES (?, ?, ?, 'collecting') RETURNING id",
+            root,
+            group.id,
+            group.scene_revision,
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .context("opening the collection of an NPC asked what to do")?;
+        sqlx::query!(
+            "INSERT INTO npc_candidate (collection_id, character_id) VALUES (?, ?)",
+            collection,
+            character_id,
+        )
+        .execute(&mut *transaction)
+        .await
+        .context("inviting the NPC to take its turn")?;
+        Self::finish_turn_and_open_discussion(&mut transaction, root, None, 0).await?;
         transaction
             .commit()
             .await
-            .context("committing a human turn's end")
+            .context("committing the start of an NPC turn")
     }
 
     /// The NPC's own facts and what it can see where it stands.
@@ -546,6 +598,23 @@ impl Store {
         }))
     }
 
+    /// A step of an NPC asked what to do failed: the NPC ends its turn, so the failure does not recur at
+    /// the same time. A response to speech has no such turn to end.
+    pub async fn end_failed_npc_turns(&self, collection: &ResponseCollection) -> Result<()> {
+        let candidates = sqlx::query_scalar!(
+            "SELECT character_id FROM npc_candidate WHERE collection_id = ?1 \
+               AND NOT EXISTS (SELECT 1 FROM npc_response_source WHERE collection_id = ?1)",
+            collection.id,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("finding the NPCs whose question failed")?;
+        for character_id in candidates {
+            self.end_turn(character_id).await?;
+        }
+        Ok(())
+    }
+
     /// The scene changed under an open collection: answer the same speech afresh,
     /// for whoever is still present.
     pub async fn recollect_responses(&self, collection: &ResponseCollection) -> Result<()> {
@@ -630,11 +699,19 @@ impl Store {
             "NPC {character_id} was already claimed in collection {}",
             collection.id
         );
+        let unprompted = sqlx::query_scalar!(
+            "SELECT NOT EXISTS (SELECT 1 FROM npc_response_source WHERE collection_id = ?) AS \"unprompted!: bool\"",
+            collection.id,
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .context("telling an NPC asked what to do from a response")?;
         transaction
             .commit()
             .await
             .context("committing a decision claim")?;
         Ok(DecisionClaim {
+            unprompted,
             root_chat_turn_id: collection.root_chat_turn_id,
             chat_turn_id,
             agent_turn_id,
@@ -1047,8 +1124,9 @@ impl Store {
         let rows = sqlx::query!(
             "SELECT npc_candidate.character_id, inference.output AS \"output!: i64\" \
              FROM npc_candidate \
-             JOIN inference ON inference.agent_turn_id = npc_candidate.decision_agent_turn_id \
-                           AND inference.ordinal = 0 \
+             JOIN inference ON inference.id = (SELECT latest.id FROM inference AS latest \
+                           WHERE latest.agent_turn_id = npc_candidate.decision_agent_turn_id \
+                             AND latest.output IS NOT NULL ORDER BY latest.ordinal DESC LIMIT 1) \
              WHERE npc_candidate.collection_id = ? \
              ORDER BY npc_candidate.character_id",
             collection_id,
@@ -1195,7 +1273,7 @@ impl Store {
             bail!("selected NPC {character_id} has no proposal");
         };
         let execution_id = sqlx::query_scalar!(
-            "SELECT tool_execution.id FROM npc_candidate              JOIN inference ON inference.agent_turn_id = npc_candidate.decision_agent_turn_id                            AND inference.ordinal = 0              JOIN tool_execution ON tool_execution.inference_id = inference.id AND tool_execution.ordinal = 0              WHERE npc_candidate.collection_id = ? AND npc_candidate.character_id = ?",
+            "SELECT tool_execution.id FROM npc_candidate              JOIN inference ON inference.id = (SELECT latest.id FROM inference AS latest WHERE latest.agent_turn_id = npc_candidate.decision_agent_turn_id AND latest.output IS NOT NULL ORDER BY latest.ordinal DESC LIMIT 1)              JOIN tool_execution ON tool_execution.inference_id = inference.id AND tool_execution.ordinal = 0              WHERE npc_candidate.collection_id = ? AND npc_candidate.character_id = ?",
             collection.id,
             character_id,
         )

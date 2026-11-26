@@ -818,7 +818,14 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   with a long activity. No other time is stored: `CharacterClock` (read by `Store::character_clock`
   from the ready times, activity and check) computes a character's own time (its activity end while
   busy, otherwise the earlier ready time) and its wake time (a busy character's next check or end),
-  and `next_due_activity` orders the clocks of a group in Rust. `end_turn` (`[shared_tools.end_turn]`, not a GM-judged action) calls
+  and `next_due_work` orders the clocks of a group in Rust: an ended activity is resolved, and an
+  idle NPC is asked what it would like to do (`Store::begin_npc_turn`, a response collection with no
+  message to answer and the NPC as its one candidate, so the response steps decide and execute it).
+  `DecisionClaim::unprompted` makes `npc.what_to_do` the last message the NPC reads and fails the
+  turn if the model calls `do_nothing`; a failed turn ends the NPC's turn (`Store::end_failed_npc_turns`).
+  Idle NPCs hold time back only in a group with an active player. An approved short action uses the
+  character's move (a `move`) or its action (anything else but `ask_gm`), once each per ten seconds
+  (`CharacterClock::ready_after_using`); one already used is refused with the time it is ready. `end_turn` (`[shared_tools.end_turn]`, not a GM-judged action) calls
   `Store::end_turn`, which moves both ready times to at least ten seconds after the character's time
   and never earlier. A player agent calls it in `Game::action_tools`; an NPC offers it as one of its
   decisions (`Decision::EndTurn`), applied once in `Game::ask_npc`. A busy character's actions other
@@ -863,7 +870,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   (`gm.activity_interrupted_request`) and an "activity begins" turn the new one
   (`gm.activity_start_request`); the tool result is `gm.activity_queued`. A busy NPC's
   decision (`Game::ask_npc`, `Store::is_busy`) offers only `speak`, `ask_gm`, `end_turn` and
-  `do_nothing`. GM-assigned durations, NPC turns and initiative are the rest of
+  `do_nothing`. Effects, interruption, combat and initiative are the rest of
   plans/unified-game-time.md.
 - Prompts (`prompts.toml`, `src/prompts.rs`). All model-facing roles,
   per-event request templates, tool descriptions and tool-argument descriptions

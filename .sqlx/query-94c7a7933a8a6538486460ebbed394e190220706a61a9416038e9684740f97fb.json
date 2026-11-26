@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO npc_response_collection (root_chat_turn_id, interaction_group_id, scene_revision, state)              VALUES (?, ?, ?, 'collecting') RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "94c7a7933a8a6538486460ebbed394e190220706a61a9416038e9684740f97fb"
+}

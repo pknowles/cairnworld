@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, watch};
 use super::Game;
 use crate::{
     llm::Backend,
-    store::{Generation, NpcResponseStep, ReplyDeadline, Store},
+    store::{DueWork, Generation, NpcResponseStep, ReplyDeadline, Store},
     world::{self, World, WorldEvent},
 };
 
@@ -29,6 +29,8 @@ enum Automatic {
     Npc(NpcResponseStep),
     /// The end of a character's long activity, or a check on its way, has come: this character's.
     ActivityDue(i64),
+    /// An idle NPC takes a turn of its own.
+    NpcTurn(i64),
     /// The GM replaced a running activity of this character: it is resolved and the
     /// replacement begins.
     ActivityReplaced(i64),
@@ -73,10 +75,10 @@ impl NextWork {
             .next_queued_replacement(world_id, &world.held_interaction_groups())
             .await
             .context("looking for a replaced activity")?;
-        let activity_due = store
-            .next_due_activity(world_id, &world.held_interaction_groups())
+        let due = store
+            .next_due_work(world_id, &world.held_interaction_groups())
             .await
-            .context("looking for an activity that has come due")?;
+            .context("looking for work that has come due")?;
         let generation = store
             .next_generation(world_id)
             .await
@@ -93,7 +95,10 @@ impl NextWork {
             automatic: npc_step
                 .map(Automatic::Npc)
                 .or(activity_replaced.map(Automatic::ActivityReplaced))
-                .or(activity_due.map(Automatic::ActivityDue))
+                .or(due.map(|due| match due {
+                    DueWork::Activity(character_id) => Automatic::ActivityDue(character_id),
+                    DueWork::NpcTurn(character_id) => Automatic::NpcTurn(character_id),
+                }))
                 .or(generation.map(Automatic::Generation)),
         })
     }
@@ -237,6 +242,12 @@ where
             Work::PresenceChanged => self.handle_changed_presence(state).await,
             Work::Event(event) => self.handle_event(state.id, event).await,
             Work::Automatic(Automatic::Npc(step)) => self.run_npc_step_logged(state, step).await,
+            Work::Automatic(Automatic::NpcTurn(character_id)) => {
+                let result = self.store.begin_npc_turn(state.id, character_id).await;
+                log_failure(state.id, &result, || {
+                    format!("beginning the turn of NPC {character_id}")
+                });
+            }
             Work::Automatic(Automatic::ActivityDue(character_id)) => {
                 let result = self.resolve_due_activity(state.id, character_id).await;
                 log_failure(state.id, &result, || {

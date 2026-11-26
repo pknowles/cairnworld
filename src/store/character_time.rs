@@ -2,7 +2,7 @@
 //! activities). A character's own time is its activity end while it is busy, and otherwise the
 //! earliest of its short-action ready times.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -61,6 +61,27 @@ impl CharacterClock {
 
     /// The ready times after EndTurn: each at least a short turn after the earliest, and a later
     /// one is kept.
+    /// Use the character's move or its action for the next short turn. Each can be used once
+    /// in a short turn, and only once the character's own time has reached its ready time.
+    /// Returns the new ready times, or why it cannot be used yet.
+    fn ready_after_using(&self, slot: Slot) -> std::result::Result<(i64, i64), String> {
+        let now = self.own_time();
+        let (name, ready) = match slot {
+            Slot::Move => ("move", self.move_ready),
+            Slot::Action => ("action", self.action_ready),
+        };
+        if ready > now {
+            return Err(format!(
+                "the character has already used its {name} and can use it again at {}",
+                game_clock(ready)
+            ));
+        }
+        Ok(match slot {
+            Slot::Move => (now + SHORT_TURN_SECONDS, self.action_ready),
+            Slot::Action => (self.move_ready, now + SHORT_TURN_SECONDS),
+        })
+    }
+
     fn ready_after_end_turn(&self) -> (i64, i64) {
         let earliest = self.earliest_ready() + SHORT_TURN_SECONDS;
         (
@@ -68,6 +89,30 @@ impl CharacterClock {
             self.action_ready.max(earliest),
         )
     }
+}
+
+/// What has come due for a character in its interaction group's time order.
+#[derive(Clone, Copy)]
+pub enum DueWork {
+    /// Its activity has ended or reached a check.
+    Activity(i64),
+    /// It is an idle NPC whose time is the earliest, so it takes a turn of its own.
+    NpcTurn(i64),
+}
+
+impl DueWork {
+    fn character_id(self) -> i64 {
+        match self {
+            Self::Activity(id) | Self::NpcTurn(id) => id,
+        }
+    }
+}
+
+/// What a short action uses: a character may move and act once each in a short turn.
+#[derive(Clone, Copy)]
+pub(super) enum Slot {
+    Move,
+    Action,
 }
 
 /// What the GM's ReplaceActivity did.
@@ -133,19 +178,39 @@ impl Store {
         let (move_ready, action_ready) = Self::character_clock(&mut transaction, character_id)
             .await?
             .ready_after_end_turn();
+        Self::set_ready_times(&mut transaction, character_id, (move_ready, action_ready)).await?;
+        transaction
+            .commit()
+            .await
+            .context("committing the end of a turn")?;
+        Ok(())
+    }
+
+    /// The ready times after the character uses its move or its action, or why it cannot yet.
+    pub(super) async fn ready_times_after_using(
+        connection: &mut SqliteConnection,
+        character_id: i64,
+        slot: Slot,
+    ) -> Result<std::result::Result<(i64, i64), String>> {
+        Ok(Self::character_clock(connection, character_id)
+            .await?
+            .ready_after_using(slot))
+    }
+
+    pub(super) async fn set_ready_times(
+        connection: &mut SqliteConnection,
+        character_id: i64,
+        (move_ready, action_ready): (i64, i64),
+    ) -> Result<()> {
         sqlx::query!(
             "UPDATE character SET move_ready = ?, action_ready = ? WHERE id = ?",
             move_ready,
             action_ready,
             character_id,
         )
-        .execute(&mut *transaction)
+        .execute(connection)
         .await
-        .with_context(|| format!("ending the turn of character {character_id}"))?;
-        transaction
-            .commit()
-            .await
-            .context("committing the end of a turn")?;
+        .with_context(|| format!("setting the ready times of character {character_id}"))?;
         Ok(())
     }
 
@@ -349,31 +414,38 @@ impl Store {
         Ok((interrupted, started))
     }
 
-    /// The next activity whose end, or whose next check, has come, in a world, outside the
-    /// interaction groups where a player has a hand raised. Within an interaction group the
-    /// earliest wake-up goes first, whether a busy character's check or end or an idle player's
-    /// own time, and only an activity's is due: an idle player earlier than every activity is
-    /// waited for. Ties go to the activity, then the lower character id. Idle NPCs do not hold
-    /// time back until they take turns of their own.
-    pub async fn next_due_activity(
+    /// The next work that has come due in a world, outside the interaction groups where a player
+    /// has a hand raised. Within an interaction group the earliest wake-up goes first, whether a
+    /// busy character's check or end or an idle character's own time: an activity's is resolved
+    /// and an idle NPC's takes its turn, while an idle player earlier than everything else is
+    /// waited for. Ties go to activities, then players, then NPCs, then the lower character id.
+    /// Idle NPCs hold time back, and take turns, only where a player is, and not while a
+    /// response to something they perceived is still open.
+    pub async fn next_due_work(
         &self,
         world_id: i64,
         held_interaction_groups: &[i64],
-    ) -> Result<Option<i64>> {
-        /// Activities sort before idle players at the same time.
+    ) -> Result<Option<DueWork>> {
         const ACTIVITY: u8 = 0;
         const IDLE_PLAYER: u8 = 1;
+        const IDLE_NPC: u8 = 2;
         let held = serde_json::to_string(held_interaction_groups)
             .context("encoding held interaction groups")?;
         let members = sqlx::query!(
-            "SELECT member.interaction_group_id AS \"interaction_group_id!: i64\",                     character.id AS \"character_id!: i64\",                     character.move_ready, character.action_ready,                     activity.ends AS \"activity_ends?: i64\", wake.at AS \"check_at?: i64\",                     EXISTS (SELECT 1 FROM player_character                             JOIN world_member ON world_member.id = player_character.member_id                             WHERE player_character.character_id = character.id                               AND world_member.access = 'active') AS \"active_player!: bool\"              FROM character_interaction_group AS member              JOIN interaction_group AS grp ON grp.id = member.interaction_group_id              JOIN character ON character.id = member.character_id              LEFT JOIN character_activity AS activity ON activity.character_id = character.id              LEFT JOIN activity_check AS wake ON wake.character_id = character.id              WHERE grp.world_id = ?1 AND grp.retired_at IS NULL AND character.deleted = 0                AND grp.id NOT IN (SELECT value FROM json_each(?2))",
+            "SELECT member.interaction_group_id AS \"interaction_group_id!: i64\",                     character.id AS \"character_id!: i64\",                     character.move_ready, character.action_ready,                     activity.ends AS \"activity_ends?: i64\", wake.at AS \"check_at?: i64\",                     character.role = 'npc' AS \"npc!: bool\",                     EXISTS (SELECT 1 FROM npc_response_collection                             WHERE npc_response_collection.interaction_group_id = grp.id                               AND npc_response_collection.state IN ('collecting', 'selected', 'executing')) AS \"open_response!: bool\",                     EXISTS (SELECT 1 FROM player_character                             JOIN world_member ON world_member.id = player_character.member_id                             WHERE player_character.character_id = character.id                               AND world_member.access = 'active') AS \"active_player!: bool\"              FROM character_interaction_group AS member              JOIN interaction_group AS grp ON grp.id = member.interaction_group_id              JOIN character ON character.id = member.character_id              LEFT JOIN character_activity AS activity ON activity.character_id = character.id              LEFT JOIN activity_check AS wake ON wake.character_id = character.id              WHERE grp.world_id = ?1 AND grp.retired_at IS NULL AND character.deleted = 0                AND grp.id NOT IN (SELECT value FROM json_each(?2))",
             world_id,
             held,
         )
         .fetch_all(&self.pool)
         .await
-        .context("looking for an activity that has come due")?;
-        let mut first_in_group: HashMap<i64, (i64, u8, i64)> = HashMap::new();
+        .context("looking for work that has come due")?;
+        let with_player: HashSet<i64> = members
+            .iter()
+            .filter(|member| member.active_player)
+            .map(|member| member.interaction_group_id)
+            .collect();
+        // Per interaction group: its first wake-up, and whether a response is still open there.
+        let mut first_in_group: HashMap<i64, ((i64, u8, i64), bool)> = HashMap::new();
         for member in members {
             let clock = CharacterClock {
                 move_ready: member.move_ready,
@@ -387,20 +459,25 @@ impl Store {
                 (clock.wake_time(), ACTIVITY, member.character_id)
             } else if member.active_player {
                 (clock.own_time(), IDLE_PLAYER, member.character_id)
+            } else if member.npc && with_player.contains(&member.interaction_group_id) {
+                (clock.own_time(), IDLE_NPC, member.character_id)
             } else {
                 continue;
             };
             first_in_group
                 .entry(member.interaction_group_id)
-                .and_modify(|first| *first = (*first).min(wake))
-                .or_insert(wake);
+                .and_modify(|(first, _)| *first = (*first).min(wake))
+                .or_insert((wake, member.open_response));
         }
         Ok(first_in_group
             .into_values()
-            .filter(|(_, kind, _)| *kind == ACTIVITY)
-            .map(|(time, _, character_id)| (time, character_id))
-            .min()
-            .map(|(_, character_id)| character_id))
+            .filter_map(|((time, kind, character_id), open_response)| match kind {
+                ACTIVITY => Some((time, kind, DueWork::Activity(character_id))),
+                IDLE_NPC if !open_response => Some((time, kind, DueWork::NpcTurn(character_id))),
+                _ => None,
+            })
+            .min_by_key(|(time, kind, work)| (*time, *kind, work.character_id()))
+            .map(|(_, _, work)| work))
     }
 
     /// Whether the character's activity is waiting for a check before its end.
@@ -537,7 +614,24 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::{ActivityClock, CharacterClock, game_clock};
+    use super::{ActivityClock, CharacterClock, Slot, game_clock};
+
+    #[test]
+    fn a_character_moves_and_acts_once_each_in_a_short_turn() {
+        let mut clock = CharacterClock {
+            move_ready: 0,
+            action_ready: 0,
+            activity: None,
+        };
+        // Acting leaves the move free, so the character is still at time zero.
+        let (move_ready, action_ready) = clock.ready_after_using(Slot::Action).unwrap();
+        assert_eq!((move_ready, action_ready), (0, 10));
+        clock.move_ready = move_ready;
+        clock.action_ready = action_ready;
+        assert!(clock.ready_after_using(Slot::Action).is_err());
+        // Moving as well uses the short turn up.
+        assert_eq!(clock.ready_after_using(Slot::Move).unwrap(), (10, 10));
+    }
 
     #[test]
     fn a_characters_times_come_from_its_ready_times_activity_and_check() {
