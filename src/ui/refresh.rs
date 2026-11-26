@@ -1,6 +1,7 @@
 //! Reading what is new when game data changes.
 
 use leptos::prelude::*;
+use wasm_bindgen::JsCast;
 
 /// Calls `fetch` when `changed` counts up: once for a burst of changes. While one call's response is on its
 /// way, further changes wait and make one more call after it. `fetch` is given the flag to clear once its
@@ -46,18 +47,44 @@ pub(super) fn keeping_place(root: NodeRef<leptos::html::Div>, change: impl FnOnc
     }
 }
 
-/// Runs `change`, which adds content above what is on screen, and keeps what is on screen where it was.
-pub(super) fn adding_above(root: NodeRef<leptos::html::Div>, change: impl FnOnce()) {
+/// Runs `change`, which adds or drops rows above or below what is on screen, and keeps the first chat label that
+/// is on screen where it was, however much was added or dropped above it. A label is an element with `data-chat`.
+pub(super) fn anchored(root: NodeRef<leptos::html::Div>, change: impl FnOnce()) {
     let pane = pane_of(root);
-    let before = pane
-        .as_ref()
-        .map(|pane| (pane.scroll_top(), pane.scroll_height()));
+    let anchor = pane.as_ref().and_then(|pane| {
+        let top = pane.get_bounding_client_rect().top();
+        let labels = pane.query_selector_all("[data-chat]").ok()?;
+        (0..labels.length())
+            .filter_map(|index| labels.item(index))
+            .filter_map(|label| label.dyn_into::<web_sys::Element>().ok())
+            .map(|label| {
+                (
+                    label.get_attribute("data-chat"),
+                    label.get_bounding_client_rect().top() - top,
+                )
+            })
+            .find(|(_, offset)| *offset + 24.0 > 0.0)
+    });
     change();
-    if let (Some(pane), Some((top, height))) = (pane, before) {
+    if let (Some(pane), Some((Some(chat), offset))) = (pane, anchor) {
         // Once the change is laid out.
         request_animation_frame(move || {
-            pane.set_scroll_top(top + pane.scroll_height() - height);
+            let top = pane.get_bounding_client_rect().top();
+            if let Ok(Some(label)) = pane.query_selector(&format!("[data-chat=\"{chat}\"]")) {
+                let now = label.get_bounding_client_rect().top() - top;
+                pane.set_scroll_top(pane.scroll_top() + (now - offset) as i32);
+            }
         });
+    }
+}
+
+/// Runs `change` as a pane at its bottom follows the newest content, and as any other keeps what is on screen
+/// where it was.
+pub(super) fn keeping_view(root: NodeRef<leptos::html::Div>, change: impl FnOnce()) {
+    if pane_of(root).as_ref().is_some_and(is_at_bottom) {
+        following_bottom(root, change);
+    } else {
+        anchored(root, change);
     }
 }
 

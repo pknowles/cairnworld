@@ -449,47 +449,8 @@ pub enum RawHistoryEntry {
     },
 }
 
-/// One page of the world's GM chats, newest first: the nodes of Developer Mode's graph. The browser keeps
-/// the pages it has loaded and draws the graph from them; the server keeps no layout state.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct ChatGraphPage {
-    /// The newest GM chat when the view opened. Each later page request sends it back, so chats made
-    /// since then do not shift the pages.
-    pub snapshot: i64,
-    pub nodes: Vec<ChatGraphNode>,
-    /// Ask for the next, older page with `before` set to this; absent on the oldest page.
-    pub next_before: Option<i64>,
-}
-
-/// A GM chat in the graph. Its `sources` are the older chats it continues, in order: a split gives one,
-/// a merge gives several.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct ChatGraphNode {
-    pub chat_id: i64,
-    pub interaction_group_id: i64,
-    /// The group's name when this chat ended, or its name now while the chat is current: a group can be renamed,
-    /// and each chat says what the group was called then.
-    pub interaction_group_name: String,
-    /// True while the group still uses this chat; false once its characters changed and a newer chat
-    /// replaced it.
-    pub current: bool,
-    pub sources: Vec<ChatSource>,
-    /// Who was in the chat: recorded when it closed, or the group's characters while it is current.
-    pub participants: Participants,
-}
-
-/// What a graph a browser holds is missing: the chats made since the newest it holds, oldest first, and the
-/// chats it holds that were current, as they are now (a chat stops being current once a newer one replaces it).
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct ChatGraphUpdate {
-    pub newer: Vec<ChatGraphNode>,
-    /// More chats are newer than the last of `newer`: the next request continues from it.
-    pub more: bool,
-    pub current: Vec<ChatGraphNode>,
-}
-
 /// What the browser asks for of the chat graph: the newest chats, the chats around one, or the chats from a row.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum ChatGraphWindowRequest {
     Latest,
     Around { chat_id: i64 },
@@ -508,6 +469,8 @@ pub struct ChatGraphWindow {
     pub latest_row: Option<i64>,
     /// How many columns the world's graph uses, which is the width of the drawing.
     pub width: i64,
+    /// The chat a request around a chat named, which is not in the graph; the window is the newest rows instead.
+    pub missing_chat: Option<i64>,
     pub chats: Vec<WindowChat>,
     pub edges: Vec<WindowEdge>,
 }
@@ -549,12 +512,6 @@ pub struct Participants {
     pub players: i64,
     /// Every character: player characters and NPCs.
     pub total: i64,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct ChatSource {
-    pub chat_id: i64,
-    pub through_position: i64,
 }
 
 /// How far a history path may read: the newest chat and history entry when its window opened. Every

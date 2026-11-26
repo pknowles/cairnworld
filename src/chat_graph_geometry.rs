@@ -4,6 +4,8 @@
 //! rail, a column that nothing else uses between the source's row and the chat's row. Only the plain data lives
 //! here: the database keeps the result and the browser draws it.
 
+use crate::inspection::{ChatGraphWindow, WindowChat};
+
 /// Where a source chat is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Spot {
@@ -81,6 +83,202 @@ pub fn route(source: Spot, rail: usize, chat: Spot) -> Vec<Point> {
         route.push(corner);
     }
     route
+}
+
+/// How far apart columns and rows are drawn, in SVG units: sixteen to the `rem`.
+pub const CELL_WIDTH: f64 = 16.0;
+pub const CELL_HEIGHT: f64 = 24.0;
+/// How far a junction port reaches along its line, where a horizontal piece meets a vertical one.
+const PORT_LENGTH: f64 = 4.0;
+
+/// Where a chat's dot is drawn, the middle of its cell.
+pub fn dot_position(row: i64, column: i64) -> (f64, f64) {
+    (
+        column as f64 * CELL_WIDTH + CELL_WIDTH / 2.0,
+        (row as f64 + 0.5) * CELL_HEIGHT,
+    )
+}
+
+/// Which layer of the drawing a stroke is in. They are painted in this order: the vertical lines, then the
+/// horizontal lines over halos of the background colour, so a line crossing another leaves a gap, then the ports
+/// that restore a real junction the halo would cut, then the dots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    Vertical,
+    Horizontal,
+    Port,
+}
+
+/// One straight piece of an edge's line, as an SVG path.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stroke {
+    pub layer: Layer,
+    /// Identifies the piece for as long as the edge exists, so a page redraws only pieces that are new.
+    pub key: String,
+    pub path: String,
+    pub group_id: i64,
+}
+
+/// The corners of the edge's route in SVG units.
+fn pixel_route(source: Spot, rail: usize, chat: Spot) -> Vec<(f64, f64)> {
+    route(source, rail, chat)
+        .into_iter()
+        .map(|(column, row)| {
+            (
+                column * CELL_WIDTH + CELL_WIDTH / 2.0,
+                (row + 0.5) * CELL_HEIGHT,
+            )
+        })
+        .collect()
+}
+
+/// The ports of the horizontal piece between corners `index` and `index + 1`: at each end, a short piece of the
+/// vertical line that joins it, if one does, so the halo of the horizontal piece does not cut the junction. The
+/// number says which end.
+fn ports_of(points: &[(f64, f64)], index: usize) -> Vec<(usize, String)> {
+    [(0, index.checked_sub(1)), (1, Some(index + 2))]
+        .into_iter()
+        .filter_map(|(end, neighbour)| {
+            let corner = points[index + end];
+            let neighbour = points.get(neighbour?)?;
+            let toward = if neighbour.1 > corner.1 {
+                PORT_LENGTH
+            } else {
+                -PORT_LENGTH
+            };
+            (neighbour.0 == corner.0).then(|| {
+                (
+                    end,
+                    format!("M{} {}V{}", corner.0, corner.1, corner.1 + toward),
+                )
+            })
+        })
+        .collect()
+}
+
+/// The pieces of the edge from `source` down `rail` to `chat`, each with the group its line is drawn in. Positions
+/// are in the world's own rows, not the window's, so a piece does not change when the window moves.
+pub fn strokes(
+    chat_id: i64,
+    ordinal: i64,
+    group_id: i64,
+    source: Spot,
+    rail: usize,
+    chat: Spot,
+) -> Vec<Stroke> {
+    let points = pixel_route(source, rail, chat);
+    let mut strokes = Vec::new();
+    let mut piece = |layer: Layer, name: String, path: String| {
+        strokes.push(Stroke {
+            layer,
+            key: format!("{chat_id}-{ordinal}-{name}"),
+            path,
+            group_id,
+        });
+    };
+    for (index, pair) in points.windows(2).enumerate() {
+        let ((x1, y1), (x2, y2)) = (pair[0], pair[1]);
+        if x1 == x2 {
+            piece(
+                Layer::Vertical,
+                format!("v{index}"),
+                format!("M{x1} {y1}V{y2}"),
+            );
+            continue;
+        }
+        piece(
+            Layer::Horizontal,
+            format!("h{index}"),
+            format!("M{x1} {y1}H{x2}"),
+        );
+        for (end, path) in ports_of(&points, index) {
+            piece(Layer::Port, format!("p{index}{end}"), path);
+        }
+    }
+    strokes
+}
+
+/// A chat's dot, in the world's own coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dot {
+    pub chat_id: i64,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Everything the view draws for one window, in the world's own coordinates and with a key for each piece, so
+/// moving the window keeps what is still in it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Drawing {
+    /// The window's rows, as the part of the world's drawing to show.
+    pub first_row: i64,
+    pub end_row: i64,
+    /// The world's width in columns, so the drawing keeps its width however much of it is in the window.
+    pub width: i64,
+    /// The chat a link named that is not in the graph.
+    pub missing_chat: Option<i64>,
+    pub chats: Vec<WindowChat>,
+    pub dots: Vec<Dot>,
+    pub verticals: Vec<Stroke>,
+    pub horizontals: Vec<Stroke>,
+    pub ports: Vec<Stroke>,
+}
+
+impl Drawing {
+    pub fn of(window: &ChatGraphWindow) -> Self {
+        let mut drawing = Self {
+            first_row: window.first_row,
+            end_row: window.end_row,
+            width: window.width,
+            missing_chat: window.missing_chat,
+            chats: window.chats.clone(),
+            dots: window
+                .chats
+                .iter()
+                .map(|chat| {
+                    let (x, y) = dot_position(chat.row, chat.column);
+                    Dot {
+                        chat_id: chat.chat_id,
+                        x,
+                        y,
+                    }
+                })
+                .collect(),
+            ..Self::default()
+        };
+        for edge in &window.edges {
+            let spot = |row: i64, column: i64| Spot {
+                row,
+                column: usize::try_from(column).expect("a graph column is not negative"),
+            };
+            let pieces = strokes(
+                edge.chat_id,
+                edge.ordinal,
+                edge.group_id,
+                spot(edge.source_row, edge.source_column),
+                usize::try_from(edge.rail).expect("a graph column is not negative"),
+                spot(edge.chat_row, edge.chat_column),
+            );
+            for piece in pieces {
+                match piece.layer {
+                    Layer::Vertical => drawing.verticals.push(piece),
+                    Layer::Horizontal => drawing.horizontals.push(piece),
+                    Layer::Port => drawing.ports.push(piece),
+                }
+            }
+        }
+        drawing
+    }
+
+    /// The SVG view box of the window: the world's rows from the first to the end, at the world's width.
+    pub fn view_box(&self) -> String {
+        format!(
+            "0 {} {} {}",
+            self.first_row as f64 * CELL_HEIGHT,
+            self.width.max(1) as f64 * CELL_WIDTH,
+            (self.end_row - self.first_row) as f64 * CELL_HEIGHT
+        )
+    }
 }
 
 #[cfg(test)]
@@ -284,5 +482,161 @@ mod tests {
             route(source, 0, Spot { row: 9, column: 0 }),
             vec![(0.0, 2.0), (0.0, 9.0)]
         );
+    }
+
+    #[test]
+    fn an_edge_in_one_column_is_one_vertical_line_between_the_two_dots() {
+        let pieces = strokes(
+            9,
+            0,
+            3,
+            Spot { row: 2, column: 1 },
+            1,
+            Spot { row: 6, column: 1 },
+        );
+        assert_eq!(pieces.len(), 1);
+        let (x, top) = dot_position(2, 1);
+        let (_, bottom) = dot_position(6, 1);
+        assert_eq!(
+            (pieces[0].layer, pieces[0].path.clone()),
+            (Layer::Vertical, format!("M{x} {top}V{bottom}"))
+        );
+        assert_eq!(pieces[0].key, "9-0-v0");
+    }
+
+    #[test]
+    fn a_fork_is_two_vertical_lines_and_a_horizontal_one_with_a_port_where_each_vertical_joins_it()
+    {
+        let pieces = strokes(
+            9,
+            1,
+            3,
+            Spot { row: 2, column: 0 },
+            1,
+            Spot { row: 9, column: 1 },
+        );
+        let layers: Vec<Layer> = pieces.iter().map(|piece| piece.layer).collect();
+        assert_eq!(
+            layers,
+            [
+                Layer::Vertical,
+                Layer::Horizontal,
+                Layer::Port,
+                Layer::Port,
+                Layer::Vertical
+            ]
+        );
+        // The line is drawn without a gap: each piece starts where the one before ended.
+        let (x0, y0) = dot_position(2, 0);
+        let (x1, y9) = dot_position(9, 1);
+        assert_eq!(
+            pieces[0].path,
+            format!("M{x0} {y0}V{}", y0 + CELL_HEIGHT / 4.0)
+        );
+        assert_eq!(
+            pieces[1].path,
+            format!("M{x0} {}H{x1}", y0 + CELL_HEIGHT / 4.0)
+        );
+        assert_eq!(
+            pieces[4].path,
+            format!("M{x1} {}V{y9}", y0 + CELL_HEIGHT / 4.0)
+        );
+        assert!(pieces.iter().all(|piece| piece.group_id == 3));
+        let keys: std::collections::HashSet<&String> =
+            pieces.iter().map(|piece| &piece.key).collect();
+        assert_eq!(keys.len(), pieces.len(), "every piece has its own key");
+    }
+
+    #[test]
+    fn pieces_do_not_depend_on_where_the_window_is() {
+        // Positions are the world's own: the same edge always gives the same pieces.
+        let edge = || {
+            strokes(
+                5,
+                0,
+                1,
+                Spot {
+                    row: 1_000_000,
+                    column: 2,
+                },
+                3,
+                Spot {
+                    row: 1_000_040,
+                    column: 3,
+                },
+            )
+        };
+        assert_eq!(edge(), edge());
+        assert!(edge()[0].path.contains("24000"), "{:?}", edge()[0].path);
+    }
+
+    #[test]
+    fn a_window_is_drawn_from_its_chats_and_every_edge_across_it() {
+        use crate::inspection::{Participants, WindowEdge};
+        let chat = |chat_id: i64, row: i64, column: i64| WindowChat {
+            chat_id,
+            row,
+            column,
+            interaction_group_id: 1,
+            interaction_group_name: "g".into(),
+            current: false,
+            participants: Participants::default(),
+        };
+        let window = ChatGraphWindow {
+            first_row: 10,
+            end_row: 12,
+            latest_row: Some(500),
+            width: 2,
+            missing_chat: None,
+            chats: vec![chat(110, 10, 0), chat(111, 11, 0)],
+            edges: vec![
+                // Between the two chats of the window.
+                WindowEdge {
+                    chat_id: 111,
+                    ordinal: 0,
+                    source_chat_id: 110,
+                    source_row: 10,
+                    source_column: 0,
+                    chat_row: 11,
+                    chat_column: 0,
+                    rail: 0,
+                    group_id: 1,
+                },
+                // From far below to far above: neither end is in the window.
+                WindowEdge {
+                    chat_id: 400,
+                    ordinal: 0,
+                    source_chat_id: 5,
+                    source_row: 1,
+                    source_column: 0,
+                    chat_row: 400,
+                    chat_column: 1,
+                    rail: 1,
+                    group_id: 2,
+                },
+            ],
+        };
+        let drawing = Drawing::of(&window);
+        assert_eq!(drawing.dots.len(), 2);
+        assert_eq!(
+            drawing.view_box(),
+            format!(
+                "0 {} {} {}",
+                10.0 * CELL_HEIGHT,
+                2.0 * CELL_WIDTH,
+                2.0 * CELL_HEIGHT
+            )
+        );
+        let (_, top) = dot_position(1, 1);
+        let (_, bottom) = dot_position(400, 1);
+        assert!(
+            drawing
+                .verticals
+                .iter()
+                .any(|piece| piece.key.starts_with("400-0-")
+                    && piece.path.contains(&format!("V{bottom}"))),
+            "the long edge is a vertical line from far above to far below the window, kept whole"
+        );
+        assert!(top < 10.0 * CELL_HEIGHT && bottom > 12.0 * CELL_HEIGHT);
     }
 }

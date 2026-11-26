@@ -32,7 +32,6 @@ leptos_axum = { version = "0.8.8", optional = true }
 openidconnect = { version = "4.0.1", optional = true }
 rand = { version = "0.9.2", optional = true }
 # Draws the chat graph (lane layout, like `git log --graph`); builds for wasm32 and has two small dependencies.
-sapling-renderdag = "0.3.0"
 rustyline = { version = "18.0.1", optional = true }
 schemars = { version = "1.2.1", optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -48,7 +47,7 @@ time = { version = "0.3.47", optional = true }
 js-sys = { version = "0.3.83", optional = true }
 wasm-bindgen = { version = "0.2.106", optional = true }
 wasm-bindgen-futures = { version = "0.4.56", optional = true }
-web-sys = { version = "0.3.83", optional = true, features = ["Clipboard", "Document", "Element", "Event", "History", "HtmlFormElement", "HtmlInputElement", "IntersectionObserver", "IntersectionObserverEntry", "Location", "MessageEvent", "Navigator", "Response", "UrlSearchParams", "WebSocket", "Window"] }
+web-sys = { version = "0.3.83", optional = true, features = ["Clipboard", "Document", "DomRect", "Element", "Event", "History", "HtmlFormElement", "HtmlInputElement", "IntersectionObserver", "IntersectionObserverEntry", "Location", "MessageEvent", "Navigator", "NodeList", "Response", "UrlSearchParams", "WebSocket", "Window"] }
 
 [dev-dependencies]
 # Drives real Axum handlers with an in-process request/response, for route

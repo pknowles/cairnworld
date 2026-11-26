@@ -3,7 +3,6 @@
 #![recursion_limit = "256"]
 
 pub mod chat_graph_geometry;
-pub mod chat_graph_layout;
 pub mod chat_graph_state;
 pub mod inspection;
 pub mod ui;

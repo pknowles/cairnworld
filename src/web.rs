@@ -273,13 +273,8 @@ fn router(app: App, sessions: SqliteStore, secure_cookies: bool) -> Router {
             get(inspect_inference),
         )
         .route("/world/{world_id}/inspect/agents", get(inspect_agents))
-        .route("/world/{world_id}/inspect/chats", get(inspect_chat_graph))
         .route(
-            "/world/{world_id}/inspect/chats/updates",
-            get(inspect_chat_graph_updates),
-        )
-        .route(
-            "/world/{world_id}/inspect/chats/window",
+            "/world/{world_id}/inspect/chats",
             get(inspect_chat_graph_window),
         )
         .route("/world/{world_id}/inspect/history", get(inspect_history))
@@ -937,30 +932,12 @@ fn page_limit(limit: Option<i64>) -> i64 {
     limit.unwrap_or(50).clamp(1, 200)
 }
 
-/// A page of the world's GM chat graph: `snapshot` and `before` are the previous page's `snapshot` and
-/// `next_before`, absent for the first page.
-#[derive(Deserialize)]
-struct ChatGraphQuery {
-    snapshot: Option<i64>,
-    before: Option<i64>,
-    limit: Option<i64>,
-}
-
 /// A window of the chat graph: the newest rows, the rows around the chat `around`, or the rows from `from`; never
 /// both of those. `limit` is how many rows, 50 if absent.
 #[derive(Deserialize)]
 struct ChatGraphWindowQuery {
     around: Option<i64>,
     from: Option<i64>,
-    limit: Option<i64>,
-}
-
-/// What the graph a browser holds is missing: the chats made after `after`, and the chats of `current` (IDs
-/// separated by commas) as they are now.
-#[derive(Deserialize)]
-struct ChatGraphUpdatesQuery {
-    after: i64,
-    current: Option<String>,
     limit: Option<i64>,
 }
 
@@ -1098,29 +1075,7 @@ async fn inspect_agents(
     Ok(Json(app.store.world_agents(viewer.id, world_id).await?))
 }
 
-/// A page of the world's GM chats and how they continue one another, newest first. The browser draws
-/// the graph from the pages it has loaded.
-async fn inspect_chat_graph(
-    State(app): State<App>,
-    session: Session,
-    Path(world_id): Path<i64>,
-    Query(page): Query<ChatGraphQuery>,
-) -> Result<impl IntoResponse, WebError> {
-    let viewer = session_user(&app.store, &session).await?;
-    Ok(Json(
-        app.store
-            .chat_graph_page(
-                viewer.id,
-                world_id,
-                page.snapshot,
-                page.before,
-                page_limit(page.limit),
-            )
-            .await?,
-    ))
-}
-
-/// A window of the chat graph with every edge that crosses it, read directly wherever it is.
+/// A window of the world's GM chat graph with every edge that crosses it, read directly wherever it is.
 async fn inspect_chat_graph_window(
     State(app): State<App>,
     session: Session,
@@ -1148,38 +1103,6 @@ async fn inspect_chat_graph_window(
     Ok(Json(
         app.store
             .chat_graph_window(viewer.id, world_id, request, limit)
-            .await?,
-    ))
-}
-
-/// What the graph a browser holds is missing, so it can be kept up to date without loading it again.
-async fn inspect_chat_graph_updates(
-    State(app): State<App>,
-    session: Session,
-    Path(world_id): Path<i64>,
-    Query(query): Query<ChatGraphUpdatesQuery>,
-) -> Result<impl IntoResponse, WebError> {
-    let viewer = session_user(&app.store, &session).await?;
-    let current = query
-        .current
-        .as_deref()
-        .unwrap_or_default()
-        .split(',')
-        .filter(|id| !id.is_empty())
-        .map(|id| {
-            id.parse::<i64>()
-                .map_err(|_| WebError::bad_request(format!("invalid chat ID {id:?}")))
-        })
-        .collect::<Result<Vec<i64>, WebError>>()?;
-    Ok(Json(
-        app.store
-            .chat_graph_updates(
-                viewer.id,
-                world_id,
-                query.after,
-                &current,
-                page_limit(query.limit),
-            )
             .await?,
     ))
 }
@@ -2516,6 +2439,34 @@ mod tests {
             .unwrap()
             .world_id;
         crate::world::World::install(&game_load.worlds, modal_world_id);
+        // A world with a chain of GM chats longer than the graph's window, for check_chat_graph_window.cjs.
+        let long_graph_world_id = store
+            .install_scenario(&owner, &scenario)
+            .await
+            .unwrap()
+            .world_id;
+        crate::world::World::install(&game_load.worlds, long_graph_world_id);
+        store
+            .set_developer_mode(owner.id, long_graph_world_id, true)
+            .await
+            .unwrap();
+        let mut long_graph_chats: Vec<i64> = Vec::new();
+        for number in 0..400 {
+            let sources: Vec<(i64, i64)> = long_graph_chats
+                .last()
+                .map(|&chat| (chat, 0))
+                .into_iter()
+                .collect();
+            long_graph_chats.push(
+                crate::store::add_test_chat(
+                    &store,
+                    long_graph_world_id,
+                    &format!("long chain {number}"),
+                    &sources,
+                )
+                .await,
+            );
+        }
         // A second, non-owner active member of the shared world: real
         // membership/access revocation (a live ban) has an owner and a
         // removable target, and only the owner may call set_developer_mode
@@ -3265,6 +3216,8 @@ mod tests {
             "tool_call_id": "call-d95cbfac-d6c0-4d92-a5ab-58498440d128",
             "agent_id": agent_id, "chat_id": store.agent_chat(agent_id).await.unwrap().chat_id(),
             "modal_world_id": modal_world_id,
+            "long_graph_world_id": long_graph_world_id,
+            "long_graph_chats": long_graph_chats,
             "making_world_id": making_world_id,
             "live_agent_id": live_agent_id, "live_chat_turn_id": live_chat_turn.id,
             "live_chat_id": store.agent_chat(live_agent_id).await.unwrap().chat_id(),
@@ -3289,6 +3242,7 @@ mod tests {
             "check_player_chat.cjs",
             "check_developer_mode.cjs",
             "check_chat_graph.cjs",
+            "check_chat_graph_window.cjs",
             "check_history_scroll.cjs",
             "check_world_detail.cjs",
             "check_invitation_page.cjs",
@@ -4029,7 +3983,6 @@ mod tests {
             format!("/world/{world_id}"),
             format!("/world/{world_id}/inspect/agents"),
             format!("/world/{world_id}/inspect/chats"),
-            format!("/world/{world_id}/inspect/chats/updates?after=0"),
             format!("/world/{world_id}/inspect/objects"),
         ] {
             assert_eq!(
