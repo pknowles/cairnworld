@@ -1224,14 +1224,32 @@ async fn inspect_events(
     websocket: WebSocketUpgrade,
 ) -> Result<axum::response::Response, WebError> {
     let viewer = session_user(&app.store, &session).await?;
-    let events = app.game.world(world_id)?.events.subscribe();
+    let subscriptions = DevSubscriptions {
+        events: app.game.world(world_id)?.events.subscribe(),
+        // Before the access query, like the events: a commit after this is reported, and one before it is
+        // read by whatever the page reads next.
+        changes: app.store.changes(),
+        stream: app.game.open_stream(),
+    };
     let access = app.store.access_for(viewer.id, world_id).await?;
-    let stream = app.game.open_stream();
     Ok(websocket.on_upgrade(move |socket| {
         dev_events_connection(
-            socket, events, stream, app.store, viewer.id, world_id, access,
+            socket,
+            subscriptions,
+            app.store,
+            viewer.id,
+            world_id,
+            access,
         )
     }))
+}
+
+/// What a live inspection connection listens to, subscribed before its access snapshot.
+struct DevSubscriptions {
+    events: tokio::sync::broadcast::Receiver<crate::inspection::DevEvent>,
+    /// Changes of game data, in any world.
+    changes: tokio::sync::watch::Receiver<u64>,
+    stream: OpenStream,
 }
 
 /// Re-runs `Store::access_for` before every private outbound frame - the one
@@ -1242,18 +1260,25 @@ async fn inspect_events(
 /// plain `socket.send` - never a transaction or lock held across the send.
 async fn dev_events_connection(
     mut socket: WebSocket,
-    mut events: tokio::sync::broadcast::Receiver<crate::inspection::DevEvent>,
-    mut stream: OpenStream,
+    subscriptions: DevSubscriptions,
     store: Store,
     viewer_id: i64,
     world_id: i64,
     initial_access: crate::store::Access,
 ) {
-    let mut changes = store.changes();
+    let DevSubscriptions {
+        mut events,
+        mut changes,
+        mut stream,
+    } = subscriptions;
     let mut developer_mode = initial_access.developer_mode;
     if !initial_access.active_member {
         return;
     }
+    // One change on activation, after the same fresh access check as any other event: whatever the view read
+    // before it was listening may be behind, so it reads again, and one that reads after this sees the world
+    // as it is. The event is the existing content-free one.
+    let mut pending = Some(crate::inspection::DevEvent::DataChanged);
     loop {
         // `recheck` is `None` once the connection must close (removed
         // membership or a failed access query - the latter terminates
@@ -1296,15 +1321,19 @@ async fn dev_events_connection(
             }
             Ok(true)
         };
-        let received = tokio::select! {
-            received = events.recv() => received,
-            // Any commit of game data, in any world: the view asks for what is new, which may be nothing.
-            changed = changes.changed() => match changed {
-                Ok(()) => Ok(crate::inspection::DevEvent::DataChanged),
-                Err(_) => return,
-            },
-            // The viewer reconnects when the server is back.
-            _ = stream.stopped() => return,
+        let received = if let Some(first) = pending.take() {
+            Ok(first)
+        } else {
+            tokio::select! {
+                received = events.recv() => received,
+                // Any commit of game data, in any world: the view asks for what is new, which may be nothing.
+                changed = changes.changed() => match changed {
+                    Ok(()) => Ok(crate::inspection::DevEvent::DataChanged),
+                    Err(_) => return,
+                },
+                // The viewer reconnects when the server is back.
+                _ = stream.stopped() => return,
+            }
         };
         let result = match received {
             Ok(event) => {
@@ -3243,6 +3272,7 @@ mod tests {
             "check_developer_mode.cjs",
             "check_chat_graph.cjs",
             "check_chat_graph_window.cjs",
+            "check_chat_graph_live.cjs",
             "check_history_scroll.cjs",
             "check_world_detail.cjs",
             "check_invitation_page.cjs",

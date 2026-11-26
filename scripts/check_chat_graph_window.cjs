@@ -30,17 +30,56 @@ chatSockets.on("connection", socket => {
 });
 
 checkBrowser(server, async (tab, port) => {
+  // Records what the page's live inspection socket says, so the check can wait for the change the server sends when
+  // the socket becomes active: the graph reads again after it, or reads after it was sent, whichever way round
+  // the page's mounting and the socket go.
+  await tab.addInitScript(() => {
+    const OriginalWebSocket = window.WebSocket;
+    window.__inspectMessages = [];
+    window.WebSocket = class extends OriginalWebSocket {
+      constructor(url, protocols) {
+        super(url, protocols);
+        if (String(url).includes("/inspect/events")) this.addEventListener("message", event => window.__inspectMessages.push(event.data));
+      }
+    };
+  });
   const base = `http://127.0.0.1:${port}/`;
   let requests = [];
+  const inflight = new Set();
+  let idle = null;
+  const done = request => {
+    inflight.delete(request);
+    if (inflight.size === 0 && idle) {
+      idle();
+      idle = null;
+    }
+  };
   tab.on("request", request => {
     const url = new URL(request.url());
-    if (url.pathname.endsWith("/inspect/chats")) requests.push(url.search);
+    if (!url.pathname.endsWith("/inspect/chats")) return;
+    requests.push(url.search);
+    inflight.add(request);
   });
+  tab.on("requestfinished", done);
+  tab.on("requestfailed", done);
+  // The graph is open, its socket has said it is listening, and no window request is on its way or started in the
+  // two frames after the last one ended.
+  const settled = async () => {
+    await tab.waitForFunction(() => window.__inspectMessages.length > 0);
+    for (;;) {
+      if (inflight.size > 0) await new Promise(resolve => { idle = resolve; });
+      await tab.evaluate(() => new Promise(requestAnimationFrame));
+      await tab.evaluate(() => new Promise(requestAnimationFrame));
+      if (inflight.size === 0) return;
+    }
+  };
   // Where every chat is, as the server fixed it: the page must draw each chat there in every window it shows.
   const placed = await realPositions();
 
   await tab.goto(`${base}?inspect=chats`);
   await tab.waitForFunction(count => document.querySelectorAll("[data-chat]").length === count, PAGE);
+  await settled();
+  const opened = requests.length;
   let seen = await chatsShown(tab);
   assert.equal(seen.at(-1), chain.at(-1), "opened at the newest chat");
   await checkDots(tab, placed);
@@ -60,7 +99,7 @@ checkBrowser(server, async (tab, port) => {
     await checkDots(tab, placed);
   }
   assert.ok(!seen.includes(chain.at(-1)), "the newest chats were dropped when older pages were added");
-  assert.equal(requests.length, 6, "one request to open and one for each older page");
+  assert.equal(requests.length - opened, 5, "one request for each older page");
   const elements = await tab.evaluate(() => document.querySelectorAll("[data-chat-graph] *").length);
   assert.ok(elements < WINDOW * 12, `the drawing holds the window and not the history: ${elements} elements`);
 

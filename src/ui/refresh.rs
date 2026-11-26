@@ -99,13 +99,14 @@ pub(super) fn following_bottom(root: NodeRef<leptos::html::Div>, change: impl Fn
     }
 }
 
-/// Scrolls the pane the view is in to its bottom, where the newest content is.
-pub(super) fn scroll_to_bottom(root: NodeRef<leptos::html::Div>) {
+/// Scrolls the pane the view is in to its bottom, where the newest content is, and then calls `done`.
+pub(super) fn scroll_to_bottom(root: NodeRef<leptos::html::Div>, done: impl FnOnce() + 'static) {
     // Once the view is on the page.
     request_animation_frame(move || {
         if let Some(pane) = pane_of(root) {
             pane.set_scroll_top(pane.scroll_height());
         }
+        done();
     });
 }
 

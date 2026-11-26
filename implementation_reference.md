@@ -366,12 +366,15 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   newest chats, or around the chat of `?inspect=chats&chat=` (the GM history's "Show in graph") in one request however
   far back it is; the top and bottom sentinels (`ui/sentinel.rs`) read a window with a page more; a change of game data
   (`refresh_when_changed`) reads the window again, and `ui/refresh.rs`'s `anchored`/`keeping_view` keep what is on
-  screen where it was. Group colours are `chat_graph_state::edge_group` and `group_color`; chat dots are one grey.
+  screen where it was; an update that lands before the scroll that follows opening has run only sets the data
+  (`Graph.opening`), and a linked chat that is not in the graph is said by the view (`Graph.missing`) until the link
+  changes. Group colours are `chat_graph_state::edge_group` and `group_color`; chat dots are one grey.
   Scalability is shown by counting: `reading_and_writing_the_graph_cost_the_same_in_a_short_history_and_a_long_one`
   (SQLite instructions through sqlx's progress handler), `what_the_page_reads_and_draws_for_each_use_does_not_depend_on_the_length_of_the_history`
   (requests, chats and edges received, rows created and removed) and `scripts/check_chat_graph_window.cjs`
   (a 400-chat world: the window never passes 150 rows, a link makes one request, dots are where the server placed
-  them). `scripts/check_chat_graph.cjs` checks the drawing of the fixture's split against the real route and saves
+  them) and `scripts/check_chat_graph_live.cjs` (a chat made after the first read and before the socket listens, while
+  the socket is down, and while a window request is on its way appears without a reload; a resync reads in place). `scripts/check_chat_graph.cjs` checks the drawing of the fixture's split against the real route and saves
   `target/tmp/chat-graph.png`.
   `store/chat_history.rs` reads a chat's history for Developer Mode in the form its kind of chat has: `Store::open_history`
   (`GET /world/{id}/inspect/history?chat=&entry=`) answers `HistoryWindow::Linear` for a player, NPC or role agent and
@@ -1224,8 +1227,9 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   a commit hook and an update hook on its one connection: a transaction that changed a table other than the session
   library's `tower_sessions` bumps `Store::changes()` once at commit, a rollback forgets it), and
   `dev_events_connection` forwards each bump as a content-free `DataChanged` (to a viewer still in Developer Mode, after
-  the same access recheck). The pool has one connection, so a reader woken by it cannot run before the commit is
-  complete. The pane counts them in `data_changes`; each view reads what is new when it counts up
+  the same access recheck), and sends one `DataChanged` as soon as a connection is active (`DevSubscriptions` are
+  subscribed before the access query), so a view that read before the socket was listening reads again. The pool has
+  one connection, so a reader woken by it cannot run before the commit is complete. The pane counts them in `data_changes`; each view reads what is new when it counts up
   (`ui/refresh.rs`'s `refresh_when_changed` runs a fetch once per burst, with one more after it if changes arrived
   meanwhile). So far an open history (`HistoryList`) and the agent list the whole pane shares (`learn_agents`;
   `AgentsList` renders it) update this way. `Token` now carries `offset` (the emitted
@@ -1262,7 +1266,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   silently rendering a short prefix as whole. `InferenceCompleted` refreshes
   either the open turn or a standalone inference view opened on that same
   inference. `ResyncRequired` shows a persistent `resync_notice`, clears
-  `live_tokens`, and reloads the current selection. `DeveloperModeChanged {
+  `live_tokens`, and reloads the current selection (an open history or chat graph counts up `data_changes` and reads
+  again in place instead, `LiveInspector::refetch`). `DeveloperModeChanged {
   enabled: false }` clears all pane state (`data`/`error`/`resync_notice`/
   `live_tokens`) and the selection itself, not just hiding the pane -
   independent of, and without touching, the chat's own websocket.

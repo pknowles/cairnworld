@@ -29,6 +29,18 @@ chatSockets.on("connection", socket => {
 });
 
 checkBrowser(server, async (tab, port) => {
+  // Records what the page's live inspection socket says, so a check that counts the graph's requests can wait for
+  // the change the server sends when the socket becomes active, after which the graph reads again.
+  await tab.addInitScript(() => {
+    const OriginalWebSocket = window.WebSocket;
+    window.__inspectMessages = [];
+    window.WebSocket = class extends OriginalWebSocket {
+      constructor(url, protocols) {
+        super(url, protocols);
+        if (String(url).includes("/inspect/events")) this.addEventListener("message", event => window.__inspectMessages.push(event.data));
+      }
+    };
+  });
   const real = await realWindow();
   await tab.goto(`http://127.0.0.1:${port}/?inspect=chats`);
   const graph = tab.locator("[data-chat-graph]");
@@ -262,6 +274,8 @@ async function checkShowInGraph(tab, port, real) {
   });
 
   await tab.goto(`http://127.0.0.1:${port}/?inspect=history&chat=${oldest}`);
+  // The socket is listening, so its first change has been and gone before the graph is asked for.
+  await tab.waitForFunction(() => window.__inspectMessages.length > 0);
   await tab.locator("aside").getByRole("button", { name: "Show in graph" }).click();
   assert.equal(tab.url(), `http://127.0.0.1:${port}/?inspect=chats&chat=${oldest}`, "the graph's URL names the chat to show");
   const route = await held;
