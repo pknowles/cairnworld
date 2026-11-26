@@ -646,8 +646,10 @@ The browser reads and renders only its visible window plus bounded overscan,
 recycling pages as the developer scrolls. A chat lookup opens the corresponding
 indexed page directly, without loading or laying out intervening history.
 Each response reads rows and intersecting routes in one consistent snapshot.
-The existing post-commit notification updates the bounded window around its
-visible anchor; layout is already committed, with no explicit refresh operation.
+The existing store notification updates the bounded window around its visible
+anchor. Read only after the chat-writing transaction completes; the current
+single-connection pool enforces that ordering for commit-hook wake-ups. No
+explicit refresh operation is needed.
 Preserve selection and pixel offset, and follow new chats only if already at the
 bottom. An edge newly drawn from an old chat may cross a historical window;
 read intersecting edges on updates even if that new chat is off-screen. Ordinary
