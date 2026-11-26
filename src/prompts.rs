@@ -142,6 +142,7 @@ pub struct Npc {
     pub situation: String,
     pub before_deciding: String,
     pub what_to_do: String,
+    pub cannot_do_nothing: String,
     pub eagerness: String,
     pub tools: Tools,
 }

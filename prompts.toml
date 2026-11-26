@@ -427,6 +427,9 @@ before_deciding = "Do you have something new and important to say? If not, call 
 # The last thing an NPC reads when it is asked what to do with no event to answer.
 what_to_do = "What would you like to do?"
 
+# The result of do_nothing when it was asked what to do.
+cannot_do_nothing = "Not allowed here: you were asked what to do. Choose an action, or end_turn to let time pass."
+
 # Added to every action an NPC is offered.
 eagerness = "How strongly you want to act now: 1 mild, 2 moderate, 3 strong."
 

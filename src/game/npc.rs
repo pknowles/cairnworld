@@ -18,6 +18,9 @@ use crate::{
     world::{ChatChange, World},
 };
 
+/// How many times an NPC asked what to do may call `do_nothing` before its turn fails.
+const MAX_REFUSALS: u32 = 3;
+
 impl<B> Game<B>
 where
     B: Backend + Send + Sync + 'static,
@@ -90,9 +93,8 @@ where
         let mut inference_id = None;
         let result: Result<()> = async {
             budget.spend(0).context("the discussion's budget")?;
-            // The last thing the NPC reads before it chooses: whoever it is answering,
-            // so a character that has said its piece lets others act, or that it is
-            // its turn and nothing has happened.
+            // The last thing the NPC reads before it chooses: a question about what it
+            // heard, or what it would like to do.
             let npc_prompts = &prompts::current()?.npc;
             let before_deciding = if claim.unprompted {
                 &npc_prompts.what_to_do
@@ -106,16 +108,31 @@ where
                     claim.chat_turn_id,
                 )
                 .await?;
-            let (decision_inference, call, decision) = self
-                .ask_npc(
-                    world,
-                    claim.chat,
-                    (claim.chat_turn_id, claim.agent_turn_id),
-                    character_id,
-                    &mut inference_id,
-                    claim.unprompted,
-                )
-                .await?;
+            // do_nothing answers an event; asked what to do, the NPC must act or pass time.
+            // The refusal is the call's result and the NPC is asked again.
+            let mut refusals = 0;
+            let (decision_inference, call, decision) = loop {
+                let (inference, call, decision) = self
+                    .ask_npc(
+                        world,
+                        claim.chat,
+                        (claim.chat_turn_id, claim.agent_turn_id),
+                        character_id,
+                        &mut inference_id,
+                    )
+                    .await?;
+                if !(claim.unprompted && matches!(decision, Decision::Nothing)) {
+                    break (inference, call, decision);
+                }
+                refusals += 1;
+                ensure!(
+                    refusals < MAX_REFUSALS,
+                    "the NPC called do_nothing {refusals} times when asked what to do"
+                );
+                self.store
+                    .reject_npc_decision(&claim, inference, &call, &npc_prompts.cannot_do_nothing)
+                    .await?;
+            };
             self.store
                 .finish_npc_decision(
                     &claim,
@@ -137,8 +154,7 @@ where
     }
 
     /// Ask an NPC for one decision from its own history: exactly one
-    /// `do_nothing`, `end_turn` or action. When `unprompted` it is asked what to do with no event to answer, so
-    /// `do_nothing` is an error: the character must advance its time. `end_turn` takes effect here, once, as the
+    /// `do_nothing`, `end_turn` or action. `end_turn` takes effect here, once, as the
     /// decision is made; an action is only proposed. `inference_id` is set as soon as the
     /// model has answered, so a caller can close a call that then fails.
     pub(super) async fn ask_npc(
@@ -148,7 +164,6 @@ where
         (chat_turn_id, agent_turn_id): (i64, i64),
         character_id: i64,
         inference_id: &mut Option<i64>,
-        unprompted: bool,
     ) -> Result<(i64, ToolCall, Decision)> {
         self.backend
             .before_agent(&self.store, chat, &world.events)
@@ -185,10 +200,6 @@ where
         *inference_id = Some(completion.inference_id);
         let (call, decision) = Decision::parse(&completion.response.content)?;
         check_offered(&call, &decision, &tools, &kinds)?;
-        ensure!(
-            !(unprompted && matches!(decision, Decision::Nothing)),
-            "the NPC called do_nothing when asked what to do, but must advance its time"
-        );
         if matches!(decision, Decision::EndTurn) {
             self.store.end_turn(character_id).await?;
         }

@@ -6864,10 +6864,11 @@ mod tests {
         tool
     }
 
-    /// The real model is asked what Mara would like to do, with both players waiting: the
-    /// character must act or advance its time, and `do_nothing` is not offered. Each seed's
-    /// choice is printed to be read; `CAIRNWORLD_REPEATS` sets how many seeds.
-    async fn real_model_an_npc_asked_what_to_do_chooses(model: &DeviceModel) {
+    /// The real model is asked what Mara would like to do, with both players waiting: she must
+    /// act or advance her time, and `do_nothing` is refused. With a `goal` as her motive she
+    /// has something to achieve and must start on it; without one she is idle. Each seed's
+    /// choices are printed to be read; `CAIRNWORLD_REPEATS` sets how many seeds.
+    async fn real_model_an_npc_asked_what_to_do_chooses(model: &DeviceModel, goal: Option<&str>) {
         let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
             .ok()
             .and_then(|value| value.parse().ok())
@@ -6891,6 +6892,14 @@ mod tests {
                 .execute(&store.pool())
                 .await
                 .unwrap();
+            if let Some(goal) = goal {
+                sqlx::query("UPDATE character SET motive = ? WHERE id = ?")
+                    .bind(goal)
+                    .bind(mara)
+                    .execute(&store.pool())
+                    .await
+                    .unwrap();
+            }
             set_ready_times(&store, mara, 0).await;
             set_ready_times(&store, first.character_id, 60).await;
             set_ready_times(&store, second.character_id, 60).await;
@@ -6917,6 +6926,12 @@ mod tests {
             chose.iter().all(|name| name != "do_nothing"),
             "do_nothing is not an answer to what would you like to do: {chose:?}"
         );
+        if goal.is_some() {
+            assert!(
+                chose.iter().all(|name| name != "end_turn"),
+                "an NPC with a goal starts on it instead of passing time: {chose:?}"
+            );
+        }
     }
 
     /// The tools an NPC's agent has called so far, in order.
@@ -6947,7 +6962,21 @@ mod tests {
     #[ignore = "needs a CUDA GPU"]
     async fn an_npc_asked_what_to_do_chooses() {
         let model = DeviceModel::load().await;
-        real_model_an_npc_asked_what_to_do_chooses(&model).await;
+        real_model_an_npc_asked_what_to_do_chooses(&model, None).await;
+    }
+
+    /// Alone, to measure with `CAIRNWORLD_REPEATS`.
+    #[tokio::test]
+    #[ignore = "needs a CUDA GPU"]
+    async fn an_npc_with_a_goal_asked_what_to_do_starts_on_it() {
+        let model = DeviceModel::load().await;
+        real_model_an_npc_asked_what_to_do_chooses(
+            &model,
+            Some(
+                "Fetch the village cart from the storehouse, half an hour's walk away, to carry the flour home.",
+            ),
+        )
+        .await;
     }
 
     /// The real GM resolves an activity the GM replaced while it ran: first the result of the
@@ -8438,15 +8467,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_npc_that_does_nothing_when_asked_what_to_do_fails_that_turn_and_time_still_moves_on()
+    async fn an_npc_that_does_nothing_when_asked_what_to_do_is_told_so_and_asked_again() {
+        let scene = speech_scene().await;
+        let mara = mara_is_earliest(&scene, 10).await;
+        scene.responses.lock().unwrap().extend([
+            tool_call("do_nothing", serde_json::json!({})),
+            tool_call("end_turn", serde_json::json!({})),
+        ]);
+
+        wait_for_ready_times(&scene, mara, (10, 10)).await;
+        wait_for_npc_work(&scene).await;
+
+        {
+            let requests = scene.requests.lock().unwrap();
+            assert_eq!(requests.len(), 2, "asked again after the refusal");
+            let second = format!("{:?}", requests[1].messages);
+            assert!(
+                second.contains(&prompts::current().unwrap().npc.cannot_do_nothing),
+                "the second request holds the refusal: {second}"
+            );
+        }
+        assert!(failed_chat_turns(&scene).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_npc_that_keeps_doing_nothing_when_asked_what_to_do_fails_that_turn_and_time_moves_on()
      {
         let scene = speech_scene().await;
         let mara = mara_is_earliest(&scene, 10).await;
-        scene
-            .responses
-            .lock()
-            .unwrap()
-            .extend([tool_call("do_nothing", serde_json::json!({}))]);
+        scene.responses.lock().unwrap().extend(std::iter::repeat_n(
+            tool_call("do_nothing", serde_json::json!({})),
+            3,
+        ));
 
         wait_for_ready_times(&scene, mara, (10, 10)).await;
         wait_for_npc_work(&scene).await;
@@ -8455,7 +8507,7 @@ mod tests {
         assert!(
             failed
                 .iter()
-                .any(|error| error.contains("do_nothing when asked what to do")),
+                .any(|error| error.contains("do_nothing 3 times when asked what to do")),
             "{failed:?}"
         );
     }

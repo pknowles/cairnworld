@@ -825,6 +825,34 @@ impl Store {
         call: &ToolCall,
         result: &str,
     ) -> Result<i64> {
+        let execution_id = Self::record_call_result(
+            transaction,
+            chat_id,
+            inference_id,
+            call,
+            result,
+            "completed",
+        )
+        .await?;
+        sqlx::query!(
+            "UPDATE agent_turn SET finished_at = CURRENT_TIMESTAMP, outcome = 'settled' WHERE id = ?",
+            agent_turn_id,
+        )
+        .execute(&mut **transaction)
+        .await
+        .context("finishing the decision agent turn")?;
+        Ok(execution_id)
+    }
+
+    /// Give a decision call its result in the NPC's history, with the execution's `status`.
+    async fn record_call_result(
+        transaction: &mut Transaction<'_, Sqlite>,
+        chat_id: i64,
+        inference_id: i64,
+        call: &ToolCall,
+        result: &str,
+        status: &str,
+    ) -> Result<i64> {
         let execution_id = sqlx::query_scalar!(
             "INSERT INTO tool_execution (inference_id, ordinal, status) VALUES (?, 0, 'running') RETURNING id",
             inference_id,
@@ -843,22 +871,45 @@ impl Store {
         )
         .await?;
         sqlx::query!(
-            "UPDATE tool_execution SET status = 'completed', result_content_id = ?, \
+            "UPDATE tool_execution SET status = ?, result_content_id = ?, \
              finished_at = CURRENT_TIMESTAMP WHERE id = ?",
+            status,
             content_id,
             execution_id,
         )
         .execute(&mut **transaction)
         .await
         .context("completing the decision call")?;
-        sqlx::query!(
-            "UPDATE agent_turn SET finished_at = CURRENT_TIMESTAMP, outcome = 'settled' WHERE id = ?",
-            agent_turn_id,
-        )
-        .execute(&mut **transaction)
-        .await
-        .context("finishing the decision agent turn")?;
         Ok(execution_id)
+    }
+
+    /// An NPC's decision was refused: the call gets the error as its result and the agent turn
+    /// stays open, so the NPC is asked again from the same history.
+    pub async fn reject_npc_decision(
+        &self,
+        claim: &DecisionClaim,
+        inference_id: i64,
+        call: &ToolCall,
+        error: &str,
+    ) -> Result<()> {
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .context("rejecting an NPC decision")?;
+        Self::record_call_result(
+            &mut transaction,
+            claim.chat.chat_id,
+            inference_id,
+            call,
+            error,
+            "rejected",
+        )
+        .await?;
+        transaction
+            .commit()
+            .await
+            .context("committing a rejected NPC decision")
     }
 
     /// The history an NPC reads and writes.
