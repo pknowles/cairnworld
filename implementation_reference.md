@@ -346,44 +346,32 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   (message, summary activation, or an inference that is not in the chat). A failed inference resolves its own
   real `inference.id` (not the `history_entry.id` primary key its row shares) as the ID a browser
   inference-view link must name.
-  Fixed graph positions (the browser does not use them yet; `ui/chat_graph.rs` still draws the pages below):
+  The chat graph (design.md "Developer navigation"). Positions are fixed on the server when a chat is made:
   `attach_chat` calls `Store::position_chat` (`store/graph_layout.rs`) in the writer's transaction, which gives each GM
   chat the next row of its world and a column, and each source edge a rail, by `chat_graph_geometry::place` (the
-  rule, with `route` for an edge's corners), into `graph_node`, `graph_column`, `graph_edge` and the R*Tree
-  `graph_edge_span` (migration 0034). Nothing placed is ever moved. `Store::open` runs `backfill_graph_layout` for
-  chats made earlier. `Store::chat_graph_window(viewer_id, world_id, request, limit)` (`store/graph_window.rs`,
-  route `GET /world/{id}/inspect/chats/window?around=|from=&limit=`) reads, in one transaction on one connection,
-  consecutive rows with their labels and every edge crossing them (through the spatial index, ends in the window
-  or not) as `ChatGraphWindow`. Tests count SQLite instructions with sqlx's progress handler
-  (`reading_and_writing_the_graph_cost_the_same_in_a_short_history_and_a_long_one`).
-  `Store::chat_graph_page(viewer_id, world_id, snapshot, before, limit)` (`store/chat_graph.rs`, route
-  `GET /world/{id}/inspect/chats`) pages the world's GM chats newest first by keyset on the chat ID
-  under a snapshot (the newest GM chat when the view opened): `ChatGraphPage{snapshot, nodes:
-  Vec<ChatGraphNode{chat_id, interaction_group_id, current, sources, participants}>, groups:
-  Vec<InteractionGroupLabel>, next_before}`. It keeps no layout state; the browser keeps the loaded
-  pages. Closed chats count their recorded `chat_participant` characters, current chats their group's.
-  `ui/chat_graph.rs`'s `ChatGraphView` (the pane's `Chats` selection, `?inspect=chats`) draws a
-  `chat_graph_state::ChatGraphState`: plain data holding the chats loaded (newest first; the view turns the drawing over so the oldest shows at the top), the snapshot, the group names
-  and one `chat_graph_layout::ChatGraphLayout`, and the older page on its way: `ask_older` hands out the one older page
-  the graph waits for and `add_older` draws only the response to that request. Chats made while the view is open come
-  from `GET /world/{id}/inspect/chats/updates?after=&current=` (`Store::chat_graph_updates`: the chats newer than
-  `after`, oldest first in batches with `more`, and the chats of `current` as they are now, since a chat stops being
-  current when a newer one replaces it); `is_news`/`apply_updates` merge them by chat ID and draw every row again from the
-  chats held (`chat_graph_layout::trace` follows each chat's lanes down the drawn cells and says which chat owns each join, so the
-  drawing colours each line by `chat_graph_state::edge_group`: the group that travels along it; chat dots are one grey and there is no group strip), and the view keeps what is on screen where it was (all unit-tested on the host, including that no chat
-  already drawn changes lane). `ChatGraphView` reads updates whenever `DataChanged` counts up (`refresh_when_changed`). The layout streams each chat to `sapling-renderdag`'s `GraphRowRenderer` and
-  reads that library's lane data (not its text output, whose glyphs can lose a line) into a grid of `Cell`s. A
-  cell holds separate joins (`vertical`, `horizontal`, `fork_left/right`, `merge_left/right`); the view draws
-  each as an SVG path next to the chat's label, and writes the joins onto the cell's `<g data-joins>`.
-  Lanes stay open for sources not yet loaded. An `IntersectionObserver` sentinel (`ui/sentinel.rs`, which owns the observer and its callback together and releases both on disconnect) loads the next older page,
-  and selecting a label opens that chat's history. `InspectSelection::Chats{chat}`
-  (`?inspect=chats&chat=`, opened by the GM history's "Show in graph" button) makes the graph load older pages one
-  after another until that chat is drawn, showing "Finding chat N: M chats loaded so far" with a Stop button, then scroll to
-  it and highlight it; a chat that is not in the graph is said not to be (`scripts/check_chat_graph.cjs` shortens the
-  pane and the pages so the search and the scroll are real). The layout's tests trace
-  the drawn lanes back into edges for hand-written and random graphs at several page sizes and require the
-  chats' exact sources with no line left over; `scripts/check_chat_graph.cjs` repeats that trace from the
-  page's own SVG against the server's real sources, checks each label is level with its dot, and saves
+  rule), into `graph_node`, `graph_column`, `graph_edge` and the R*Tree `graph_edge_span` (migration 0034). Nothing
+  placed is ever moved. `Store::open` runs `backfill_graph_layout` for chats made earlier.
+  `Store::chat_graph_window(viewer_id, world_id, request, limit)` (`store/graph_window.rs`, route
+  `GET /world/{id}/inspect/chats?around=|from=&limit=`) reads, in one transaction on one connection, consecutive rows
+  with their labels (`participants_by_chat`, `store/participants.rs`: closed chats count their recorded
+  `chat_participant` characters, current chats their group's) and every edge crossing them (through the spatial
+  index, ends in the window or not) as `ChatGraphWindow`; a request around a chat that is not in the graph is
+  answered with the newest rows and `missing_chat`. `ui/chat_graph.rs`'s `ChatGraphView` (the pane's `Chats`
+  selection, `?inspect=chats`; the pane only marks it, as for the agent list) holds a window of at most 150 rows in a
+  `chat_graph_state::ChatGraphState` (plain data: the one request on its way, which `finish` takes only if it is that
+  request, and `older_ask`, `newer_ask` and `refresh_ask`, each a window with a page more at one end, dropping rows at
+  the other) and draws it with `chat_graph_geometry::Drawing`: every chat's dot and every edge's straight pieces
+  (`strokes`, in the world's own coordinates, so a piece is the same in every window) as keyed SVG layers (vertical
+  lines, horizontal lines over background halos, junction ports, dots) beside keyed labels. The graph opens at the
+  newest chats, or around the chat of `?inspect=chats&chat=` (the GM history's "Show in graph") in one request however
+  far back it is; the top and bottom sentinels (`ui/sentinel.rs`) read a window with a page more; a change of game data
+  (`refresh_when_changed`) reads the window again, and `ui/refresh.rs`'s `anchored`/`keeping_view` keep what is on
+  screen where it was. Group colours are `chat_graph_state::edge_group` and `group_color`; chat dots are one grey.
+  Scalability is shown by counting: `reading_and_writing_the_graph_cost_the_same_in_a_short_history_and_a_long_one`
+  (SQLite instructions through sqlx's progress handler), `what_the_page_reads_and_draws_for_each_use_does_not_depend_on_the_length_of_the_history`
+  (requests, chats and edges received, rows created and removed) and `scripts/check_chat_graph_window.cjs`
+  (a 400-chat world: the window never passes 150 rows, a link makes one request, dots are where the server placed
+  them). `scripts/check_chat_graph.cjs` checks the drawing of the fixture's split against the real route and saves
   `target/tmp/chat-graph.png`.
   `store/chat_history.rs` reads a chat's history for Developer Mode in the form its kind of chat has: `Store::open_history`
   (`GET /world/{id}/inspect/history?chat=&entry=`) answers `HistoryWindow::Linear` for a player, NPC or role agent and

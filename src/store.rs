@@ -1,9 +1,10 @@
 mod authoring;
-mod chat_graph;
 mod chat_history;
 mod content;
 mod editing;
 mod generation;
+#[cfg(test)]
+mod graph_fixtures;
 mod graph_layout;
 mod graph_window;
 pub use graph_window::MAX_WINDOW_ROWS;
@@ -12,6 +13,7 @@ mod history_path;
 mod interaction_group;
 mod interruption;
 mod npc_responses;
+mod participants;
 mod prompt;
 mod reply;
 mod review;
@@ -6304,7 +6306,6 @@ pub(crate) async fn record_tool_batch_for_test(
 mod tests {
     use super::interaction_group::{Continuations, WorldInteractionGroup};
     use super::*;
-    use crate::inspection::ChatSource;
     use crate::llm::{Content, ToolCall};
     use crate::tools;
 
@@ -9920,20 +9921,35 @@ mod tests {
         assert_eq!(answered, Some(executions[0]));
 
         let graph = store
-            .chat_graph_page(owner.id, installed.world_id, None, None, 50)
+            .chat_graph_window(
+                owner.id,
+                installed.world_id,
+                crate::inspection::ChatGraphWindowRequest::Latest,
+                50,
+            )
             .await
             .unwrap();
-        let node = |chat_id: i64| {
+        let chat = |chat_id: i64| {
             graph
-                .nodes
+                .chats
                 .iter()
-                .find(|node| node.chat_id == chat_id)
+                .find(|chat| chat.chat_id == chat_id)
                 .unwrap_or_else(|| panic!("chat {chat_id} is in the graph: {graph:?}"))
         };
-        let source_node = node(gm_history.chat_id());
+        let continues = |chat_id: i64, source_chat_id: i64| {
+            graph
+                .edges
+                .iter()
+                .any(|edge| edge.chat_id == chat_id && edge.source_chat_id == source_chat_id)
+        };
+        let source = chat(gm_history.chat_id());
         assert!(
-            source_node.sources.is_empty() && !source_node.current,
-            "the closed source chat continues nothing and is no group's current chat: {source_node:?}"
+            !source.current
+                && graph
+                    .edges
+                    .iter()
+                    .all(|edge| edge.chat_id != source.chat_id),
+            "the closed source chat continues nothing and is no group's current chat: {source:?}"
         );
 
         for character_id in [installed.member.character_id, toma_id] {
@@ -9950,18 +9966,26 @@ mod tests {
                 gm_history.agent_id(),
                 "an group whose characters changed has a new GM agent"
             );
-            let new_node = node(gm.chat_id());
+            let new_chat = chat(gm.chat_id());
+            assert!(
+                continues(gm.chat_id(), gm_history.chat_id()),
+                "each resulting chat has an edge from the source"
+            );
+            let cut: i64 = sqlx::query_scalar(
+                "SELECT through_position FROM chat_source WHERE chat_id = ? AND source_chat_id = ?",
+            )
+            .bind(gm.chat_id())
+            .bind(gm_history.chat_id())
+            .fetch_one(&store.pool())
+            .await
+            .unwrap();
             assert_eq!(
-                new_node.sources,
-                vec![ChatSource {
-                    chat_id: gm_history.chat_id(),
-                    through_position: source_through_position
-                }],
+                cut, source_through_position,
                 "each resulting chat continues the exact source cut"
             );
             assert!(
-                new_node.current && new_node.interaction_group_id == interaction_group_id,
-                "the new chat is its group's current chat: {new_node:?}"
+                new_chat.current && new_chat.interaction_group_id == interaction_group_id,
+                "the new chat is its group's current chat: {new_chat:?}"
             );
         }
     }

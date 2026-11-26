@@ -1,20 +1,17 @@
-//! What Developer Mode's chat graph has loaded: the chats held so far, drawn newest first, the older page
-//! asked for, and how chats made since are merged in. Plain data with no browser or reactive types, so the
-//! rules can be tested on the host; `ui::chat_graph` only calls it.
+//! What Developer Mode's chat graph has loaded: a window of consecutive rows of the world's graph (positions are
+//! fixed on the server, so the same chat is in the same row and column in every window), the one request on its
+//! way, and which request scrolling, a change or a link makes next. Plain data with no browser or reactive types,
+//! so the rules can be tested on the host; `ui::chat_graph` only calls it. Every operation reads one window of at
+//! most [`WINDOW_ROWS`] rows, so its work does not grow with the history or with how far it was scrolled.
 
-use std::cmp::Reverse;
+use std::collections::HashSet;
 
-use crate::{
-    chat_graph_layout::{ChatGraphLayout, ChatGraphRow},
-    inspection::{ChatGraphNode, ChatGraphPage, ChatGraphUpdate, Participants},
-};
+use crate::inspection::{ChatGraphWindow, ChatGraphWindowRequest, Participants, WindowChat};
 
-/// One drawn chat and the group it belongs to.
-#[derive(Clone)]
-pub struct DrawnChat {
-    pub row: ChatGraphRow,
-    pub group_id: i64,
-}
+/// How many rows scrolling to an edge adds, and how many the graph opens with.
+pub const PAGE_ROWS: i64 = 50;
+/// The most rows held: the viewport and two pages each side. A page added at one edge drops as many at the other.
+pub const WINDOW_ROWS: i64 = 150;
 
 /// A group's colour, the same wherever the group appears: its lines and its junction blocks. Spread by multiplying by a number coprime with 360, so neighbouring ids differ.
 pub fn group_color(group_id: i64) -> String {
@@ -48,184 +45,237 @@ pub fn participants_label(participants: &Participants) -> String {
 }
 
 /// What the row of a chat says about it, beside the drawing: its group by the name the group had then.
-pub fn chat_label(node: &ChatGraphNode) -> String {
+pub fn chat_label(chat: &WindowChat) -> String {
     format!(
         "chat {}  {} (group {})  {}{}",
-        node.chat_id,
-        node.interaction_group_name,
-        node.interaction_group_id,
-        participants_label(&node.participants),
-        if node.current { "  (current)" } else { "" }
+        chat.chat_id,
+        chat.interaction_group_name,
+        chat.interaction_group_id,
+        participants_label(&chat.participants),
+        if chat.current { "  (current)" } else { "" }
     )
 }
 
-/// The older page asked for: where it continues from, in the snapshot it was asked in.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct OlderRequest {
-    pub snapshot: i64,
-    pub before: i64,
+/// One read of a window: what to ask the server for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ask {
+    pub request: ChatGraphWindowRequest,
+    pub limit: i64,
 }
 
-/// The graph as loaded so far. Chats are held newest first, and the drawing is made from them: an older page
-/// adds rows at the end, and chats made since are merged in above, which draws every row again from the chats
-/// held, since each row's lanes depend on the rows above it.
+impl Ask {
+    /// The query string of the window route.
+    pub fn query(&self) -> String {
+        let place = match self.request {
+            ChatGraphWindowRequest::Latest => String::new(),
+            ChatGraphWindowRequest::Around { chat_id } => format!("&around={chat_id}"),
+            ChatGraphWindowRequest::From { row } => format!("&from={row}"),
+        };
+        format!("limit={}{place}", self.limit)
+    }
+}
+
+/// What a window changed on the page: the chats and edges it drew that the window before did not have, and the
+/// ones it no longer has. A page that keeps what it can draws only the first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    pub requests: usize,
+    pub chats_received: usize,
+    pub edges_received: usize,
+    pub chats_created: usize,
+    pub chats_removed: usize,
+    pub edges_created: usize,
+    pub edges_removed: usize,
+}
+
+impl Work {
+    /// What was done since `before`, an earlier reading of the same counts.
+    pub fn since(self, before: Work) -> Work {
+        Work {
+            requests: self.requests - before.requests,
+            chats_received: self.chats_received - before.chats_received,
+            edges_received: self.edges_received - before.edges_received,
+            chats_created: self.chats_created - before.chats_created,
+            chats_removed: self.chats_removed - before.chats_removed,
+            edges_created: self.edges_created - before.edges_created,
+            edges_removed: self.edges_removed - before.edges_removed,
+        }
+    }
+}
+
+/// The window the graph shows and the request on its way.
+#[derive(Default)]
 pub struct ChatGraphState {
-    layout: ChatGraphLayout,
-    nodes: Vec<ChatGraphNode>,
-    pub rows: Vec<DrawnChat>,
-    pub snapshot: i64,
-    pub next_before: Option<i64>,
-    /// The older page on its way.
-    older: Option<OlderRequest>,
+    pub window: Option<ChatGraphWindow>,
+    /// The request on its way, by the number it was given.
+    in_flight: Option<u64>,
+    issued: u64,
+    work: Work,
 }
 
 impl ChatGraphState {
-    pub fn new(first: ChatGraphPage) -> Self {
-        let mut state = Self {
-            layout: ChatGraphLayout::new(),
-            nodes: Vec::new(),
-            rows: Vec::new(),
-            snapshot: first.snapshot,
-            next_before: None,
-            older: None,
-        };
-        state.add_page(first);
-        state
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    /// Whether the chat is drawn, which is so once the page that holds it has been added.
-    pub fn draws(&self, chat_id: i64) -> bool {
-        self.rows.iter().any(|drawn| drawn.row.chat_id == chat_id)
+    /// What to ask for when the graph opens: the chats around a linked chat, or the newest.
+    pub fn first_ask(linked_chat: Option<i64>) -> Ask {
+        Ask {
+            request: linked_chat.map_or(ChatGraphWindowRequest::Latest, |chat_id| {
+                ChatGraphWindowRequest::Around { chat_id }
+            }),
+            limit: PAGE_ROWS,
+        }
     }
 
-    /// Whether an older page is on its way.
-    pub fn loading(&self) -> bool {
-        self.older.is_some()
-    }
-
-    /// The older page to ask for now, which is then the one the graph waits for; `None` when there is no
-    /// older page or one is already on its way.
-    pub fn ask_older(&mut self) -> Option<OlderRequest> {
-        if self.loading() {
+    /// Start a request, which is then the only one whose reply is taken; none while one is on its way.
+    pub fn begin(&mut self) -> Option<u64> {
+        if self.in_flight.is_some() {
             return None;
         }
-        let request = OlderRequest {
-            snapshot: self.snapshot,
-            before: self.next_before?,
-        };
-        self.older = Some(request);
-        Some(request)
+        self.issued += 1;
+        self.in_flight = Some(self.issued);
+        self.work.requests += 1;
+        Some(self.issued)
     }
 
-    /// Give up on the older page on its way, after its request failed.
-    pub fn abandon_requests(&mut self) {
-        self.older = None;
+    /// Whether a request is on its way.
+    pub fn loading(&self) -> bool {
+        self.in_flight.is_some()
     }
 
-    /// Draw a page after the pages already drawn: pages arrive newest first, each chat after every chat
-    /// that continues it, which is the order the layout needs.
-    fn add_page(&mut self, page: ChatGraphPage) {
-        for node in page.nodes {
-            let drawn = self.draw(&node);
-            self.rows.push(drawn);
-            self.nodes.push(node);
-        }
-        self.next_before = page.next_before;
+    /// Give up on the request on its way, after it failed.
+    pub fn abandon(&mut self) {
+        self.in_flight = None;
     }
 
-    fn draw(&mut self, node: &ChatGraphNode) -> DrawnChat {
-        let sources: Vec<i64> = node.sources.iter().map(|source| source.chat_id).collect();
-        DrawnChat {
-            row: self.layout.push(node.chat_id, &sources, chat_label(node)),
-            group_id: node.interaction_group_id,
-        }
-    }
-
-    /// Add the older page that answers `request`; false, and nothing drawn, if it is not the request the
-    /// graph is waiting for.
-    pub fn add_older(&mut self, request: OlderRequest, page: ChatGraphPage) -> bool {
-        if self.older != Some(request) {
+    /// Take the reply to request `id` as the window; false, and nothing taken, if it is not the request on its way.
+    pub fn finish(&mut self, id: u64, window: ChatGraphWindow) -> bool {
+        if self.in_flight != Some(id) {
             return false;
         }
-        self.older = None;
-        self.add_page(page);
+        self.in_flight = None;
+        self.work.chats_received += window.chats.len();
+        self.work.edges_received += window.edges.len();
+        let (before_chats, before_edges) = self.keys();
+        let chats: HashSet<i64> = window.chats.iter().map(|chat| chat.chat_id).collect();
+        let edges: HashSet<(i64, i64)> = window
+            .edges
+            .iter()
+            .map(|edge| (edge.chat_id, edge.ordinal))
+            .collect();
+        self.work.chats_created += chats.difference(&before_chats).count();
+        self.work.chats_removed += before_chats.difference(&chats).count();
+        self.work.edges_created += edges.difference(&before_edges).count();
+        self.work.edges_removed += before_edges.difference(&edges).count();
+        self.window = Some(window);
         true
     }
 
-    /// The newest chat held, which the chats made since are asked for after; 0 when none is held.
-    pub fn newest(&self) -> i64 {
-        self.nodes.first().map_or(0, |node| node.chat_id)
-    }
-
-    /// The chats held that were current: the ones that can have stopped being so.
-    pub fn current_ids(&self) -> Vec<i64> {
-        self.nodes
-            .iter()
-            .filter(|node| node.current)
-            .map(|node| node.chat_id)
-            .collect()
-    }
-
-    fn holds(&self, chat_id: i64) -> bool {
-        self.nodes.iter().any(|node| node.chat_id == chat_id)
-    }
-
-    /// Whether `update` has anything the graph does not show, so that a reply with nothing new draws nothing.
-    pub fn is_news(&self, update: &ChatGraphUpdate) -> bool {
-        update.newer.iter().any(|node| !self.holds(node.chat_id))
-            || update.current.iter().any(|fresh| {
-                self.nodes
+    fn keys(&self) -> (HashSet<i64>, HashSet<(i64, i64)>) {
+        match &self.window {
+            Some(window) => (
+                window.chats.iter().map(|chat| chat.chat_id).collect(),
+                window
+                    .edges
                     .iter()
-                    .find(|held| held.chat_id == fresh.chat_id)
-                    .is_some_and(|held| held != fresh)
-            })
+                    .map(|edge| (edge.chat_id, edge.ordinal))
+                    .collect(),
+            ),
+            None => Default::default(),
+        }
     }
 
-    /// Merge in the chats made since and the new state of the chats held, drawing every row again from the
-    /// chats held. A chat held already is not added twice.
-    pub fn apply_updates(&mut self, update: ChatGraphUpdate) {
-        for fresh in update.current {
-            if let Some(held) = self
-                .nodes
-                .iter_mut()
-                .find(|held| held.chat_id == fresh.chat_id)
-            {
-                *held = fresh;
-            }
-        }
-        let mut newer: Vec<ChatGraphNode> = update
-            .newer
-            .into_iter()
-            .filter(|node| !self.holds(node.chat_id))
-            .collect();
-        newer.sort_by_key(|node| Reverse(node.chat_id));
-        self.nodes.splice(0..0, newer);
+    /// What the graph has done so far.
+    pub fn work(&self) -> Work {
+        self.work
+    }
 
-        self.layout = ChatGraphLayout::new();
-        let nodes = std::mem::take(&mut self.nodes);
-        self.rows = nodes.iter().map(|node| self.draw(node)).collect();
-        self.nodes = nodes;
+    /// Whether the chat is in the window.
+    pub fn draws(&self, chat_id: i64) -> bool {
+        self.window
+            .as_ref()
+            .is_some_and(|window| window.chats.iter().any(|chat| chat.chat_id == chat_id))
+    }
+
+    /// Whether the window ends at the world's newest chat, so chats made from now on are the next rows.
+    pub fn at_newest(&self) -> bool {
+        self.window.as_ref().is_some_and(|window| {
+            window
+                .latest_row
+                .is_none_or(|latest| window.end_row > latest)
+        })
+    }
+
+    /// Whether older rows exist.
+    pub fn has_older(&self) -> bool {
+        self.window
+            .as_ref()
+            .is_some_and(|window| window.first_row > 0)
+    }
+
+    /// The window with a page more of the older rows, dropping the newest rows if it would pass [`WINDOW_ROWS`].
+    pub fn older_ask(&self) -> Option<Ask> {
+        let window = self.window.as_ref().filter(|window| window.first_row > 0)?;
+        let from = (window.first_row - PAGE_ROWS).max(0);
+        Some(Ask {
+            request: ChatGraphWindowRequest::From { row: from },
+            limit: (window.end_row - from).min(WINDOW_ROWS),
+        })
+    }
+
+    /// The window with a page more of the newer rows, dropping the oldest rows if it would pass [`WINDOW_ROWS`].
+    pub fn newer_ask(&self) -> Option<Ask> {
+        let window = self.window.as_ref().filter(|_| !self.at_newest())?;
+        let end = (window.end_row + PAGE_ROWS).min(window.latest_row? + 1);
+        let from = window.first_row.max(end - WINDOW_ROWS);
+        Some(Ask {
+            request: ChatGraphWindowRequest::From { row: from },
+            limit: end - from,
+        })
+    }
+
+    /// The window read again after a change. One that does not end at the newest chat is read as it was. One that
+    /// does grows by up to a page, so the chats made since are added at the end, and once it is full slides to the
+    /// newest rows, so the oldest drop off the start.
+    pub fn refresh_ask(&self) -> Ask {
+        let Some(window) = &self.window else {
+            return Self::first_ask(None);
+        };
+        let rows = (window.end_row - window.first_row).clamp(1, WINDOW_ROWS);
+        let from = ChatGraphWindowRequest::From {
+            row: window.first_row,
+        };
+        match (self.at_newest(), rows >= WINDOW_ROWS) {
+            (false, _) => Ask {
+                request: from,
+                limit: rows,
+            },
+            (true, true) => Ask {
+                request: ChatGraphWindowRequest::Latest,
+                limit: WINDOW_ROWS,
+            },
+            (true, false) => Ask {
+                request: from,
+                limit: (rows + PAGE_ROWS).min(WINDOW_ROWS),
+            },
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inspection::{ChatSource, Participants};
+    use crate::inspection::{WindowChat, WindowEdge};
 
-    fn node(chat_id: i64, group: i64, sources: &[i64]) -> ChatGraphNode {
-        ChatGraphNode {
+    fn chat(chat_id: i64, row: i64) -> WindowChat {
+        WindowChat {
             chat_id,
-            interaction_group_id: group,
+            row,
+            column: 0,
+            interaction_group_id: 1,
             interaction_group_name: "player side".to_string(),
             current: false,
-            sources: sources
-                .iter()
-                .map(|&chat_id| ChatSource {
-                    chat_id,
-                    through_position: 0,
-                })
-                .collect(),
             participants: Participants {
                 players: 1,
                 total: 2,
@@ -233,196 +283,184 @@ mod tests {
         }
     }
 
-    fn page(snapshot: i64, nodes: Vec<ChatGraphNode>, next_before: Option<i64>) -> ChatGraphPage {
-        ChatGraphPage {
-            snapshot,
-            nodes,
-            next_before,
+    /// A world of `rows` chats in a chain; the window of rows `first..end` of it.
+    fn window(first: i64, end: i64, rows: i64) -> ChatGraphWindow {
+        ChatGraphWindow {
+            first_row: first,
+            end_row: end,
+            latest_row: Some(rows - 1),
+            width: 1,
+            missing_chat: None,
+            chats: (first..end).map(|row| chat(100 + row, row)).collect(),
+            edges: (first.max(1)..end)
+                .map(|row| WindowEdge {
+                    chat_id: 100 + row,
+                    ordinal: 0,
+                    source_chat_id: 99 + row,
+                    source_row: row - 1,
+                    source_column: 0,
+                    chat_row: row,
+                    chat_column: 0,
+                    rail: 0,
+                    group_id: 1,
+                })
+                .collect(),
         }
     }
 
-    fn update(newer: Vec<ChatGraphNode>, current: Vec<ChatGraphNode>) -> ChatGraphUpdate {
-        ChatGraphUpdate {
-            newer,
-            more: false,
-            current,
-        }
-    }
-
-    fn chat_ids(state: &ChatGraphState) -> Vec<i64> {
-        state.rows.iter().map(|drawn| drawn.row.chat_id).collect()
-    }
-
-    /// The column of each chat's node in the drawing.
-    fn columns(state: &ChatGraphState) -> Vec<(i64, usize)> {
+    fn open(first: i64, end: i64, rows: i64) -> ChatGraphState {
+        let mut state = ChatGraphState::new();
+        let id = state.begin().unwrap();
+        assert!(state.finish(id, window(first, end, rows)));
         state
-            .rows
-            .iter()
-            .map(|drawn| {
-                let column = drawn.row.lines[0].iter().position(|cell| cell.node);
-                (drawn.row.chat_id, column.expect("a row has its node"))
-            })
-            .collect()
     }
 
     #[test]
-    fn older_pages_are_drawn_after_the_pages_already_drawn() {
-        let mut state = ChatGraphState::new(page(9, vec![node(9, 1, &[5])], Some(9)));
-        assert_eq!(state.next_before, Some(9));
-        let request = state.ask_older().unwrap();
-        assert!(state.loading());
+    fn one_request_is_on_its_way_at_a_time_and_only_its_reply_is_taken() {
+        let mut state = ChatGraphState::new();
+        let id = state.begin().unwrap();
+        assert!(state.loading() && state.begin().is_none());
         assert!(
-            state.ask_older().is_none(),
-            "one older page at a time is asked for"
+            !state.finish(id + 1, window(0, 10, 100)),
+            "a reply to a request that was not made"
         );
-        assert!(state.add_older(request, page(9, vec![node(5, 1, &[])], None)));
-        assert!(!state.loading());
-        assert_eq!(chat_ids(&state), [9, 5]);
-        assert_eq!(state.next_before, None);
+        assert!(state.window.is_none());
+        assert!(state.finish(id, window(0, 10, 100)));
         assert!(
-            state.ask_older().is_none(),
-            "nothing is older than the oldest"
+            !state.finish(id, window(0, 20, 100)),
+            "a reply to a request already answered"
         );
-    }
-
-    #[test]
-    fn only_the_older_page_asked_for_is_drawn() {
-        let mut state = ChatGraphState::new(page(9, vec![node(9, 1, &[5])], Some(9)));
-        let request = state.ask_older().unwrap();
-        let other = OlderRequest {
-            before: 4,
-            ..request
-        };
-        assert!(!state.add_older(other, page(9, vec![node(3, 1, &[])], None)));
-        assert_eq!(chat_ids(&state), [9]);
-    }
-
-    #[test]
-    fn a_failed_request_ends_the_wait_so_paging_can_ask_again() {
-        let mut state = ChatGraphState::new(page(9, vec![node(9, 1, &[5])], Some(9)));
-        state.ask_older().unwrap();
-        state.abandon_requests();
-        assert!(!state.loading());
-        assert!(state.ask_older().is_some());
-    }
-
-    #[test]
-    fn a_chat_is_drawn_once_the_page_that_holds_it_is_added() {
-        let mut state = ChatGraphState::new(page(9, vec![node(9, 1, &[5])], Some(9)));
-        assert!(state.draws(9) && !state.draws(5));
-        let request = state.ask_older().unwrap();
-        state.add_older(request, page(9, vec![node(5, 1, &[])], None));
-        assert!(state.draws(5));
+        assert_eq!(state.window.as_ref().unwrap().end_row, 10);
+        let id = state.begin().unwrap();
+        state.abandon();
         assert!(
-            !state.draws(4),
-            "a chat that is not in the graph is never drawn"
+            !state.loading() && !state.finish(id, window(0, 20, 100)),
+            "a failed request's late reply is dropped"
         );
+        assert!(state.begin().is_some(), "and the next can be asked for");
     }
 
     #[test]
-    fn chats_made_since_are_drawn_above_and_the_chats_held_keep_their_lanes() {
-        // A chain, and a branch: 9 continues 5, and 8 also continues 5 in another lane.
-        let held = vec![node(9, 1, &[5]), node(8, 2, &[5]), node(5, 1, &[])];
-        let mut state = ChatGraphState::new(page(9, held, None));
-        let before = columns(&state);
-
-        // Two chats made since arrive oldest first: 10 continues 9, and 11 continues 10.
-        state.apply_updates(update(
-            vec![node(10, 1, &[9]), node(11, 1, &[10])],
-            Vec::new(),
-        ));
-        assert_eq!(chat_ids(&state), [11, 10, 9, 8, 5], "newest first");
-        assert_eq!(state.newest(), 11);
-        let after: Vec<(i64, usize)> = columns(&state)
-            .into_iter()
-            .filter(|(chat, _)| before.iter().any(|(held, _)| held == chat))
-            .collect();
-        assert_eq!(after, before, "no chat already drawn moved to another lane");
-    }
-
-    #[test]
-    fn a_chat_that_merges_two_branches_held_moves_no_chat_already_drawn() {
-        // Two long branches from one chat, side by side, then a chat that continues both.
-        let held = vec![
-            node(9, 1, &[7]),
-            node(8, 2, &[6]),
-            node(7, 1, &[5]),
-            node(6, 2, &[5]),
-            node(5, 1, &[]),
-        ];
-        let mut state = ChatGraphState::new(page(9, held, None));
-        let before = columns(&state);
-        state.apply_updates(update(vec![node(10, 3, &[9, 8])], Vec::new()));
-        let after: Vec<(i64, usize)> = columns(&state)
-            .into_iter()
-            .filter(|(chat, _)| *chat != 10)
-            .collect();
+    fn the_graph_opens_at_the_newest_or_around_a_linked_chat() {
+        assert_eq!(ChatGraphState::first_ask(None).query(), "limit=50");
         assert_eq!(
-            after, before,
-            "the merge is drawn above without moving what is below it"
+            ChatGraphState::first_ask(Some(7)).query(),
+            "limit=50&around=7"
         );
     }
 
     #[test]
-    fn a_chat_held_already_is_not_added_twice_and_a_reply_with_nothing_new_is_not_news() {
-        let mut state = ChatGraphState::new(page(9, vec![node(9, 1, &[5]), node(5, 1, &[])], None));
-        let nothing = update(vec![node(9, 1, &[5])], vec![node(5, 1, &[])]);
-        assert!(!state.is_news(&nothing), "what is held, as it is held");
-        state.apply_updates(nothing);
-        assert_eq!(chat_ids(&state), [9, 5]);
-        assert!(!state.is_news(&update(Vec::new(), Vec::new())));
-        assert!(state.is_news(&update(vec![node(10, 1, &[9])], Vec::new())));
-    }
-
-    #[test]
-    fn a_chat_that_stops_being_current_is_drawn_so() {
-        let mut head = node(9, 1, &[]);
-        head.current = true;
-        let mut state = ChatGraphState::new(page(9, vec![head.clone()], None));
-        assert_eq!(state.current_ids(), [9]);
-        assert!(state.rows[0].row.label.contains("(current)"));
-
-        let mut closed = head;
-        closed.current = false;
-        closed.participants = Participants {
-            players: 0,
-            total: 3,
-        };
-        let replaced = update(Vec::new(), vec![closed]);
-        assert!(state.is_news(&replaced));
-        state.apply_updates(replaced);
-        assert!(!state.rows[0].row.label.contains("(current)"));
-        assert!(
-            state.rows[0]
-                .row
-                .label
-                .contains("3 characters: 0 PCs, 3 NPCs")
+    fn scrolling_up_adds_a_page_until_the_window_is_full_then_slides_it() {
+        let mut state = open(900, 950, 1000);
+        let mut firsts = Vec::new();
+        for _ in 0..4 {
+            let ask = state.older_ask().unwrap();
+            let ChatGraphWindowRequest::From { row } = ask.request else {
+                panic!("a window from a row");
+            };
+            let end = (row + ask.limit).min(1000);
+            let id = state.begin().unwrap();
+            assert!(state.finish(id, window(row, end, 1000)));
+            let held = state.window.as_ref().unwrap();
+            firsts.push((held.first_row, held.end_row));
+        }
+        assert_eq!(firsts, [(850, 950), (800, 950), (750, 900), (700, 850)]);
+        let work = state.work();
+        assert_eq!(
+            work.chats_created - 50,
+            4 * 50,
+            "each page creates one page of rows"
         );
-        assert!(state.current_ids().is_empty());
+        assert_eq!(
+            work.chats_removed, 100,
+            "and once full drops one page at the other end"
+        );
     }
 
     #[test]
-    fn an_older_page_asked_for_is_still_drawn_after_chats_made_since_were_added() {
-        let mut state = ChatGraphState::new(page(9, vec![node(9, 1, &[5])], Some(9)));
-        let request = state.ask_older().unwrap();
-        state.apply_updates(update(vec![node(10, 1, &[9])], Vec::new()));
-        assert!(state.add_older(request, page(9, vec![node(5, 1, &[])], None)));
-        assert_eq!(chat_ids(&state), [10, 9, 5]);
+    fn scrolling_down_from_a_jump_slides_the_other_way_and_the_last_page_ends_at_the_newest() {
+        let mut state = open(400, 450, 460);
+        let ask = state.newer_ask().unwrap();
+        assert_eq!(ask.request, ChatGraphWindowRequest::From { row: 400 });
+        assert_eq!(ask.limit, 60, "a page more, up to the newest row");
+        assert!(!state.at_newest());
+        let id = state.begin().unwrap();
+        state.finish(id, window(400, 460, 460));
+        assert!(state.at_newest() && state.newer_ask().is_none());
+        // A window already full slides: its oldest rows drop.
+        let state = open(100, 250, 1000);
+        let ask = state.newer_ask().unwrap();
+        assert_eq!(
+            (ask.request, ask.limit),
+            (ChatGraphWindowRequest::From { row: 150 }, 150)
+        );
+    }
+
+    #[test]
+    fn a_change_reads_the_same_rows_or_grows_and_then_slides_at_the_newest() {
+        let state = open(0, 50, 1000);
+        assert_eq!(
+            state.refresh_ask(),
+            Ask {
+                request: ChatGraphWindowRequest::From { row: 0 },
+                limit: 50
+            }
+        );
+        let state = open(950, 1000, 1000);
+        assert_eq!(
+            state.refresh_ask(),
+            Ask {
+                request: ChatGraphWindowRequest::From { row: 950 },
+                limit: 100
+            },
+            "a window at the newest chat grows by a page to add what was made"
+        );
+        let state = open(850, 1000, 1000);
+        assert_eq!(
+            state.refresh_ask(),
+            Ask {
+                request: ChatGraphWindowRequest::Latest,
+                limit: 150
+            },
+            "a full window slides to the newest"
+        );
+        assert_eq!(ChatGraphState::new().refresh_ask().query(), "limit=50");
+    }
+
+    #[test]
+    fn the_oldest_has_no_older_ask_and_the_first_window_of_a_new_world_ends_at_its_newest() {
+        let state = open(0, 50, 50);
+        assert!(state.older_ask().is_none() && !state.has_older() && state.at_newest());
+        let mut empty = ChatGraphState::new();
+        let id = empty.begin().unwrap();
+        empty.finish(
+            id,
+            ChatGraphWindow {
+                first_row: 0,
+                end_row: 0,
+                latest_row: None,
+                width: 0,
+                missing_chat: None,
+                chats: Vec::new(),
+                edges: Vec::new(),
+            },
+        );
+        assert!(empty.at_newest() && empty.older_ask().is_none() && empty.newer_ask().is_none());
     }
 
     #[test]
     fn labels_say_the_group_the_players_and_whether_current() {
-        let mut one = node(4, 2, &[]);
+        let mut one = chat(4, 0);
         one.current = true;
         assert_eq!(
             chat_label(&one),
-            "chat 4  player side (group 2)  2 characters: 1 PC, 1 NPC  (current)"
+            "chat 4  player side (group 1)  2 characters: 1 PC, 1 NPC  (current)"
         );
         one.current = false;
         one.participants.players = 2;
         assert_eq!(
             chat_label(&one),
-            "chat 4  player side (group 2)  2 characters: 2 PCs, 0 NPCs"
+            "chat 4  player side (group 1)  2 characters: 2 PCs, 0 NPCs"
         );
     }
 

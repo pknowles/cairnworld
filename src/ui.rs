@@ -19,9 +19,9 @@ pub use world_page::{InvitationLive, LandingWorlds, WorldPageLive};
 #[cfg(feature = "hydrate")]
 use {
     crate::inspection::{
-        AgentInfo, ChatGraphPage, ChatTurnInspection, ChatTurnNode, Content, GameObject,
-        HistoryWindow, MessageContent, MessageOrigin, RecordedAction, RecordedInference,
-        RecordedOutcome, Request, Response, Role, ToolCall, WorldObjects,
+        AgentInfo, ChatTurnInspection, ChatTurnNode, Content, GameObject, HistoryWindow,
+        MessageContent, MessageOrigin, RecordedAction, RecordedInference, RecordedOutcome, Request,
+        Response, Role, ToolCall, WorldObjects,
     },
     std::{cell::RefCell, rc::Rc},
     wasm_bindgen::{JsCast, JsValue, closure::Closure},
@@ -405,7 +405,8 @@ enum InspectData {
     },
     /// The agent list is the one the whole pane shares, kept up to date as agents are made.
     Agents,
-    Chats(ChatGraphPage),
+    /// The chat graph reads its own windows, as the agent list reads its own agents.
+    Chats,
     Objects(WorldObjects),
 }
 
@@ -670,12 +671,7 @@ fn fetch_selection(
             },
             state.error,
         ),
-        InspectSelection::Chats { .. } => fetch_json(
-            format!("/world/{world_id}/inspect/chats"),
-            "chat graph",
-            move |page| apply(InspectData::Chats(page)),
-            state.error,
-        ),
+        InspectSelection::Chats { .. } => apply(InspectData::Chats),
         InspectSelection::Objects { object_type, id } => fetch_json(
             format!(
                 "/world/{world_id}/inspect/objects{}",
@@ -707,10 +703,8 @@ fn changed_matches(
         }
         InspectData::Inference(inference) => inference_id == Some(inference.id),
         // These read what is new themselves when game data changes (DevEvent::DataChanged).
-        InspectData::History { .. } | InspectData::Agents => false,
+        InspectData::History { .. } | InspectData::Agents | InspectData::Chats => false,
         InspectData::Objects(_) => false,
-        // New chats do not move a graph that is partly drawn; its Refresh button starts a new snapshot.
-        InspectData::Chats(_) => false,
     }
 }
 
@@ -1226,8 +1220,8 @@ fn inspect_pane(
                         Some(InspectData::Agents) => view! {
                             <AgentsList agents selection/>
                         }.into_any(),
-                        Some(InspectData::Chats(page)) => view! {
-                            <chat_graph::ChatGraphView world_id initial=page selection changed=data_changes/>
+                        Some(InspectData::Chats) => view! {
+                            <chat_graph::ChatGraphView world_id selection changed=data_changes/>
                         }.into_any(),
                         Some(InspectData::Objects(objects)) => view! {
                             <ObjectsView world_id initial=objects selection changed=data_changes/>

@@ -1,13 +1,21 @@
 # GM chat graph: incremental layout, scrolling and direct navigation
 
-Status 2026-11-25: step 1 of the implementation order is done and committed (placement rule,
-migration 0034, writer integration, startup backfill, the window read and its route, with tests; browser still on the
-old paging API). Not done: step 2 (the bounded browser view and removal of the old paging path) and the acceptance
-table's large-fixture rows (10k/100k/300k chats, sustained load, browser bounds, latency). Measured so far: reading
-a window and appending a chat each cost within 1.3x the SQLite instructions on 3000 chats as on 300
-(`reading_and_writing_the_graph_cost_the_same_in_a_short_history_and_a_long_one`). Differences from this plan: a
-window returns each edge's endpoints and rail, and the client builds the route (`chat_graph_geometry::route`) and
-lets the SVG view clip it, rather than the server sending clipped paths.
+Status 2026-11-26: steps 1 and 2 of the implementation order are done and committed: the placement rule, migration 0034,
+writer integration, startup backfill, the window read and route, and the browser view that uses only it (the old
+paging API, the Sapling layout and its dependency are removed). Checked: the full gate, including
+`scripts/check_chat_graph.cjs` (the drawing against the real route), `scripts/check_chat_graph_window.cjs` (a
+400-chat world: the window never passes 150 rows, a link makes one request, dots are where the server placed
+them, what was on screen stays put) and two counting tests. Not done, so this plan is not complete:
+- The acceptance table's large-fixture rows: 10k/100k/300k chats, sustained live load, 100-window browser
+  traversal, latency distributions, backfill time. The counting tests compare 300/500 chats with 3000 only.
+- The socket race fix (one `DataChanged` on activation, subscribe before the access snapshot), and `ResyncRequired`
+  and reconnect invalidating the graph's window.
+- Saving the chat and pixel offset for back-navigation.
+- The window is a fixed 150 rows with pages of 50, not computed from the viewport, and there is no prefetch.
+- A window returns each edge's endpoints and rail and the client builds the route and lets the SVG clip it, not
+  server-clipped paths.
+- A group's line colour uses the group's current successor counts, so it can change when a later chat continues
+  an old one; its route never moves.
 
 Pending implementation and verification. This is the authoritative graph recipe
 for `gm-per-group.md`. Gameplay and continuous message-history traversal remain
