@@ -49,7 +49,38 @@ async function replyInLongChat() {
   await post("finish", { inference_id, content: "Live reply." });
 }
 
+// The page requests the list makes, and when none is on its way.
+const earlierPage = /\/inspect\/history\/linear\?after=/;
+const pageRequests = [];
+const inflight = new Set();
+let idle = null;
+const done = request => {
+  inflight.delete(request);
+  if (inflight.size === 0 && idle) {
+    idle();
+    idle = null;
+  }
+};
+
 checkBrowser(server, async (tab, port) => {
+  tab.on("request", request => {
+    if (earlierPage.test(request.url())) {
+      inflight.add(request);
+      pageRequests.push(request.url());
+    }
+  });
+  tab.on("requestfinished", done);
+  tab.on("requestfailed", done);
+  // Nothing is left to load by itself: no page request is on its way, and none started in the two frames after the
+  // last one ended, which is when an intersection of the list's end with the pane is reported.
+  const settled = async () => {
+    for (;;) {
+      if (inflight.size > 0) await new Promise(resolve => { idle = resolve; });
+      await tab.evaluate(() => new Promise(requestAnimationFrame));
+      await tab.evaluate(() => new Promise(requestAnimationFrame));
+      if (inflight.size === 0) return;
+    }
+  };
   const middle = fixture.long_message_ids[69];
   await tab.goto(`http://127.0.0.1:${port}/?inspect=history&chat=${fixture.long_chat_id}&entry=${middle}`);
   const row = tab.locator(`#history-entry-${middle}`);
@@ -65,7 +96,6 @@ checkBrowser(server, async (tab, port) => {
   // request is held until the row has been measured, so the measurement is of the row before any rows arrive.
   const aside = tab.locator("aside").first();
   let count = await tab.locator(ROWS).count();
-  const earlierPage = /\/inspect\/history\/linear\?after=/;
   let hold;
   const requested = new Promise(resolve => { hold = resolve; });
   await tab.route(earlierPage, route => {
@@ -107,13 +137,12 @@ checkBrowser(server, async (tab, port) => {
   const lastId = fixture.long_message_ids[129];
   await tab.goto(`http://127.0.0.1:${port}/?inspect=history&chat=${fixture.long_chat_id}&entry=${lastId}`);
   await tab.locator(`#history-entry-${lastId}`).waitFor();
-  const pageRequests = [];
-  tab.on("request", request => { if (/\/inspect\/history\/linear\?after=/.test(request.url())) pageRequests.push(request.url()); });
-  count = await tab.locator(ROWS).count();
+  // Opened at the last entry the list is one row, which does not fill the pane, so the pane loads the page above by
+  // itself; what the page does after that is only measured once nothing is left to load.
+  await settled();
+  pageRequests.length = 0;
   await aside.evaluate(element => { element.scrollTop = 0; });
-  await tab.waitForFunction(({ selector, count }) => document.querySelectorAll(selector).length > count, { selector: ROWS, count });
-  await tab.evaluate(() => new Promise(requestAnimationFrame));
-  await tab.evaluate(() => new Promise(requestAnimationFrame));
+  await settled();
   const loaded = await lines(tab);
   const requestsAtSnapshot = pageRequests.length;
   assert.ok(loaded[0] > 1 && loaded.at(-1) === 130, "a page above the opened entry is loaded");
