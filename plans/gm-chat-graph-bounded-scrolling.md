@@ -1,5 +1,14 @@
 # GM chat graph: incremental layout, scrolling and direct navigation
 
+Status 2026-11-25: step 1 of the implementation order is done and committed (placement rule,
+migration 0034, writer integration, startup backfill, the window read and its route, with tests; browser still on the
+old paging API). Not done: step 2 (the bounded browser view and removal of the old paging path) and the acceptance
+table's large-fixture rows (10k/100k/300k chats, sustained load, browser bounds, latency). Measured so far: reading
+a window and appending a chat each cost within 1.3x the SQLite instructions on 3000 chats as on 300
+(`reading_and_writing_the_graph_cost_the_same_in_a_short_history_and_a_long_one`). Differences from this plan: a
+window returns each edge's endpoints and rail, and the client builds the route (`chat_graph_geometry::route`) and
+lets the SVG view clip it, rather than the server sending clipped paths.
+
 Pending implementation and verification. This is the authoritative graph recipe
 for `gm-per-group.md`. Gameplay and continuous message-history traversal remain
 independent. Follow `AGENTS.md`'s implementation loop and pre-commit self-review,

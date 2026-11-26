@@ -488,6 +488,60 @@ pub struct ChatGraphUpdate {
     pub current: Vec<ChatGraphNode>,
 }
 
+/// What the browser asks for of the chat graph: the newest chats, the chats around one, or the chats from a row.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub enum ChatGraphWindowRequest {
+    Latest,
+    Around { chat_id: i64 },
+    From { row: i64 },
+}
+
+/// A window of the world's GM chat graph: consecutive rows, oldest first, with where each chat is drawn and every
+/// edge that crosses the window, including edges with neither end in it. Positions are fixed when a chat is made,
+/// so the same chat is in the same row and column in every window.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ChatGraphWindow {
+    /// The first row of the window and the row after its last.
+    pub first_row: i64,
+    pub end_row: i64,
+    /// The world's newest row, or none while it has no GM chat.
+    pub latest_row: Option<i64>,
+    /// How many columns the world's graph uses, which is the width of the drawing.
+    pub width: i64,
+    pub chats: Vec<WindowChat>,
+    pub edges: Vec<WindowEdge>,
+}
+
+/// A chat in a window: where it is drawn and what its label says.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct WindowChat {
+    pub chat_id: i64,
+    pub row: i64,
+    pub column: i64,
+    pub interaction_group_id: i64,
+    /// The group's name when this chat ended, or its name now while the chat is current.
+    pub interaction_group_name: String,
+    /// True while the group still uses this chat.
+    pub current: bool,
+    /// Who was in the chat: recorded when it closed, or the group's characters while it is current.
+    pub participants: Participants,
+}
+
+/// The line from a chat to one of the older chats it continues: it leaves the source, runs down `rail` and
+/// arrives at the chat. `group_id` is the group the line is drawn in.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct WindowEdge {
+    pub chat_id: i64,
+    pub ordinal: i64,
+    pub source_chat_id: i64,
+    pub source_row: i64,
+    pub source_column: i64,
+    pub chat_row: i64,
+    pub chat_column: i64,
+    pub rail: i64,
+    pub group_id: i64,
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Participants {
     /// Characters whose role is player character (PC); the rest of `total` are NPCs. A player, like an NPC's

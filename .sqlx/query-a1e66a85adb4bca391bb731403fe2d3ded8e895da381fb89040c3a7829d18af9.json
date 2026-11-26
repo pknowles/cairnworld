@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MAX(row_no) AS \"latest?: i64\" FROM graph_node WHERE world_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "latest?: i64",
+        "ordinal": 0,
+        "type_info": "Null"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "a1e66a85adb4bca391bb731403fe2d3ded8e895da381fb89040c3a7829d18af9"
+}
