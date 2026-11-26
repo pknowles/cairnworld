@@ -4,6 +4,9 @@ mod chat_history;
 mod content;
 mod editing;
 mod generation;
+mod graph_layout;
+mod graph_window;
+pub use graph_window::MAX_WINDOW_ROWS;
 mod history;
 mod history_path;
 mod interaction_group;
@@ -1258,6 +1261,7 @@ impl Store {
             .run(&pool)
             .await
             .context("running database migrations")?;
+        Self::backfill_graph_layout(&pool).await?;
         Ok(Self { pool, changes })
     }
 
@@ -1360,15 +1364,27 @@ impl Store {
     /// "Live inspection protocol". A single query keeps membership and mode
     /// authoritative from one source rather than caching either half.
     pub async fn access_for(&self, viewer_id: i64, world_id: i64) -> Result<Access> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .context("acquiring a connection to check inspection access")?;
+        Self::access_on(&mut connection, viewer_id, world_id).await
+    }
+
+    /// `access_for` on a connection the caller already holds, so a read that checks access and then reads in one
+    /// transaction never asks the one-connection pool for a second connection.
+    pub(super) async fn access_on(
+        connection: &mut SqliteConnection,
+        viewer_id: i64,
+        world_id: i64,
+    ) -> Result<Access> {
         let row = sqlx::query_scalar!(
-            "SELECT world.developer_mode AS \"developer_mode: bool\" FROM world_member \
-             JOIN world ON world.id = world_member.world_id \
-             WHERE world_member.world_id = ? AND world_member.user_id = ? \
-               AND world_member.access = 'active'",
+            "SELECT world.developer_mode AS \"developer_mode: bool\" FROM world_member              JOIN world ON world.id = world_member.world_id              WHERE world_member.world_id = ? AND world_member.user_id = ?                AND world_member.access = 'active'",
             world_id,
             viewer_id,
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(connection)
         .await
         .with_context(|| format!("checking inspection access for user {viewer_id}"))?;
         Ok(match row {
@@ -1389,8 +1405,12 @@ impl Store {
     /// before any data query runs.
     async fn inspecting(&self, viewer_id: i64, world_id: i64) -> Result<()> {
         let access = self.access_for(viewer_id, world_id).await?;
-        // One combined check and one message: a non-member must not learn
-        // whether the world exists or what its developer-mode state is.
+        Self::ensure_inspecting(access, viewer_id, world_id)
+    }
+
+    /// One combined check and one message: a non-member must not learn whether the world exists or what its
+    /// developer-mode state is.
+    fn ensure_inspecting(access: Access, viewer_id: i64, world_id: i64) -> Result<()> {
         ensure!(
             access.active_member && access.developer_mode,
             "user {viewer_id} cannot inspect world {world_id}: not an active member, or developer mode is off"

@@ -350,6 +350,7 @@ impl Store {
     }
 
     /// The chat belongs to the interaction group, whose GM is its agent while the interaction group points at it.
+    /// It is then a GM chat, so it takes its fixed place in the world's chat graph.
     pub(super) async fn attach_chat(
         transaction: &mut Transaction<'_, Sqlite>,
         chat_id: i64,
@@ -365,7 +366,7 @@ impl Store {
         .with_context(|| {
             format!("giving chat {chat_id} to interaction group {interaction_group_id}")
         })?;
-        Ok(())
+        Self::position_chat(transaction, chat_id).await
     }
 
     /// Create an interaction group whose chat continues the given parents, sharing the given world and

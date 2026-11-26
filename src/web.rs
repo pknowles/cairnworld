@@ -33,7 +33,7 @@ use tower_sessions_sqlx_store::{SqliteStore, sqlx::SqlitePool};
 
 use crate::{
     game::Game,
-    inspection::{ObjectType, WorldObjectCursor},
+    inspection::{ChatGraphWindowRequest, ObjectType, WorldObjectCursor},
     llm::Backend,
     mistralrs_backend::MistralRsBackend,
     scenario::Scenario,
@@ -277,6 +277,10 @@ fn router(app: App, sessions: SqliteStore, secure_cookies: bool) -> Router {
         .route(
             "/world/{world_id}/inspect/chats/updates",
             get(inspect_chat_graph_updates),
+        )
+        .route(
+            "/world/{world_id}/inspect/chats/window",
+            get(inspect_chat_graph_window),
         )
         .route("/world/{world_id}/inspect/history", get(inspect_history))
         .route(
@@ -942,6 +946,15 @@ struct ChatGraphQuery {
     limit: Option<i64>,
 }
 
+/// A window of the chat graph: the newest rows, the rows around the chat `around`, or the rows from `from`; never
+/// both of those. `limit` is how many rows, 50 if absent.
+#[derive(Deserialize)]
+struct ChatGraphWindowQuery {
+    around: Option<i64>,
+    from: Option<i64>,
+    limit: Option<i64>,
+}
+
 /// What the graph a browser holds is missing: the chats made after `after`, and the chats of `current` (IDs
 /// separated by commas) as they are now.
 #[derive(Deserialize)]
@@ -1103,6 +1116,38 @@ async fn inspect_chat_graph(
                 page.before,
                 page_limit(page.limit),
             )
+            .await?,
+    ))
+}
+
+/// A window of the chat graph with every edge that crosses it, read directly wherever it is.
+async fn inspect_chat_graph_window(
+    State(app): State<App>,
+    session: Session,
+    Path(world_id): Path<i64>,
+    Query(query): Query<ChatGraphWindowQuery>,
+) -> Result<impl IntoResponse, WebError> {
+    let viewer = session_user(&app.store, &session).await?;
+    let request = match (query.around, query.from) {
+        (Some(_), Some(_)) => {
+            return Err(WebError::bad_request(
+                "a graph window is around a chat or from a row, not both",
+            ));
+        }
+        (Some(chat_id), None) => ChatGraphWindowRequest::Around { chat_id },
+        (None, Some(row)) => ChatGraphWindowRequest::From { row },
+        (None, None) => ChatGraphWindowRequest::Latest,
+    };
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=crate::store::MAX_WINDOW_ROWS).contains(&limit) {
+        return Err(WebError::bad_request(format!(
+            "a graph window holds 1 to {} rows, not {limit}",
+            crate::store::MAX_WINDOW_ROWS
+        )));
+    }
+    Ok(Json(
+        app.store
+            .chat_graph_window(viewer.id, world_id, request, limit)
             .await?,
     ))
 }

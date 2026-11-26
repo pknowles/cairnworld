@@ -346,6 +346,16 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   (message, summary activation, or an inference that is not in the chat). A failed inference resolves its own
   real `inference.id` (not the `history_entry.id` primary key its row shares) as the ID a browser
   inference-view link must name.
+  Fixed graph positions (the browser does not use them yet; `ui/chat_graph.rs` still draws the pages below):
+  `attach_chat` calls `Store::position_chat` (`store/graph_layout.rs`) in the writer's transaction, which gives each GM
+  chat the next row of its world and a column, and each source edge a rail, by `chat_graph_geometry::place` (the
+  rule, with `route` for an edge's corners), into `graph_node`, `graph_column`, `graph_edge` and the R*Tree
+  `graph_edge_span` (migration 0034). Nothing placed is ever moved. `Store::open` runs `backfill_graph_layout` for
+  chats made earlier. `Store::chat_graph_window(viewer_id, world_id, request, limit)` (`store/graph_window.rs`,
+  route `GET /world/{id}/inspect/chats/window?around=|from=&limit=`) reads, in one transaction on one connection,
+  consecutive rows with their labels and every edge crossing them (through the spatial index, ends in the window
+  or not) as `ChatGraphWindow`. Tests count SQLite instructions with sqlx's progress handler
+  (`reading_and_writing_the_graph_cost_the_same_in_a_short_history_and_a_long_one`).
   `Store::chat_graph_page(viewer_id, world_id, snapshot, before, limit)` (`store/chat_graph.rs`, route
   `GET /world/{id}/inspect/chats`) pages the world's GM chats newest first by keyset on the chat ID
   under a snapshot (the newest GM chat when the view opened): `ChatGraphPage{snapshot, nodes:

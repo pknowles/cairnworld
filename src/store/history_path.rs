@@ -431,7 +431,12 @@ impl Store {
 
     async fn with_participants(&self, edges: Vec<(i64, i64)>) -> Result<Vec<Neighbour>> {
         let ids: Vec<i64> = edges.iter().map(|(chat_id, _)| *chat_id).collect();
-        let participants = self.participants_by_chat(&ids).await?;
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .context("acquiring a connection to count the characters of chats")?;
+        let participants = Self::participants_by_chat(&mut connection, &ids).await?;
         Ok(edges
             .into_iter()
             .map(|(chat_id, through_position)| Neighbour {
