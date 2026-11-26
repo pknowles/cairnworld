@@ -821,8 +821,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   and `next_due_work` orders the clocks of a group in Rust: an ended activity is resolved, and an
   idle NPC is asked what it would like to do (`Store::begin_npc_turn`, a response collection with no
   message to answer and the NPC as its one candidate, so the response steps decide and execute it).
-  `DecisionClaim::unprompted` makes `npc.what_to_do` the last message the NPC reads and fails the
-  turn if the model calls `do_nothing`; a failed turn ends the NPC's turn (`Store::end_failed_npc_turns`).
+  `DecisionClaim::unprompted` makes `npc.what_to_do` the last message the NPC reads. If the model
+  calls `do_nothing` its result is the error `npc.cannot_do_nothing` (`Store::reject_npc_decision`) and
+  it is asked again in the same turn; the third `do_nothing` fails the turn, which ends the NPC's turn
+  (`Store::end_failed_npc_turns`).
   Idle NPCs hold time back only in a group with an active player. An approved short action uses the
   character's move (a `move`) or its action (anything else but `ask_gm`), once each per ten seconds
   (`CharacterClock::ready_after_using`); one already used is refused with the time it is ready. `end_turn` (`[shared_tools.end_turn]`, not a GM-judged action) calls

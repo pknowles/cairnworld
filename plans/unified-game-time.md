@@ -162,13 +162,16 @@ something reads it.
    response is pending: it is asked "What would you like to do?" and its background decides. An idle
    NPC then holds time back like an idle player; ties go to activity ends, then players, then NPCs.
    The user (2026-11-24): `do_nothing` is only an answer to an event, so when asked what to do it is
-   a failure in tests; in production the failed turn ends the NPC's turn so time moves on (to
-   confirm with the user). A character moves once and acts once per ten seconds (user,
+   an error returned to the NPC, which is asked again (user, 2026-11-26); three in a row fail the
+   turn, which ends the NPC's turn so time moves on. A character moves once and acts once per ten seconds (user,
    2026-11-24: any action but a move is an action; to pick something up in combat it gives up its
    attack), and `end_turn` or `wait` passes the rest. Speech is not yet counted against the action
    (shelved). Idle NPCs take turns only in a group with an active player, or a world with no player
-   would run its NPCs forever. Open: the test scene (Mara and an injured Toma) invites speech, and
-   with it every seed spoke first; try a scene that does not (user, 2026-11-24).
+   would run its NPCs forever. Measured with Mara given a goal (fetch a cart half an hour away,
+   Toma removed): 8 of 8 seeds spoke first (to the players, about the errand), then 7 of 8 acted on it
+   (`attempt`, `move`, `wait`, `ask_gm`) within four decisions; none passed time or did nothing. Not
+   yet shown: a goal that takes her away for a long time ends in a long activity for an NPC (user,
+   2026-11-26: out of combat an NPC must be able to spend longer on a task).
 4. Multiple generic AddEffect/RemoveEffect records, with timed GM resolution through
    the same due-work step. Explore an indefinite version using lasting injury cases;
    its representation does not require another user decision before proceeding.
