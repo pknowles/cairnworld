@@ -15,8 +15,9 @@ with progress. Remaining: see Open items.
 Not done, as of 2026-11-23. Everything else in this plan is implemented and checked in a real browser.
 
 - Required: implement [GM chat graph: bounded scrolling and direct navigation](gm-chat-graph-bounded-scrolling.md).
-  The measured quadratic browser work and prefix walk to a distant chat fail the user's requirement;
-  fixing them is not an optional optimisation. The measurements below describe the current defect.
+  The measured quadratic browser work and prefix walk in the committed baseline fail the user's requirement;
+  fixing them is not an optional optimisation. The replacement plan maps the current uncommitted window
+  improvements to the remaining work; those improvements are not yet verified completion.
 - The evidence for each Verification row was checked on 2026-11-24 (table at the end of this plan); its Gap column
   lists what is not covered: seam cases with summaries, failed inferences and equal text, line colours across page
   edges in a browser, a merge arrow's drawn direction, and the older game tests' assertions not re-read.
@@ -180,7 +181,7 @@ the verified source/API evidence and the trade-offs.
 
 ### Graph pages and layout
 
-- Append each new chat's position, routed edges and affected column/degree
+- Append each new chat's position, routed edges and affected column-use
   records in its existing creation transaction. Existing positions/routes are
   immutable. No per-change full index rebuild, background rebuild queue,
   renderer checkpoint or browser topology replay is part of the recipe.
