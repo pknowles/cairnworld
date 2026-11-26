@@ -167,11 +167,13 @@ something reads it.
    2026-11-24: any action but a move is an action; to pick something up in combat it gives up its
    attack), and `end_turn` or `wait` passes the rest. Speech is not yet counted against the action
    (shelved). Idle NPCs take turns only in a group with an active player, or a world with no player
-   would run its NPCs forever. Measured with Mara given a goal (fetch a cart half an hour away,
-   Toma removed): 8 of 8 seeds spoke first (to the players, about the errand), then 7 of 8 acted on it
-   (`attempt`, `move`, `wait`, `ask_gm`) within four decisions; none passed time or did nothing. Not
-   yet shown: a goal that takes her away for a long time ends in a long activity for an NPC (user,
-   2026-11-26: out of combat an NPC must be able to spend longer on a task).
+   would run its NPCs forever. Real-model scene (user, 2026-11-26: NPCs need a goal): Mara, alone with two
+   players, motive to fetch a cart half an hour away. Told only the goal she spoke first in 8 of 8 seeds,
+   which is what a person does before leaving; with that talk already in her history as GM narration her
+   first call was the `move` in 8 of 8 (a first version of that line said "agree to wait here" and
+   5 of 8 chose `wait`; Mara's and the hut's text naming a character who is not there also muddled it).
+   Not yet shown: that her long move becomes a long activity for an NPC (user, 2026-11-26: out of combat
+   an NPC must be able to spend longer on a task).
 4. Multiple generic AddEffect/RemoveEffect records, with timed GM resolution through
    the same due-work step. Explore an indefinite version using lasting injury cases;
    its representation does not require another user decision before proceeding.

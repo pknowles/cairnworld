@@ -912,6 +912,26 @@ impl Store {
             .context("committing a rejected NPC decision")
     }
 
+    /// Test setup: something an NPC was told before its first decision, stored as the GM's
+    /// narration to it is.
+    #[cfg(test)]
+    pub(crate) async fn seed_npc_narration(&self, character_id: i64, text: &str) -> Result<()> {
+        let chat = self.npc_chat(character_id).await?;
+        let mut transaction = self.pool.begin().await?;
+        Self::insert_message(
+            &mut transaction,
+            chat.chat_id,
+            &Message::text(crate::llm::Role::Narration, text),
+            None,
+            None,
+            None,
+            crate::inspection::MessageOrigin::Conversation,
+        )
+        .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
     /// The history an NPC reads and writes.
     pub async fn npc_chat(&self, character_id: i64) -> Result<AgentChat> {
         let mut transaction = self
