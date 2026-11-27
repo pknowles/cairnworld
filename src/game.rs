@@ -1541,6 +1541,11 @@ where
     }
 }
 
+// `attempt` is not an action in the game. It is one tool definition that carries the real
+// actions (look, investigate, open, gesture: `AttemptKind`) as a `kind` argument, purely so
+// the model sees one short definition instead of four near-identical ones (four tools cost
+// 21% more NPC tool text). The game actions are the kinds; the GM reads the kind, and
+// nothing in Rust branches on `attempt` as a thing to do.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AttemptAction {
@@ -1559,6 +1564,7 @@ enum AttemptKind {
     Look,
     Investigate,
     Open,
+    Gesture,
 }
 
 // Wait, rest or otherwise spend a stretch of time. Once the GM approves it the character is
@@ -6243,7 +6249,8 @@ mod tests {
             "the GM never asked a character whether to intervene"
         );
         // What each asked character answered, from the call recorded in its
-        // settled decision: exactly one of do_nothing, say or whisper.
+        // settled decision: do_nothing, or the action they intervene with (speak, or a
+        // gesture through attempt).
         let answers: Vec<String> = sqlx::query_scalar(
             "SELECT json_extract(value, '$.name') FROM agent_turn \
              JOIN npc_agent ON npc_agent.agent_id = agent_turn.agent_id \
@@ -6261,7 +6268,7 @@ mod tests {
             !answers.is_empty()
                 && answers
                     .iter()
-                    .all(|answer| matches!(answer.as_str(), "do_nothing" | "speak")),
+                    .all(|answer| matches!(answer.as_str(), "do_nothing" | "speak" | "attempt")),
             "no asked character gave a valid answer: {answers:?}"
         );
         let undecided: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pending_action")
@@ -10339,7 +10346,7 @@ mod tests {
     async fn each_attempt_kind_reaches_the_gm_with_its_kind_and_is_resolved_like_any_action() {
         let scene = speech_scene().await;
         // An ask is a question to the GM, judged in its own request.
-        let kinds = ["look", "investigate", "open"];
+        let kinds = ["look", "investigate", "open", "gesture"];
         let approved_before: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM action WHERE approved = 1")
                 .fetch_one(&scene.store.pool())
@@ -10392,7 +10399,7 @@ mod tests {
             .fetch_one(&scene.store.pool())
             .await
             .unwrap();
-        assert_eq!(approved - approved_before, 3);
+        assert_eq!(approved - approved_before, 4);
         assert!(failed_chat_turns(&scene).await.is_empty());
     }
 
@@ -15318,6 +15325,16 @@ mod tests {
                 Some(("kind", "investigate")),
             ),
             ("Open the rear window.", "attempt", Some(("kind", "open"))),
+            (
+                "Look at the rear window.",
+                "attempt",
+                Some(("kind", "look")),
+            ),
+            (
+                "Nod to Toma without a word.",
+                "attempt",
+                Some(("kind", "gesture")),
+            ),
             ("Ask the GM what the hut is built from.", "ask_gm", None),
             (
                 "Quietly tell Toma only that I will help him.",

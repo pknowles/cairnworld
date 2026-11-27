@@ -133,7 +133,7 @@ something reads it.
       proposing an action (the busy refusal is a tool rejection, which an NPC proposal
       never goes through): while busy an NPC is offered only speech, `ask_gm` and `end_turn`
       (done).
-   c. GM-assigned durations (done): `attempt` (look, investigate, open), `move` and `take` are
+   c. GM-assigned durations (done): `attempt` (look, investigate, open, gesture), `move` and `take` are
       approved with a duration chosen by the GM, as declared ("require the GM to return how
       much time"; "for Move, the GM adds the duration"; the user added `take`, 2026-11-18).
       `approve_action` and `approve_move` each require `seconds`, described as "60 is a minute,
