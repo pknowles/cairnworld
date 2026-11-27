@@ -364,7 +364,18 @@ turn). The real-model check (`the_gm_keeps_each_side_private_after_a_merge`, in 
 "merge privacy") passes, and a scripted test checks the cut. Narration to several characters
 still relies on the GM's recipients; only the answers to asks are cut this way.
 
-## The player's agent answers as the character it was asked about (fixed)
+## The player's agent answers as the character it was asked about (open again)
+
+Measured again 2026-11-27 (20 seeds of the 6 lines): 20 wrong of 120, all on the two questions to
+characters ("Mara, why did you hire me?" 9 of 20, "Toma, are you badly hurt?" 11 of 20). The
+scene's `npcs` list gives each character's description, so the model answers from it. Stating
+"Other characters reply for themselves": 17 wrong (no effect). Replacing "The player types what
+{character} does or says" with "Whatever the player types is what {character} says or does": 14
+wrong; Mara's line 0 of 20, Toma's 14 of 20 (answers as Toma, or `ask_gm` about his condition).
+The second wording is in `prompts.toml`. Still open: the Toma line, which fails the real-model
+suite about half of the time. Not tried: how the player's typed line is framed in the user message.
+
+Earlier record:
 
 The scenario "player speech" typed lines such as "Mara, why did you hire me?" and the agent
 called `speak` with `Mara says: "Because …"`, putting words in the NPC's mouth. The scenario's
