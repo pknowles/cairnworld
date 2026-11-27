@@ -6028,6 +6028,12 @@ mod tests {
         )
         .await;
         scenario(
+            "effect ends",
+            120,
+            real_model_gm_resolves_an_ended_effect(&model),
+        )
+        .await;
+        scenario(
             "activity replaced",
             120,
             real_model_gm_resolves_a_replaced_activity(&model),
@@ -6869,6 +6875,115 @@ mod tests {
         assert_no_rejected_output(&store).await;
         game.shutdown().await.unwrap();
         tool
+    }
+
+    /// The real GM is asked about an effect it gave a character that has now ended, as the
+    /// world worker presents it: it must answer with a narrate tool and no turn may fail.
+    /// `CAIRNWORLD_REPEATS` runs it again with another seed each time.
+    async fn real_model_gm_resolves_an_ended_effect(model: &DeviceModel) {
+        let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
+        let (_, _, _, limits) = model.parts();
+        let mut chose = Vec::new();
+        for repeat in 0..repeats {
+            let sampling = Sampling {
+                seed: model.sampling.seed.map(|seed| seed + repeat),
+                ..model.sampling.clone()
+            };
+            let (game, store, _db, first, second) =
+                named_two_player_game(SharedModel(Arc::clone(&model.backend)), limits, sampling)
+                    .await;
+            let hurt = store.player_actor(&first).await.unwrap().character_id();
+            let other = store.player_actor(&second).await.unwrap().character_id();
+            // The effect was given by an earlier GM call, which the store keeps as its source.
+            let earlier = store
+                .begin_chat_turn(first.world_id, "earlier GM turn")
+                .await
+                .unwrap();
+            let source = crate::store::record_tool_call_for_test(
+                &store,
+                store.agent_chat(first.agent_id).await.unwrap(),
+                Some(earlier.id),
+                "add-1",
+                "add_effect",
+                "{}",
+            )
+            .await;
+            store
+                .add_effect(hurt, "a twisted ankle from the fall", Some(600), source)
+                .await
+                .unwrap();
+            set_ready_times(&store, hurt, 3600).await;
+            set_ready_times(&store, other, 3600).await;
+            set_npc_ready_times(&store, 3600).await;
+            let_presence_handlers_run(&game, &first).await;
+            let mut finished = 0;
+            for _ in 0..2400 {
+                finished = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM chat_turn WHERE trigger = 'effect ends' AND finished_at IS NOT NULL",
+                )
+                .fetch_one(&store.pool())
+                .await
+                .unwrap();
+                if finished == 1 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            assert_eq!(finished, 1, "the GM turn for the ended effect finished");
+            let failed: Vec<String> =
+                sqlx::query_scalar("SELECT error FROM chat_turn WHERE error IS NOT NULL")
+                    .fetch_all(&store.pool())
+                    .await
+                    .unwrap();
+            assert!(failed.is_empty(), "no turn failed: {failed:?}");
+            let inference: i64 = sqlx::query_scalar(
+                "SELECT inference.id FROM inference \
+                 JOIN chat_turn ON chat_turn.id = inference.chat_turn_id \
+                 WHERE chat_turn.trigger = 'effect ends' ORDER BY inference.id LIMIT 1",
+            )
+            .fetch_one(&store.pool())
+            .await
+            .unwrap();
+            let answered = format!(
+                "{:?}",
+                store
+                    .reconstruct_inference(inference)
+                    .await
+                    .unwrap()
+                    .outcome
+            );
+            println!("GM EFFECT #{repeat}: {answered}");
+            let tool = [
+                "narrate_nothing",
+                "narrate_group",
+                "narrate_actor_and_others",
+                "narrate_characters",
+                "add_effect",
+            ]
+            .into_iter()
+            .find(|name| answered.contains(name))
+            .unwrap_or("none")
+            .to_string();
+            assert_no_rejected_output(&store).await;
+            game.shutdown().await.unwrap();
+            chose.push(tool);
+        }
+        println!("GM EFFECT runs={repeats} chose={chose:?}");
+        assert!(
+            chose.iter().all(|tool| tool != "none"),
+            "the GM answered every ended effect with a narrate tool or a follow-up effect: {chose:?}"
+        );
+    }
+
+    /// Alone, to measure with `CAIRNWORLD_REPEATS`.
+    #[tokio::test]
+    #[ignore = "needs a CUDA GPU"]
+    async fn the_gm_resolves_an_ended_effect() {
+        let model = DeviceModel::load().await;
+        real_model_gm_resolves_an_ended_effect(&model).await;
     }
 
     /// The real model is asked what Mara would like to do, with both players waiting: she must
@@ -8799,6 +8914,222 @@ mod tests {
                 .iter()
                 .any(|text| text.contains("a weariness behind")),
             "the GM then narrates the result"
+        );
+        assert!(failed_chat_turns(&scene).await.is_empty());
+    }
+
+    async fn effects_of(store: &Store, character_id: i64) -> Vec<(i64, String, Option<i64>)> {
+        sqlx::query_as(
+            "SELECT id, description, ends FROM character_effect WHERE character_id = ? ORDER BY id",
+        )
+        .bind(character_id)
+        .fetch_all(&store.pool())
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_effect_the_gm_adds_ends_in_the_characters_time_and_the_gm_resolves_it() {
+        let scene = speech_scene().await;
+        let hurt = scene
+            .store
+            .player_actor(&scene.first)
+            .await
+            .unwrap()
+            .character_id();
+        let other = scene
+            .store
+            .player_actor(&scene.second)
+            .await
+            .unwrap()
+            .character_id();
+        // The end of an activity gives the character an effect from its own time, 60.
+        insert_activity(&scene.store, hurt, 0, 60).await;
+        set_ready_times(&scene.store, other, 100_000).await;
+        set_npc_ready_times(&scene.store, 100_000).await;
+        scene.responses.lock().unwrap().extend([
+            tool_call(
+                "add_effect",
+                serde_json::json!({
+                    "character_id": hurt,
+                    "description": "a swollen ankle",
+                    "seconds": 300,
+                }),
+            ),
+            narrate("The climb leaves an ankle swollen."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+        let_turns_finish(&scene, "activity ends", 1).await;
+        assert_eq!(
+            effects_of(&scene.store, hurt).await,
+            [(1, "a swollen ankle".to_string(), Some(360))]
+        );
+        // The player is idle at 60, earlier than the effect's end, so the effect waits.
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM chat_turn WHERE trigger = 'effect ends'"
+            )
+            .fetch_one(&scene.store.pool())
+            .await
+            .unwrap(),
+            0
+        );
+
+        // Once the player's own time has passed the end, the GM is asked about the effect.
+        set_ready_times(&scene.store, hurt, 1000).await;
+        scene.responses.lock().unwrap().extend([
+            narrate("The ankle has mended."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+        let_turns_finish(&scene, "effect ends", 1).await;
+
+        assert!(effects_of(&scene.store, hurt).await.is_empty());
+        let asked = scene
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|request| format!("{:?}", request.messages.last()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            asked.contains("effect (a swollen ankle) began at 00:01:00 and ended at 00:06:00"),
+            "the GM is told which effect ended and when: {asked}"
+        );
+        assert!(
+            narrated_to_npc(&scene.store, "Toma")
+                .await
+                .iter()
+                .any(|text| text.contains("The ankle has mended.")),
+            "the GM narrates the result to the group"
+        );
+        assert!(failed_chat_turns(&scene).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_effect_whose_resolution_fails_is_kept_and_not_asked_about_again() {
+        let scene = speech_scene().await;
+        let hurt = scene
+            .store
+            .player_actor(&scene.first)
+            .await
+            .unwrap()
+            .character_id();
+        let other = scene
+            .store
+            .player_actor(&scene.second)
+            .await
+            .unwrap()
+            .character_id();
+        insert_activity(&scene.store, hurt, 0, 60).await;
+        set_ready_times(&scene.store, other, 100_000).await;
+        set_npc_ready_times(&scene.store, 100_000).await;
+        scene.responses.lock().unwrap().extend([
+            tool_call(
+                "add_effect",
+                serde_json::json!({
+                    "character_id": hurt,
+                    "description": "a swollen ankle",
+                    "seconds": 300,
+                }),
+            ),
+            narrate("The climb leaves an ankle swollen."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+        let_turns_finish(&scene, "activity ends", 1).await;
+
+        // The GM has nothing scripted to answer with, so the turn that resolves the effect fails.
+        set_ready_times(&scene.store, hurt, 1000).await;
+        let_turns_finish(&scene, "effect ends", 1).await;
+        let_presence_handlers_run(&scene.game, &scene.first).await;
+        wait_for_npc_work(&scene).await;
+
+        assert_eq!(
+            effects_of(&scene.store, hurt).await,
+            [(1, "a swollen ankle".to_string(), Some(360))],
+            "the effect is not lost with the failed turn"
+        );
+        assert_eq!(
+            failed_chat_turns(&scene).await.len(),
+            1,
+            "the failure is visible, and the effect is not asked about a second time"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM chat_turn WHERE trigger = 'effect ends'"
+            )
+            .fetch_one(&scene.store.pool())
+            .await
+            .unwrap(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lasting_effect_stays_until_the_gm_removes_it_and_effects_are_independent() {
+        let scene = speech_scene().await;
+        let hurt = scene
+            .store
+            .player_actor(&scene.first)
+            .await
+            .unwrap()
+            .character_id();
+        let other = scene
+            .store
+            .player_actor(&scene.second)
+            .await
+            .unwrap()
+            .character_id();
+        insert_activity(&scene.store, hurt, 0, 60).await;
+        set_ready_times(&scene.store, other, 100_000).await;
+        set_npc_ready_times(&scene.store, 100_000).await;
+        let add = |description: &str, seconds: Option<i64>| {
+            let mut arguments =
+                serde_json::json!({"character_id": hurt, "description": description});
+            if let Some(seconds) = seconds {
+                arguments["seconds"] = seconds.into();
+            }
+            tool_call("add_effect", arguments)
+        };
+        scene.responses.lock().unwrap().extend([
+            add("a scar across the cheek", None),
+            add("dazed", Some(30)),
+            // The second effect is the one removed; the scar remains.
+            tool_call(
+                "remove_effect",
+                serde_json::json!({"character_id": hurt, "effect_id": 2}),
+            ),
+            // An effect the character does not have is refused.
+            tool_call(
+                "remove_effect",
+                serde_json::json!({"character_id": hurt, "effect_id": 9}),
+            ),
+            narrate("A scar is left."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+        let_turns_finish(&scene, "activity ends", 1).await;
+
+        assert_eq!(
+            effects_of(&scene.store, hurt).await,
+            [(1, "a scar across the cheek".to_string(), None)]
+        );
+        // The player's time passes any amount; a lasting effect is never resolved by time.
+        set_ready_times(&scene.store, hurt, 1_000_000).await;
+        let_presence_handlers_run(&scene.game, &scene.first).await;
+        wait_for_npc_work(&scene).await;
+        assert_eq!(effects_of(&scene.store, hurt).await.len(), 1);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM chat_turn WHERE trigger = 'effect ends'"
+            )
+            .fetch_one(&scene.store.pool())
+            .await
+            .unwrap(),
+            0
         );
         assert!(failed_chat_turns(&scene).await.is_empty());
     }
@@ -14865,7 +15196,7 @@ mod tests {
             .collect();
         assert_eq!(
             counts,
-            [("GM", 14), ("player", 8), ("asked player", 7), ("NPC", 8)]
+            [("GM", 16), ("player", 8), ("asked player", 7), ("NPC", 8)]
         );
     }
 

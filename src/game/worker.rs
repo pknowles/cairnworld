@@ -29,6 +29,8 @@ enum Automatic {
     Npc(NpcResponseStep),
     /// The end of a character's long activity, or a check on its way, has come: this character's.
     ActivityDue(i64),
+    /// One of this character's effects has ended.
+    EffectDue(i64),
     /// An idle NPC takes a turn of its own.
     NpcTurn(i64),
     /// The GM replaced a running activity of this character: it is resolved and the
@@ -97,6 +99,7 @@ impl NextWork {
                 .or(activity_replaced.map(Automatic::ActivityReplaced))
                 .or(due.map(|due| match due {
                     DueWork::Activity(character_id) => Automatic::ActivityDue(character_id),
+                    DueWork::Effect(character_id) => Automatic::EffectDue(character_id),
                     DueWork::NpcTurn(character_id) => Automatic::NpcTurn(character_id),
                 }))
                 .or(generation.map(Automatic::Generation)),
@@ -252,6 +255,12 @@ where
                 let result = self.resolve_due_activity(state.id, character_id).await;
                 log_failure(state.id, &result, || {
                     format!("resolving character {character_id}'s activity that came due")
+                });
+            }
+            Work::Automatic(Automatic::EffectDue(character_id)) => {
+                let result = self.resolve_ended_effect(state.id, character_id).await;
+                log_failure(state.id, &result, || {
+                    format!("resolving character {character_id}'s effect that ended")
                 });
             }
             Work::Automatic(Automatic::ActivityReplaced(character_id)) => {

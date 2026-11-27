@@ -22,13 +22,16 @@ pub struct Activity {
 }
 
 /// Everything that says when a character next needs the world: its two short-action ready
-/// times and, while it is busy, the end of its activity and the next check on it. No other time
-/// is stored; every time a character has is computed here.
+/// times and, while it is busy, the end of its activity and the next check on it, and when its
+/// first effect ends. No other time is stored; every time a character has is computed here.
 #[derive(Clone, Copy)]
 pub struct CharacterClock {
     pub move_ready: i64,
     pub action_ready: i64,
     pub activity: Option<ActivityClock>,
+    /// When its earliest effect that ends does. An effect does not change the character's own
+    /// time; the world resolves it when the group's time reaches it.
+    pub effect_ends: Option<i64>,
 }
 
 /// The times of a character's current activity that decide when the world looks at it.
@@ -96,6 +99,8 @@ impl CharacterClock {
 pub enum DueWork {
     /// Its activity has ended or reached a check.
     Activity(i64),
+    /// One of its effects has ended.
+    Effect(i64),
     /// It is an idle NPC whose time is the earliest, so it takes a turn of its own.
     NpcTurn(i64),
 }
@@ -103,7 +108,7 @@ pub enum DueWork {
 impl DueWork {
     fn character_id(self) -> i64 {
         match self {
-            Self::Activity(id) | Self::NpcTurn(id) => id,
+            Self::Activity(id) | Self::Effect(id) | Self::NpcTurn(id) => id,
         }
     }
 }
@@ -154,7 +159,7 @@ impl Store {
         character_id: i64,
     ) -> Result<CharacterClock> {
         let row = sqlx::query!(
-            "SELECT character.move_ready, character.action_ready,                     activity.ends AS \"activity_ends?: i64\", wake.at AS \"check_at?: i64\"              FROM character              LEFT JOIN character_activity AS activity ON activity.character_id = character.id              LEFT JOIN activity_check AS wake ON wake.character_id = character.id              WHERE character.id = ?",
+            "SELECT character.move_ready, character.action_ready,                     activity.ends AS \"activity_ends?: i64\", wake.at AS \"check_at?: i64\",                     (SELECT MIN(ends) FROM character_effect WHERE character_id = character.id AND asked = 0) AS \"effect_ends?: i64\"              FROM character              LEFT JOIN character_activity AS activity ON activity.character_id = character.id              LEFT JOIN activity_check AS wake ON wake.character_id = character.id              WHERE character.id = ?",
             character_id,
         )
         .fetch_optional(connection)
@@ -168,6 +173,7 @@ impl Store {
                 ends,
                 check: row.check_at,
             }),
+            effect_ends: row.effect_ends,
         })
     }
 
@@ -418,7 +424,8 @@ impl Store {
     /// has a hand raised. Within an interaction group the earliest wake-up goes first, whether a
     /// busy character's check or end or an idle character's own time: an activity's is resolved
     /// and an idle NPC's takes its turn, while an idle player earlier than everything else is
-    /// waited for. Ties go to activities, then players, then NPCs, then the lower character id.
+    /// waited for. An effect's end counts the same way, whether or not the character is busy. Ties
+    /// go to activities, then effects, then players, then NPCs, then the lower character id.
     /// Idle NPCs hold time back, and take turns, only where a player is, and not while a
     /// response to something they perceived is still open.
     pub async fn next_due_work(
@@ -427,12 +434,13 @@ impl Store {
         held_interaction_groups: &[i64],
     ) -> Result<Option<DueWork>> {
         const ACTIVITY: u8 = 0;
-        const IDLE_PLAYER: u8 = 1;
-        const IDLE_NPC: u8 = 2;
+        const EFFECT: u8 = 1;
+        const IDLE_PLAYER: u8 = 2;
+        const IDLE_NPC: u8 = 3;
         let held = serde_json::to_string(held_interaction_groups)
             .context("encoding held interaction groups")?;
         let members = sqlx::query!(
-            "SELECT member.interaction_group_id AS \"interaction_group_id!: i64\",                     character.id AS \"character_id!: i64\",                     character.move_ready, character.action_ready,                     activity.ends AS \"activity_ends?: i64\", wake.at AS \"check_at?: i64\",                     character.role = 'npc' AS \"npc!: bool\",                     EXISTS (SELECT 1 FROM npc_response_collection                             WHERE npc_response_collection.interaction_group_id = grp.id                               AND npc_response_collection.state IN ('collecting', 'selected', 'executing')) AS \"open_response!: bool\",                     EXISTS (SELECT 1 FROM player_character                             JOIN world_member ON world_member.id = player_character.member_id                             WHERE player_character.character_id = character.id                               AND world_member.access = 'active') AS \"active_player!: bool\"              FROM character_interaction_group AS member              JOIN interaction_group AS grp ON grp.id = member.interaction_group_id              JOIN character ON character.id = member.character_id              LEFT JOIN character_activity AS activity ON activity.character_id = character.id              LEFT JOIN activity_check AS wake ON wake.character_id = character.id              WHERE grp.world_id = ?1 AND grp.retired_at IS NULL AND character.deleted = 0                AND grp.id NOT IN (SELECT value FROM json_each(?2))",
+            "SELECT member.interaction_group_id AS \"interaction_group_id!: i64\",                     character.id AS \"character_id!: i64\",                     character.move_ready, character.action_ready,                     activity.ends AS \"activity_ends?: i64\", wake.at AS \"check_at?: i64\",                     (SELECT MIN(ends) FROM character_effect WHERE character_id = character.id AND asked = 0) AS \"effect_ends?: i64\",                     character.role = 'npc' AS \"npc!: bool\",                     EXISTS (SELECT 1 FROM npc_response_collection                             WHERE npc_response_collection.interaction_group_id = grp.id                               AND npc_response_collection.state IN ('collecting', 'selected', 'executing')) AS \"open_response!: bool\",                     EXISTS (SELECT 1 FROM player_character                             JOIN world_member ON world_member.id = player_character.member_id                             WHERE player_character.character_id = character.id                               AND world_member.access = 'active') AS \"active_player!: bool\"              FROM character_interaction_group AS member              JOIN interaction_group AS grp ON grp.id = member.interaction_group_id              JOIN character ON character.id = member.character_id              LEFT JOIN character_activity AS activity ON activity.character_id = character.id              LEFT JOIN activity_check AS wake ON wake.character_id = character.id              WHERE grp.world_id = ?1 AND grp.retired_at IS NULL AND character.deleted = 0                AND grp.id NOT IN (SELECT value FROM json_each(?2))",
             world_id,
             held,
         )
@@ -454,25 +462,32 @@ impl Store {
                     ends,
                     check: member.check_at,
                 }),
+                effect_ends: member.effect_ends,
             };
-            let wake = if clock.activity.is_some() {
-                (clock.wake_time(), ACTIVITY, member.character_id)
+            let own = if clock.activity.is_some() {
+                Some((clock.wake_time(), ACTIVITY, member.character_id))
             } else if member.active_player {
-                (clock.own_time(), IDLE_PLAYER, member.character_id)
+                Some((clock.own_time(), IDLE_PLAYER, member.character_id))
             } else if member.npc && with_player.contains(&member.interaction_group_id) {
-                (clock.own_time(), IDLE_NPC, member.character_id)
+                Some((clock.own_time(), IDLE_NPC, member.character_id))
             } else {
-                continue;
+                None
             };
-            first_in_group
-                .entry(member.interaction_group_id)
-                .and_modify(|(first, _)| *first = (*first).min(wake))
-                .or_insert((wake, member.open_response));
+            let effect = clock
+                .effect_ends
+                .map(|ends| (ends, EFFECT, member.character_id));
+            for wake in own.into_iter().chain(effect) {
+                first_in_group
+                    .entry(member.interaction_group_id)
+                    .and_modify(|(first, _)| *first = (*first).min(wake))
+                    .or_insert((wake, member.open_response));
+            }
         }
         Ok(first_in_group
             .into_values()
             .filter_map(|((time, kind, character_id), open_response)| match kind {
                 ACTIVITY => Some((time, kind, DueWork::Activity(character_id))),
+                EFFECT => Some((time, kind, DueWork::Effect(character_id))),
                 IDLE_NPC if !open_response => Some((time, kind, DueWork::NpcTurn(character_id))),
                 _ => None,
             })
@@ -622,6 +637,7 @@ mod tests {
             move_ready: 0,
             action_ready: 0,
             activity: None,
+            effect_ends: None,
         };
         // Acting leaves the move free, so the character is still at time zero.
         let (move_ready, action_ready) = clock.ready_after_using(Slot::Action).unwrap();
@@ -639,6 +655,7 @@ mod tests {
             move_ready: 30,
             action_ready: 20,
             activity: None,
+            effect_ends: None,
         };
         assert_eq!((idle.own_time(), idle.wake_time()), (20, 20));
         // A later ready time is kept, the earlier one moves a short turn past the earliest.

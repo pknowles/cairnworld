@@ -121,6 +121,9 @@ activity_interrupted_request = "{character}'s activity ({activity}) began at {fr
 # The replacement of an interrupted activity has begun. {character} {activity} {from} {until}.
 activity_start_request = "{character} is now {activity}, from {from} until {until}. Narrate it beginning, with a narrate tool."
 
+# A character's effect has ended. {character} {effect} {from} {until}.
+effect_request = "{character}'s effect ({effect}) began at {from} and ended at {until}. Narrate what its ending means with a narrate tool, or call narrate_nothing."
+
 # The result of the GM's replace_activity on a character that is already busy. {character} {activity}.
 activity_queued = "{character}'s current activity is resolved first, then {activity} begins. You narrate each in its own turn, so leave them out of this narration."
 
@@ -260,6 +263,26 @@ description = """\
 character_id = "The character who is busy."
 description = "What the character is busy with, such as unconscious or paralysed."
 seconds = "How long, in seconds, more than 10: 60 is a minute, 3600 an hour."
+
+[gm.tools.add_effect]
+description = """\
+    Give a character of this group a condition that you track, such as a swollen \
+    ankle, a scar or a blessing. It lasts the given time, and you are asked what \
+    follows when it ends, or lasts until you remove it. A character can have any \
+    number.\
+    """
+
+[gm.tools.add_effect.arguments]
+character_id = "The character who has the effect."
+description = "The condition."
+seconds = "How long it lasts, in seconds, more than 10: 60 is a minute, 3600 an hour. Leave out for one that lasts until removed."
+
+[gm.tools.remove_effect]
+description = "End a condition of a character of this group early, such as when it heals."
+
+[gm.tools.remove_effect.arguments]
+character_id = "The character who has the effect."
+effect_id = "The effect's id, as shown on the character."
 
 [gm.tools.split_group]
 description = """\

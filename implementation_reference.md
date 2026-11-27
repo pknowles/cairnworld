@@ -872,8 +872,14 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   (`gm.activity_interrupted_request`) and an "activity begins" turn the new one
   (`gm.activity_start_request`); the tool result is `gm.activity_queued`. A busy NPC's
   decision (`Game::ask_npc`, `Store::is_busy`) offers only `speak`, `ask_gm`, `end_turn` and
-  `do_nothing`. Effects, interruption, combat and initiative are the rest of
-  plans/unified-game-time.md.
+  `do_nothing`. A character's effects are rows of `character_effect` (migration 0038,
+  `store/character_effect.rs`): the GM's `add_effect` (a group member, `seconds` or none for a
+  lasting one) and `remove_effect` (`game/activity.rs`), listed on each character in the GM's scene
+  with their ids. The earliest ended effect is a second wake time in `Store::next_due_work`
+  (`DueWork::Effect`, `Automatic::EffectDue`, ties after activities); `Game::resolve_ended_effect`
+  marks it `asked`, runs an "effect ends" GM turn (`gm.effect_request`, all GM tools), and removes
+  it only when that turn succeeded, so a failed turn keeps it and does not ask again. Interruption,
+  combat and initiative are the rest of plans/unified-game-time.md.
 - Prompts (`prompts.toml`, `src/prompts.rs`). All model-facing roles,
   per-event request templates, tool descriptions and tool-argument descriptions
   are in `prompts.toml`, grouped by agent (`[gm]`, `[player]`, `[npc]`,

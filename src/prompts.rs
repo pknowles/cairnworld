@@ -113,6 +113,7 @@ pub struct Gm {
     pub activity_check_request: String,
     pub activity_interrupted_request: String,
     pub activity_start_request: String,
+    pub effect_request: String,
     pub activity_queued: String,
     pub arrival_request: String,
     pub intervention_request: String,
