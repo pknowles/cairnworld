@@ -305,7 +305,7 @@ creation = """\
 
 # Once playing. {character} is the player's character and {scene} the player-visible scene.
 scene = """\
-    You act for {character}. The player types what {character} does or says, and \
+    You act for {character}. Whatever the player types is what {character} says or does, and \
     you carry it out with the action tools. The following is the current player-visible scene, derived \
     from the world state; do not invent items, people, or facts outside it:
 {scene}\
