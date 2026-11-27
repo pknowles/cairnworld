@@ -621,70 +621,69 @@ where
         }
         // Approving speech is a tool of its own, so approving anything else offers no
         // speech options to fill in (experiments/0008-attempt-misuse.md).
-        let tools = [
-            self.tool(
-                &prompts,
-                "approve_action",
-                |this, approval: ApproveAction, id| async move {
-                    let approving = Approval::Action {
-                        seconds: approval.seconds,
-                    };
-                    this.approve(approval.action_id, approving, id).await
-                },
-            )?,
-            self.tool(
-                &prompts,
-                "approve_speech",
-                |this, approval: ApproveSpeech, id| async move {
-                    let hearing = Hearing {
-                        include: approval.include,
-                        exclude: approval.exclude,
-                        prefix: approval.prefix,
-                    };
-                    this.approve(approval.action_id, Approval::Speech(hearing), id)
-                        .await
-                },
-            )?,
-            self.tool(
-                &prompts,
-                "approve_move",
-                |this, approval: ApproveMove, id| async move {
-                    let approving = Approval::Move {
-                        position: approval.position,
-                        seconds: approval.seconds,
-                        check_after: approval.check_after_minutes.saturating_mul(60),
-                        check_for: approval.check_for,
-                    };
-                    this.approve(approval.action_id, approving, id).await
-                },
-            )?,
-            reject,
-            self.tool(
-                &prompts,
-                "split_group",
-                |this, split: SplitInteractionGroup, _| async move { this.split(split).await },
-            )?,
-            self.tool(
-                &prompts,
-                "move_to_group",
-                |this, moving: MoveToInteractionGroup, _| async move {
-                    this.move_to_interaction_group(moving).await
-                },
-            )?,
-            super::activity::replace_activity_tool(&self.game, self.members.clone())?,
-            super::activity::update_activity_check_time_tool(&self.game, self.members.clone())?,
-            super::activity::update_position_tool(&self.game, self.members.clone())?,
-            self.tool(
+        let tools =
+            [
+                self.tool(
+                    &prompts,
+                    "approve_action",
+                    |this, approval: ApproveAction, id| async move {
+                        let approving = Approval::Action {
+                            seconds: approval.seconds,
+                        };
+                        this.approve(approval.action_id, approving, id).await
+                    },
+                )?,
+                self.tool(
+                    &prompts,
+                    "approve_speech",
+                    |this, approval: ApproveSpeech, id| async move {
+                        let hearing = Hearing {
+                            include: approval.include,
+                            exclude: approval.exclude,
+                            prefix: approval.prefix,
+                        };
+                        this.approve(approval.action_id, Approval::Speech(hearing), id)
+                            .await
+                    },
+                )?,
+                self.tool(
+                    &prompts,
+                    "approve_move",
+                    |this, approval: ApproveMove, id| async move {
+                        let approving = Approval::Move {
+                            position: approval.position,
+                            seconds: approval.seconds,
+                            check_after: approval.check_after_minutes.saturating_mul(60),
+                            check_for: approval.check_for,
+                        };
+                        this.approve(approval.action_id, approving, id).await
+                    },
+                )?,
+                reject,
+                self.tool(
+                    &prompts,
+                    "split_group",
+                    |this, split: SplitInteractionGroup, _| async move { this.split(split).await },
+                )?,
+                self.tool(
+                    &prompts,
+                    "move_to_group",
+                    |this, moving: MoveToInteractionGroup, _| async move {
+                        this.move_to_interaction_group(moving).await
+                    },
+                )?,
+            ]
+            .into_iter()
+            .chain(super::activity::tools(&self.game, self.members.clone())?)
+            .chain([self.tool(
                 &prompts,
                 "intervention_check",
                 |this, check: InterventionCheck, id| async move {
                     this.intervention_check(check, id).await
                 },
-            )?,
-        ]
-        .into_iter()
-        .chain(self.narrate.tools.iter().cloned())
-        .collect();
+            )?])
+            .chain(self.narrate.tools.iter().cloned())
+            .collect();
         Ok((tools, Some(self.narrate.reminder()?)))
     }
 

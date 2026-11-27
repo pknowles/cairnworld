@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO character_effect (character_id, description, started, ends, source_tool_execution_id) VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "8567b9fe0a52d29cec8a9984b338b1b9adb4ca442aef1b5754f2adbb2c2555b4"
+}

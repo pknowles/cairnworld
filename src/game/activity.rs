@@ -17,6 +17,20 @@ use crate::{
     tools::{Tool, ToolOutcome, reject},
 };
 
+/// The GM's tools for a character's time: its activity, where it is, and its effects.
+pub(super) fn tools<B>(game: &Arc<Game<B>>, members: Vec<i64>) -> Result<Vec<Tool>>
+where
+    B: Backend + Send + Sync + 'static,
+{
+    Ok(vec![
+        replace_activity_tool(game, members.clone())?,
+        update_activity_check_time_tool(game, members.clone())?,
+        update_position_tool(game, members.clone())?,
+        add_effect_tool(game, members.clone())?,
+        remove_effect_tool(game, members)?,
+    ])
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ReplaceActivity {
@@ -172,6 +186,100 @@ where
     ))
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AddEffect {
+    // The character in this group who has the effect.
+    character_id: i64,
+    // The condition, such as "a swollen ankle" or "dazed".
+    description: String,
+    // How long it lasts, in seconds: more than 10. Leave out for a lasting effect that stays until
+    // removed.
+    seconds: Option<i64>,
+}
+
+/// The GM's tool for giving a character of `members` a condition.
+pub(super) fn add_effect_tool<B>(game: &Arc<Game<B>>, members: Vec<i64>) -> Result<Tool>
+where
+    B: Backend + Send + Sync + 'static,
+{
+    let schema = serde_json::to_value(schema_for!(AddEffect))?;
+    let definition = prompts::current()?.gm.tools.tool("add_effect", schema)?;
+    let game = Arc::clone(game);
+    Ok(Tool::typed(definition, move |effect: AddEffect, source| {
+        let game = Arc::clone(&game);
+        let members = members.clone();
+        async move {
+            let id = effect.character_id;
+            if !members.contains(&id) {
+                return reject(format!("character {id} is not in this group"));
+            }
+            if effect.description.trim().is_empty() {
+                return reject("say what the effect is");
+            }
+            if effect.seconds.is_some_and(|seconds| seconds <= 10) {
+                return reject(
+                    "an effect lasts more than 10 seconds; leave seconds out for one that lasts until removed",
+                );
+            }
+            let name = game.store.character_name(id).await?;
+            let added = game
+                .store
+                .add_effect(id, &effect.description, effect.seconds, source)
+                .await?;
+            Ok(ToolOutcome::Completed(match added.ends_at {
+                Some(ends) => format!(
+                    "{name} has effect {} until {} ({})",
+                    added.id,
+                    game_clock(ends),
+                    added.description
+                ),
+                None => format!(
+                    "{name} has effect {} until removed ({})",
+                    added.id, added.description
+                ),
+            }))
+        }
+    }))
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct RemoveEffect {
+    // The character in this group who has the effect.
+    character_id: i64,
+    // The effect's id, as shown on the character.
+    effect_id: i64,
+}
+
+/// The GM's tool for ending a condition of a character of `members` early.
+pub(super) fn remove_effect_tool<B>(game: &Arc<Game<B>>, members: Vec<i64>) -> Result<Tool>
+where
+    B: Backend + Send + Sync + 'static,
+{
+    let schema = serde_json::to_value(schema_for!(RemoveEffect))?;
+    let definition = prompts::current()?.gm.tools.tool("remove_effect", schema)?;
+    let game = Arc::clone(game);
+    Ok(Tool::typed(definition, move |removal: RemoveEffect, _| {
+        let game = Arc::clone(&game);
+        let members = members.clone();
+        async move {
+            let id = removal.character_id;
+            if !members.contains(&id) {
+                return reject(format!("character {id} is not in this group"));
+            }
+            let name = game.store.character_name(id).await?;
+            match game.store.remove_effect(id, removal.effect_id).await? {
+                Some(removed) => Ok(ToolOutcome::Completed(format!(
+                    "{name} no longer has effect {} ({})",
+                    removed.id, removed.description
+                ))),
+                None => reject(format!("{name} has no effect {}", removal.effect_id)),
+            }
+        }
+    }))
+}
+
 /// Which moment of an activity the GM is asked to narrate.
 #[derive(Clone, Copy)]
 enum Moment {
@@ -241,6 +349,45 @@ where
                 .await?;
             self.narrate_activity(&turn, (character_id, &ended), (request, moved))
                 .await
+        }
+        .await;
+        turn.finish(result).await
+    }
+
+    /// One of the character's effects has ended: the GM is asked to resolve it with its tools and
+    /// to narrate what follows, and the effect is removed once that turn has succeeded.
+    pub(super) async fn resolve_ended_effect(
+        self: &Arc<Self>,
+        world_id: i64,
+        character_id: i64,
+    ) -> Result<()> {
+        let turn = self.begin_chat_turn(world_id, "effect ends").await?;
+        let result: Result<()> = async {
+            let ended = self.store.begin_effect_resolution(character_id).await?;
+            let effect_id = ended.id;
+            let until = ended.ends_at.map(game_clock).unwrap_or_default();
+            let request = prompts::fill(
+                &prompts::current()?.gm.effect_request,
+                &[
+                    (
+                        "character",
+                        self.store.character_name(character_id).await?.as_str(),
+                    ),
+                    ("effect", ended.description.as_str()),
+                    ("from", game_clock(ended.started).as_str()),
+                    ("until", until.as_str()),
+                ],
+            )?;
+            let activity = Activity {
+                description: ended.description,
+                started: ended.started,
+                ends: ended.ends_at.unwrap_or(ended.started),
+            };
+            self.narrate_activity(&turn, (character_id, &activity), (request, false))
+                .await?;
+            // The GM may have removed it itself while resolving.
+            self.store.remove_effect(character_id, effect_id).await?;
+            Ok(())
         }
         .await;
         turn.finish(result).await

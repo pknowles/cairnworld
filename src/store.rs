@@ -1,4 +1,5 @@
 mod authoring;
+mod character_effect;
 mod character_time;
 mod content;
 mod editing;
@@ -13,6 +14,7 @@ mod review;
 mod speech;
 use authoring::Holder;
 pub use authoring::{Fields, ObjectKind};
+pub use character_effect::Effect;
 pub use character_time::{Activity, DueWork, Replacement, SHORT_TURN_SECONDS, game_clock};
 pub use editing::ObjectChange;
 pub use generation::{FinishedStep, Generation, GenerationStage};
@@ -728,6 +730,8 @@ pub struct GmSceneCharacter {
     pub gm_notes: serde_json::Value,
     /// What the character carries, loaded the same way as a player's own scene.
     pub inventory: Vec<SceneItem>,
+    /// Conditions the GM gave the character, with the id `remove_effect` takes.
+    pub effects: Vec<Effect>,
 }
 
 #[derive(FromRow)]
@@ -3020,6 +3024,7 @@ impl Store {
         for row in rows {
             characters.push(GmSceneCharacter {
                 inventory: Self::character_items(pool, row.id).await?,
+                effects: Self::character_effects(pool, row.id).await?,
                 id: row.id,
                 name: row.name,
                 description: row.description,

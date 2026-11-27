@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, description, started, ends AS ends_at FROM character_effect WHERE character_id = ? ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "description",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "started",
+        "ordinal": 2,
+        "type_info": "Integer"
+      },
+      {
+        "name": "ends_at",
+        "ordinal": 3,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "e3dbf7c4e5d6f08f4f46a1be55e05f285ac12483e24a22c7a7aeb804c5d31ec1"
+}

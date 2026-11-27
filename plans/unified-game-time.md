@@ -174,9 +174,15 @@ something reads it.
    5 of 8 chose `wait`; Mara's and the hut's text naming a character who is not there also muddled it).
    Not yet shown: that her long move becomes a long activity for an NPC (user, 2026-11-26: out of combat
    an NPC must be able to spend longer on a task).
-4. Multiple generic AddEffect/RemoveEffect records, with timed GM resolution through
-   the same due-work step. Explore an indefinite version using lasting injury cases;
-   its representation does not require another user decision before proceeding.
+4. Built: multiple generic AddEffect/RemoveEffect records, with timed GM resolution through
+   the same due-work step (design.md: Character effects). A lasting effect is one with no end,
+   removed only by the GM; `seconds` is optional on `add_effect`. Real model: asked about an ended
+   effect the GM answered with a narrate tool in 8 of 8 seeds (its first wording, which suggested
+   adding another effect, made it do so in 2 of 4). Not shown: the real GM adding an effect by
+   itself. Given a character's leap from the rafters it approved and narrated "landing with a
+   thud" in 6 of 6 seeds, so there was no injury to record; injuries come with the damage and
+   recovery rules below ("Injury and recovery through generic effects"), where lasting injuries
+   are the case to explore.
 5. Eligibility published to the browser, and interruption: the voluntary stop of an activity,
    and a combat-length action interrupting a long one, both through the queued-replacement
    path of `replace_activity`. A replacement begins where the interrupted activity did, because
