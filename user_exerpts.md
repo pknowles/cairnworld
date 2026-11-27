@@ -2077,4 +2077,9 @@ Speech counting against the action is shelved (user, 2026-11-24). Agent finding,
 the recovery for `do_nothing` when an NPC is asked what to do is built as the turn failing and the
 NPC's ten seconds passing, which production survives and tests see as a failed turn; whether
 "continue the turn" meant that or asking the NPC again is to be confirmed. An earlier agent's
-`attempt` tool merges Look, Investigate, Open and gesture; the declarations name only the first three.
+`attempt` tool merged Look, Investigate, Open and gesture under a name that is not in the declarations.
+User, 2026-11-26: "we need short tool text. if an enum-like switch between them is our only option then we
+go with that." Four separate tools measured +329 characters for players and +770 (+21%) for NPCs, so it stays
+one tool with kinds look, investigate, open and gesture. Renaming it `act` (user's suggestion) was measured on
+the real model: the NPC-answers-a-question scenario passed 8 of 8 as `attempt` and 3 of 8 as `act` with the
+same description text, the NPCs calling `act` with kind `speak`; the name stays `attempt`.

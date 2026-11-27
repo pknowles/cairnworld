@@ -117,7 +117,7 @@ scheduling again.
    shared character executor and GM intervention. Explicit human consent for
    travel uses pending_reply; do not reopen ordinary NPC discussion
    inside an unresolved tool call.
-   Include Gesture among the `attempt` kinds and reuse its GM-request path and refusal-with-
+   Gesture is an `attempt` kind (done): reuse its GM-request path and refusal-with-
    alternatives flow. Test heard/unheard/private conversation, persuasion,
    the existing intervention and no-response paths without a GM
    recursion cycle; inspect actual supplied context, not prose alone.

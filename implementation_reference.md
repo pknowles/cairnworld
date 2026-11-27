@@ -654,7 +654,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   actor: they receive the scene, everyone else is told they arrive.
   Subsequent player messages expose creation or location-action tools
   according to durable character state. `attempt` (`kind` of
-  look, investigate or open, plus a description) goes through the shared
+  look, investigate, open or gesture, plus a description) goes through the shared
   action path (`action_tools`); the GM reads the kind in the request and, once
   approved, it changes no state: the GM's narration is the result. `ask_gm`
   (`question`; takes no time, allowed while busy) is
