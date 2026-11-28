@@ -9,6 +9,12 @@ The movement example reuses Move/CombatMove supplied by the preceding
 updates placement immediately, while Move starts an activity whose completion
 or interruption resolves actual progress. Read/edit tools do not own another clock.
 
+Also needed from the first deliverable: the progress of an interrupted activity. When a
+character cuts a long activity short the GM narrates how much was done (a half-dug hole, a
+search through one shelf of three), and today nothing records it beyond that narration. The GM
+must be able to write it into the location's notes (user, 2026-11-28), so later turns and other
+characters see the same state. `Game::resolve_replaced_activity` says so where it narrates.
+
 ## Authority and scope
 
 Follow [Note Editing and Search Tools](../user_declarations.md#note-editing-and-search-tools),

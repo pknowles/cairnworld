@@ -397,6 +397,12 @@ where
     /// something the character did. The first turn narrates the result of the interrupted activity;
     /// when something replaced it, a second narrates that beginning. The replacement is current
     /// from the first, so it takes effect even if the first fails.
+    ///
+    /// What was done is only narrated: nothing records it. A half-dug hole, a half-built wall, a
+    /// search that got through one shelf of three, is lost to later turns unless the GM can write
+    /// it into the location's notes, which waits for the GM's note editing
+    /// (plans/gm-editing.md, "progress of an interrupted activity"). Until then the GM's
+    /// narration in its history is the only record.
     pub(super) async fn resolve_replaced_activity(
         self: &Arc<Self>,
         world_id: i64,

@@ -2101,4 +2101,6 @@ does not: what kind of value an argument is, what the call replaces, when it app
 GM's tool text had grown with game time (about 4,100 characters on 11 November, about 6,600 on 27 November), which put
 the GM's opening request at 4097 of 4096 tokens in one real-model run.
 
+Progress of an interrupted activity (user, 2026-11-28): "the GM needs to be able to add a note to the location so this progress can be preserved. make sure this is commented in the code, or if it is not too hard we could add GM notes now". Note editing is the planned GM editing feature (plans/gm-editing.md), which is several checkpoints, so it is recorded there and in `Game::resolve_replaced_activity`, not built now.
+
 Interruption by a busy character's own action (user, 2026-11-28, from the declarations): "the character just makes a tool call to do something else and the gm approves it and that becomes the new activity." Built so, with no new tool. Agent decisions, not said by the user: the time of the cut is the earliest wake-up of the other characters in the group, from the user's 2026-11-15 "the current time is loosely considered to be the player with the oldest ready time"; a short action cuts the activity and has no replacement; asking the GM and speech cut nothing.
