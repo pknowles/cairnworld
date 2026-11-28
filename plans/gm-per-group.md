@@ -14,10 +14,9 @@ with progress. Remaining: see Open items.
 
 Not done, as of 2026-11-23. Everything else in this plan is implemented and checked in a real browser.
 
-- Required: implement [GM chat graph: bounded scrolling and direct navigation](gm-chat-graph-bounded-scrolling.md).
-  The measured quadratic browser work and prefix walk in the committed baseline fail the user's requirement;
-  fixing them is not an optional optimisation. The replacement plan maps the current uncommitted window
-  improvements to the remaining work; those improvements are not yet verified completion.
+- Required: finish the [GM chat graph](gm-chat-graph-bounded-scrolling.md#remaining-implementation-order).
+  Indexed windows, direct navigation and scoped inspector reads are in place.
+  The graph plan owns the remaining implementation and acceptance checks.
 - The evidence for each Verification row was checked on 2026-11-24 (table at the end of this plan); its Gap column
   lists what is not covered: seam cases with summaries, failed inferences and equal text, line colours across page
   edges in a browser, a merge arrow's drawn direction, and the older game tests' assertions not re-read.
@@ -292,9 +291,8 @@ before its fix.
   share the entry reads, `HistoryList`, `EntryRow`, the heading and `watch_sentinel`. No object has
   an arm or a flag for the other's case. Done in 584a2b5 and 1f3a463.
 - An open history is updated in place by reading from its last entry on, not reloaded. Done.
-- Graph paging. `ChatGraphState` owns the older page on its way (one at a time) and takes only the response to
-  that request; the view derives "loading" from it. The Refresh button and its ordering rules are gone: chats made
-  since are merged in by the graph's own reads.
+- The graph reads an indexed window in response to scrolling, direct links and
+  live changes. Its scroll position and scale checks are in the graph plan.
 - Every history entry is addressable. The shared `EntryRow` puts `history-entry-{entry id}` and the
   selection highlight on each entry, whatever its kind, and its content is the message, summary,
   inference status, or nothing. Browser check: opening a history from an inference's link scrolls to
@@ -327,8 +325,8 @@ before its fix.
   | Developer Mode on/off | live event | already live |
   | Inspector: turn view, inference view | live events | already live |
   | Inspector: history | `DataChanged`, read in place | already live |
-  | Inspector: agent list | live: `DataChanged`, merged by id | already live |
-  | Inspector: chat graph | live: `DataChanged`, newer chats and held current chats merged by id | already live |
+  | Inspector: agent list | `DataChanged`, read the non-GM list while the tab is mounted | verify updated names on retained rows |
+  | Inspector: chat graph | `DataChanged`, read the bounded window and its intersecting edges | verify with the graph plan |
   | Inspector: object browser | live: `DataChanged`, rows keyed by content | already live |
   | World page: member list, invitation list (owner), status badge | live: change socket, `/world/{id}/page` | already live (the page also no longer reloads itself when generation finishes; the fixture cannot finish a world, so that moment is not exercised by a check) |
   | Landing page: the signed-in user's worlds | live: change socket, `/worlds/list` | already live |
@@ -350,7 +348,7 @@ before its fix.
      writes; one missed leaves a view silently stale, which is the bug being fixed, and every new write has to remember.
   3. Rejected: views ask every few seconds. coding_standards.md prefers callbacks to polling; it shows new data late
      and makes requests when nothing changed.
-  A view reads only the data it needs: the agent list asks for the agents and merges them by id; the graph reads its
+  A view reads only the data it needs: the mounted Agents tab replaces its own non-GM list; the graph reads its
   bounded positioned window and crossing edges/metadata after a commit; the object browser
   merges the objects it shows by id; the world page and the landing page do the same for members, invitations and
   worlds. Each view is its own slice with its own check; the signal is the first slice.

@@ -63,8 +63,8 @@ there yet". Remove and archive only verified completions.
 
 - [GM chat graph: incremental layout, scrolling and direct navigation](gm-chat-graph-bounded-scrolling.md),
   with remaining [GM/history verification](gm-per-group.md#open-items):
-  append graph positions/routes in chat-creation transactions, finish bounded
-  indexed windows/direct chat lookup and the remaining cross-chat history checks
+  finish wide-graph navigation, anchor restore, scoped names and startup backfill,
+  then verify the browser at scale and complete the cross-chat history checks
   independently of the ordered gameplay work above. The user explicitly
   prioritized game time over waiting for this view (2026-11-17). It can run in
   a separately assigned worktree with the completed InteractionGroup/chat naming
