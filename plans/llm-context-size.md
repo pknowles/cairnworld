@@ -60,6 +60,13 @@ Per tool, characters in total / of which description text: `split_group` 1,805 /
 GM requests late in a real-model run reached 3,500 to 3,700 input tokens against
 the 4,096 limit. The player agent's and NPCs' contexts have not been measured.
 
+2026-11-27: the GM has 16 tools, 8,398 characters of definitions (9,365 before the move-check
+fields were made optional and the repeated group rules removed). Its request in one real-model
+run needed 4,097 tokens after the GM's own first narration, so the opening scene overflowed and
+compaction summarised the pending request away (the declared halving keeps no raw messages as
+its last step); the largest request in the passing runs was 3,729 and 3,754 tokens. The unit
+test `the_gm_tools_stay_within_their_share_of_the_context` fails above 8,500 characters.
+
 ## Problems to investigate
 
 - How much of each tool definition is generated metadata rather than written

@@ -91,10 +91,11 @@ struct ApproveMove {
     position: String,
     // How long it takes, in seconds: 60 is a minute, 3600 an hour, 86400 a day. At least 10.
     seconds: i64,
-    // What on its path you must look at when you check on it.
-    check_for: String,
-    // When you are asked to check on the move along the way, in minutes after it begins.
-    check_after_minutes: i64,
+    // What on its path you must look at when you check on it; left out when there is no check.
+    check_for: Option<String>,
+    // When you are asked to check on the move along the way, in minutes after it begins;
+    // left out for a move that needs no check.
+    check_after_minutes: Option<i64>,
 }
 
 impl Approval {
@@ -653,8 +654,11 @@ where
                         let approving = Approval::Move {
                             position: approval.position,
                             seconds: approval.seconds,
-                            check_after: approval.check_after_minutes.saturating_mul(60),
-                            check_for: approval.check_for,
+                            check_after: approval
+                                .check_after_minutes
+                                .unwrap_or_default()
+                                .saturating_mul(60),
+                            check_for: approval.check_for.unwrap_or_default(),
                         };
                         this.approve(approval.action_id, approving, id).await
                     },

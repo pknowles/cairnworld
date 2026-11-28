@@ -15200,6 +15200,25 @@ mod tests {
         );
     }
 
+    /// The GM is offered every tool on every turn and the context is small, so the tool text is
+    /// paid on every request. A new tool or longer text has to show here first, not when a scene
+    /// overflows the context (the opening scene did, at 4097 of 4096 tokens).
+    #[tokio::test]
+    async fn the_gm_tools_stay_within_their_share_of_the_context() {
+        const GM_TOOLS_BUDGET_CHARACTERS: usize = 8_500;
+        let kinds = one_request_per_kind_of_agent().await;
+        let gm = &kinds
+            .iter()
+            .find(|(kind, _)| *kind == "GM")
+            .expect("the GM's request")
+            .1;
+        let size = serde_json::to_string(&gm.tools).unwrap().len();
+        assert!(
+            size <= GM_TOOLS_BUDGET_CHARACTERS,
+            "the GM's tools are {size} characters; the budget is {GM_TOOLS_BUDGET_CHARACTERS}"
+        );
+    }
+
     #[tokio::test]
     #[ignore = "needs a CUDA GPU"]
     async fn a_fixed_seed_repeats_the_same_sampled_output() {

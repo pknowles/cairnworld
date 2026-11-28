@@ -2089,3 +2089,14 @@ occasionally the player can respond with unquoted text they intend to say and it
 whether the player is chatting to them (the player agent) or to another character in the scene". The scene wording in
 `prompts.toml` now says this; measured in `plans/agent-tuning.md`. The user also said the scene should not describe what
 a character sees: perception is the GM's narration.
+
+Tool descriptions (user, 2026-11-27): "switch to using good descriptions that add to the tool call on a per-call basis,
+following the logic of what the GM actually sees. does it know what a character position is already? does it know that
+the position is not x/y/z but a text description? maybe 'replaces the text description that defines where a character
+is' - long but precise and maybe helps the GM understand the above. maybe this isn't needed if it's said elsewhere."
+This replaces an agent's rule of "keep only what the name and argument names do not say", which produced text such as
+"Set where a character now is" that repeats the name (the user: "as bad as: x++; // increments x by one"). The test for
+each description is what the model reading it already knows from the scene it is shown, and what the call needs that it
+does not: what kind of value an argument is, what the call replaces, when it applies. The same user message found the
+GM's tool text had grown with game time (about 4,100 characters on 11 November, about 6,600 on 27 November), which put
+the GM's opening request at 4097 of 4096 tokens in one real-model run.
