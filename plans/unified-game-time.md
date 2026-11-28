@@ -183,10 +183,11 @@ something reads it.
    thud" in 6 of 6 seeds, so there was no injury to record; injuries come with the damage and
    recovery rules below ("Injury and recovery through generic effects"), where lasting injuries
    are the case to explore.
-5. Eligibility published to the browser, and interruption. Interruption is built (user
-   declarations: "choosing a combat move, combat action or initiating dialog would break any
-   longer non-combat action", a character may "decide to stop what they are doing and do
-   something else"): any action but `ask_gm` or speech by a busy character goes to the GM like any
+5. Interruption (built). User declarations: "choosing a combat move, combat action or initiating dialog
+   would break any longer non-combat action", and a character may "decide to stop what they are doing
+   and do something else" (the Player chats paragraph). Stopping is doing something else, not a separate
+   act, so there is no stop tool; a character who wants to do nothing in particular waits. Any action
+   but `ask_gm` or speech by a busy character goes to the GM like any
    other, and if approved cuts the activity short through the queued-replacement path (one slot,
    `character_next_activity`); a long action is the replacement, a short one has none. The time of the cut is the
    earliest wake-up of the character's other group members, within the activity's span since it was
@@ -197,9 +198,7 @@ something reads it.
    time, typed that it stops to look around; the approved look cut the digging and the GM narrated
    how much was dug (4 of 4 seeds, using the ten minutes; an earlier request wording that said
    "apply what was done with your tools" made it write a story into the character's position in 3 of
-   4). Not built: eligibility published to the browser (a greyed send button until it is the player's turn), and
-   a pure "stop" with nothing else (do_nothing and end_turn keep the activity, as the user said); the
-   interruption of a character's long move by combat actions waits for them (step 7).
+   4). Combat actions interrupting a long activity wait for the combat actions (step 7).
    Checks on a long move (user declaration UpdateActivityCheckTime, 2026-11-21; built): the GM's
    approval of a move gives `check_for` and `check_after_minutes`, the world worker runs a GM turn at
    the check, and the GM sets the next with `update_activity_check_time` and says how far the
@@ -259,10 +258,11 @@ derived from them (the earliest ready time, or the activity end when busy) come 
   replies later. Ordinary turn waiting must not require a fake
   character action or serialized Rust future. A skip uses EndTurn, does not reset
   cooldowns and does not turn five minutes of wall time into five game minutes.
-- Publish actual eligibility/current activity through existing UI/game paths.
-  Keep the ability to respond to perceived events distinct from permission to
-  execute a resource-consuming action. No action queue allowing a player to
-  pre-submit out-of-turn operations is introduced.
+- Optional, only as the user declared it: "Player chats could have a greyed out send button in their
+  chat until they can take a turn. They may still pre-type what they want to do." (user_declarations.md,
+  Player chats paragraph). Not scheduled; the user decides when. Keep the ability to respond to perceived
+  events distinct from permission to execute a resource-consuming action. No action queue allowing a
+  player to pre-submit out-of-turn operations is introduced.
 
 ## Checkpoint: long activities, completion and character effects
 

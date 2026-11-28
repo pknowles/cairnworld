@@ -4704,6 +4704,50 @@ impl Store {
         .with_context(|| format!("counting uncovered messages for chat {chat_id}"))
     }
 
+    /// The newest position of a chat that is history: up to the last exchange the agent answered.
+    /// What follows is the input of the inference being made, which is not history yet: the
+    /// instruction it was given, or the tool results with the call that produced them. A summary
+    /// is of history, so it never covers those. -1 when nothing has been answered.
+    pub async fn history_end_for_chat(&self, chat_id: i64) -> Result<i64> {
+        let assistant =
+            serde_json::to_string(&Role::Assistant).context("encoding the assistant role")?;
+        let tool = serde_json::to_string(&Role::Tool).context("encoding the tool role")?;
+        let answered = sqlx::query_scalar!(
+            "SELECT MAX(history_entry.position) AS \"position: i64\" FROM message \
+             JOIN history_entry ON history_entry.id = message.id \
+             WHERE history_entry.chat_id = ? AND message.role = ?",
+            chat_id,
+            assistant,
+        )
+        .fetch_one(&self.pool)
+        .await
+        .with_context(|| format!("finding the last answer in chat {chat_id}"))?;
+        let Some(answered) = answered else {
+            return Ok(-1);
+        };
+        // An answer that called tools is not complete until its results are read: both are the
+        // input of the next inference while that is still to come.
+        let results_follow = sqlx::query_scalar!(
+            "SELECT EXISTS (SELECT 1 FROM message \
+                            JOIN history_entry ON history_entry.id = message.id \
+                            WHERE history_entry.chat_id = ? AND history_entry.position > ? \
+                              AND message.role = ?) AS \"found!: bool\"",
+            chat_id,
+            answered,
+            tool,
+        )
+        .fetch_one(&self.pool)
+        .await
+        .with_context(|| {
+            format!("checking for tool results after the last answer in chat {chat_id}")
+        })?;
+        Ok(if results_follow {
+            answered - 1
+        } else {
+            answered
+        })
+    }
+
     /// Find the newest raw suffix containing exactly `keep_raw_messages`
     /// message entries, or every available one when there are fewer (none
     /// when it is zero, so everything uncovered is to be summarised). Returns

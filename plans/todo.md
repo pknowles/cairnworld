@@ -11,7 +11,7 @@ there yet". Remove and archive only verified completions.
   position; the `character_interaction_group` table goes.
 - [Unified game time and combat](unified-game-time.md): in progress; preserve the
   ready-time/EndTurn work and finish the activity slice underway. Then integrate
-  NPC turns, effects/eligibility, shared combat stats/saves, usable equipment,
+  NPC turns, effects, shared combat stats/saves, usable equipment,
   CombatMove/Attack/Retreat, damage, inventory capacity, morale and recovery. Port
   straightforward mechanics first and verify the recorded combat adaptations,
   including ten usable slots, initial free Equip and random Fatigue drops. Also supplies batched splits

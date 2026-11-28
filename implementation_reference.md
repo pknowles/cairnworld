@@ -205,7 +205,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   queued by a fixed-KV rejection halves that (down to none, with a warning
   logged) when the raw rows alone overflowed. The cut never leaves a tool
   result without its call: results at the start of the raw rows are summarised
-  with the call (`Store::raw_split_for_chat`). `pending_compaction.reason`
+  with the call (`Store::raw_split_for_chat`), and never covers the input of the inference
+  being made, which is not history (`Store::history_end_for_chat`). `pending_compaction.reason`
   marks a capacity recovery, whose `cause_inference_id` is the rejected inference
   (`context::RejectedInference`), shown as a link on the compaction entry. The compaction inference and summary carry the job's `chat_turn_id`, so
   a summary links back to the reply that queued it. The input

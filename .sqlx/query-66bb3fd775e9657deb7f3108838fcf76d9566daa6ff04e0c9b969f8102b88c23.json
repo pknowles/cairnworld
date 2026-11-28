@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (SELECT 1 FROM message JOIN history_entry ON history_entry.id = message.id WHERE history_entry.chat_id = ? AND history_entry.position > ? AND message.role = ?) AS \"found!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "found!: bool",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "66bb3fd775e9657deb7f3108838fcf76d9566daa6ff04e0c9b969f8102b88c23"
+}

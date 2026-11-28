@@ -1235,7 +1235,10 @@ same durable compaction job runs inline, with two separate fallbacks:
 
 - The agent's own request does not fit and nothing older than the raw messages
   can be summarised, so the raw messages alone overflowed. The job keeps half as
-  many raw messages as it tried (down to none) and summarises the rest. Each
+  many raw messages as it tried (down to none of the answered history) and summarises the rest.
+  A summary is of history, so the input of the inference being made (the instruction
+  the agent was given, or the tool results it is about to read with the call that made
+  them) is never summarised or shown to the summary; if only that is left, it is a hard error. Each
   rejection that follows halves again, so a configured count of 32 reaches none in
   at most six rejections. A message count is not a token size and measuring one
   would mean tokenizing, so the rejection itself is the measurement.
@@ -1680,8 +1683,10 @@ must be designed first. This timing mechanism does not promise conversations
 terminate.
 
 On first entering short-action ordering, interaction group members receive individual
-DEX-based initiative rather than side initiative. Rust controls eligibility and
-publishes it to the UI; GM resolves fictional capability and action effects.
+DEX-based initiative rather than side initiative. Rust controls eligibility;
+GM resolves fictional capability and action effects. (The user declared only that a
+player's send button "could" be greyed out until they can take a turn; nothing else is
+published to the UI.)
 Human decisions blocking progress use the configured response deadline and AFK
 policy in Player replies and coordinated travel. Skipping a short turn applies
 EndTurn's resource update; it does not advance game time by the wall-clock wait.
