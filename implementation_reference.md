@@ -375,7 +375,14 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   (a 400-chat world: the window never passes 150 rows, a link makes one request, dots are where the server placed
   them) and `scripts/check_chat_graph_live.cjs` (a chat made after the first read and before the socket listens, while
   the socket is down, and while a window request is on its way appears without a reload; a resync reads in place). `scripts/check_chat_graph.cjs` checks the drawing of the fixture's split against the real route and saves
-  `target/tmp/chat-graph.png`.
+  `target/tmp/chat-graph.png`. The three graph checks assert the graph makes no `/inspect/agents` request (and that the
+  Agents tab makes one, so the count can see it). Beyond the routine suite: `store/graph_acceptance.rs` (ignored tests
+  at 10k to 300k chats per world: window and append instruction counts and rows written, the query plan, capped degree,
+  large world ids, live load, backfill; `GRAPH_ACCEPTANCE_MAX`) and `scripts/check_chat_graph_scale.cjs` (opt-in with
+  `CAIRNWORLD_GRAPH_SCALE_CHATS`: the hydrated graph on that many chats: bottom-follow latency, a hundred windows each way,
+  DOM and heap plateau, appends while reading deep, links, no agent-list reads, and at most one update in ten of each kind
+  containing a browser task over 50 ms, since a busy machine stalls the browser now and then; the numbers go to
+  `target/tmp/graph_scale_browser.txt`).
   `store/chat_history.rs` reads a chat's history for Developer Mode in the form its kind of chat has: `Store::open_history`
   (`GET /world/{id}/inspect/history?chat=&entry=`) answers `HistoryWindow::Linear` for a player, NPC or role agent and
   `HistoryWindow::Path` for a GM (a chat with an interaction group). A player, NPC or role agent has one chat that never
@@ -383,8 +390,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `?after=<LinearCursor json>` continues one end) read only its entries as a `LinearPage{rows, earlier, later, agents}`
   with plain position cursors, and a window keeps reading on to entries made after it opened. It also holds the
   entry reads the path uses (`entries_after`, `entries_up_to`). Every page carries `agents`: the `AgentInfo` of the
-  chats its rows name (`Store::agents_of_chats`, the query `world_agents` uses without a filter), which the browser adds to
-  what it knows, so a chat made after the inspector opened is named by its own page. `store/history_path.rs` composes them for a GM's
+  chats its rows name (`Store::agents_of_chats(world_id, chat_ids)`, which starts from the chat ids and finds each chat and
+  agent by key), which the browser adds to what it knows, so a chat made after the inspector opened is named by its own page. `store/history_path.rs` composes them for a GM's
   chat (`GET .../inspect/history/path`, `?after=<HistoryCursor json>`):
   `HistoryPage{rows, earlier, later, agents}` where a row is a chat's entry, a `Start` (the first chat of the window, with its members) or a
   `Crossing{earlier, later, alternatives}`: the two chats as `ChatSide{chat_id, interaction_group_id, members}` and a `ChatLink`
@@ -400,9 +407,15 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   participant counts of a page of chats; without them a page scanned every group. `build.rs` reruns when `migrations/`
   changes, since the migrations are embedded at compile time. `Store::chat_entries` (tests) reads a chat's own entries the way
   the browser does.
-  `AgentInfo` (the agent list, `world_agents`) carries each agent's one chat (`chat_one_per_agent`), which is how
-  the browser goes from an agent to its history. The browser keeps every agent it learns, GMs included, to name chats
-  (`Game Master - <interaction_group name>`, recorded when its chat closed), but `AgentsList` lists no GMs: a GM chat is reached through the chat graph.
+  `AgentInfo` carries each agent's one chat (`chat_one_per_agent`), which is how the browser goes from an agent to its
+  history. Each view is sent the agents it names, and the pane teaches them to `agents` (`learn_agents`) and clears them
+  when the selection changes: history pages carry them for their rows (above), `ChatTurnInspection.agents` and
+  `InferenceInspection.agents` for the agents of the inferences shown (`Store::agents_named`, by agent id), and the chat
+  graph needs none (`WindowChat` has its group's name). The pane reads no agent list of its own. `world_agents` is the Agents
+  tab's list only: the agents that are not game masters (a world has one GM agent per graph chat, and a GM chat is reached
+  through the chat graph), read through the partial index `agent_list_chats` on chats with no interaction group (migration
+  0035, `store/agent_list_chats.sql`), so it does not grow with the GM chats. `reading_agents_costs_the_same_in_a_short_history_and_a_long_one`
+  counts the three reads' instructions and `the_agent_reads_use_keys_and_the_partial_index` checks the plan.
 - `src/store/content.rs` - `recorded_content.body` serializes one event's
   whole `MessageContent` and reasoning together (`ContentBody`), written
   fresh on every `content_in` call with **no uniqueness constraint**: two
@@ -1172,7 +1185,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
     merge can cover ranges from more than one chat.
   - The world object/agent navigator (`InspectSelection::Agents`/`Objects`,
     `AgentsList`/`ObjectsView`) is always reachable from the pane header and
-    fetches `/world/{id}/inspect/agents` or a stable cursor page from
+    fetches `/world/{id}/inspect/agents` (the agents that are not game masters) or a stable cursor page from
     `/world/{id}/inspect/objects`. The object index is ordered by typed
     `(type, id)` keys; the server filters name/type/ID searches before paging,
     and returns typed relationship targets (current holder/type, interaction group,
@@ -1231,8 +1244,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   subscribed before the access query), so a view that read before the socket was listening reads again. The pool has
   one connection, so a reader woken by it cannot run before the commit is complete. The pane counts them in `data_changes`; each view reads what is new when it counts up
   (`ui/refresh.rs`'s `refresh_when_changed` runs a fetch once per burst, with one more after it if changes arrived
-  meanwhile). So far an open history (`HistoryList`) and the agent list the whole pane shares (`learn_agents`;
-  `AgentsList` renders it) update this way. `Token` now carries `offset` (the emitted
+  meanwhile). So far an open history (`HistoryList`), the chat graph, the objects view and the Agents tab (`AgentsList`
+  owns the list it was opened with) update this way; the turn and inference views read their record again on `Changed`. `Token` now carries `offset` (the emitted
   UTF-8 byte count before this chunk, tracked by
   `context::run_prompt_parts` for every backend), letting a receiver that
   missed earlier chunks tell its accumulated text is short.

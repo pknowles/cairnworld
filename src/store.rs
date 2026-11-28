@@ -4,6 +4,8 @@ mod content;
 mod editing;
 mod generation;
 #[cfg(test)]
+pub(crate) mod graph_acceptance;
+#[cfg(test)]
 mod graph_fixtures;
 mod graph_layout;
 mod graph_window;
@@ -35,9 +37,10 @@ pub use speech::{Hearing, InvalidHearing, MAX_PREFIX_CHARS, SpeakAction};
 // crate::inspection's doc comment. Re-exported here since this module's
 // queries build and return them.
 pub use crate::inspection::{
-    AgentInfo, ChatTurnInspection, ChatTurnNode, ChatTurnSummary, GameObject, InferenceMessage,
-    MessageOrigin, ObjectField, ObjectLink, ObjectType, PromptPart, RawHistoryEntry,
-    RecordedAction, RecordedInference, RecordedOutcome, WorldObjectCursor, WorldObjects,
+    AgentInfo, ChatTurnInspection, ChatTurnNode, ChatTurnSummary, GameObject, InferenceInspection,
+    InferenceMessage, MessageOrigin, ObjectField, ObjectLink, ObjectType, PromptPart,
+    RawHistoryEntry, RecordedAction, RecordedInference, RecordedOutcome, WorldObjectCursor,
+    WorldObjects,
 };
 
 use std::{
@@ -5718,10 +5721,14 @@ impl Store {
             }
         }
         nodes.extend(own_nodes);
+        let mut agent_ids: Vec<i64> = nodes.iter().map(|node| node.inference.agent_id).collect();
+        agent_ids.sort_unstable();
+        agent_ids.dedup();
         Ok(ChatTurnInspection {
             trigger,
             caused_by,
             nodes,
+            agents: self.agents_named(world_id, &agent_ids).await?,
         })
     }
 
@@ -5766,7 +5773,7 @@ impl Store {
         viewer_id: i64,
         world_id: i64,
         inference_id: i64,
-    ) -> Result<RecordedInference> {
+    ) -> Result<InferenceInspection> {
         self.inspecting(viewer_id, world_id).await?;
         let in_world: Option<i64> = sqlx::query_scalar!(
             "SELECT 1 FROM inference JOIN agent ON agent.id = inference.agent_id \
@@ -5781,27 +5788,67 @@ impl Store {
             in_world.is_some(),
             "inference {inference_id} is not in world {world_id}"
         );
-        self.reconstruct_inference(inference_id).await
+        let inference = self.reconstruct_inference(inference_id).await?;
+        let agents = self.agents_named(world_id, &[inference.agent_id]).await?;
+        Ok(InferenceInspection { inference, agents })
     }
 
-    /// Every chat agent in a world - player, NPC, interaction group GM (including the GMs an interaction group has
-    /// replaced), Storyteller and Questioner - with its game role, for the inspection
-    /// navigation tree.
+    /// The agent list's chats, as SQL, so a test can ask SQLite for its plan.
+    #[cfg(test)]
+    pub(crate) const AGENT_LIST_CHATS_SQL: &'static str =
+        include_str!("store/agent_list_chats.sql");
+
+    /// The agents the Agents tab lists: every player, NPC, Storyteller and Questioner, with its game role. A game
+    /// master is not listed, because a world has one for every chat of its graph; the graph shows those. Read from
+    /// the chats that belong to no interaction group, so the cost does not grow with the GM chats.
     pub async fn world_agents(&self, viewer_id: i64, world_id: i64) -> Result<Vec<AgentInfo>> {
         self.inspecting(viewer_id, world_id).await?;
-        self.agents_of_chats(world_id, None).await
+        let chat_ids = sqlx::query_file_scalar!("src/store/agent_list_chats.sql", world_id)
+            .fetch_all(&self.pool)
+            .await
+            .with_context(|| format!("listing the agents of world {world_id}"))?;
+        self.agents_of_chats(world_id, &chat_ids).await
     }
 
-    /// The agents of `chat_ids` (all of the world's when `None`), as the inspection navigation names them.
+    /// Every agent in a world, game masters too, for tests that read all of their histories.
+    #[cfg(test)]
+    pub async fn every_agent_in_world(&self, world_id: i64) -> Result<Vec<AgentInfo>> {
+        let chat_ids = sqlx::query_scalar!(
+            "SELECT chat.id FROM chat JOIN agent ON agent.id = chat.agent_id WHERE agent.world_id = ?",
+            world_id,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("listing every chat of a world")?;
+        self.agents_of_chats(world_id, &chat_ids).await
+    }
+
+    /// The agents with `agent_ids` in the world, as the inspection navigation names them: each agent's one chat is
+    /// found by key.
+    async fn agents_named(&self, world_id: i64, agent_ids: &[i64]) -> Result<Vec<AgentInfo>> {
+        let agent_ids = serde_json::to_string(agent_ids).context("encoding agent ids")?;
+        let chat_ids = sqlx::query_scalar!(
+            "SELECT chat.id FROM json_each(?) AS wanted CROSS JOIN chat ON chat.agent_id = wanted.value",
+            agent_ids,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .context("finding the chats of agents")?;
+        self.agents_of_chats(world_id, &chat_ids).await
+    }
+
+    /// The agents of `chat_ids` in the world, as the inspection navigation names them. Found from the chat ids,
+    /// by key, so the cost depends on how many are asked for and not on the size of the world.
     pub(super) async fn agents_of_chats(
         &self,
         world_id: i64,
-        chat_ids: Option<&[i64]>,
+        chat_ids: &[i64],
     ) -> Result<Vec<AgentInfo>> {
-        let chat_ids = chat_ids
-            .map(serde_json::to_string)
-            .transpose()
-            .context("encoding chat ids")?;
+        if chat_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let chat_ids = serde_json::to_string(chat_ids).context("encoding chat ids")?;
+        // CROSS JOIN keeps the order written: the ids, then each chat and its agent by key.
         sqlx::query_as!(
             AgentInfo,
             "SELECT agent.id, agent_chat.id AS chat_id, \
@@ -5813,17 +5860,17 @@ impl Store {
                       ELSE 'unknown' END AS \"role!: String\", \
                     COALESCE(pc.name, npc.name) AS character_name, \
                     COALESCE(agent_chat.interaction_group_name, chat_group.name) AS \"interaction_group_name?: String\" \
-             FROM agent \
+             FROM json_each(?2) AS wanted \
+             CROSS JOIN chat AS agent_chat ON agent_chat.id = wanted.value \
+             CROSS JOIN agent ON agent.id = agent_chat.agent_id AND agent.world_id = ?1 \
              LEFT JOIN player_character ON player_character.agent_id = agent.id \
              LEFT JOIN character AS pc ON pc.id = player_character.character_id \
              LEFT JOIN npc_agent ON npc_agent.agent_id = agent.id \
              LEFT JOIN character AS npc ON npc.id = npc_agent.character_id \
-             JOIN chat AS agent_chat ON agent_chat.agent_id = agent.id \
              LEFT JOIN interaction_group AS chat_group ON chat_group.id = agent_chat.interaction_group_id \
              LEFT JOIN world_role_agent ON world_role_agent.agent_id = agent.id \
-             WHERE agent.world_id = ?                AND (? IS NULL OR agent_chat.id IN (SELECT value FROM json_each(?)))              ORDER BY agent.id",
+             ORDER BY agent.id",
             world_id,
-            chat_ids,
             chat_ids,
         )
         .fetch_all(&self.pool)
@@ -10867,7 +10914,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn world_agents_lists_every_chat_agent_with_its_role() {
+    async fn world_agents_lists_the_agents_that_are_not_game_masters_with_their_role() {
         let (store, _db, world_id, owner, _player) = inspectable_world().await;
         store
             .set_developer_mode(owner.id, world_id, true)
@@ -10879,14 +10926,28 @@ mod tests {
             "the owner's player agent is listed"
         );
         assert!(
-            agents
-                .iter()
-                .any(|agent| agent.role == "gm" && agent.interaction_group_name.is_some()),
-            "the group's GM agent is listed with its group's name"
+            agents.iter().all(|agent| agent.role != "gm"),
+            "a game master is shown by the graph, not listed"
         );
         assert!(
             agents.iter().all(|agent| agent.role != "unknown"),
             "every agent resolves to a known game role"
+        );
+        // The graph's chats have agents that are looked up by chat, and named as game masters.
+        let gm_chats: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM chat WHERE interaction_group_id IS NOT NULL ORDER BY id",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        assert!(!gm_chats.is_empty(), "the world has a group's GM chat");
+        let named = store.agents_of_chats(world_id, &gm_chats).await.unwrap();
+        assert_eq!(named.len(), gm_chats.len());
+        assert!(
+            named
+                .iter()
+                .all(|agent| agent.role == "gm" && agent.interaction_group_name.is_some()),
+            "a GM chat's agent is named with its group"
         );
     }
 

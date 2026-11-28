@@ -20,8 +20,8 @@ pub use world_page::{InvitationLive, LandingWorlds, WorldPageLive};
 use {
     crate::inspection::{
         AgentInfo, ChatTurnInspection, ChatTurnNode, Content, GameObject, HistoryWindow,
-        MessageContent, MessageOrigin, RecordedAction, RecordedInference, RecordedOutcome, Request,
-        Response, Role, ToolCall, WorldObjects,
+        InferenceInspection, MessageContent, MessageOrigin, RecordedAction, RecordedInference,
+        RecordedOutcome, Request, Response, Role, ToolCall, WorldObjects,
     },
     std::{cell::RefCell, rc::Rc},
     wasm_bindgen::{JsCast, JsValue, closure::Closure},
@@ -403,9 +403,9 @@ enum InspectData {
         chat_id: i64,
         window: HistoryWindow,
     },
-    /// The agent list is the one the whole pane shares, kept up to date as agents are made.
-    Agents,
-    /// The chat graph reads its own windows, as the agent list reads its own agents.
+    /// The agents the Agents tab lists; the tab reads it again itself when game data changes.
+    Agents(Vec<AgentInfo>),
+    /// The chat graph reads its own windows, and needs no agent list.
     Chats,
     Objects(WorldObjects),
 }
@@ -636,6 +636,7 @@ fn fetch_selection(
             format!("/world/{world_id}/inspect/chat_turns/{chat_turn_id}"),
             "turn view",
             move |inspection: ChatTurnInspection| {
+                learn_agents(state.agents, inspection.agents);
                 apply(InspectData::ChatTurn {
                     id: chat_turn_id,
                     trigger: inspection.trigger,
@@ -648,7 +649,10 @@ fn fetch_selection(
         InspectSelection::Inference(inference_id) => fetch_json(
             format!("/world/{world_id}/inspect/inferences/{inference_id}"),
             "inference view",
-            move |inference| apply(InspectData::Inference(inference)),
+            move |inspection: InferenceInspection| {
+                learn_agents(state.agents, inspection.agents);
+                apply(InspectData::Inference(inspection.inference))
+            },
             state.error,
         ),
         InspectSelection::History { chat_id, entry_id } => fetch_json(
@@ -665,10 +669,7 @@ fn fetch_selection(
         InspectSelection::Agents => fetch_json(
             format!("/world/{world_id}/inspect/agents"),
             "agent list",
-            move |items| {
-                learn_agents(state.agents, items);
-                apply(InspectData::Agents)
-            },
+            move |items| apply(InspectData::Agents(items)),
             state.error,
         ),
         InspectSelection::Chats { .. } => apply(InspectData::Chats),
@@ -703,7 +704,7 @@ fn changed_matches(
         }
         InspectData::Inference(inference) => inference_id == Some(inference.id),
         // These read what is new themselves when game data changes (DevEvent::DataChanged).
-        InspectData::History { .. } | InspectData::Agents | InspectData::Chats => false,
+        InspectData::History { .. } | InspectData::Agents(_) | InspectData::Chats => false,
         InspectData::Objects(_) => false,
     }
 }
@@ -951,9 +952,10 @@ fn inspect_pane(
     );
     #[cfg(feature = "hydrate")]
     let data = RwSignal::new(None::<InspectData>);
-    // The existing authorized agent list is the one source of human-facing
-    // identities for every inspection view. Inference records retain only the
-    // durable foreign key; do not introduce copied names into every record.
+    // The human-facing identities of the agents the open view shows, taught by
+    // its own responses and released when the selection changes. Inference
+    // records retain only the durable foreign key; do not introduce copied
+    // names into every record.
     #[cfg(feature = "hydrate")]
     let agents = RwSignal::new(Vec::<AgentInfo>::new());
     let error = RwSignal::new(None::<String>);
@@ -1016,14 +1018,7 @@ fn inspect_pane(
         error.set(None);
         resync_notice.set(None);
         live_tokens.set(std::collections::HashMap::new());
-        if agents.get_untracked().is_empty() {
-            fetch_json(
-                format!("/world/{world_id}/inspect/agents"),
-                "agent identities",
-                move |items| learn_agents(agents, items),
-                error,
-            );
-        }
+        agents.set(Vec::new());
         fetch_selection(world_id, selected, for_generation, fetch_state);
     });
 
@@ -1068,20 +1063,6 @@ fn inspect_pane(
             }
         });
     }
-
-    // The agent list the whole pane shares keeps up with new agents, whichever view is open.
-    #[cfg(feature = "hydrate")]
-    refresh::refresh_when_changed(data_changes, error, move |busy| {
-        fetch_json(
-            format!("/world/{world_id}/inspect/agents"),
-            "agent identities",
-            move |items| {
-                learn_agents(agents, items);
-                busy.try_set(false);
-            },
-            error,
-        );
-    });
 
     #[cfg(feature = "hydrate")]
     let _ = developer_mode;
@@ -1220,8 +1201,8 @@ fn inspect_pane(
                         Some(InspectData::History { chat_id, window: HistoryWindow::Path(page) }) => view! {
                             <gm_history::GmHistoryView world_id chat_id page agents selection changed=data_changes/>
                         }.into_any(),
-                        Some(InspectData::Agents) => view! {
-                            <AgentsList agents selection/>
+                        Some(InspectData::Agents(listed)) => view! {
+                            <AgentsList world_id initial=listed selection changed=data_changes/>
                         }.into_any(),
                         Some(InspectData::Chats) => view! {
                             <chat_graph::ChatGraphView world_id selection changed=data_changes/>
@@ -1927,26 +1908,36 @@ fn running_text(
         .unwrap_or_else(|| "Running…".to_string())
 }
 
-/// The world agents/GMs navigator (user_declarations.md: "Browseable world
+/// The world agents navigator (user_declarations.md: "Browseable world
 /// objects, descriptions, tools, agents and links to their chat histories"). Game Masters are not
-/// listed: a GM chat belongs to a group that splits and merges, so they are reached through the chat graph.
+/// listed: a GM chat belongs to a group that splits and merges, so they are reached through the chat graph, and the
+/// server leaves them out. The list reads again when game data changes, for as long as the tab is open.
 #[cfg(feature = "hydrate")]
 #[component]
 fn AgentsList(
-    agents: RwSignal<Vec<AgentInfo>>,
+    world_id: i64,
+    initial: Vec<AgentInfo>,
     selection: RwSignal<Option<InspectSelection>>,
+    changed: RwSignal<u64>,
 ) -> impl IntoView {
-    let listed = move || -> Vec<AgentInfo> {
-        agents.with(|agents| {
-            agents
-                .iter()
-                .filter(|agent| agent.role != "gm")
-                .cloned()
-                .collect()
-        })
-    };
+    let agents = RwSignal::new(initial);
+    let load_error = RwSignal::new(None::<String>);
+    refresh::refresh_when_changed(changed, load_error, move |busy| {
+        fetch_json(
+            format!("/world/{world_id}/inspect/agents"),
+            "agent list",
+            move |items| {
+                agents.try_set(items);
+                busy.try_set(false);
+            },
+            load_error,
+        );
+    });
+    let listed = move || agents.get();
     view! {
-        <ul class="flex flex-col gap-1 text-sm">
+        <div class="flex flex-col gap-1 text-sm">
+        {move || load_error.get().map(|error| view! { <p class="text-error">{error}</p> })}
+        <ul class="flex flex-col gap-1">
             <For
                 each=listed
                 key=|agent| agent.id
@@ -1959,6 +1950,7 @@ fn AgentsList(
                 }
             />
         </ul>
+        </div>
     }
 }
 
@@ -1966,10 +1958,19 @@ fn AgentsList(
 #[cfg(feature = "hydrate")]
 fn learn_agents(known: RwSignal<Vec<AgentInfo>>, named: Vec<AgentInfo>) {
     known.try_update(|known| {
+        // One pass over what is known, not one for each agent named: the list holds every chat's agent.
+        let mut places: std::collections::HashMap<i64, usize> = known
+            .iter()
+            .enumerate()
+            .map(|(place, known)| (known.id, place))
+            .collect();
         for agent in named {
-            match known.iter_mut().find(|known| known.id == agent.id) {
-                Some(known) => *known = agent,
-                None => known.push(agent),
+            match places.get(&agent.id) {
+                Some(&place) => known[place] = agent,
+                None => {
+                    places.insert(agent.id, known.len());
+                    known.push(agent);
+                }
             }
         }
     });

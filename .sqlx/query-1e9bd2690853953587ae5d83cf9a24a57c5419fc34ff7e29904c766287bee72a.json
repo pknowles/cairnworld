@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "-- Every edge that crosses a window of a world's chat graph, found through the spatial index whether or not either\n-- end is in the window. CROSS JOIN keeps the order written: the spatial index first, then each edge's records by\n-- key, so no chat table is ever scanned to find the edges. The world is three exact parts in the index (?1 to ?3):\n-- a 63-bit id does not fit one float. ?4 and ?5 are the window's first row and the row after its last, ?6 the world.\nSELECT graph_edge.chat_id, graph_edge.ordinal, graph_edge.rail,\n       chat_source.source_chat_id,\n       source.row_no AS source_row, source.column_no AS source_column,\n       child.row_no AS chat_row, child.column_no AS chat_column,\n       source_chat.interaction_group_id AS \"source_group!: i64\",\n       child_chat.interaction_group_id AS \"chat_group!: i64\",\n       (SELECT COUNT(*) FROM (SELECT 1 FROM chat_source AS more\n                              WHERE more.chat_id = graph_edge.chat_id LIMIT 2)) > 1 AS \"merges!: bool\",\n       (SELECT COUNT(*) FROM (SELECT 1 FROM chat_source AS more\n                              WHERE more.source_chat_id = chat_source.source_chat_id LIMIT 2)) > 1 AS \"splits!: bool\"\nFROM graph_edge_span\nCROSS JOIN graph_edge ON graph_edge.id = graph_edge_span.id\nCROSS JOIN chat_source ON chat_source.chat_id = graph_edge.chat_id AND chat_source.ordinal = graph_edge.ordinal\nCROSS JOIN graph_node AS child ON child.chat_id = graph_edge.chat_id\nCROSS JOIN graph_node AS source ON source.chat_id = chat_source.source_chat_id\nCROSS JOIN chat AS child_chat ON child_chat.id = child.chat_id\nCROSS JOIN chat AS source_chat ON source_chat.id = source.chat_id\nWHERE graph_edge_span.world_low_min <= ?1 AND graph_edge_span.world_low_max >= ?1\n  AND graph_edge_span.world_mid_min <= ?2 AND graph_edge_span.world_mid_max >= ?2\n  AND graph_edge_span.world_high_min <= ?3 AND graph_edge_span.world_high_max >= ?3\n  AND graph_edge_span.row_max >= ?4 AND graph_edge_span.row_min < ?5\n  AND child.world_id = ?6 AND source.world_id = ?6\n  AND child.row_no >= ?4 AND source.row_no < ?5\nORDER BY graph_edge.chat_id, graph_edge.ordinal\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "ordinal",
+        "ordinal": 1,
+        "type_info": "Integer"
+      },
+      {
+        "name": "rail",
+        "ordinal": 2,
+        "type_info": "Integer"
+      },
+      {
+        "name": "source_chat_id",
+        "ordinal": 3,
+        "type_info": "Integer"
+      },
+      {
+        "name": "source_row",
+        "ordinal": 4,
+        "type_info": "Integer"
+      },
+      {
+        "name": "source_column",
+        "ordinal": 5,
+        "type_info": "Integer"
+      },
+      {
+        "name": "chat_row",
+        "ordinal": 6,
+        "type_info": "Integer"
+      },
+      {
+        "name": "chat_column",
+        "ordinal": 7,
+        "type_info": "Integer"
+      },
+      {
+        "name": "source_group!: i64",
+        "ordinal": 8,
+        "type_info": "Integer"
+      },
+      {
+        "name": "chat_group!: i64",
+        "ordinal": 9,
+        "type_info": "Integer"
+      },
+      {
+        "name": "merges!: bool",
+        "ordinal": 10,
+        "type_info": "Integer"
+      },
+      {
+        "name": "splits!: bool",
+        "ordinal": 11,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "1e9bd2690853953587ae5d83cf9a24a57c5419fc34ff7e29904c766287bee72a"
+}

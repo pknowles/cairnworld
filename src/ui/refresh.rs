@@ -78,6 +78,11 @@ pub(super) fn anchored(root: NodeRef<leptos::html::Div>, change: impl FnOnce()) 
     }
 }
 
+/// Whether the pane the view is in is at its bottom, where the newest content is.
+pub(super) fn is_at_pane_bottom(root: NodeRef<leptos::html::Div>) -> bool {
+    pane_of(root).as_ref().is_some_and(is_at_bottom)
+}
+
 /// Runs `change` as a pane at its bottom follows the newest content, and as any other keeps what is on screen
 /// where it was.
 pub(super) fn keeping_view(root: NodeRef<leptos::html::Div>, change: impl FnOnce()) {

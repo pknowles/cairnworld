@@ -169,7 +169,7 @@ impl Store {
             rows,
             earlier,
             later,
-            agents: self.agents_of_chats(world_id, Some(&chat_ids)).await?,
+            agents: self.agents_of_chats(world_id, &chat_ids).await?,
         })
     }
 

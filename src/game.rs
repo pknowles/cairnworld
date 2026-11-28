@@ -5509,11 +5509,7 @@ mod tests {
                 "GROUP {id} {name:?} {state}: chat {chat} of agent {agent}, members {members:?}\n"
             );
         }
-        for agent in store
-            .world_agents(member.user_id, member.world_id)
-            .await
-            .unwrap()
-        {
+        for agent in store.every_agent_in_world(member.world_id).await.unwrap() {
             text += &live_chat_new_entries(store, member, &agent, shown).await;
         }
         text

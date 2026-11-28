@@ -10,6 +10,10 @@ use sqlx::SqliteConnection;
 use super::Store;
 use crate::inspection::{ChatGraphWindow, ChatGraphWindowRequest, WindowChat, WindowEdge};
 
+/// The edges of a window, as SQL, so a test can ask SQLite for its plan.
+#[cfg(test)]
+pub(super) const EDGES_ACROSS_WINDOW_SQL: &str = include_str!("graph_edges_across_window.sql");
+
 /// The most rows one graph window holds: the viewport and two pages of overscan each side, with room to spare.
 pub const MAX_WINDOW_ROWS: i64 = 1000;
 
@@ -193,33 +197,8 @@ impl Store {
             (world_id >> 24) & 0xff_ffff,
             (world_id >> 48) & 0xffff,
         );
-        // CROSS JOIN keeps the order written: the spatial index first, then each edge's records by key, so no
-        // chat table is ever scanned to find the edges.
-        let edges = sqlx::query!(
-            "SELECT graph_edge.chat_id, graph_edge.ordinal, graph_edge.rail, \
-                    chat_source.source_chat_id, \
-                    source.row_no AS source_row, source.column_no AS source_column, \
-                    child.row_no AS chat_row, child.column_no AS chat_column, \
-                    source_chat.interaction_group_id AS \"source_group!: i64\", \
-                    child_chat.interaction_group_id AS \"chat_group!: i64\", \
-                    (SELECT COUNT(*) FROM (SELECT 1 FROM chat_source AS more \
-                                           WHERE more.chat_id = graph_edge.chat_id LIMIT 2)) > 1 AS \"merges!: bool\", \
-                    (SELECT COUNT(*) FROM (SELECT 1 FROM chat_source AS more \
-                                           WHERE more.source_chat_id = chat_source.source_chat_id LIMIT 2)) > 1 AS \"splits!: bool\" \
-             FROM graph_edge_span \
-             CROSS JOIN graph_edge ON graph_edge.id = graph_edge_span.id \
-             CROSS JOIN chat_source ON chat_source.chat_id = graph_edge.chat_id AND chat_source.ordinal = graph_edge.ordinal \
-             CROSS JOIN graph_node AS child ON child.chat_id = graph_edge.chat_id \
-             CROSS JOIN graph_node AS source ON source.chat_id = chat_source.source_chat_id \
-             CROSS JOIN chat AS child_chat ON child_chat.id = child.chat_id \
-             CROSS JOIN chat AS source_chat ON source_chat.id = source.chat_id \
-             WHERE graph_edge_span.world_low_min <= ?1 AND graph_edge_span.world_low_max >= ?1 \
-               AND graph_edge_span.world_mid_min <= ?2 AND graph_edge_span.world_mid_max >= ?2 \
-               AND graph_edge_span.world_high_min <= ?3 AND graph_edge_span.world_high_max >= ?3 \
-               AND graph_edge_span.row_max >= ?4 AND graph_edge_span.row_min < ?5 \
-               AND child.world_id = ?6 AND source.world_id = ?6 \
-               AND child.row_no >= ?4 AND source.row_no < ?5 \
-             ORDER BY graph_edge.chat_id, graph_edge.ordinal",
+        let edges = sqlx::query_file!(
+            "src/store/graph_edges_across_window.sql",
             low,
             mid,
             high,
@@ -325,7 +304,7 @@ mod tests {
         add_test_chat(store, world_id, "new 2", &[]).await;
         let work = browser
             .measured(async |b| {
-                let ask = b.state.refresh_ask();
+                let ask = b.state.refresh_ask(true);
                 b.read(ask).await
             })
             .await;
@@ -357,7 +336,10 @@ mod tests {
             costs.push((format!("jumped to the {label} chat"), work));
             let work = browser
                 .measured(async |b| {
-                    let ask = b.state.older_ask().unwrap_or_else(|| b.state.refresh_ask());
+                    let ask = b
+                        .state
+                        .older_ask()
+                        .unwrap_or_else(|| b.state.refresh_ask(true));
                     b.read(ask).await
                 })
                 .await;

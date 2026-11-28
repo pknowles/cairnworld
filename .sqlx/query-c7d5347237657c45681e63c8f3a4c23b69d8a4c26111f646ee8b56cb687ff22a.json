@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT chat.id FROM json_each(?) AS wanted CROSS JOIN chat ON chat.agent_id = wanted.value",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c7d5347237657c45681e63c8f3a4c23b69d8a4c26111f646ee8b56cb687ff22a"
+}

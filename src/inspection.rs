@@ -382,6 +382,15 @@ pub struct ChatTurnInspection {
     pub trigger: String,
     pub caused_by: Vec<i64>,
     pub nodes: Vec<ChatTurnNode>,
+    /// The agents of the chats the nodes' inferences ran in, for naming them.
+    pub agents: Vec<AgentInfo>,
+}
+
+/// One inference as Developer Mode shows it: the stored record, and the agent that ran it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct InferenceInspection {
+    pub inference: RecordedInference,
+    pub agents: Vec<AgentInfo>,
 }
 
 /// One inference in a chat turn tree, with the entries it produced. The tree

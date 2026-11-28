@@ -14,8 +14,13 @@ const inspectPath = `/world/${fixture.world_id}/inspect/events`;
 // the moment the server starts listening for it.
 let socketGate = Promise.resolve();
 
+// Requests for the world's agent list: the graph needs none, because it carries the names of what it shows.
+let agentRequests = 0;
+
 const server = createServer((request, response) => {
-  const data = new URL(request.url, "http://localhost").pathname === "/" ? { world_id: fixture.world_id, developer_mode: true, history: [] } : undefined;
+  const path = new URL(request.url, "http://localhost").pathname;
+  if (path.endsWith("/inspect/agents")) agentRequests++;
+  const data = path === "/" ? { world_id: fixture.world_id, developer_mode: true, history: [] } : undefined;
   forward(request, response, data ? "/browser/render" : request.url, data)
     .catch(error => server.emit("error", error));
 });
@@ -157,4 +162,35 @@ checkBrowser(server, async (tab, port) => {
   await reread;
   await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.equal(await said.count(), 1, "the graph still says the chat is not in it after reading again");
+
+  // 7. A line shows the colour the server gives it now, not the one it was first drawn in. A merge's line from its
+  // older source is in that source's group while the source has one successor, and in the merge's own group once the
+  // source has two, which happens when a later chat continues it.
+  await tab.goto(`${base}?inspect=chats`);
+  await tab.locator("[data-chat-graph]").waitFor();
+  const makeIn = async sources => {
+    const response = await fetch(`${fixture.base}/browser/gm_chat_in`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ world_id: fixture.world_id, sources }) });
+    assert.equal(response.status, 200);
+    return await response.json();
+  };
+  const older = await makeIn([]);
+  const other = await makeIn([]);
+  const merge = await makeIn([older, other]);
+  await label(String(merge)).waitFor();
+  const groups = new Map((await (await fetch(`${fixture.base}/world/${fixture.world_id}/inspect/chats?limit=200`, { headers: { cookie: fixture.cookie } })).json()).chats.map(chat => [chat.chat_id, chat.interaction_group_id]));
+  const lineGroups = chat => tab.evaluate(chat => [...new Set([...document.querySelectorAll(`svg path[data-edge-piece^="${chat}-0-"][data-layer="vertical"]`)].map(piece => Number(piece.dataset.group)))], chat);
+  assert.deepEqual(await lineGroups(merge), [groups.get(older)], "the merge's line from its older source is that source's group while it has one successor");
+  const continued = await makeIn([older]);
+  await label(String(continued)).waitFor();
+  await tab.waitForFunction(([chat, group]) => {
+    const pieces = [...document.querySelectorAll(`svg path[data-edge-piece^="${chat}-0-"][data-layer="vertical"]`)];
+    return pieces.length > 0 && pieces.every(piece => Number(piece.dataset.group) === group);
+  }, [merge, groups.get(merge)]);
+  // The graph, opened, linked to, scrolled and updated live above, asked for no agent list. The Agents tab does ask,
+  // so the count can tell the difference.
+  assert.equal(agentRequests, 0, "the graph reads no agent list");
+  const listRead = tab.waitForResponse(response => new URL(response.url()).pathname.endsWith("/inspect/agents"));
+  await tab.goto(`${base}?inspect=agents`);
+  await listRead;
+  assert.equal(agentRequests, 1, "the Agents tab reads the list once when it opens");
 });
