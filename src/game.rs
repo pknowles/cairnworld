@@ -6040,6 +6040,12 @@ mod tests {
         )
         .await;
         scenario(
+            "busy action",
+            300,
+            real_model_gm_resolves_the_activity_a_busy_character_cut_short(&model),
+        )
+        .await;
+        scenario(
             "action times",
             120,
             real_model_gm_gives_approved_actions_their_time(&model),
@@ -7196,6 +7202,121 @@ mod tests {
     async fn the_gm_resolves_a_replaced_activity() {
         let model = DeviceModel::load().await;
         real_model_gm_resolves_a_replaced_activity(&model).await;
+    }
+
+    /// A character digging for an hour, ten minutes in by the time of the group, types that it
+    /// stops to look around. The real GM approves the new action, and in its own turn is told
+    /// when the digging was cut short and narrates how much was done. What it says is printed to
+    /// be read; the digging must be over and the turn must end with a narrate tool.
+    async fn real_model_gm_resolves_the_activity_a_busy_character_cut_short(model: &DeviceModel) {
+        let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
+        let (_, _, _, limits) = model.parts();
+        for repeat in 0..repeats {
+            let sampling = Sampling {
+                seed: model.sampling.seed.map(|seed| seed + repeat),
+                ..model.sampling.clone()
+            };
+            let (game, store, _db, first, second) =
+                named_two_player_game(SharedModel(Arc::clone(&model.backend)), limits, sampling)
+                    .await;
+            let digger = store.player_actor(&first).await.unwrap().character_id();
+            store
+                .replace_activity(digger, "digging a hole behind the hut", 3600)
+                .await
+                .unwrap();
+            set_ready_times(&store, second.character_id, 600).await;
+            // Two NPCs talking to each other would keep the worker busy past the test's wait.
+            sqlx::query("UPDATE character SET deleted = 1 WHERE role = 'npc'")
+                .execute(&store.pool())
+                .await
+                .unwrap();
+            let _first_connection = game.connect(&first).await.unwrap();
+            let _second_connection = game.connect(&second).await.unwrap();
+            game.player_message(first.clone(), "I stop digging and look around the hut.")
+                .await
+                .unwrap();
+            let mut finished = 0;
+            // The characters' answers to what was narrated come first, which takes a while.
+            for _ in 0..12_000 {
+                finished = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM chat_turn WHERE trigger = 'activity interrupted' AND finished_at IS NOT NULL",
+                )
+                .fetch_one(&store.pool())
+                .await
+                .unwrap();
+                if finished == 1 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            let happened: Vec<(String, Option<String>)> =
+                sqlx::query_as("SELECT trigger, error FROM chat_turn ORDER BY id")
+                    .fetch_all(&store.pool())
+                    .await
+                    .unwrap();
+            let mut said = Vec::new();
+            let inferences: Vec<i64> = sqlx::query_scalar("SELECT id FROM inference ORDER BY id")
+                .fetch_all(&store.pool())
+                .await
+                .unwrap();
+            for id in inferences {
+                let outcome = store.reconstruct_inference(id).await.unwrap().outcome;
+                said.push(format!("{outcome:?}").chars().take(260).collect::<String>());
+            }
+            assert_eq!(
+                finished, 1,
+                "seed +{repeat}: the cut-short digging was resolved; turns {happened:?}; the model said {said:#?}"
+            );
+            let failed: Vec<String> =
+                sqlx::query_scalar("SELECT error FROM chat_turn WHERE error IS NOT NULL")
+                    .fetch_all(&store.pool())
+                    .await
+                    .unwrap();
+            assert!(
+                failed.is_empty(),
+                "seed +{repeat}: no turn failed: {failed:?}"
+            );
+            let digging: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM character_activity WHERE character_id = ?",
+            )
+            .bind(digger)
+            .fetch_one(&store.pool())
+            .await
+            .unwrap();
+            assert_eq!(digging, 0, "seed +{repeat}: the digging is over");
+            // Everything the GM did in the turn, to be read.
+            let inferences: Vec<i64> = sqlx::query_scalar(
+                "SELECT inference.id FROM inference \
+                 JOIN chat_turn ON chat_turn.id = inference.chat_turn_id \
+                 WHERE chat_turn.trigger = 'activity interrupted' ORDER BY inference.id",
+            )
+            .fetch_all(&store.pool())
+            .await
+            .unwrap();
+            for inference in inferences {
+                let recorded = store.reconstruct_inference(inference).await.unwrap();
+                println!(
+                    "BUSY #{repeat}: {}",
+                    format!("{:?}", recorded.outcome)
+                        .chars()
+                        .take(600)
+                        .collect::<String>()
+                );
+            }
+            assert_no_rejected_output(&store).await;
+            game.shutdown().await.unwrap();
+        }
+    }
+
+    /// Alone, to read what the GM narrates.
+    #[tokio::test]
+    #[ignore = "needs a CUDA GPU"]
+    async fn the_gm_resolves_the_activity_a_busy_character_cut_short() {
+        let model = DeviceModel::load().await;
+        real_model_gm_resolves_the_activity_a_busy_character_cut_short(&model).await;
     }
 
     /// The real GM keeps the interaction groups right as a character moves. From its own known start each
@@ -9751,7 +9872,7 @@ mod tests {
         );
         assert!(
             told.contains(&format!(
-                "{name}'s activity (resting) began at 00:00:00 and was interrupted before its planned end at 00:10:00. Narrate the result"
+                "{name}'s activity (resting) began at 00:00:00, was planned to end at 00:10:00, and was cut short at 00:00:00"
             )),
             "the GM is asked for the result of the interrupted activity: {told}"
         );
@@ -9765,7 +9886,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_busy_npc_is_offered_only_speech_asking_the_gm_and_ending_its_turn() {
+    async fn a_busy_npc_is_offered_every_action_since_doing_one_cuts_its_activity_short() {
         let scene = speech_scene().await;
         let toma: i64 = sqlx::query_scalar("SELECT id FROM character WHERE name = 'Toma'")
             .fetch_one(&scene.store.pool())
@@ -9774,33 +9895,17 @@ mod tests {
         insert_activity(&scene.store, toma, 0, 60).await;
         talk(&scene, [do_nothing(), do_nothing()]).await;
 
-        let offered: Vec<Vec<String>> = scene
+        let offered: Vec<usize> = scene
             .requests
             .lock()
             .unwrap()
             .iter()
             .filter(|request| request.tools.iter().any(|tool| tool.name == "do_nothing"))
-            .map(|request| {
-                let mut names: Vec<String> =
-                    request.tools.iter().map(|tool| tool.name.clone()).collect();
-                names.sort();
-                names
-            })
+            .map(|request| request.tools.len())
             .collect();
         assert!(
-            offered.contains(&vec![
-                "ask_gm".to_string(),
-                "do_nothing".to_string(),
-                "end_turn".to_string(),
-                "speak".to_string(),
-            ]),
-            "the busy NPC's decision offers only those: {offered:?}"
-        );
-        assert!(
-            offered
-                .iter()
-                .any(|names| names.contains(&"wait".to_string())),
-            "an idle NPC is offered every action: {offered:?}"
+            offered.len() >= 2 && offered.iter().all(|count| *count == offered[0]),
+            "a busy NPC is offered what an idle one is: {offered:?}"
         );
         assert!(failed_chat_turns(&scene).await.is_empty());
     }
@@ -9846,40 +9951,157 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_busy_character_can_only_speak_or_ask_the_gm() {
+    /// A character digging until ten minutes in, in a group whose other characters have got to
+    /// 100 seconds, so that is the time anything the digger does now cuts the digging short.
+    async fn a_digger_in_a_group_that_has_got_to_100_seconds() -> (SpeechScene, i64) {
         let scene = speech_scene().await;
-        let busy = scene
+        let digger = scene
             .store
             .player_actor(&scene.first)
             .await
             .unwrap()
             .character_id();
-        insert_activity(&scene.store, busy, 0, 60).await;
+        let other = scene
+            .store
+            .player_actor(&scene.second)
+            .await
+            .unwrap()
+            .character_id();
+        insert_activity(&scene.store, digger, 0, 600).await;
+        set_ready_times(&scene.store, other, 100).await;
+        set_npc_ready_times(&scene.store, 100).await;
+        (scene, digger)
+    }
+
+    async fn activities_of(store: &Store, character_id: i64) -> Vec<(String, i64, i64)> {
+        sqlx::query_as(
+            "SELECT description, started, ends FROM character_activity WHERE character_id = ?",
+        )
+        .bind(character_id)
+        .fetch_all(&store.pool())
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_busy_characters_short_action_cuts_its_activity_short_where_the_group_has_got_to() {
+        let (scene, digger) = a_digger_in_a_group_that_has_got_to_100_seconds().await;
         scene.responses.lock().unwrap().extend([
             tool_call(
                 "attempt",
                 serde_json::json!({"kind": "look", "description": "I look around."}),
             ),
-            response(Content::Text(String::new())),
+            approve(1),
+            narrate("You glance around."),
+            do_nothing(),
+            do_nothing(),
+            narrate("You had dug a little."),
+            do_nothing(),
+            do_nothing(),
         ]);
-
         scene
             .game
             .player_message(scene.first.clone(), "Look around.")
             .await
             .unwrap();
+        let_turns_finish(&scene, "activity interrupted", 1).await;
+        wait_for_npc_work(&scene).await;
 
-        let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pending_action")
+        assert!(
+            activities_of(&scene.store, digger).await.is_empty(),
+            "the digging was resolved and is over"
+        );
+        assert_eq!(
+            ready_times(&scene.store, digger).await,
+            (100, 110),
+            "the look began at 100 seconds and used its action"
+        );
+        let name = scene.store.character_name(digger).await.unwrap();
+        let told = format!(
+            "{:?}",
+            scene
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|request| &request.messages)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            told.contains("interrupts its activity at 00:01:40, which is resolved first"),
+            "the GM is told what its approval did: {told}"
+        );
+        assert!(
+            told.contains(&format!(
+                "{name}'s activity (resting) began at 00:00:00, was planned to end at 00:10:00, and was cut short at 00:01:40"
+            )),
+            "the GM is told how far it got: {told}"
+        );
+        assert!(failed_chat_turns(&scene).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_busy_characters_long_action_replaces_its_activity_from_the_time_it_was_cut_short() {
+        let (scene, digger) = a_digger_in_a_group_that_has_got_to_100_seconds().await;
+        scene.responses.lock().unwrap().extend([
+            tool_call(
+                "wait",
+                serde_json::json!({"description": "rests by the fire", "seconds": 60}),
+            ),
+            approve_for(1, 60),
+            narrate("You leave the digging and rest."),
+            do_nothing(),
+            do_nothing(),
+            narrate("You had dug a little."),
+            narrate("You settle by the fire."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+        scene
+            .game
+            .player_message(scene.first.clone(), "Rest by the fire for a minute.")
+            .await
+            .unwrap();
+        let_turns_finish(&scene, "activity begins", 1).await;
+        wait_for_npc_work(&scene).await;
+
+        assert_eq!(
+            activities_of(&scene.store, digger).await,
+            [("rests by the fire".to_string(), 100, 160)],
+            "the rest begins when the digging was cut short"
+        );
+        assert!(failed_chat_turns(&scene).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_action_the_gm_rejects_does_not_interrupt_the_activity() {
+        let (scene, digger) = a_digger_in_a_group_that_has_got_to_100_seconds().await;
+        scene.responses.lock().unwrap().extend([
+            tool_call(
+                "attempt",
+                serde_json::json!({"kind": "look", "description": "I look around."}),
+            ),
+            tool_call(
+                "reject_action",
+                serde_json::json!({"action_id": 1, "reason": "You are deep in the pit."}),
+            ),
+            narrate("The pit walls close around you."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+        scene
+            .game
+            .player_message(scene.first.clone(), "Look around.")
+            .await
+            .unwrap();
+        wait_for_npc_work(&scene).await;
+
+        let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM character_next_activity")
             .fetch_one(&scene.store.pool())
             .await
             .unwrap();
-        assert_eq!(pending, 0, "the action never reached the GM");
-        let told = format!("{:?}", scene.requests.lock().unwrap()[1].messages);
-        assert!(
-            told.contains("You are busy until 00:01:00 (resting). Until then you can only speak or ask the GM."),
-            "the character is told why and until when: {told}"
-        );
+        assert_eq!(queued, 0);
+        assert_eq!(activities_of(&scene.store, digger).await.len(), 1);
     }
 
     #[tokio::test]

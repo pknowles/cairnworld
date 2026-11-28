@@ -285,8 +285,8 @@ where
 enum Moment {
     /// Its end came.
     Ended,
-    /// It was cut short by the activity that replaced it.
-    Interrupted,
+    /// It was cut short, at this time on the character's clock.
+    Interrupted(i64),
     /// It began, replacing another.
     Begun,
 }
@@ -393,10 +393,10 @@ where
         turn.finish(result).await
     }
 
-    /// The GM replaced the character's activity while it was running. Two turns follow, each of
-    /// which narrates one thing: the result of the interrupted activity, then the replacement
-    /// beginning. The replacement is current from the first, so it takes effect even if the
-    /// first fails.
+    /// The character's activity was cut short while it was running, by the GM's replacement or by
+    /// something the character did. The first turn narrates the result of the interrupted activity;
+    /// when something replaced it, a second narrates that beginning. The replacement is current
+    /// from the first, so it takes effect even if the first fails.
     pub(super) async fn resolve_replaced_activity(
         self: &Arc<Self>,
         world_id: i64,
@@ -407,12 +407,12 @@ where
             .await?;
         let mut started = None;
         let result: Result<()> = async {
-            let (interrupted, replacement) = self.store.begin_queued_activity(character_id).await?;
+            let cut = self.store.begin_queued_activity(character_id).await?;
             let request = self
-                .activity_request(character_id, &interrupted, Moment::Interrupted)
+                .activity_request(character_id, &cut.interrupted, Moment::Interrupted(cut.at))
                 .await?;
-            started = Some(replacement);
-            self.narrate_activity(&turn, (character_id, &interrupted), (request, false))
+            started = cut.replacement;
+            self.narrate_activity(&turn, (character_id, &cut.interrupted), (request, false))
                 .await
         }
         .await;
@@ -442,15 +442,20 @@ where
         let prompts = prompts::current()?;
         let character = self.store.character_name(character_id).await?;
         let (from, until) = (game_clock(activity.started), game_clock(activity.ends));
-        let facts = [
+        let mut facts = vec![
             ("character", character.as_str()),
             ("activity", activity.description.as_str()),
             ("from", from.as_str()),
             ("until", until.as_str()),
         ];
+        let at;
         let request = match moment {
             Moment::Ended => &prompts.gm.activity_request,
-            Moment::Interrupted => &prompts.gm.activity_interrupted_request,
+            Moment::Interrupted(time) => {
+                at = game_clock(time);
+                facts.push(("at", at.as_str()));
+                &prompts.gm.activity_interrupted_request
+            }
             Moment::Begun => &prompts.gm.activity_start_request,
         };
         prompts::fill(request, &facts)

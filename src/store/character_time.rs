@@ -6,10 +6,9 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use sqlx::{Executor, Sqlite, SqliteConnection, Transaction};
+use sqlx::{Executor, Sqlite, SqliteConnection};
 
 use super::Store;
-use crate::tools::reject;
 
 /// A short turn, the shortest increment of game time, in seconds.
 pub const SHORT_TURN_SECONDS: i64 = 10;
@@ -39,6 +38,8 @@ pub struct CharacterClock {
 pub struct ActivityClock {
     pub ends: i64,
     pub check: Option<i64>,
+    /// When something the character did cut the activity short, while it waits to be resolved.
+    pub interrupted_at: Option<i64>,
 }
 
 impl CharacterClock {
@@ -48,17 +49,22 @@ impl CharacterClock {
         self.move_ready.min(self.action_ready)
     }
 
-    /// The character's own time: its activity's end while busy, otherwise when it can next act.
+    /// The character's own time: its activity's end while busy (the time it was cut short, if
+    /// it was), otherwise when it can next act.
     pub fn own_time(&self) -> i64 {
-        self.activity
-            .map_or(self.earliest_ready(), |activity| activity.ends)
+        self.activity.map_or(self.earliest_ready(), |activity| {
+            activity.interrupted_at.unwrap_or(activity.ends)
+        })
     }
 
     /// When the world next has something to do for the character: a busy character's next check
     /// or its end, otherwise its own time.
     pub fn wake_time(&self) -> i64 {
         self.activity.map_or(self.earliest_ready(), |activity| {
-            activity.check.unwrap_or(activity.ends)
+            activity
+                .interrupted_at
+                .or(activity.check)
+                .unwrap_or(activity.ends)
         })
     }
 
@@ -120,6 +126,30 @@ pub(super) enum Slot {
     Action,
 }
 
+/// What a character does once the activity it was in is cut short: a long activity, and for a
+/// move where it ends and when, if at all, it is checked on the way.
+pub(super) struct Successor<'a> {
+    pub description: &'a str,
+    pub seconds: i64,
+    pub destination: Option<Destination<'a>>,
+}
+
+/// Where a move ends, and the check the GM asked for before then: seconds after its start, and
+/// what to look at (no check when it is not within the move).
+#[derive(Clone, Copy)]
+pub(super) struct Destination<'a> {
+    pub position: &'a str,
+    pub check_after: i64,
+    pub check_for: &'a str,
+}
+
+/// A cut-short activity, when it was cut, and what began in its place if anything did.
+pub struct Interruption {
+    pub interrupted: Activity,
+    pub at: i64,
+    pub replacement: Option<Activity>,
+}
+
 /// What the GM's ReplaceActivity did.
 pub enum Replacement {
     /// The character was idle and is busy now, until `ends`.
@@ -159,7 +189,7 @@ impl Store {
         character_id: i64,
     ) -> Result<CharacterClock> {
         let row = sqlx::query!(
-            "SELECT character.move_ready, character.action_ready,                     activity.ends AS \"activity_ends?: i64\", wake.at AS \"check_at?: i64\",                     (SELECT MIN(ends) FROM character_effect WHERE character_id = character.id AND asked = 0) AS \"effect_ends?: i64\"              FROM character              LEFT JOIN character_activity AS activity ON activity.character_id = character.id              LEFT JOIN activity_check AS wake ON wake.character_id = character.id              WHERE character.id = ?",
+            "SELECT character.move_ready, character.action_ready,                     activity.ends AS \"activity_ends?: i64\", wake.at AS \"check_at?: i64\",                     queued.at AS \"interrupted_at?: i64\",                     (SELECT MIN(ends) FROM character_effect WHERE character_id = character.id AND asked = 0) AS \"effect_ends?: i64\"              FROM character              LEFT JOIN character_activity AS activity ON activity.character_id = character.id              LEFT JOIN activity_check AS wake ON wake.character_id = character.id              LEFT JOIN character_next_activity AS queued ON queued.character_id = character.id              WHERE character.id = ?",
             character_id,
         )
         .fetch_optional(connection)
@@ -172,6 +202,7 @@ impl Store {
             activity: row.activity_ends.map(|ends| ActivityClock {
                 ends,
                 check: row.check_at,
+                interrupted_at: row.interrupted_at,
             }),
             effect_ends: row.effect_ends,
         })
@@ -193,14 +224,18 @@ impl Store {
     }
 
     /// The ready times after the character uses its move or its action, or why it cannot yet.
+    /// `interrupting` is the time a busy character's activity is being cut short at, which is
+    /// then its own time.
     pub(super) async fn ready_times_after_using(
         connection: &mut SqliteConnection,
         character_id: i64,
-        slot: Slot,
+        (slot, interrupting): (Slot, Option<i64>),
     ) -> Result<std::result::Result<(i64, i64), String>> {
-        Ok(Self::character_clock(connection, character_id)
-            .await?
-            .ready_after_using(slot))
+        let mut clock = Self::character_clock(connection, character_id).await?;
+        if let Some(activity) = clock.activity.as_mut() {
+            activity.interrupted_at = interrupting.or(activity.interrupted_at);
+        }
+        Ok(clock.ready_after_using(slot))
     }
 
     pub(super) async fn set_ready_times(
@@ -220,23 +255,6 @@ impl Store {
         Ok(())
     }
 
-    /// A busy character may only speak or ask the GM, which take no time: any other action would
-    /// interrupt its activity, and until it ends, is interrupted or is stopped it cannot do two
-    /// things at once.
-    pub(super) async fn refuse_while_busy(
-        transaction: &mut Transaction<'_, Sqlite>,
-        character_id: i64,
-    ) -> Result<()> {
-        match Self::current_activity(&mut **transaction, character_id).await? {
-            Some(busy) => reject(format!(
-                "You are busy until {} ({}). Until then you can only speak or ask the GM.",
-                game_clock(busy.ends),
-                busy.description
-            )),
-            None => Ok(()),
-        }
-    }
-
     /// What the character is busy with, if anything.
     pub(super) async fn current_activity<'e>(
         executor: impl Executor<'e, Database = Sqlite>,
@@ -250,12 +268,6 @@ impl Store {
         .fetch_optional(executor)
         .await
         .with_context(|| format!("checking whether character {character_id} is busy"))
-    }
-
-    pub async fn is_busy(&self, character_id: i64) -> Result<bool> {
-        Ok(Self::current_activity(&self.pool, character_id)
-            .await?
-            .is_some())
     }
 
     /// Make an idle character busy for `seconds` from its own time. Its ready times stay where
@@ -288,9 +300,99 @@ impl Store {
         Ok(ends)
     }
 
-    /// The GM's ReplaceActivity. An idle character starts the activity now. A busy one has it
-    /// queued, replacing any activity already queued, until the world worker has resolved the
-    /// current activity (`begin_queued_activity`).
+    /// When a busy character's activity is cut short by something it does now (design.md: Unified
+    /// game time, "the current time is loosely the character with the oldest ready time"): the
+    /// earliest time another character of its group next needs the world, within the activity's
+    /// span since it was last looked at; the activity's end when no other does.
+    pub(super) async fn interruption_time(
+        connection: &mut SqliteConnection,
+        character_id: i64,
+    ) -> Result<i64> {
+        let activity = sqlx::query!(
+            "SELECT checked, ends FROM character_activity WHERE character_id = ?",
+            character_id,
+        )
+        .fetch_one(&mut *connection)
+        .await
+        .with_context(|| format!("reading the activity of character {character_id}"))?;
+        let others = sqlx::query_scalar!(
+            "SELECT other.character_id AS \"character_id!: i64\" \
+             FROM character_interaction_group AS me \
+             JOIN character_interaction_group AS other \
+               ON other.interaction_group_id = me.interaction_group_id \
+              AND other.character_id <> me.character_id \
+             JOIN character ON character.id = other.character_id AND character.deleted = 0 \
+             WHERE me.character_id = ?",
+            character_id,
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .with_context(|| format!("listing the group of character {character_id}"))?;
+        let mut earliest = activity.ends;
+        for other in others {
+            earliest = earliest.min(
+                Self::character_clock(&mut *connection, other)
+                    .await?
+                    .wake_time(),
+            );
+        }
+        Ok(earliest.max(activity.checked))
+    }
+
+    /// Cut the busy character's activity short at `at` (`interruption_time`), to be resolved by
+    /// the world worker and followed by `successor` if there is one. One slot: a later successor
+    /// replaces an earlier one, and the first cut time stays. An interruption with no successor
+    /// leaves a successor already waiting.
+    pub(super) async fn queue_interruption(
+        connection: &mut SqliteConnection,
+        character_id: i64,
+        at: i64,
+        successor: Option<Successor<'_>>,
+    ) -> Result<()> {
+        let Some(successor) = successor else {
+            sqlx::query!(
+                "INSERT INTO character_next_activity (character_id, at) VALUES (?, ?) \
+                 ON CONFLICT (character_id) DO NOTHING",
+                character_id,
+                at,
+            )
+            .execute(connection)
+            .await
+            .with_context(|| format!("interrupting the activity of character {character_id}"))?;
+            return Ok(());
+        };
+        ensure!(
+            successor.seconds > SHORT_TURN_SECONDS,
+            "an activity lasts longer than {SHORT_TURN_SECONDS} seconds"
+        );
+        let destination = successor.destination;
+        let position = destination.map(|moving| moving.position);
+        let check_after = destination.map_or(0, |moving| moving.check_after);
+        let check_for = destination.map_or("", |moving| moving.check_for);
+        sqlx::query!(
+            "INSERT INTO character_next_activity \
+                 (character_id, at, description, seconds, destination, check_after, check_for) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+             ON CONFLICT (character_id) DO UPDATE SET description = excluded.description, \
+                 seconds = excluded.seconds, destination = excluded.destination, \
+                 check_after = excluded.check_after, check_for = excluded.check_for",
+            character_id,
+            at,
+            successor.description,
+            successor.seconds,
+            position,
+            check_after,
+            check_for,
+        )
+        .execute(connection)
+        .await
+        .with_context(|| format!("queueing an activity for character {character_id}"))?;
+        Ok(())
+    }
+
+    /// The GM's ReplaceActivity. An idle character starts the activity now. A busy one has its
+    /// activity cut short and the new one queued behind it, until the world worker has resolved
+    /// the current activity (`begin_queued_activity`).
     pub async fn replace_activity(
         &self,
         character_id: i64,
@@ -302,22 +404,13 @@ impl Store {
             .await?
             .is_some()
         {
-            ensure!(
-                seconds > SHORT_TURN_SECONDS,
-                "an activity lasts longer than {SHORT_TURN_SECONDS} seconds"
-            );
-            sqlx::query!(
-                "INSERT INTO character_next_activity (character_id, description, seconds) \
-                 VALUES (?1, ?2, ?3) \
-                 ON CONFLICT (character_id) DO UPDATE SET description = excluded.description, \
-                     seconds = excluded.seconds",
-                character_id,
+            let at = Self::interruption_time(&mut transaction, character_id).await?;
+            let successor = Successor {
                 description,
                 seconds,
-            )
-            .execute(&mut *transaction)
-            .await
-            .with_context(|| format!("queueing an activity for character {character_id}"))?;
+                destination: None,
+            };
+            Self::queue_interruption(&mut transaction, character_id, at, Some(successor)).await?;
             Replacement::Queued
         } else {
             Replacement::Started {
@@ -359,19 +452,19 @@ impl Store {
         .context("looking for a replaced activity")
     }
 
-    /// The character's current activity is interrupted by the one queued behind it: the queued
-    /// one becomes current, starting where the interrupted one did, and both are returned
-    /// (interrupted, then new). Taken before anything is narrated, so a failure while narrating
-    /// cannot do it twice. The interrupted activity grants no completion and its ready times do
-    /// not move.
-    pub async fn begin_queued_activity(&self, character_id: i64) -> Result<(Activity, Activity)> {
+    /// The character's current activity was cut short (`queue_interruption`): it ends where it was
+    /// cut, and the activity queued behind it, if any, becomes current from that time. Both are
+    /// returned with the time. Taken before anything is narrated, so a failure while narrating
+    /// cannot do it twice. The interrupted activity grants no completion.
+    pub async fn begin_queued_activity(&self, character_id: i64) -> Result<Interruption> {
         let mut transaction = self
             .pool
             .begin()
             .await
             .context("starting a queued activity")?;
         let queued = sqlx::query!(
-            "DELETE FROM character_next_activity WHERE character_id = ? RETURNING description, seconds",
+            "DELETE FROM character_next_activity WHERE character_id = ? \
+             RETURNING at, description, seconds, destination, check_after, check_for",
             character_id,
         )
         .fetch_optional(&mut *transaction)
@@ -401,23 +494,45 @@ impl Store {
         .fetch_one(&mut *transaction)
         .await
         .with_context(|| format!("interrupting the activity of character {character_id}"))?;
-        let ends = Self::start_activity(
-            &mut transaction,
+        // The character can act from the time it was cut short, as after any activity's end.
+        sqlx::query!(
+            "UPDATE character SET move_ready = MAX(move_ready, ?1), action_ready = MAX(action_ready, ?1) \
+             WHERE id = ?2",
+            queued.at,
             character_id,
-            &queued.description,
-            queued.seconds,
         )
-        .await?;
+        .execute(&mut *transaction)
+        .await
+        .with_context(|| format!("letting character {character_id} act after its activity"))?;
+        let replacement = match (queued.description, queued.seconds) {
+            (Some(description), Some(seconds)) => {
+                let destination = queued.destination.as_deref().map(|position| Destination {
+                    position,
+                    check_after: queued.check_after,
+                    check_for: &queued.check_for,
+                });
+                let successor = Successor {
+                    description: &description,
+                    seconds,
+                    destination,
+                };
+                Some(
+                    Self::begin_activity(&mut transaction, character_id, &successor)
+                        .await?
+                        .0,
+                )
+            }
+            _ => None,
+        };
         transaction
             .commit()
             .await
             .context("committing a queued activity")?;
-        let started = Activity {
-            description: queued.description,
-            started: interrupted.started,
-            ends,
-        };
-        Ok((interrupted, started))
+        Ok(Interruption {
+            interrupted,
+            at: queued.at,
+            replacement,
+        })
     }
 
     /// The next work that has come due in a world, outside the interaction groups where a player
@@ -440,7 +555,7 @@ impl Store {
         let held = serde_json::to_string(held_interaction_groups)
             .context("encoding held interaction groups")?;
         let members = sqlx::query!(
-            "SELECT member.interaction_group_id AS \"interaction_group_id!: i64\",                     character.id AS \"character_id!: i64\",                     character.move_ready, character.action_ready,                     activity.ends AS \"activity_ends?: i64\", wake.at AS \"check_at?: i64\",                     (SELECT MIN(ends) FROM character_effect WHERE character_id = character.id AND asked = 0) AS \"effect_ends?: i64\",                     character.role = 'npc' AS \"npc!: bool\",                     EXISTS (SELECT 1 FROM npc_response_collection                             WHERE npc_response_collection.interaction_group_id = grp.id                               AND npc_response_collection.state IN ('collecting', 'selected', 'executing')) AS \"open_response!: bool\",                     EXISTS (SELECT 1 FROM player_character                             JOIN world_member ON world_member.id = player_character.member_id                             WHERE player_character.character_id = character.id                               AND world_member.access = 'active') AS \"active_player!: bool\"              FROM character_interaction_group AS member              JOIN interaction_group AS grp ON grp.id = member.interaction_group_id              JOIN character ON character.id = member.character_id              LEFT JOIN character_activity AS activity ON activity.character_id = character.id              LEFT JOIN activity_check AS wake ON wake.character_id = character.id              WHERE grp.world_id = ?1 AND grp.retired_at IS NULL AND character.deleted = 0                AND grp.id NOT IN (SELECT value FROM json_each(?2))",
+            "SELECT member.interaction_group_id AS \"interaction_group_id!: i64\",                     character.id AS \"character_id!: i64\",                     character.move_ready, character.action_ready,                     activity.ends AS \"activity_ends?: i64\", wake.at AS \"check_at?: i64\",                     queued.at AS \"interrupted_at?: i64\",                     (SELECT MIN(ends) FROM character_effect WHERE character_id = character.id AND asked = 0) AS \"effect_ends?: i64\",                     character.role = 'npc' AS \"npc!: bool\",                     EXISTS (SELECT 1 FROM npc_response_collection                             WHERE npc_response_collection.interaction_group_id = grp.id                               AND npc_response_collection.state IN ('collecting', 'selected', 'executing')) AS \"open_response!: bool\",                     EXISTS (SELECT 1 FROM player_character                             JOIN world_member ON world_member.id = player_character.member_id                             WHERE player_character.character_id = character.id                               AND world_member.access = 'active') AS \"active_player!: bool\"              FROM character_interaction_group AS member              JOIN interaction_group AS grp ON grp.id = member.interaction_group_id              JOIN character ON character.id = member.character_id              LEFT JOIN character_activity AS activity ON activity.character_id = character.id              LEFT JOIN activity_check AS wake ON wake.character_id = character.id              LEFT JOIN character_next_activity AS queued ON queued.character_id = character.id              WHERE grp.world_id = ?1 AND grp.retired_at IS NULL AND character.deleted = 0                AND grp.id NOT IN (SELECT value FROM json_each(?2))",
             world_id,
             held,
         )
@@ -461,6 +576,7 @@ impl Store {
                 activity: member.activity_ends.map(|ends| ActivityClock {
                     ends,
                     check: member.check_at,
+                    interrupted_at: member.interrupted_at,
                 }),
                 effect_ends: member.effect_ends,
             };
@@ -665,6 +781,7 @@ mod tests {
             activity: Some(ActivityClock {
                 ends: 600,
                 check: None,
+                interrupted_at: None,
             }),
             ..idle
         };
@@ -673,10 +790,24 @@ mod tests {
             activity: Some(ActivityClock {
                 ends: 600,
                 check: Some(90),
+                interrupted_at: None,
             }),
             ..idle
         };
         assert_eq!((checked.own_time(), checked.wake_time()), (600, 90));
+        // Cut short at 120, its time is that, whatever was planned.
+        let interrupted = CharacterClock {
+            activity: Some(ActivityClock {
+                ends: 600,
+                check: Some(90),
+                interrupted_at: Some(120),
+            }),
+            ..idle
+        };
+        assert_eq!(
+            (interrupted.own_time(), interrupted.wake_time()),
+            (120, 120)
+        );
     }
 
     #[test]

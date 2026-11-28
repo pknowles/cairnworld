@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT other.character_id AS \"character_id!: i64\" FROM character_interaction_group AS me JOIN character_interaction_group AS other ON other.interaction_group_id = me.interaction_group_id AND other.character_id <> me.character_id JOIN character ON character.id = other.character_id AND character.deleted = 0 WHERE me.character_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "character_id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "01690a1aaa58d196da1a67eaf8479be795342c73952784a14038f5127a1e6c21"
+}

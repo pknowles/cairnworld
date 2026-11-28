@@ -1,15 +1,15 @@
 {
   "db_name": "SQLite",
-  "query": "DELETE FROM character_next_activity WHERE character_id = ? RETURNING description, seconds",
+  "query": "SELECT checked, ends FROM character_activity WHERE character_id = ?",
   "describe": {
     "columns": [
       {
-        "name": "description",
+        "name": "checked",
         "ordinal": 0,
-        "type_info": "Text"
+        "type_info": "Integer"
       },
       {
-        "name": "seconds",
+        "name": "ends",
         "ordinal": 1,
         "type_info": "Integer"
       }
@@ -22,5 +22,5 @@
       false
     ]
   },
-  "hash": "ee620cd82133ece9aaee5dc82c5bb2e5a385dbb3122a712123826c14b5c31929"
+  "hash": "2e9722f9a6f9429c610e8638bca3f617da903e4d228038290016e61a1df6b87d"
 }

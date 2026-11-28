@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO character_next_activity (character_id, at) VALUES (?, ?) ON CONFLICT (character_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "717e8c223d9a92dc8ed81ed581c710aa0f85bd1e756888cccbffd5c54c6e8158"
+}
