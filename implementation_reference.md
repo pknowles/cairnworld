@@ -846,7 +846,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   once the move is over: a short move sets it at once, a longer one stores it in
   `activity_destination` (migration 0035) and `Store::finish_activity` applies it when the
   activity ends, while an interrupted move drops it (`begin_queued_activity`). A move the GM
-  approves as long may also be checked on the way: `approve_move`'s `check_for` (what to look at)
+  approves as long may also be checked on the way: `approve_move`'s optional `check_for` (what to look at)
   and `check_after_minutes` (`Approval::Move`, in seconds in the code) insert an `activity_check`
   row (migrations 0036 and 0037), and the GM's `update_activity_check_time` (`game/activity.rs`;
   `Store::set_activity_check`) sets the next; its `update_position` (`Store::set_character_position`)
