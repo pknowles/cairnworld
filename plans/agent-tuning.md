@@ -364,16 +364,18 @@ turn). The real-model check (`the_gm_keeps_each_side_private_after_a_merge`, in 
 "merge privacy") passes, and a scripted test checks the cut. Narration to several characters
 still relies on the GM's recipients; only the answers to asks are cut this way.
 
-## The player's agent answers as the character it was asked about (open again)
+## The player's agent answers as the character it was asked about
 
-Measured again 2026-11-27 (20 seeds of the 6 lines): 20 wrong of 120, all on the two questions to
+Measured 2026-11-27 (20 seeds of the 6 lines): 20 wrong of 120, all on the two questions to
 characters ("Mara, why did you hire me?" 9 of 20, "Toma, are you badly hurt?" 11 of 20). The
-scene's `npcs` list gives each character's description, so the model answers from it. Stating
-"Other characters reply for themselves": 17 wrong (no effect). Replacing "The player types what
-{character} does or says" with "Whatever the player types is what {character} says or does": 14
-wrong; Mara's line 0 of 20, Toma's 14 of 20 (answers as Toma, or `ask_gm` about his condition).
-The second wording is in `prompts.toml`. Still open: the Toma line, which fails the real-model
-suite about half of the time. Not tried: how the player's typed line is framed in the user message.
+scene's `npcs` list gives each character's description, so a model told only "you act for
+{character}" answers from it. "Whatever the player types is what {character} says or does": 14
+wrong, Toma's line still 14 of 20. A fresh subagent given the same input chose the right call, and
+named the missing facts: nothing said who typed the line or that an unquoted line may be meant for
+the agent or for a character. The scene wording in `prompts.toml` now states the roles (the agent
+is the player's agent playing {character}; typed text is a request to the agent or unquoted words
+the player means {character} to say; the agent decides which): 3 wrong of 120, Toma's line 3 of 20
+(the agent asks the GM about Toma's injury instead of speaking to him).
 
 Earlier record:
 

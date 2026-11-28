@@ -2083,3 +2083,9 @@ go with that." Four separate tools measured +329 characters for players and +770
 one tool with kinds look, investigate, open and gesture. Renaming it `act` (user's suggestion) was measured on
 the real model: the NPC-answers-a-question scenario passed 8 of 8 as `attempt` and 3 of 8 as `act` with the
 same description text, the NPCs calling `act` with kind `speak`; the name stays `attempt`.
+
+The player's agent and typed text (user, 2026-11-27): "it needs to know who typed what message and to expect that
+occasionally the player can respond with unquoted text they intend to say and it's up to the player agent to interpret
+whether the player is chatting to them (the player agent) or to another character in the scene". The scene wording in
+`prompts.toml` now says this; measured in `plans/agent-tuning.md`. The user also said the scene should not describe what
+a character sees: perception is the GM's narration.

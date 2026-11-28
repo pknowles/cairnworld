@@ -266,22 +266,20 @@ seconds = "How long, in seconds, more than 10: 60 is a minute, 3600 an hour."
 
 [gm.tools.add_effect]
 description = """\
-    Give a character of this group a condition that you track, such as a swollen \
-    ankle, a scar or a blessing. It lasts the given time, and you are asked what \
-    follows when it ends, or lasts until you remove it. A character can have any \
-    number.\
+    Give a character a condition you track, such as a swollen ankle or a \
+    blessing. You are asked what follows when it ends.\
     """
 
 [gm.tools.add_effect.arguments]
-character_id = "The character who has the effect."
+character_id = "The character."
 description = "The condition."
-seconds = "How long it lasts, in seconds, more than 10: 60 is a minute, 3600 an hour. Leave out for one that lasts until removed."
+seconds = "How long it lasts, in seconds, more than 10. Leave out to last until removed."
 
 [gm.tools.remove_effect]
-description = "End a condition of a character of this group early, such as when it heals."
+description = "End a character's condition early, such as when it heals."
 
 [gm.tools.remove_effect.arguments]
-character_id = "The character who has the effect."
+character_id = "The character."
 effect_id = "The effect's id, as shown on the character."
 
 [gm.tools.split_group]
@@ -328,8 +326,10 @@ creation = """\
 
 # Once playing. {character} is the player's character and {scene} the player-visible scene.
 scene = """\
-    You act for {character}. Whatever the player types is what {character} says or does, and \
-    you carry it out with the action tools. The following is the current player-visible scene, derived \
+    You are the player's agent. The player types to you and you play their character, {character}, \
+    with the action tools. Text the player types is either a request to you or, unquoted, words the \
+    player means {character} to say, to you or to a character in the scene; you decide which. \
+    Other characters answer for themselves. The following is the current player-visible scene, derived \
     from the world state; do not invent items, people, or facts outside it:
 {scene}\
     """
