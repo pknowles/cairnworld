@@ -2344,6 +2344,40 @@ mod tests {
         command
     }
 
+    /// A world whose graph is wider than the inspector pane: one chat with 40 children made one after another, so the
+    /// lines to them are all open at once. For check_chat_graph_wide.cjs. Returns the world and its chats, root first.
+    async fn wide_graph_world(
+        store: &Store,
+        owner: &crate::store::User,
+        scenario: &Scenario,
+        game_load: &GameLoad,
+    ) -> (i64, Vec<i64>) {
+        let world_id = store
+            .install_scenario(owner, scenario)
+            .await
+            .unwrap()
+            .world_id;
+        crate::world::World::install(&game_load.worlds, world_id);
+        store
+            .set_developer_mode(owner.id, world_id, true)
+            .await
+            .unwrap();
+        let root = crate::store::add_test_chat(store, world_id, "wide root", &[]).await;
+        let mut chats = vec![root];
+        for number in 0..40 {
+            chats.push(
+                crate::store::add_test_chat(
+                    store,
+                    world_id,
+                    &format!("wide child {number}"),
+                    &[(root, 0)],
+                )
+                .await,
+            );
+        }
+        (world_id, chats)
+    }
+
     /// Browser fixtures use the production page shell, GamePage, generated
     /// island loader, assets, and authorized inspection routes. Only model/chat
     /// events are scripted in Node, so these UI checks need neither GPU nor OAuth.
@@ -2496,6 +2530,8 @@ mod tests {
                 .await,
             );
         }
+        let (wide_graph_world_id, wide_graph_chats) =
+            wide_graph_world(&store, &owner, &scenario, &game_load).await;
         // A very long history, only when CAIRNWORLD_GRAPH_SCALE_CHATS says how long: for check_chat_graph_scale.cjs, which
         // measures scrolling, jumping and live updates of the graph in a browser at that size.
         let mut scale_graph = serde_json::Value::Null;
@@ -3312,6 +3348,8 @@ mod tests {
             "long_graph_world_id": long_graph_world_id,
             "long_graph_chats": long_graph_chats,
             "long_graph_late": long_graph_late,
+            "wide_graph_world_id": wide_graph_world_id,
+            "wide_graph_chats": wide_graph_chats,
             "scale_graph": scale_graph,
             "making_world_id": making_world_id,
             "live_agent_id": live_agent_id, "live_chat_turn_id": live_chat_turn.id,
@@ -3339,6 +3377,7 @@ mod tests {
             "check_chat_graph.cjs",
             "check_chat_graph_window.cjs",
             "check_chat_graph_live.cjs",
+            "check_chat_graph_wide.cjs",
             // Only when CAIRNWORLD_GRAPH_SCALE_CHATS builds the long history it measures.
             "check_chat_graph_scale.cjs",
             "check_history_scroll.cjs",

@@ -245,7 +245,9 @@ fn ChatGraphDrawing(
     };
     view! {
         <div class="flex font-mono text-xs" data-chat-graph>
-            <svg class="shrink-0" viewBox=view_box style=style fill="none" stroke-width="2" stroke-linecap="round">
+            // A graph wider than the pane scrolls sideways inside its own box, so the labels keep room to be read.
+            <div class="max-w-[60%] shrink-0 overflow-x-auto" data-chat-graph-lanes>
+            <svg class="block shrink-0" viewBox=view_box style=style fill="none" stroke-width="2" stroke-linecap="round">
                 <For each=move || verticals.get() key=|stroke| stroke.key.clone() let:stroke>
                     <StrokePath stroke layer="vertical"/>
                 </For>
@@ -260,6 +262,7 @@ fn ChatGraphDrawing(
                     <circle cx=dot.x cy=dot.y r="4.5" fill="gray" stroke="none" data-node-chat=dot.chat_id/>
                 </For>
             </svg>
+            </div>
             <div class="min-w-0 flex-1">
                 <For each=move || chats.get() key=|chat| (chat.chat_id, chat_label(chat)) let:chat>
                     <ChatGraphLabel chat selection/>

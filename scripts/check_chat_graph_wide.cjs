@@ -1,0 +1,98 @@
+const assert = require("node:assert/strict");
+const { createServer } = require("node:http");
+const { WebSocketServer } = require("ws");
+const { fixture, forward, forwardWebSocket, checkBrowser } = require("./browser_check.cjs");
+
+// A graph wider than the inspector pane: a chat with 40 children, so 40 lines are open at once and the drawing needs
+// more width than a narrow pane has. The labels, which open the chats, must stay readable and clickable, and the lines
+// beyond the pane must be reachable by scrolling the drawing sideways. The page shell and the inspection routes are
+// the real server's; the player-chat socket only says the player can act, as in check_chat_graph_window.cjs.
+const world = fixture.wide_graph_world_id;
+const chats = fixture.wide_graph_chats; // the root first, then its children
+const inspectPath = `/world/${world}/inspect/events`;
+const MINIMUM_LABEL_WIDTH = 120;
+const ROW_TOLERANCE = 1;
+
+const server = createServer((request, response) => {
+  const data = new URL(request.url, "http://localhost").pathname === "/" ? { world_id: world, developer_mode: true, history: [] } : undefined;
+  forward(request, response, data ? "/browser/render" : request.url, data)
+    .catch(error => server.emit("error", error));
+});
+const chatSockets = new WebSocketServer({ noServer: true });
+server.on("upgrade", (request, socket, head) => {
+  if (request.url === inspectPath) {
+    return forwardWebSocket(server, inspectPath)(request, socket, head);
+  }
+  chatSockets.handleUpgrade(request, socket, head, connection => chatSockets.emit("connection", connection));
+});
+chatSockets.on("connection", socket => {
+  socket.on("error", error => server.emit("error", error));
+  socket.send(JSON.stringify({ type: "can_act", value: true }));
+});
+
+checkBrowser(server, async (tab, port) => {
+  for (const width of [375, 800, 1280]) {
+    await tab.setViewportSize({ width, height: 700 });
+    await tab.goto(`http://127.0.0.1:${port}/?inspect=chats`);
+    await tab.locator("[data-chat]").first().waitFor();
+    await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await checkLabels(tab, width);
+    await checkRowsAlign(tab, width);
+    await checkFarLanes(tab, width);
+  }
+  // Resizing a page that is open keeps the labels usable.
+  await tab.setViewportSize({ width: 375, height: 700 });
+  await checkLabels(tab, "resized to 375");
+  await checkClick(tab, port, chats[chats.length - 1]);
+});
+
+// Every label is wide enough to read and none is hidden behind the drawing.
+async function checkLabels(tab, width) {
+  const widths = await tab.evaluate(() => [...document.querySelectorAll("[data-chat]")].map(label => label.getBoundingClientRect().width));
+  const labelled = await tab.evaluate(() => [...document.querySelectorAll("[data-chat]")].map(label => +label.dataset.chat));
+  assert.ok(chats.every(chat => labelled.includes(chat)), `${width}px: every fixture chat has a label`);
+  assert.ok(Math.min(...widths) >= MINIMUM_LABEL_WIDTH, `${width}px: the narrowest label is ${Math.min(...widths)}px, needs ${MINIMUM_LABEL_WIDTH}`);
+  const pane = await tab.evaluate(() => {
+    const box = document.querySelector("aside").getBoundingClientRect();
+    return { left: box.left, right: box.right };
+  });
+  const outside = await tab.evaluate(pane => [...document.querySelectorAll("[data-chat]")]
+    .filter(label => { const box = label.getBoundingClientRect(); return box.left < pane.left || box.right > pane.right + 1; }).length, pane);
+  assert.equal(outside, 0, `${width}px: every label is inside the pane`);
+}
+
+// Each chat's dot is level with its label whatever the drawing's width.
+async function checkRowsAlign(tab, width) {
+  const offsets = await tab.evaluate(() => [...document.querySelectorAll("[data-chat]")].map(label => {
+    const dot = document.querySelector(`[data-node-chat="${label.dataset.chat}"]`).getBoundingClientRect();
+    const box = label.getBoundingClientRect();
+    return Math.abs((dot.top + dot.bottom) / 2 - (box.top + box.bottom) / 2);
+  }));
+  assert.ok(Math.max(...offsets) <= ROW_TOLERANCE, `${width}px: a dot is ${Math.max(...offsets)}px from its label's row`);
+}
+
+// The lines past the pane are reached by scrolling the drawing sideways, which moves no label.
+async function checkFarLanes(tab, width) {
+  const lanes = tab.locator("[data-chat-graph-lanes]");
+  const before = await tab.evaluate(() => document.querySelector("[data-chat]").getBoundingClientRect().left);
+  const reach = await lanes.evaluate(element => {
+    element.scrollLeft = element.scrollWidth;
+    return { scrolled: element.scrollLeft, wide: element.scrollWidth, shown: element.clientWidth };
+  });
+  assert.equal(reach.scrolled + reach.shown >= reach.wide - 1, true, `${width}px: the drawing scrolls to its far edge`);
+  const after = await tab.evaluate(() => document.querySelector("[data-chat]").getBoundingClientRect().left);
+  assert.equal(after, before, `${width}px: scrolling the drawing moves no label`);
+  const last = await tab.evaluate(id => {
+    const dot = document.querySelector(`[data-node-chat="${id}"]`).getBoundingClientRect();
+    const lanes = document.querySelector("[data-chat-graph-lanes]").getBoundingClientRect();
+    return dot.right <= lanes.right + 1 && dot.left >= lanes.left - 1;
+  }, chats[chats.length - 1]);
+  assert.ok(last, `${width}px: the last child's dot is visible once scrolled to the far edge`);
+  await lanes.evaluate(element => { element.scrollLeft = 0; });
+}
+
+// Clicking a label opens its chat's history, whatever the width.
+async function checkClick(tab, port, chat) {
+  await tab.locator(`[data-chat="${chat}"]`).click();
+  await tab.waitForURL(`http://127.0.0.1:${port}/?inspect=history&chat=${chat}`);
+}

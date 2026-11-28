@@ -375,7 +375,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   (a 400-chat world: the window never passes 150 rows, a link makes one request, dots are where the server placed
   them) and `scripts/check_chat_graph_live.cjs` (a chat made after the first read and before the socket listens, while
   the socket is down, and while a window request is on its way appears without a reload; a resync reads in place). `scripts/check_chat_graph.cjs` checks the drawing of the fixture's split against the real route and saves
-  `target/tmp/chat-graph.png`. The three graph checks assert the graph makes no `/inspect/agents` request (and that the
+  `target/tmp/chat-graph.png`. The drawing sits in its own box (`data-chat-graph-lanes`, at most 60% of the row, scrolling sideways), so a wider graph never squeezes the labels; `scripts/check_chat_graph_wide.cjs` (a chat with 40 children, at 375, 800 and 1280 px) checks label width, dots level with labels, the far lanes reachable and clicking. The three graph checks assert the graph makes no `/inspect/agents` request (and that the
   Agents tab makes one, so the count can see it). Beyond the routine suite: `store/graph_acceptance.rs` (ignored tests
   at 10k to 300k chats per world: window and append instruction counts and rows written, the query plan, capped degree,
   large world ids, live load, backfill; `GRAPH_ACCEPTANCE_MAX`) and `scripts/check_chat_graph_scale.cjs` (opt-in with
