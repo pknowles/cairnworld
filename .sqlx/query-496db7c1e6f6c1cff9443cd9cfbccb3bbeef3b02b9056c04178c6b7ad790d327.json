@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MAX(history_entry.position) AS \"position: i64\" FROM message JOIN history_entry ON history_entry.id = message.id WHERE history_entry.chat_id = ? AND message.role = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "position: i64",
+        "ordinal": 0,
+        "type_info": "Null"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "496db7c1e6f6c1cff9443cd9cfbccb3bbeef3b02b9056c04178c6b7ad790d327"
+}

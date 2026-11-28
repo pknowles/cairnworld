@@ -273,7 +273,15 @@ async fn summary_input(
             .last()
             .map_or(-1, |range| range.last_position)
     });
-    let split = store.raw_split_for_chat(chat_id, keep_raw_messages).await?;
+    // A summary is of history, and the input of the inference being made is not history yet: the
+    // instruction the agent has been given, or the tool results it is about to read, are never
+    // shown to the summary and never covered by it, however few raw messages are kept. If the
+    // system text, the summary and that input alone do not fit, there is nothing to summarise
+    // and the turn fails: the instruction is not something to drop to make room.
+    let split = store
+        .raw_split_for_chat(chat_id, keep_raw_messages)
+        .await?
+        .min(store.history_end_for_chat(chat_id).await?);
     let prompt = store
         .store_prompt_text(&crate::prompts::current()?.compaction.summary_request)
         .await
@@ -476,12 +484,20 @@ mod tests {
         agent
     }
 
-    async fn agent_with_four_messages(store: &Store) -> i64 {
+    /// Two answered exchanges (positions 0 to 3) and the instruction the agent has still to
+    /// answer (position 4), which is not history.
+    async fn agent_with_a_pending_instruction(store: &Store) -> i64 {
         let world = store.create_world("test").await.unwrap();
         let agent = store.create_agent(world).await.unwrap();
-        for text in ["first", "second", "third", "fourth"] {
+        for (role, text) in [
+            (Role::User, "first"),
+            (Role::Assistant, "second"),
+            (Role::User, "third"),
+            (Role::Assistant, "fourth"),
+            (Role::User, "the pending instruction"),
+        ] {
             store
-                .append_message(agent, &Message::text(Role::User, text))
+                .append_message(agent, &Message::text(role, text))
                 .await
                 .unwrap();
         }
@@ -576,7 +592,7 @@ mod tests {
     async fn capacity_recovery_uses_a_smaller_real_summary_request() {
         let db = database();
         let store = Store::open(db.path()).await.unwrap();
-        let agent = agent_with_four_messages(&store).await;
+        let agent = agent_with_a_pending_instruction(&store).await;
         let backend = CapacityRecoveryBackend {
             responses: Mutex::new(VecDeque::from([
                 Ok(response_with_usage("reply", 50, 50)),
@@ -605,7 +621,7 @@ mod tests {
                 .last()
                 .unwrap()
                 .last_position,
-            1
+            2
         );
         assert!(store.pending_compaction(agent).await.unwrap().is_none());
     }
@@ -700,34 +716,31 @@ mod tests {
     async fn a_request_that_still_overflows_after_recovery_keeps_half_as_many_raw_messages() {
         let db = database();
         let store = Store::open(db.path()).await.unwrap();
-        let agent = agent_with_four_messages(&store).await;
+        let agent = agent_with_a_pending_instruction(&store).await;
         let limits = limits(32);
 
-        // Four raw messages overflowed: keep two, summarise the older two.
-        let summary = run_capacity_job(&store, agent, limits).await;
-        assert_eq!(summary.covered_ranges.last().unwrap().last_position, 1);
-        assert_eq!(summary.retained_messages, 2);
-
-        // Still too big: keep one of the two.
+        // Five raw messages overflowed: keep two, summarise the older three.
         let summary = run_capacity_job(&store, agent, limits).await;
         assert_eq!(summary.covered_ranges.last().unwrap().last_position, 2);
-        assert_eq!(summary.retained_messages, 1);
+        assert_eq!(summary.retained_messages, 2);
 
-        // Still too big: keep none, so the summary stands alone.
+        // Still too big: keep one of the two. That one is the pending instruction, and the
+        // answered exchange before it is all there is to summarise.
         let summary = run_capacity_job(&store, agent, limits).await;
         assert_eq!(summary.covered_ranges.last().unwrap().last_position, 3);
-        assert_eq!(summary.retained_messages, 0);
+        assert_eq!(summary.retained_messages, 1);
     }
 
     #[tokio::test]
-    async fn a_request_that_still_overflows_with_no_raw_messages_left_is_an_error() {
+    async fn the_instruction_being_answered_is_never_summarised_and_without_history_it_is_an_error()
+    {
         let db = database();
         let store = Store::open(db.path()).await.unwrap();
-        let agent = agent_with_four_messages(&store).await;
+        let agent = agent_with_a_pending_instruction(&store).await;
         let limits = limits(1);
-        for _ in 0..2 {
-            run_capacity_job(&store, agent, limits).await;
-        }
+        // The history is summarised and the instruction stays raw.
+        run_capacity_job(&store, agent, limits).await;
+        // Still too big: nothing but the instruction is left, and it is not history.
         let job = rejected_request_job(&store, agent, limits).await;
         let backend = ScriptedBackend {
             responses: Mutex::new(VecDeque::new()),
@@ -745,6 +758,41 @@ mod tests {
         assert!(
             error.to_string().contains("no older history to summarize"),
             "{error:#}"
+        );
+        assert!(
+            backend.requests.lock().unwrap().is_empty(),
+            "no summary was asked for"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_summary_request_never_shows_the_instruction_being_answered() {
+        let db = database();
+        let store = Store::open(db.path()).await.unwrap();
+        let agent = agent_with_a_pending_instruction(&store).await;
+        let limits = limits(32);
+        let job = rejected_request_job(&store, agent, limits).await;
+        let backend = ScriptedBackend {
+            responses: Mutex::new(VecDeque::from([response("lasting fact")])),
+            requests: Mutex::new(Vec::new()),
+        };
+        run(
+            &store,
+            &backend,
+            &job,
+            limits,
+            tokio::sync::broadcast::channel(256).0,
+        )
+        .await
+        .unwrap();
+        let shown = format!("{:?}", backend.requests.lock().unwrap());
+        assert!(
+            shown.contains("third"),
+            "the history is summarised: {shown}"
+        );
+        assert!(
+            !shown.contains("the pending instruction"),
+            "the instruction being answered is not history: {shown}"
         );
     }
 
