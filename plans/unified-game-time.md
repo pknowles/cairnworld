@@ -183,10 +183,23 @@ something reads it.
    thud" in 6 of 6 seeds, so there was no injury to record; injuries come with the damage and
    recovery rules below ("Injury and recovery through generic effects"), where lasting injuries
    are the case to explore.
-5. Eligibility published to the browser, and interruption: the voluntary stop of an activity,
-   and a combat-length action interrupting a long one, both through the queued-replacement
-   path of `replace_activity`. A replacement begins where the interrupted activity did, because
-   the GM has no clock to say when it was interrupted; revisit this here.
+5. Eligibility published to the browser, and interruption. Interruption is built (user
+   declarations: "choosing a combat move, combat action or initiating dialog would break any
+   longer non-combat action", a character may "decide to stop what they are doing and do
+   something else"): any action but `ask_gm` or speech by a busy character goes to the GM like any
+   other, and if approved cuts the activity short through the queued-replacement path (one slot,
+   `character_next_activity`); a long action is the replacement, a short one has none. The time of the cut is the
+   earliest wake-up of the character's other group members, within the activity's span since it was
+   last looked at (user, 2026-11-15: "the current time is loosely considered to be the player with
+   the oldest ready time"), and the GM is told it with the start and planned end, so it judges how
+   much was done; the replacement starts then. The busy refusal and the NPC's busy tool filter are
+   gone, with no new tool. Real model: a character digging for an hour, ten minutes in by the group's
+   time, typed that it stops to look around; the approved look cut the digging and the GM narrated
+   how much was dug (4 of 4 seeds, using the ten minutes; an earlier request wording that said
+   "apply what was done with your tools" made it write a story into the character's position in 3 of
+   4). Not built: eligibility published to the browser (a greyed send button until it is the player's turn), and
+   a pure "stop" with nothing else (do_nothing and end_turn keep the activity, as the user said); the
+   interruption of a character's long move by combat actions waits for them (step 7).
    Checks on a long move (user declaration UpdateActivityCheckTime, 2026-11-21; built): the GM's
    approval of a move gives `check_for` and `check_after_minutes`, the world worker runs a GM turn at
    the check, and the GM sets the next with `update_activity_check_time` and says how far the
@@ -195,9 +208,9 @@ something reads it.
    it now merges the character's group with the group it meets in the long-move scenarios (6 of 6
    hidden bandits, 6 of 6 neutral woodcutters); the remaining regrouping gaps are in
    plans/agent-tuning.md.
-   A check says how much of the activity has passed (`checked`),
-   which is what an interruption needs: a replacement still begins where the interrupted activity
-   did, and partial progress of an interrupted move is not applied; revisit both here.
+   A check says how much of the activity has passed (`checked`), the lower bound of an interruption's time.
+   Partial progress of an interrupted move is applied only if the GM uses `update_position`; code
+   does not apply it.
 6. Shared combat data and saves, then the straightforward single-attack rules
    below. Reuse the current character/item constructors and holder checks.
    Inspection, scenario installation and the shared Save operation consume the

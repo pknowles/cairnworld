@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM character_next_activity WHERE character_id = ? RETURNING at, description, seconds, destination, check_after, check_for",
+  "describe": {
+    "columns": [
+      {
+        "name": "at",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "description",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "seconds",
+        "ordinal": 2,
+        "type_info": "Integer"
+      },
+      {
+        "name": "destination",
+        "ordinal": 3,
+        "type_info": "Text"
+      },
+      {
+        "name": "check_after",
+        "ordinal": 4,
+        "type_info": "Integer"
+      },
+      {
+        "name": "check_for",
+        "ordinal": 5,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "e7018f7e64f7f44a2561b82fb96a0b9a65b14231ae67d69f6a272a9fdb6f4ff2"
+}

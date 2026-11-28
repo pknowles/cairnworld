@@ -115,8 +115,8 @@ activity_request = "{character}'s activity ({activity}) ran from {from} until {u
 # {until}; {now} is the time of the check.
 activity_check_request = "{character}'s activity ({activity}) runs from {from} until {until}. It is {now}, when you asked to check on it for: {note} The scene still shows where {character} was when it began. Apply what has changed with your tools, such as where {character} is now and which groups could now notice each other. Then narrate it with a narrate tool, or call narrate_nothing."
 
-# A character's activity was replaced before it ended. {character} {activity} {from} {until}.
-activity_interrupted_request = "{character}'s activity ({activity}) began at {from} and was interrupted before its planned end at {until}. Narrate the result of the activity, with a narrate tool."
+# A character's activity was cut short before it ended. {character} {activity} {from} {until} {at}.
+activity_interrupted_request = "{character}'s activity ({activity}) began at {from}, was planned to end at {until}, and was cut short at {at}. Narrate how much of it was done by then, with a narrate tool."
 
 # The replacement of an interrupted activity has begun. {character} {activity} {from} {until}.
 activity_start_request = "{character} is now {activity}, from {from} until {until}. Narrate it beginning, with a narrate tool."
@@ -396,7 +396,7 @@ question = "The question for the GM."
 [player.tools.wait]
 description = """\
     Spend time doing nothing else, such as waiting, resting, keeping watch or \
-    sleeping. You cannot act again until it ends, only speak or ask the GM.\
+    sleeping. Doing anything else stops it.\
     """
 
 [player.tools.wait.arguments]

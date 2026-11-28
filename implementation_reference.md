@@ -865,14 +865,18 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   every tool, with nothing presented to decide (a `GmEvent`; an action with id 0 matches none). A
   move that has just ended (`Store::finish_activity` says so) lets the GM regroup characters
   with `split_group` and `move_to_group` as when it approves a move. On a busy
-  character `Store::replace_activity` queues it in `character_next_activity` (migration 0034, one
-  row per character); `Automatic::ActivityReplaced` (`Store::next_queued_replacement`) then runs
+  character `Store::replace_activity` queues it in `character_next_activity` (migrations 0034, 0039,
+  one row per character: the time it was cut short, and the replacement if there is one);
+  `Automatic::ActivityReplaced` (`Store::next_queued_replacement`) then runs
   `Game::resolve_replaced_activity`: `Store::begin_queued_activity` swaps the activity in one
   transaction, then an "activity interrupted" turn narrates the result of the old one
-  (`gm.activity_interrupted_request`) and an "activity begins" turn the new one
-  (`gm.activity_start_request`); the tool result is `gm.activity_queued`. A busy NPC's
-  decision (`Game::ask_npc`, `Store::is_busy`) offers only `speak`, `ask_gm`, `end_turn` and
-  `do_nothing`. A character's effects are rows of `character_effect` (migration 0038,
+  (`gm.activity_interrupted_request`, with when it began, was planned to end and was cut) and, if
+  something replaced it, an "activity begins" turn the new one
+  (`gm.activity_start_request`); the tool result is `gm.activity_queued`. A busy character's own
+  approved action (anything but `ask_gm`) queues the same way in `execute_approved_action`
+  (`Store::queue_interruption`), at `Store::interruption_time`: the earliest wake-up of its other group
+  members within the activity's span since `checked`; the GM's scene lists each character's `activity`.
+  Busy characters and NPCs are offered every action. A character's effects are rows of `character_effect` (migration 0038,
   `store/character_effect.rs`): the GM's `add_effect` (a group member, `seconds` or none for a
   lasting one) and `remove_effect` (`game/activity.rs`), listed on each character in the GM's scene
   with their ids. The earliest ended effect is a second wake time in `Store::next_due_work`

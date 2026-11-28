@@ -174,8 +174,7 @@ where
         let prompts = prompts::current()?;
         let facts = prompts::fill(&prompts.npc.situation, &[("scene", &scene)])?;
         let kinds = super::action_kinds()?;
-        let busy = self.store.is_busy(character_id).await?;
-        let tools = decision_tools(&prompts, &kinds, busy)?;
+        let tools = decision_tools(&prompts, &kinds)?;
         let completion = context::complete_recorded(
             &self.store,
             &self.backend,
@@ -285,7 +284,6 @@ where
 fn decision_tools(
     prompts: &prompts::Prompts,
     kinds: &[super::ActionKind],
-    busy: bool,
 ) -> Result<Vec<crate::llm::ToolDefinition>> {
     let mut tools = vec![
         prompts
@@ -296,7 +294,7 @@ fn decision_tools(
             .shared_tools
             .tool("end_turn", prompts::no_arguments())?,
     ];
-    tools.extend(offered_actions(kinds, busy, &prompts.npc.eagerness));
+    tools.extend(offered_actions(kinds, &prompts.npc.eagerness));
     Ok(tools)
 }
 
@@ -322,16 +320,13 @@ fn check_offered(
     Ok(())
 }
 
-/// The actions an NPC is offered, each with its eagerness. A busy NPC can only speak or ask the
-/// GM, so it is not offered what it would be refused.
+/// The actions an NPC is offered, each with its eagerness.
 fn offered_actions(
     kinds: &[super::ActionKind],
-    busy: bool,
     eagerness: &str,
 ) -> Vec<crate::llm::ToolDefinition> {
     kinds
         .iter()
-        .filter(|kind| !busy || matches!(kind.definition.name.as_str(), "speak" | "ask_gm"))
         .map(|kind| {
             let mut definition = kind.definition.clone();
             definition.schema = with_eagerness(definition.schema, eagerness);

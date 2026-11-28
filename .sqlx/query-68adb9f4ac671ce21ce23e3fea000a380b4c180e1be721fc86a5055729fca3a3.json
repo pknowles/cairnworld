@@ -1,0 +1,80 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT member.interaction_group_id AS \"interaction_group_id!: i64\",                     character.id AS \"character_id!: i64\",                     character.move_ready, character.action_ready,                     activity.ends AS \"activity_ends?: i64\", wake.at AS \"check_at?: i64\",                     queued.at AS \"interrupted_at?: i64\",                     (SELECT MIN(ends) FROM character_effect WHERE character_id = character.id AND asked = 0) AS \"effect_ends?: i64\",                     character.role = 'npc' AS \"npc!: bool\",                     EXISTS (SELECT 1 FROM npc_response_collection                             WHERE npc_response_collection.interaction_group_id = grp.id                               AND npc_response_collection.state IN ('collecting', 'selected', 'executing')) AS \"open_response!: bool\",                     EXISTS (SELECT 1 FROM player_character                             JOIN world_member ON world_member.id = player_character.member_id                             WHERE player_character.character_id = character.id                               AND world_member.access = 'active') AS \"active_player!: bool\"              FROM character_interaction_group AS member              JOIN interaction_group AS grp ON grp.id = member.interaction_group_id              JOIN character ON character.id = member.character_id              LEFT JOIN character_activity AS activity ON activity.character_id = character.id              LEFT JOIN activity_check AS wake ON wake.character_id = character.id              LEFT JOIN character_next_activity AS queued ON queued.character_id = character.id              WHERE grp.world_id = ?1 AND grp.retired_at IS NULL AND character.deleted = 0                AND grp.id NOT IN (SELECT value FROM json_each(?2))",
+  "describe": {
+    "columns": [
+      {
+        "name": "interaction_group_id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "character_id!: i64",
+        "ordinal": 1,
+        "type_info": "Integer"
+      },
+      {
+        "name": "move_ready",
+        "ordinal": 2,
+        "type_info": "Integer"
+      },
+      {
+        "name": "action_ready",
+        "ordinal": 3,
+        "type_info": "Integer"
+      },
+      {
+        "name": "activity_ends?: i64",
+        "ordinal": 4,
+        "type_info": "Integer"
+      },
+      {
+        "name": "check_at?: i64",
+        "ordinal": 5,
+        "type_info": "Integer"
+      },
+      {
+        "name": "interrupted_at?: i64",
+        "ordinal": 6,
+        "type_info": "Integer"
+      },
+      {
+        "name": "effect_ends?: i64",
+        "ordinal": 7,
+        "type_info": "Integer"
+      },
+      {
+        "name": "npc!: bool",
+        "ordinal": 8,
+        "type_info": "Integer"
+      },
+      {
+        "name": "open_response!: bool",
+        "ordinal": 9,
+        "type_info": "Integer"
+      },
+      {
+        "name": "active_player!: bool",
+        "ordinal": 10,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "68adb9f4ac671ce21ce23e3fea000a380b4c180e1be721fc86a5055729fca3a3"
+}

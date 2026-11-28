@@ -16,6 +16,7 @@ use authoring::Holder;
 pub use authoring::{Fields, ObjectKind};
 pub use character_effect::Effect;
 pub use character_time::{Activity, DueWork, Replacement, SHORT_TURN_SECONDS, game_clock};
+use character_time::{Destination, Successor};
 pub use editing::ObjectChange;
 pub use generation::{FinishedStep, Generation, GenerationStage};
 use history::EntryKind;
@@ -594,6 +595,23 @@ impl Default for Approval {
 }
 
 impl Approval {
+    /// Where an approved move ends, and when it is checked on the way.
+    fn destination(&self) -> Option<Destination<'_>> {
+        match self {
+            Self::Move {
+                position,
+                check_after,
+                check_for,
+                ..
+            } => Some(Destination {
+                position,
+                check_after: *check_after,
+                check_for,
+            }),
+            Self::Speech(_) | Self::Action { .. } => None,
+        }
+    }
+
     pub fn seconds(&self) -> i64 {
         match self {
             Self::Speech(_) => SHORT_TURN_SECONDS,
@@ -717,6 +735,14 @@ pub struct InteractionGroupMember {
     pub position: String,
 }
 
+/// A character's long activity as the GM sees it, on the character's own clock.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SceneActivity {
+    pub description: String,
+    pub from: String,
+    pub until: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 /// What the GM adjudicates with. A character's own agent plays its background,
 /// motive and ambition, so the GM is not sent them.
@@ -732,6 +758,8 @@ pub struct GmSceneCharacter {
     pub inventory: Vec<SceneItem>,
     /// Conditions the GM gave the character, with the id `remove_effect` takes.
     pub effects: Vec<Effect>,
+    /// What the character is busy with, which anything else it does now would cut short.
+    pub activity: Option<SceneActivity>,
 }
 
 #[derive(FromRow)]
@@ -3025,6 +3053,13 @@ impl Store {
             characters.push(GmSceneCharacter {
                 inventory: Self::character_items(pool, row.id).await?,
                 effects: Self::character_effects(pool, row.id).await?,
+                activity: Self::current_activity(pool, row.id).await?.map(|activity| {
+                    SceneActivity {
+                        description: activity.description,
+                        from: game_clock(activity.started),
+                        until: game_clock(activity.ends),
+                    }
+                }),
                 id: row.id,
                 name: row.name,
                 description: row.description,
@@ -3295,9 +3330,6 @@ impl Store {
             Self::character_may_act(transaction, character_id).await?,
             "character {character_id} has no active player and cannot act"
         );
-        if !matches!(tool, "speak" | "ask_gm") {
-            Self::refuse_while_busy(transaction, character_id).await?;
-        }
         let chat_turn_matches: Option<i64> = sqlx::query_scalar!(
             "SELECT id FROM chat_turn WHERE id = ? AND world_id = ?",
             chat_turn_id,
@@ -3598,28 +3630,79 @@ impl Store {
     ) -> Result<std::result::Result<String, String>> {
         let seconds = approval.seconds();
         let lasting = seconds > SHORT_TURN_SECONDS;
-        if let Some(reason) = Self::busy_reason(transaction, action.character_id, seconds).await? {
-            return Ok(Err(reason));
-        }
-        let used = match Self::short_action_ready_times(transaction, action, lasting).await? {
-            Ok(used) => used,
-            Err(reason) => return Ok(Err(reason)),
-        };
+        let interrupting = Self::interruption_of(transaction, action).await?;
+        let used =
+            match Self::short_action_ready_times(transaction, action, (lasting, interrupting))
+                .await?
+            {
+                Ok(used) => used,
+                Err(reason) => return Ok(Err(reason)),
+            };
         let (mut effects, doing) = match Self::apply_action(transaction, action).await? {
             Ok(applied) => applied,
             Err(reason) => return Ok(Err(reason)),
         };
-        if lasting {
-            effects.extend(
-                Self::begin_activity(transaction, action.character_id, (&doing, approval)).await?,
-            );
-        } else {
+        let successor = lasting.then_some(Successor {
+            description: &doing,
+            seconds,
+            destination: approval.destination(),
+        });
+        effects.extend(
+            Self::begin_or_interrupt(transaction, action.character_id, interrupting, successor)
+                .await?,
+        );
+        if !lasting {
             Self::finish_short_action(transaction, action, (approval, used)).await?;
         }
         Ok(Ok(match effects.as_slice() {
             [] => "approved".to_string(),
             effects => format!("approved: {}", effects.join(", ")),
         }))
+    }
+
+    /// When the acting character's activity is cut short by this action: anything but a question
+    /// to the GM, done while busy, cuts it where the group's time has got to. The GM then
+    /// resolves what was done, and a long action begins from there.
+    async fn interruption_of(
+        transaction: &mut Transaction<'_, Sqlite>,
+        action: &PendingAction,
+    ) -> Result<Option<i64>> {
+        let character_id = action.character_id;
+        if action.tool == "ask_gm"
+            || Self::current_activity(&mut **transaction, character_id)
+                .await?
+                .is_none()
+        {
+            return Ok(None);
+        }
+        Self::interruption_time(transaction, character_id)
+            .await
+            .map(Some)
+    }
+
+    /// A long action begins at once, or is queued behind the activity it cuts short; a short one
+    /// only cuts the activity short. What to tell the GM.
+    async fn begin_or_interrupt(
+        transaction: &mut Transaction<'_, Sqlite>,
+        character_id: i64,
+        interrupting: Option<i64>,
+        successor: Option<Successor<'_>>,
+    ) -> Result<Vec<String>> {
+        match (interrupting, successor) {
+            (Some(at), successor) => {
+                Self::queue_interruption(transaction, character_id, at, successor).await?;
+                Ok(vec![format!(
+                    "interrupts its activity at {}, which is resolved first",
+                    game_clock(at)
+                )])
+            }
+            (None, Some(successor)) => {
+                Ok(Self::begin_activity(transaction, character_id, &successor)
+                    .await?
+                    .1)
+            }
+            (None, None) => Ok(Vec::new()),
+        }
     }
 
     /// A short move arrives at once, and the move or action it used is spent.
@@ -3643,7 +3726,7 @@ impl Store {
     async fn short_action_ready_times(
         transaction: &mut Transaction<'_, Sqlite>,
         action: &PendingAction,
-        lasting: bool,
+        (lasting, interrupting): (bool, Option<i64>),
     ) -> Result<std::result::Result<Option<(i64, i64)>, String>> {
         if lasting || action.tool == "ask_gm" {
             return Ok(Ok(None));
@@ -3654,7 +3737,7 @@ impl Store {
             character_time::Slot::Action
         };
         Ok(
-            Self::ready_times_after_using(transaction, action.character_id, slot)
+            Self::ready_times_after_using(transaction, action.character_id, (slot, interrupting))
                 .await?
                 .map(Some),
         )
@@ -3686,27 +3769,6 @@ impl Store {
             },
             tool => anyhow::bail!("approved action has unsupported tool `{tool}`"),
         }))
-    }
-
-    /// Why an action taking `seconds` cannot begin: it is longer than a short turn and something
-    /// else made the character busy since it asked.
-    async fn busy_reason(
-        transaction: &mut Transaction<'_, Sqlite>,
-        character_id: i64,
-        seconds: i64,
-    ) -> Result<Option<String>> {
-        if seconds <= SHORT_TURN_SECONDS {
-            return Ok(None);
-        }
-        Ok(Self::current_activity(&mut **transaction, character_id)
-            .await?
-            .map(|busy| {
-                format!(
-                    "the character is already busy until {} ({})",
-                    game_clock(busy.ends),
-                    busy.description
-                )
-            }))
     }
 
     /// The acting character takes the item named in a stored take action from the location it is
@@ -3758,25 +3820,30 @@ impl Store {
         Ok(Ok(arguments.item))
     }
 
-    /// The approved action makes the character busy with `doing` for the approval's seconds.
-    /// A move also records where it ends and, when the GM asked for one before its end, when it
-    /// is checked on the way. Returns what to tell the GM.
+    /// The character becomes busy with the successor's activity for its seconds, from its own
+    /// time. A move also records where it ends and, when the GM asked for one before its end,
+    /// when it is checked on the way. Returns the activity and what to tell the GM.
     async fn begin_activity(
         transaction: &mut Transaction<'_, Sqlite>,
         character_id: i64,
-        (doing, approval): (&str, &Approval),
-    ) -> Result<Vec<String>> {
-        let seconds = approval.seconds();
-        let ends = Self::start_activity(transaction, character_id, doing, seconds).await?;
+        successor: &Successor<'_>,
+    ) -> Result<(Activity, Vec<String>)> {
+        let seconds = successor.seconds;
+        let ends =
+            Self::start_activity(transaction, character_id, successor.description, seconds).await?;
+        let activity = Activity {
+            description: successor.description.to_string(),
+            started: ends - seconds,
+            ends,
+        };
         let mut told = vec![format!("busy until {}", game_clock(ends))];
-        let Approval::Move {
+        let Some(Destination {
             position,
             check_after,
             check_for,
-            ..
-        } = approval
+        }) = successor.destination
         else {
-            return Ok(told);
+            return Ok((activity, told));
         };
         sqlx::query!(
             "INSERT INTO activity_destination (character_id, position) VALUES (?, ?)",
@@ -3786,7 +3853,7 @@ impl Store {
         .execute(&mut **transaction)
         .await
         .context("recording where the move ends")?;
-        if (1..seconds).contains(check_after) {
+        if (1..seconds).contains(&check_after) {
             let at = ends - seconds + check_after;
             sqlx::query!(
                 "INSERT INTO activity_check (character_id, at, note) VALUES (?, ?, ?)",
@@ -3799,7 +3866,7 @@ impl Store {
             .context("recording when the move is checked")?;
             told.push(format!("checked at {}", game_clock(at)));
         }
-        Ok(told)
+        Ok((activity, told))
     }
 
     /// Where the character now is within its location, as the GM says.
