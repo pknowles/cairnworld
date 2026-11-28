@@ -65,7 +65,7 @@ impl Store {
                 direction: Direction::Earlier,
             }),
             later,
-            agents: self.agents_of_chats(world_id, Some(&[chat_id])).await?,
+            agents: self.agents_of_chats(world_id, &[chat_id]).await?,
         })
     }
 
@@ -90,9 +90,7 @@ impl Store {
                     rows,
                     earlier: None,
                     later,
-                    agents: self
-                        .agents_of_chats(world_id, Some(&[cursor.chat_id]))
-                        .await?,
+                    agents: self.agents_of_chats(world_id, &[cursor.chat_id]).await?,
                 })
             }
             Direction::Earlier => {
@@ -112,9 +110,7 @@ impl Store {
                         direction: Direction::Earlier,
                     }),
                     later: None,
-                    agents: self
-                        .agents_of_chats(world_id, Some(&[cursor.chat_id]))
-                        .await?,
+                    agents: self.agents_of_chats(world_id, &[cursor.chat_id]).await?,
                 })
             }
         }

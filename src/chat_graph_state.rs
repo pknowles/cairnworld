@@ -236,9 +236,11 @@ impl ChatGraphState {
     }
 
     /// The window read again after a change. One that does not end at the newest chat is read as it was. One that
-    /// does grows by up to a page, so the chats made since are added at the end, and once it is full slides to the
-    /// newest rows, so the oldest drop off the start.
-    pub fn refresh_ask(&self) -> Ask {
+    /// does grows by up to a page, so the chats made since are added at the end. Once it is full it slides to the
+    /// newest rows, so the oldest drop off the start, but only for a reader at the bottom: one reading older chats
+    /// would lose the rows they are looking at, so their window is read as it was, and the chats made since are
+    /// loaded when they scroll down to them.
+    pub fn refresh_ask(&self, following: bool) -> Ask {
         let Some(window) = &self.window else {
             return Self::first_ask(None);
         };
@@ -246,18 +248,18 @@ impl ChatGraphState {
         let from = ChatGraphWindowRequest::From {
             row: window.first_row,
         };
-        match (self.at_newest(), rows >= WINDOW_ROWS) {
-            (false, _) => Ask {
-                request: from,
-                limit: rows,
-            },
-            (true, true) => Ask {
+        match (self.at_newest(), rows >= WINDOW_ROWS, following) {
+            (true, true, true) => Ask {
                 request: ChatGraphWindowRequest::Latest,
                 limit: WINDOW_ROWS,
             },
-            (true, false) => Ask {
+            (true, false, _) => Ask {
                 request: from,
                 limit: (rows + PAGE_ROWS).min(WINDOW_ROWS),
+            },
+            _ => Ask {
+                request: from,
+                limit: rows,
             },
         }
     }
@@ -397,34 +399,36 @@ mod tests {
     }
 
     #[test]
-    fn a_change_reads_the_same_rows_or_grows_and_then_slides_at_the_newest() {
+    fn a_change_reads_the_same_rows_or_grows_and_then_slides_at_the_newest_for_a_reader_at_the_bottom()
+     {
+        let from = |row, limit| Ask {
+            request: ChatGraphWindowRequest::From { row },
+            limit,
+        };
         let state = open(0, 50, 1000);
-        assert_eq!(
-            state.refresh_ask(),
-            Ask {
-                request: ChatGraphWindowRequest::From { row: 0 },
-                limit: 50
-            }
-        );
+        assert_eq!(state.refresh_ask(true), from(0, 50));
         let state = open(950, 1000, 1000);
         assert_eq!(
-            state.refresh_ask(),
-            Ask {
-                request: ChatGraphWindowRequest::From { row: 950 },
-                limit: 100
-            },
+            state.refresh_ask(false),
+            from(950, 100),
             "a window at the newest chat grows by a page to add what was made"
         );
+        assert_eq!(state.refresh_ask(true), from(950, 100));
         let state = open(850, 1000, 1000);
         assert_eq!(
-            state.refresh_ask(),
+            state.refresh_ask(true),
             Ask {
                 request: ChatGraphWindowRequest::Latest,
                 limit: 150
             },
-            "a full window slides to the newest"
+            "a full window slides to the newest for a reader following the bottom"
         );
-        assert_eq!(ChatGraphState::new().refresh_ask().query(), "limit=50");
+        assert_eq!(
+            state.refresh_ask(false),
+            from(850, 150),
+            "and is read as it was for a reader of older chats, whose rows would be dropped by a slide"
+        );
+        assert_eq!(ChatGraphState::new().refresh_ask(true).query(), "limit=50");
     }
 
     #[test]

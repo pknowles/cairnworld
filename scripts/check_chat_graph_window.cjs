@@ -8,12 +8,18 @@ const { fixture, forward, forwardWebSocket, checkBrowser } = require("./browser_
 // in check_chat_graph.cjs.
 const world = fixture.long_graph_world_id;
 const chain = fixture.long_graph_chats; // oldest first
+const late = fixture.long_graph_late; // a child of the oldest chat made after the whole chain: the newest chat
 const WINDOW = 150;
 const PAGE = 50;
 const inspectPath = `/world/${world}/inspect/events`;
 
+// Requests for the world's agent list: the graph needs none, because it carries the names of what it shows.
+let agentRequests = 0;
+
 const server = createServer((request, response) => {
-  const data = new URL(request.url, "http://localhost").pathname === "/" ? { world_id: world, developer_mode: true, history: [] } : undefined;
+  const path = new URL(request.url, "http://localhost").pathname;
+  if (path.endsWith("/inspect/agents")) agentRequests++;
+  const data = path === "/" ? { world_id: world, developer_mode: true, history: [] } : undefined;
   forward(request, response, data ? "/browser/render" : request.url, data)
     .catch(error => server.emit("error", error));
 });
@@ -81,7 +87,7 @@ checkBrowser(server, async (tab, port) => {
   await settled();
   const opened = requests.length;
   let seen = await chatsShown(tab);
-  assert.equal(seen.at(-1), chain.at(-1), "opened at the newest chat");
+  assert.equal(seen.at(-1), late, "opened at the newest chat");
   await checkDots(tab, placed);
 
   // Scrolling to the top reads a window with a page more at that end. The graph never holds more than its window,
@@ -98,7 +104,7 @@ checkBrowser(server, async (tab, port) => {
     assert.deepEqual(seen, [...seen].sort((a, b) => a - b), "the chats are in order, oldest at the top");
     await checkDots(tab, placed);
   }
-  assert.ok(!seen.includes(chain.at(-1)), "the newest chats were dropped when older pages were added");
+  assert.ok(!seen.includes(late), "the newest chats were dropped when older pages were added");
   assert.equal(requests.length - opened, 5, "one request for each older page");
   const elements = await tab.evaluate(() => document.querySelectorAll("[data-chat-graph] *").length);
   assert.ok(elements < WINDOW * 12, `the drawing holds the window and not the history: ${elements} elements`);
@@ -146,7 +152,83 @@ checkBrowser(server, async (tab, port) => {
     assert.ok(shown.length <= WINDOW && shown.includes(target));
     await checkDots(tab, placed);
   }
+
+  // The edge from the oldest chat to its late child is 400 rows long. In a window around the middle of the chain it is
+  // one vertical line through the window, whose ends are far outside it, and the drawing clips it.
+  await tab.goto(`${base}?inspect=chats&chat=${chain[200]}`);
+  await tab.waitForFunction(chat => document.querySelector(`[data-chat="${chat}"]`)?.className.includes("ring-2"), String(chain[200]));
+  await checkLongEdgeIsClipped(tab, chain[200]);
+  await readingOlderChats(tab, settled, base);
+  // The graph, opened, linked to, scrolled and updated live above, asked for no agent list. The Agents tab does ask,
+  // so the count can tell the difference.
+  assert.equal(agentRequests, 0, "the graph reads no agent list");
+  const listRead = tab.waitForResponse(response => new URL(response.url()).pathname.endsWith("/inspect/agents"));
+  await tab.goto(`${base}?inspect=agents`);
+  await listRead;
+  assert.equal(agentRequests, 1, "the Agents tab reads the list once when it opens");
 });
+
+// The long edge's line is in the window, whole, and shows only inside the drawing.
+async function checkLongEdgeIsClipped(tab, target) {
+  const found = await tab.evaluate(([late, target]) => {
+    const pieces = [...document.querySelectorAll(`svg path[data-edge-piece^="${late}-0-"][data-layer="vertical"]`)];
+    const svg = document.querySelector("[data-chat-graph] svg");
+    const [, top, , height] = svg.getAttribute("viewBox").split(" ").map(Number);
+    const spans = pieces.map(piece => {
+      const [, y1, y2] = /^M[\d.]+ ([\d.]+)V([\d.]+)$/.exec(piece.getAttribute("d")).map(Number);
+      return { y1, y2, x: Number(/^M([\d.]+) /.exec(piece.getAttribute("d"))[1]) };
+    });
+    const through = spans.find(span => Math.min(span.y1, span.y2) < top && Math.max(span.y1, span.y2) > top + height);
+    // Where the line is at the linked chat's row, hit-tested at the place it is drawn on screen.
+    let hit = null;
+    if (through) {
+      document.querySelector(`[data-chat="${target}"]`).scrollIntoView({ block: "center" });
+      const row = Number(document.querySelector(`circle[data-node-chat="${target}"]`).getAttribute("cy"));
+      const point = new DOMPoint(through.x, row).matrixTransform(svg.getScreenCTM());
+      hit = document.elementFromPoint(point.x, point.y)?.dataset?.edgePiece ?? null;
+    }
+    return { pieces: pieces.length, through: Boolean(through), hit, overflow: getComputedStyle(svg).overflow, svgHeight: svg.getBoundingClientRect().height, rows: document.querySelectorAll("[data-chat]").length, top, height };
+  }, [late, String(target)]);
+  assert.ok(found.through, `the long edge has a vertical line through the window, both ends outside it: ${JSON.stringify(found)}`);
+  assert.ok(found.hit?.startsWith(`${late}-0-`), `the long edge is drawn in the window: ${JSON.stringify(found)}`);
+  assert.equal(found.overflow, "hidden", "the drawing clips what is outside its window");
+  assert.ok(Math.abs(found.svgHeight - found.rows * 24) < 1, `the drawing is as tall as the window's rows, not as long as the edge: ${JSON.stringify(found)}`);
+}
+
+// A reader of older chats at the top of a full window at the newest end keeps what they are reading when a chat is
+// made: the window is not slid under them, and the chat made is loaded when they scroll down to it.
+async function readingOlderChats(tab, settled, base) {
+  await tab.goto(`${base}?inspect=chats`);
+  await tab.waitForFunction(count => document.querySelectorAll("[data-chat]").length === count, PAGE);
+  await settled();
+  for (let page = 2; page <= 3; page++) {
+    await Promise.all([
+      tab.waitForResponse(response => response.url().includes("/inspect/chats?") && response.url().includes("from=")),
+      tab.evaluate(() => { document.querySelector("aside").scrollTop = 0; }),
+    ]);
+    await tab.waitForFunction(count => document.querySelectorAll("[data-chat]").length === count, PAGE * page);
+    await settled();
+  }
+  const before = await chatsShown(tab);
+  assert.equal(before.length, WINDOW);
+  assert.equal(before.at(-1), late, "a full window that ends at the newest chat");
+  const anchor = await firstLabelOnScreen(tab);
+  const heard = await tab.evaluate(() => window.__inspectMessages.filter(message => message.includes("data_changed")).length);
+  const response = await fetch(`${fixture.base}/browser/gm_chat_in`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ world_id: world, sources: [] }) });
+  assert.equal(response.status, 200);
+  const made = await response.json();
+  await tab.waitForFunction(count => window.__inspectMessages.filter(message => message.includes("data_changed")).length > count, heard);
+  await settled();
+  assert.deepEqual(await chatsShown(tab), before, "the rows the reader is reading are not slid away by a chat made");
+  const moved = await tab.evaluate(anchor => {
+    const label = document.querySelector(`[data-chat="${anchor.chat}"]`);
+    return label ? label.getBoundingClientRect().top - document.querySelector("aside").getBoundingClientRect().top - anchor.offset : null;
+  }, anchor);
+  assert.ok(moved !== null && Math.abs(moved) <= 2, `what the reader was reading moved by ${moved}px`);
+  // Scrolling down to the bottom loads the chat that was made.
+  await tab.evaluate(() => { const pane = document.querySelector("aside"); pane.scrollTop = pane.scrollHeight; });
+  await tab.waitForFunction(chat => document.querySelector(`[data-chat="${chat}"]`), String(made));
+}
 
 // The row and column of every chat, from the real route, in windows of 200.
 async function realPositions() {

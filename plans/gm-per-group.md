@@ -189,8 +189,8 @@ the verified source/API evidence and the trade-offs.
   a world's requested row interval. Canonical metadata still derives its world
   through `chat.agent_id -> agent.world_id`; do not add a world column to
   canonical `chat` or a second chat identifier. Keep the reverse source index.
-- Read positioned nodes, clipped intersecting edges and bounded metadata in one
-  snapshot. A target chat opens its indexed window without intervening pages.
+- Read positioned nodes, intersecting edges and bounded metadata in one
+  snapshot. The SVG clips fixed routes to the window. A target chat opens its indexed window without intervening pages.
   This includes through-lines with both endpoints outside the window.
 - The browser owns its viewport plus bounded overscan and keyed components.
   Repeated scrolling and new chats preserve old coordinates and the visible
@@ -299,10 +299,13 @@ before its fix.
   selection highlight on each entry, whatever its kind, and its content is the message, summary,
   inference status, or nothing. Browser check: opening a history from an inference's link scrolls to
   and highlights that entry for an ordinary, a running and a failed inference (a side inference is the same row; the fixture cannot make one).
-- Agent identities arrive with the pages that need them. A window or page carries the `AgentInfo` of
-  every chat its rows name (entry chats and crossing chats) and the browser adds them to what it
-  knows, so a chat made after the inspector opened is never shown as "Loading agent…". Browser check:
-  a chat made after the inspector loaded shows its agent in its heading.
+- Agent identities arrive with the views that need them. History pages carry the
+  `AgentInfo` of chats named in their entries, crossings and initial heading.
+  Turn and inference responses carry the names for their records. The Agents
+  tab owns its list. Follow
+  [Inspector data ownership](gm-chat-graph-bounded-scrolling.md#inspector-data-ownership)
+  for query shape and acceptance, including a newly made chat's heading and a
+  newly started inference's agent name.
 - The sentinel owns its observer and the observer's callback together: disconnecting drops both, so
   no callback outlives its observer (no `forget`).
 - Every view updates when there is new data (design.md; the user called a graph that does not

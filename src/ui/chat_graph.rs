@@ -9,7 +9,7 @@ use leptos::prelude::*;
 
 use super::{
     InspectSelection, fetch_json,
-    refresh::{anchored, keeping_view, refresh_when_changed, scroll_to_bottom},
+    refresh::{anchored, is_at_pane_bottom, keeping_view, refresh_when_changed, scroll_to_bottom},
     sentinel::watch_sentinel,
 };
 use crate::{
@@ -90,7 +90,12 @@ impl Graph {
 
     /// Read the window again, after a change of game data.
     fn refresh(self) {
-        let Some(ask) = self.state.try_with_untracked(ChatGraphState::refresh_ask) else {
+        // A reader who has not scrolled yet is about to be at the bottom, as a reader at it is.
+        let following = self.opening.get_untracked() || is_at_pane_bottom(self.root);
+        let Some(ask) = self
+            .state
+            .try_with_untracked(|state| state.refresh_ask(following))
+        else {
             return;
         };
         if !self.read(ask, How::Refresh) {

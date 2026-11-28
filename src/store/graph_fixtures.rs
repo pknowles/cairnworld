@@ -1,5 +1,10 @@
 //! Worlds and long chains of GM chats for the tests of the chat graph.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
 use super::Store;
 use crate::store::TestWorld;
 
@@ -64,4 +69,36 @@ pub(super) async fn chain(store: &Store, world_id: i64, foreign: i64, length: us
     }
     transaction.commit().await.unwrap();
     chats
+}
+
+/// How many instructions SQLite runs for `work`, counted by its progress handler on the store's one connection.
+pub(super) async fn instructions<T>(
+    store: &Store,
+    work: impl std::future::Future<Output = T>,
+) -> (T, usize) {
+    let count = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&count);
+    {
+        let mut connection = store.pool().acquire().await.unwrap();
+        connection
+            .lock_handle()
+            .await
+            .unwrap()
+            .set_progress_handler(1, move || {
+                counter.fetch_add(1, Ordering::Relaxed);
+                // Returning false would interrupt the statement.
+                true
+            });
+    }
+    let result = work.await;
+    store
+        .pool()
+        .acquire()
+        .await
+        .unwrap()
+        .lock_handle()
+        .await
+        .unwrap()
+        .remove_progress_handler();
+    (result, count.load(Ordering::Relaxed))
 }

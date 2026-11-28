@@ -206,15 +206,10 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
-
     use super::*;
     use crate::inspection::{ChatGraphWindow, ChatGraphWindowRequest};
     use crate::store::add_test_chat;
-    use crate::store::graph_fixtures::{chain, foreign_world, world};
+    use crate::store::graph_fixtures::{chain, foreign_world, instructions, world};
 
     type Nodes = Vec<(i64, i64, i64, i64)>;
 
@@ -552,38 +547,6 @@ mod tests {
         );
     }
 
-    /// How many instructions SQLite runs for `work`, counted by its progress handler on the store's one connection.
-    async fn instructions<T>(
-        store: &Store,
-        work: impl std::future::Future<Output = T>,
-    ) -> (T, usize) {
-        let count = Arc::new(AtomicUsize::new(0));
-        let counter = Arc::clone(&count);
-        {
-            let mut connection = store.pool().acquire().await.unwrap();
-            connection
-                .lock_handle()
-                .await
-                .unwrap()
-                .set_progress_handler(1, move || {
-                    counter.fetch_add(1, Ordering::Relaxed);
-                    // Returning false would interrupt the statement.
-                    true
-                });
-        }
-        let result = work.await;
-        store
-            .pool()
-            .acquire()
-            .await
-            .unwrap()
-            .lock_handle()
-            .await
-            .unwrap()
-            .remove_progress_handler();
-        (result, count.load(Ordering::Relaxed))
-    }
-
     /// What reading and writing the graph costs, in SQLite instructions, in a history of `length` chats.
     async fn costs(name: &str, length: usize) -> Vec<(&'static str, usize)> {
         let world = world(name).await;
@@ -625,6 +588,72 @@ mod tests {
         .await;
         costs.push(("adding a late child of the oldest chat", steps));
         costs
+    }
+
+    /// What reading the agents the inspector names costs, in SQLite instructions, in a history of `length` chats.
+    async fn agent_costs(name: &str, length: usize) -> Vec<(&'static str, usize)> {
+        let world = world(name).await;
+        let (store, viewer, world_id) = (&world.store, world.owner.id, world.installed.world_id);
+        let foreign = foreign_world(store).await;
+        let chats = chain(store, world_id, foreign, length).await;
+        let middle = chats[length / 2];
+        let agent: i64 = sqlx::query_scalar("SELECT agent_id FROM chat WHERE id = ?")
+            .bind(middle)
+            .fetch_one(&store.pool())
+            .await
+            .unwrap();
+        let (found, by_chat) =
+            instructions(store, store.agents_of_chats(world_id, &[middle])).await;
+        assert_eq!(found.unwrap().len(), 1);
+        let (found, by_id) = instructions(store, store.agents_named(world_id, &[agent])).await;
+        assert_eq!(found.unwrap().len(), 1);
+        let (listed, tab) = instructions(store, store.world_agents(viewer, world_id)).await;
+        let listed = listed.unwrap();
+        assert!(!listed.is_empty() && listed.iter().all(|agent| agent.role != "gm"));
+        vec![
+            ("the agent of a chat", by_chat),
+            ("an agent by its id", by_id),
+            ("the Agents tab", tab),
+        ]
+    }
+
+    /// Scalability by counting: the agents the inspector reads cost the same in a history ten times longer.
+    #[tokio::test]
+    async fn reading_agents_costs_the_same_in_a_short_history_and_a_long_one() {
+        let short = agent_costs("agent-cost-short", 300).await;
+        let long = agent_costs("agent-cost-long", 3000).await;
+        for ((label, short_steps), (_, long_steps)) in short.iter().zip(&long) {
+            assert!(
+                *long_steps * 10 <= *short_steps * 13,
+                "{label}: {short_steps} instructions on 300 chats and {long_steps} on 3000"
+            );
+        }
+    }
+
+    /// The Agents tab reads from the partial index of chats that are not a game master's, and the agents of
+    /// chats are found by key: neither scans a table that grows with the history.
+    #[tokio::test]
+    async fn the_agent_reads_use_keys_and_the_partial_index() {
+        let world = world("agent-plans").await;
+        let plan: Vec<String> = sqlx::query(&format!(
+            "EXPLAIN QUERY PLAN {}",
+            Store::AGENT_LIST_CHATS_SQL
+        ))
+        .bind(world.installed.world_id)
+        .fetch_all(&world.store.pool())
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| sqlx::Row::get::<String, _>(row, "detail"))
+        .collect();
+        assert!(
+            plan.iter().any(|step| step.contains("agent_list_chats")),
+            "the agent list is read through its partial index: {plan:?}"
+        );
+        assert!(
+            plan.iter().all(|step| !step.starts_with("SCAN agent")),
+            "no scan of every agent: {plan:?}"
+        );
     }
 
     /// Scalability by counting: each use costs the same number of instructions, within a B-tree level or two, in a

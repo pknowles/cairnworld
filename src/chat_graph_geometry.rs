@@ -113,7 +113,8 @@ pub enum Layer {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stroke {
     pub layer: Layer,
-    /// Identifies the piece for as long as the edge exists, so a page redraws only pieces that are new.
+    /// Identifies the piece, with the group it is drawn in, for as long as both stay as they are, so a page draws
+    /// only the pieces that are new or changed, and a line whose group changed is drawn again in the new colour.
     pub key: String,
     pub path: String,
     pub group_id: i64,
@@ -171,7 +172,7 @@ pub fn strokes(
     let mut piece = |layer: Layer, name: String, path: String| {
         strokes.push(Stroke {
             layer,
-            key: format!("{chat_id}-{ordinal}-{name}"),
+            key: format!("{chat_id}-{ordinal}-{name}-{group_id}"),
             path,
             group_id,
         });
@@ -498,7 +499,7 @@ mod tests {
             (pieces[0].layer, pieces[0].path.clone()),
             (Layer::Vertical, format!("M{x} {top}V{bottom}"))
         );
-        assert_eq!(pieces[0].key, "9-0-v0");
+        assert_eq!(pieces[0].key, "9-0-v0-3");
     }
 
     #[test]
@@ -635,5 +636,22 @@ mod tests {
             "the long edge is a vertical line from far above to far below the window, kept whole"
         );
         assert!(top < 10.0 * CELL_HEIGHT && bottom > 12.0 * CELL_HEIGHT);
+    }
+
+    #[test]
+    fn a_line_that_changes_group_is_a_different_piece_so_the_page_draws_it_again_in_the_new_colour()
+    {
+        let source = Spot { row: 2, column: 0 };
+        let chat = Spot { row: 5, column: 0 };
+        let before = strokes(9, 0, 3, source, 0, chat);
+        let after = strokes(9, 0, 4, source, 0, chat);
+        assert_eq!(before.len(), after.len());
+        assert!(
+            before
+                .iter()
+                .zip(&after)
+                .all(|(old, new)| old.key != new.key && old.path == new.path),
+            "the same line, in another group, has other keys"
+        );
     }
 }

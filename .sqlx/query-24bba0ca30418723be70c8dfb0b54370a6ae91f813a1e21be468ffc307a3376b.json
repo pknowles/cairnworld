@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "-- The chats of a world's agents that are not a game master's, found through the partial index `agent_list_chats`: the\n-- chats with no interaction group, then each one's agent by key. CROSS JOIN keeps that order written. The cost\n-- depends on how many of those chats there are in all, not on how many GM chats the world has made.\nSELECT chat.id FROM chat\nCROSS JOIN agent ON agent.id = chat.agent_id\nWHERE chat.interaction_group_id IS NULL AND agent.world_id = ?\n",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "24bba0ca30418723be70c8dfb0b54370a6ae91f813a1e21be468ffc307a3376b"
+}

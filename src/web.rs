@@ -2496,6 +2496,44 @@ mod tests {
                 .await,
             );
         }
+        // A very long history, only when CAIRNWORLD_GRAPH_SCALE_CHATS says how long: for check_chat_graph_scale.cjs, which
+        // measures scrolling, jumping and live updates of the graph in a browser at that size.
+        let mut scale_graph = serde_json::Value::Null;
+        if let Some(chats) = std::env::var("CAIRNWORLD_GRAPH_SCALE_CHATS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+        {
+            let scale_world_id = store
+                .install_scenario(&owner, &scenario)
+                .await
+                .unwrap()
+                .world_id;
+            crate::world::World::install(&game_load.worlds, scale_world_id);
+            store
+                .set_developer_mode(owner.id, scale_world_id, true)
+                .await
+                .unwrap();
+            let mut history = crate::store::graph_acceptance::History::new();
+            history
+                .grow(&store, scale_world_id, modal_world_id, chats)
+                .await;
+            scale_graph = serde_json::json!({
+                "world_id": scale_world_id,
+                "count": history.chats.len(),
+                "oldest": history.chats[0],
+                "middle": history.chats[history.chats.len() / 2],
+                "newest": history.chats[history.chats.len() - 1],
+            });
+        }
+        // A late child of the oldest chat: its edge runs the whole length of the chain, for the check that a long edge
+        // shows through a window with neither end in it.
+        let long_graph_late = crate::store::add_test_chat(
+            &store,
+            long_graph_world_id,
+            "long late",
+            &[(long_graph_chats[0], 0)],
+        )
+        .await;
         // A second, non-owner active member of the shared world: real
         // membership/access revocation (a live ban) has an owner and a
         // removable target, and only the owner may call set_developer_mode
@@ -3131,6 +3169,31 @@ mod tests {
                 )
             }
         };
+        // A GM chat made in a given world with given sources, for the checks of how the graph shows a continuation.
+        let new_gm_chat_in_store = store.clone();
+        let created_chats_in = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let create_gm_chat_in = move |Json(request): Json<serde_json::Value>| {
+            let store = new_gm_chat_in_store.clone();
+            let number = created_chats_in.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            async move {
+                let world_id = request["world_id"].as_i64().unwrap();
+                let sources: Vec<(i64, i64)> = request["sources"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|source| (source.as_i64().unwrap(), 0))
+                    .collect();
+                Json(
+                    crate::store::add_test_chat(
+                        &store,
+                        world_id,
+                        &format!("made in a world {number}"),
+                        &sources,
+                    )
+                    .await,
+                )
+            }
+        };
         // An item made, and one renamed, while a browser is already open, for the check that the object list
         // takes both in place.
         let new_item_store = store.clone();
@@ -3173,6 +3236,7 @@ mod tests {
         let app = app
             .route("/browser/agent", post(create_agent))
             .route("/browser/gm_chat", post(create_gm_chat))
+            .route("/browser/gm_chat_in", post(create_gm_chat_in))
             .route("/browser/item", post(create_item))
             .route("/browser/item/{id}/name", post(rename_item))
             .route("/browser/chat/{index}", get(chat_page))
@@ -3247,6 +3311,8 @@ mod tests {
             "modal_world_id": modal_world_id,
             "long_graph_world_id": long_graph_world_id,
             "long_graph_chats": long_graph_chats,
+            "long_graph_late": long_graph_late,
+            "scale_graph": scale_graph,
             "making_world_id": making_world_id,
             "live_agent_id": live_agent_id, "live_chat_turn_id": live_chat_turn.id,
             "live_chat_id": store.agent_chat(live_agent_id).await.unwrap().chat_id(),
@@ -3273,6 +3339,8 @@ mod tests {
             "check_chat_graph.cjs",
             "check_chat_graph_window.cjs",
             "check_chat_graph_live.cjs",
+            // Only when CAIRNWORLD_GRAPH_SCALE_CHATS builds the long history it measures.
+            "check_chat_graph_scale.cjs",
             "check_history_scroll.cjs",
             "check_world_detail.cjs",
             "check_invitation_page.cjs",
@@ -3285,6 +3353,11 @@ mod tests {
             // Last: it stops the fixture's chat sockets for good.
             "check_shutdown_chat.cjs",
         ] {
+            if script == "check_chat_graph_scale.cjs"
+                && std::env::var("CAIRNWORLD_GRAPH_SCALE_CHATS").is_err()
+            {
+                continue;
+            }
             // Naming scripts in CAIRNWORLD_BROWSER_ONLY (comma separated) runs just those.
             if std::env::var("CAIRNWORLD_BROWSER_ONLY")
                 .is_ok_and(|only| !only.split(',').any(|name| name == script))

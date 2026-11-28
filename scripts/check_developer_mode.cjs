@@ -444,12 +444,8 @@ checkBrowser(server, async (tab, port) => {
       viewerSocket.on("error", reject);
     });
     const closed = new Promise(resolve => viewerSocket.on("close", resolve));
-    // The page asks for the agents again after every change of game data. Wait for it to finish that before
-    // access is revoked below, so what the check sees refused is the revocation and not this read racing it.
-    const agentsRead = tab.waitForResponse(response => response.url().endsWith("/inspect/agents"));
     await removeMember(fixture.viewer_id);
     await closed;
-    await agentsRead;
   }
 
   // The developer_mode toggle itself must reach an already-open page: the
