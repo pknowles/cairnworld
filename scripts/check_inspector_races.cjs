@@ -29,6 +29,7 @@ chatSockets.on("connection", socket => {
 checkBrowser(server, async (tab, port) => {
   await replyAfterTheSelectionWasCleared(tab, port);
   await runningAgentIsNamed(tab, port);
+  await renamedAgentRowIsUpdated(tab, port);
 });
 
 // Holds the first request whose path ends with `suffix` and says when it is held; `release` lets it through.
@@ -80,6 +81,31 @@ async function runningAgentIsNamed(tab, port) {
   await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.equal(await tab.locator("aside").getByText("Loading agent…").count(), 0, "a running agent is named");
   await post("/browser/inference/finish", { agent_id: fixture.live_agent_id, chat_turn_id: fixture.live_chat_turn_id, inference_id: started, content: "Done." });
+}
+
+// A character renamed while the Agents tab is open: the row of their agent, already shown, takes the new name when the
+// tab reads the list again.
+async function renamedAgentRowIsUpdated(tab, port) {
+  await tab.goto(`http://127.0.0.1:${port}/?inspect=agents`);
+  const rows = tab.locator("aside li button");
+  await rows.first().waitFor();
+  let oldName;
+  await tab.route(url => url.pathname.endsWith("/inspect/agents"), async route => {
+    const response = await route.fetch();
+    const agents = await response.json();
+    const renamed = agents.find(agent => agent.character_name);
+    oldName = renamed.character_name;
+    renamed.character_name = "Renamed Since";
+    await route.fulfill({ response, json: agents });
+  });
+  const before = await rows.allInnerTexts();
+  // A write, which has the tab read the list again.
+  assert.equal((await fetch(`${fixture.base}/browser/gm_chat`, { method: "POST" })).status, 200);
+  await rows.filter({ hasText: "Renamed Since" }).first().waitFor({ timeout: 10000 });
+  const named = (texts, name) => texts.filter(text => text.endsWith(` ${name}`)).length;
+  const after = await rows.allInnerTexts();
+  assert.equal(named(after, "Renamed Since"), 1, "one row takes the new name");
+  assert.equal(named(after, oldName), named(before, oldName) - 1, `and the row that said ${oldName} is gone`);
 }
 
 async function post(path, body) {

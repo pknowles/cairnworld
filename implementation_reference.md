@@ -388,6 +388,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   each way, DOM and heap plateau, appends while following and while reading deep, links, one request per window, no
   agent-list reads. New-chat, window and link times are a benchmark of the large history against the baseline, with the
   same comparison and limits as the Store's; the report goes to stdout and `target/tmp/graph_scale_browser.txt`).
+  The inspector's views find agent names in `ui.rs`'s `AgentNames`, by agent or by chat id, which each response adds to.
   `store/chat_history.rs` reads a chat's history for Developer Mode in the form its kind of chat has: `Store::open_history`
   (`GET /world/{id}/inspect/history?chat=&entry=`) answers `HistoryWindow::Linear` for a player, NPC or role agent and
   `HistoryWindow::Path` for a GM (a chat with an interaction group). A player, NPC or role agent has one chat that never

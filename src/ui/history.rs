@@ -11,11 +11,11 @@ use leptos::prelude::*;
 use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
-    CompactionCard, ContentBlock, EmptyResponse, InspectSelection, agent_by_chat, agent_info_label,
+    AgentNames, CompactionCard, ContentBlock, EmptyResponse, InspectSelection, agent_info_label,
     fetch_json, learn_agents, message_label, sentinel::watch_sentinel,
 };
 use crate::inspection::{
-    AgentInfo, Direction, LinearPage, MessageContent, MessageOrigin, Page, RawHistoryEntry, Role,
+    Direction, LinearPage, MessageContent, MessageOrigin, Page, RawHistoryEntry, Role,
 };
 
 /// The history of a player, NPC or role agent: one chat, so only entries.
@@ -24,7 +24,7 @@ pub(super) fn AgentHistoryView(
     world_id: i64,
     chat_id: i64,
     page: LinearPage,
-    agents: RwSignal<Vec<AgentInfo>>,
+    agents: RwSignal<AgentNames>,
     selection: RwSignal<Option<InspectSelection>>,
     changed: RwSignal<u64>,
 ) -> impl IntoView {
@@ -47,12 +47,12 @@ pub(super) fn AgentHistoryView(
 
 /// The headline of a chat's history: its agent.
 #[component]
-pub(super) fn ChatHeading(chat_id: i64, agents: RwSignal<Vec<AgentInfo>>) -> impl IntoView {
+pub(super) fn ChatHeading(chat_id: i64, agents: RwSignal<AgentNames>) -> impl IntoView {
     view! {
         <h3 class="text-sm font-semibold">
             {move || agents.with(|agents| format!(
                 "{} chat history",
-                agent_by_chat(chat_id, agents).map_or_else(|| "Loading agent…".to_string(), agent_info_label),
+                agents.by_chat(chat_id).map_or_else(|| "Loading agent…".to_string(), agent_info_label),
             ))}
         </h3>
     }
@@ -122,7 +122,7 @@ pub(super) fn HistoryList<Row, Cursor, V, R>(
     chat_id: i64,
     form: &'static str,
     page: Page<Row, Cursor>,
-    agents: RwSignal<Vec<AgentInfo>>,
+    agents: RwSignal<AgentNames>,
     selection: RwSignal<Option<InspectSelection>>,
     changed: RwSignal<u64>,
     row: R,
@@ -305,7 +305,7 @@ fn refresh_point<Row: HistoryItem>(rows: &[Row], own_chat_id: i64) -> Option<(us
 pub(super) fn EntryRow(
     chat_id: i64,
     entry: RawHistoryEntry,
-    agents: RwSignal<Vec<AgentInfo>>,
+    agents: RwSignal<AgentNames>,
     selection: RwSignal<Option<InspectSelection>>,
 ) -> impl IntoView {
     let entry_id = reopen_of_entry(chat_id, &entry).entry_id;
@@ -338,7 +338,7 @@ fn HistoryMessageRow(
     answers_tool_execution_id: Option<i64>,
     output_rejected: bool,
     chat_id: i64,
-    agents: RwSignal<Vec<AgentInfo>>,
+    agents: RwSignal<AgentNames>,
     selection: RwSignal<Option<InspectSelection>>,
 ) -> impl IntoView {
     let silent_assistant_response = role == Role::Assistant
@@ -352,7 +352,7 @@ fn HistoryMessageRow(
         <div class=move || history_entry_class(id, selection)>
             <div class="flex flex-wrap items-center gap-2">
                 <span class="badge badge-ghost badge-sm">{format!("message {id}")}</span>
-                <span class="font-semibold">{move || agents.with(|agents| message_label(role.clone(), origin.clone(), agent_by_chat(chat_id, agents)))}</span>
+                <span class="font-semibold">{move || agents.with(|agents| message_label(role.clone(), origin.clone(), agents.by_chat(chat_id)))}</span>
                 {output_rejected.then(|| view! { <span class="badge badge-error badge-sm">"Invalid output rejected - investigate"</span> })}
                 {source_inference_id.filter(|_| answers_tool_execution_id.is_none()).map(|inference_id| view! {
                     <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Inference(inference_id)))>

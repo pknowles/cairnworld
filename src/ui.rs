@@ -435,7 +435,7 @@ enum InspectData {
 #[derive(Clone, Copy)]
 struct FetchState {
     generation: RwSignal<u64>,
-    agents: RwSignal<Vec<AgentInfo>>,
+    agents: RwSignal<AgentNames>,
     data: RwSignal<Option<InspectData>>,
     error: RwSignal<Option<String>>,
     invalidated_during_fetch: RwSignal<bool>,
@@ -1035,7 +1035,7 @@ fn inspect_pane(
     // records retain only the durable foreign key; do not introduce copied
     // names into every record.
     #[cfg(feature = "hydrate")]
-    let agents = RwSignal::new(Vec::<AgentInfo>::new());
+    let agents = RwSignal::new(AgentNames::default());
     let error = RwSignal::new(None::<String>);
     // A persistent notice from a broadcast-lag resync, shown until the next
     // selection loads cleanly. Distinct from `error` (a failed fetch/parse):
@@ -1090,7 +1090,7 @@ fn inspect_pane(
             data.set(None);
             error.set(None);
             resync_notice.set(None);
-            agents.set(Vec::new());
+            agents.set(AgentNames::default());
             return;
         };
         let for_generation = generation.get_untracked();
@@ -1098,7 +1098,7 @@ fn inspect_pane(
         error.set(None);
         resync_notice.set(None);
         live_tokens.set(std::collections::HashMap::new());
-        agents.set(Vec::new());
+        agents.set(AgentNames::default());
         fetch_selection(world_id, selected, for_generation, fetch_state);
     });
 
@@ -1505,26 +1505,44 @@ fn CopyButton(text: String) -> impl IntoView {
     }
 }
 
+/// The agents the open view's responses have named, found by their own id or by their chat's: a chat has one agent
+/// and an agent one chat. Each response adds its names without reading those already known, and a row finds its own
+/// directly, however much history is loaded.
+#[cfg(feature = "hydrate")]
+#[derive(Default)]
+struct AgentNames {
+    agents: std::collections::HashMap<i64, AgentInfo>,
+    of_chat: std::collections::HashMap<i64, i64>,
+}
+
+#[cfg(feature = "hydrate")]
+impl AgentNames {
+    /// Add the agents a response names, replacing the ones already known.
+    fn learn(&mut self, named: Vec<AgentInfo>) {
+        for agent in named {
+            self.of_chat.insert(agent.chat_id, agent.id);
+            self.agents.insert(agent.id, agent);
+        }
+    }
+
+    fn by_id(&self, agent_id: i64) -> Option<&AgentInfo> {
+        self.agents.get(&agent_id)
+    }
+
+    fn by_chat(&self, chat_id: i64) -> Option<&AgentInfo> {
+        self.by_id(*self.of_chat.get(&chat_id)?)
+    }
+}
+
 /// Human labels come from the durable owner relationship already returned by
 /// the authorized agent list. Numeric IDs stay in links, never as a substitute
 /// for the actor a developer is trying to understand.
 #[cfg(feature = "hydrate")]
-fn agent_label(agent_id: i64, agents: RwSignal<Vec<AgentInfo>>) -> String {
-    agents.with(|agents| match agent_by_id(agent_id, agents) {
+fn agent_label(agent_id: i64, agents: RwSignal<AgentNames>) -> String {
+    agents.with(|agents| match agents.by_id(agent_id) {
         Some(agent) => agent_info_label(agent),
         None => "Loading agent…".to_string(),
     })
-}
-
-#[cfg(feature = "hydrate")]
-fn agent_by_id(agent_id: i64, agents: &[AgentInfo]) -> Option<&AgentInfo> {
-    agents.iter().find(|agent| agent.id == agent_id)
-}
-
-/// The agent whose chat this is. A chat has one agent and an agent one chat.
-#[cfg(feature = "hydrate")]
-fn agent_by_chat(chat_id: i64, agents: &[AgentInfo]) -> Option<&AgentInfo> {
-    agents.iter().find(|agent| agent.chat_id == chat_id)
 }
 
 /// What the author of an agent's own messages is called in a history view. To
@@ -1600,7 +1618,7 @@ fn reset_after_delay(copied: RwSignal<bool>) {
 fn ChatTurnNodeCard(
     node: ChatTurnNode,
     selection: RwSignal<Option<InspectSelection>>,
-    agents: RwSignal<Vec<AgentInfo>>,
+    agents: RwSignal<AgentNames>,
     live_tokens: RwSignal<std::collections::HashMap<i64, String>>,
 ) -> impl IntoView {
     if let Some(cause_inference_id) = node.inference.cause_inference_id {
@@ -1694,7 +1712,7 @@ fn InferenceSummaryCard(
     inference: RecordedInference,
     actions: Vec<RecordedAction>,
     selection: RwSignal<Option<InspectSelection>>,
-    agents: RwSignal<Vec<AgentInfo>>,
+    agents: RwSignal<AgentNames>,
     live_tokens: RwSignal<std::collections::HashMap<i64, String>>,
 ) -> impl IntoView {
     let inference_id = inference.id;
@@ -1764,7 +1782,7 @@ fn InferenceSummaryCard(
 fn InferenceCard(
     inference: RecordedInference,
     selection: RwSignal<Option<InspectSelection>>,
-    agents: RwSignal<Vec<AgentInfo>>,
+    agents: RwSignal<AgentNames>,
     live_tokens: RwSignal<std::collections::HashMap<i64, String>>,
 ) -> impl IntoView {
     let is_running = matches!(inference.outcome, RecordedOutcome::Running);
@@ -1848,7 +1866,7 @@ fn InferenceHeader(
     chat_turn_id: Option<i64>,
     parent_inference_id: Option<i64>,
     selection: RwSignal<Option<InspectSelection>>,
-    agents: RwSignal<Vec<AgentInfo>>,
+    agents: RwSignal<AgentNames>,
     model: String,
     duration_ms: Option<u64>,
     usage: Option<crate::inspection::Usage>,
@@ -1924,7 +1942,7 @@ fn InferenceTools(tools: Vec<crate::inspection::ToolDefinition>) -> impl IntoVie
 fn InferenceInput(
     messages: Vec<crate::inspection::Message>,
     agent_id: i64,
-    agents: RwSignal<Vec<AgentInfo>>,
+    agents: RwSignal<AgentNames>,
 ) -> impl IntoView {
     view! {
         <section class="border-t border-base-300 pt-1">
@@ -1932,7 +1950,7 @@ fn InferenceInput(
             <ul class="mt-1 space-y-1">
                 {messages.into_iter().map(|message| { let (role, origin) = (message.role.clone(), message.origin.clone()); view! {
                     <li>
-                        <span class="font-semibold">{move || agents.with(|agents| message_label(role.clone(), origin.clone(), agent_by_id(agent_id, agents)))}</span>
+                        <span class="font-semibold">{move || agents.with(|agents| message_label(role.clone(), origin.clone(), agents.by_id(agent_id)))}</span>
                         <ContentBlock content=message.content/>
                         {(!message.reasoning.is_empty()).then(|| view! {
                             <details class="text-base-content/60">
@@ -2027,7 +2045,8 @@ fn AgentsList(
         <ul class="flex flex-col gap-1">
             <For
                 each=listed
-                key=|agent| agent.id
+                // Drawn again when what the row says changes, such as after a character is renamed.
+                key=|agent| (agent.id, agent_info_label(agent))
                 children=move |agent| view! {
                     <li>
                         <button class="btn btn-ghost btn-sm w-full justify-start" on:click=move |_| selection.set(Some(InspectSelection::History { chat_id: agent.chat_id, entry_id: None }))>
@@ -2041,26 +2060,10 @@ fn AgentsList(
     }
 }
 
-/// Add the agents a page or the agent list names to those known, replacing the ones already known.
+/// Add the agents a page names to those the view knows.
 #[cfg(feature = "hydrate")]
-fn learn_agents(known: RwSignal<Vec<AgentInfo>>, named: Vec<AgentInfo>) {
-    known.try_update(|known| {
-        // One pass over what is known, not one for each agent named: the list holds every chat's agent.
-        let mut places: std::collections::HashMap<i64, usize> = known
-            .iter()
-            .enumerate()
-            .map(|(place, known)| (known.id, place))
-            .collect();
-        for agent in named {
-            match places.get(&agent.id) {
-                Some(&place) => known[place] = agent,
-                None => {
-                    places.insert(agent.id, known.len());
-                    known.push(agent);
-                }
-            }
-        }
-    });
+fn learn_agents(known: RwSignal<AgentNames>, named: Vec<AgentInfo>) {
+    known.try_update(|known| known.learn(named));
 }
 
 /// The world object browser (user_declarations.md: present objects and their

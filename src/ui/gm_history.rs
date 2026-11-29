@@ -5,14 +5,14 @@
 use leptos::prelude::*;
 
 use super::{
-    InspectSelection, agent_by_chat,
+    AgentNames, InspectSelection,
     history::{
         ChatHeading, EntryRow, HistoryItem, HistoryList, Reopen, entry_key, reopen_of_entry,
     },
 };
 use crate::{
     chat_graph_state::group_color,
-    inspection::{AgentInfo, ChatLink, ChatRelation, ChatSide, Crossing, HistoryPage, HistoryRow},
+    inspection::{ChatLink, ChatRelation, ChatSide, Crossing, HistoryPage, HistoryRow},
 };
 
 impl HistoryItem for HistoryRow {
@@ -47,7 +47,7 @@ pub(super) fn GmHistoryView(
     world_id: i64,
     chat_id: i64,
     page: HistoryPage,
-    agents: RwSignal<Vec<AgentInfo>>,
+    agents: RwSignal<AgentNames>,
     selection: RwSignal<Option<InspectSelection>>,
     changed: RwSignal<u64>,
 ) -> impl IntoView {
@@ -82,11 +82,7 @@ pub(super) fn GmHistoryView(
 
 /// A chat in a junction, in its group's colour, with the characters who were in it.
 #[component]
-fn ChatBlock(
-    side: ChatSide,
-    heading: &'static str,
-    agents: RwSignal<Vec<AgentInfo>>,
-) -> impl IntoView {
+fn ChatBlock(side: ChatSide, heading: &'static str, agents: RwSignal<AgentNames>) -> impl IntoView {
     let ChatSide {
         chat_id,
         interaction_group_id,
@@ -110,7 +106,7 @@ fn ChatBlock(
 #[component]
 fn CrossingRow(
     crossing: Crossing,
-    agents: RwSignal<Vec<AgentInfo>>,
+    agents: RwSignal<AgentNames>,
     selection: RwSignal<Option<InspectSelection>>,
 ) -> impl IntoView {
     let Crossing {
@@ -172,7 +168,7 @@ fn CrossingRow(
 
 /// The start of the first chat of a history: who was there.
 #[component]
-fn StartRow(side: ChatSide, agents: RwSignal<Vec<AgentInfo>>) -> impl IntoView {
+fn StartRow(side: ChatSide, agents: RwSignal<AgentNames>) -> impl IntoView {
     let data = side.chat_id;
     view! {
         <li class="py-2 text-xs" data-start=data>
@@ -191,8 +187,11 @@ fn members_text(members: &[String]) -> String {
 }
 
 /// A chat by number, with the group it is the chat of when it has one.
-fn chat_name(chat_id: i64, agents: &[AgentInfo]) -> String {
-    match agent_by_chat(chat_id, agents).and_then(|agent| agent.interaction_group_name.as_ref()) {
+fn chat_name(chat_id: i64, agents: &AgentNames) -> String {
+    match agents
+        .by_chat(chat_id)
+        .and_then(|agent| agent.interaction_group_name.as_ref())
+    {
         Some(group) => format!("chat {chat_id} (group {group})"),
         None => format!("chat {chat_id}"),
     }
