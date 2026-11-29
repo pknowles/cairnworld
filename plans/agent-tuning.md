@@ -330,9 +330,18 @@ nothing, so neither was kept. The tool may also make the GM answer in plain text
 `the_gm_narrates_the_end_of_an_activity`, 3 of 24 seeds (0, 8 and 14) had a plain-text first reply
 with the tool offered and 0 of 24 without it (too few to be sure: a split like that happens by
 chance about one time in four). The real-model suite uses seed 0, whose reply is plain text with
-the tool offered, and it counts a plain-text reply as invalid output. Not tried: tying a save to
-the approval (as the user's InterventionCheck declaration suggests for that tool), and whether
-the tool's name is the problem.
+the tool offered, and it counts a plain-text reply as invalid output. Debugged against the prompt standards on 2026-11-28, reading the exact request (role, scene,
+17 tools, "Rowan takes action 1: a `move` request ..."). Ruled out: a contradiction in the scene (the
+note says "Explain the consequence before the actual recorded roll" but a narrate tool ends the
+turn; removing that sentence: 0 of 6 risky moves rolled a save), and the action being a move (a
+risky `attempt` that opens the shutter and takes the sack: 0 of 4, as the move was 0 of 4). The tool
+is usable: the GM rolled two correct DEX saves, with reasons, for the safe look in one run, and 3 of
+3 when the scene told it to call the tool. What it does for the risky actions is approve them and
+narrate an outcome of its own (noise heard, or silent success) without a roll, and for a move it
+sets `check_for` to Toma. So the GM treats the note as story material, not as a call to make.
+Not tried: tying a save to the approval (as the user's InterventionCheck declaration suggests
+for that tool, and a required risk field on the approval tools would also cost fewer tokens than the
+tool does), and whether the tool's name is the problem.
 
 ## The GM narrates nothing when a long activity ends
 
