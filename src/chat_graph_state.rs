@@ -4,8 +4,6 @@
 //! so the rules can be tested on the host; `ui::chat_graph` only calls it. Every operation reads one window of at
 //! most [`WINDOW_ROWS`] rows, so its work does not grow with the history or with how far it was scrolled.
 
-use std::collections::HashSet;
-
 use crate::inspection::{ChatGraphWindow, ChatGraphWindowRequest, Participants, WindowChat};
 
 /// How many rows scrolling to an edge adds, and how many the graph opens with.
@@ -75,34 +73,6 @@ impl Ask {
     }
 }
 
-/// What a window changed on the page: the chats and edges it drew that the window before did not have, and the
-/// ones it no longer has. A page that keeps what it can draws only the first.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Work {
-    pub requests: usize,
-    pub chats_received: usize,
-    pub edges_received: usize,
-    pub chats_created: usize,
-    pub chats_removed: usize,
-    pub edges_created: usize,
-    pub edges_removed: usize,
-}
-
-impl Work {
-    /// What was done since `before`, an earlier reading of the same counts.
-    pub fn since(self, before: Work) -> Work {
-        Work {
-            requests: self.requests - before.requests,
-            chats_received: self.chats_received - before.chats_received,
-            edges_received: self.edges_received - before.edges_received,
-            chats_created: self.chats_created - before.chats_created,
-            chats_removed: self.chats_removed - before.chats_removed,
-            edges_created: self.edges_created - before.edges_created,
-            edges_removed: self.edges_removed - before.edges_removed,
-        }
-    }
-}
-
 /// The window the graph shows and the request on its way.
 #[derive(Default)]
 pub struct ChatGraphState {
@@ -110,7 +80,6 @@ pub struct ChatGraphState {
     /// The request on its way, by the number it was given.
     in_flight: Option<u64>,
     issued: u64,
-    work: Work,
 }
 
 impl ChatGraphState {
@@ -135,7 +104,6 @@ impl ChatGraphState {
         }
         self.issued += 1;
         self.in_flight = Some(self.issued);
-        self.work.requests += 1;
         Some(self.issued)
     }
 
@@ -164,40 +132,8 @@ impl ChatGraphState {
             return false;
         }
         self.in_flight = None;
-        self.work.chats_received += window.chats.len();
-        self.work.edges_received += window.edges.len();
-        let (before_chats, before_edges) = self.keys();
-        let chats: HashSet<i64> = window.chats.iter().map(|chat| chat.chat_id).collect();
-        let edges: HashSet<(i64, i64)> = window
-            .edges
-            .iter()
-            .map(|edge| (edge.chat_id, edge.ordinal))
-            .collect();
-        self.work.chats_created += chats.difference(&before_chats).count();
-        self.work.chats_removed += before_chats.difference(&chats).count();
-        self.work.edges_created += edges.difference(&before_edges).count();
-        self.work.edges_removed += before_edges.difference(&edges).count();
         self.window = Some(window);
         true
-    }
-
-    fn keys(&self) -> (HashSet<i64>, HashSet<(i64, i64)>) {
-        match &self.window {
-            Some(window) => (
-                window.chats.iter().map(|chat| chat.chat_id).collect(),
-                window
-                    .edges
-                    .iter()
-                    .map(|edge| (edge.chat_id, edge.ordinal))
-                    .collect(),
-            ),
-            None => Default::default(),
-        }
-    }
-
-    /// What the graph has done so far.
-    pub fn work(&self) -> Work {
-        self.work
     }
 
     /// Whether the chat is in the window.
@@ -278,6 +214,7 @@ impl ChatGraphState {
 mod tests {
     use super::*;
     use crate::inspection::{WindowChat, WindowEdge};
+    use std::collections::HashSet;
 
     fn chat(chat_id: i64, row: i64) -> WindowChat {
         WindowChat {
@@ -371,30 +308,39 @@ mod tests {
         );
     }
 
+    /// The chats the window holds.
+    fn rows(state: &ChatGraphState) -> HashSet<i64> {
+        state
+            .window
+            .iter()
+            .flat_map(|window| window.chats.iter().map(|chat| chat.chat_id))
+            .collect()
+    }
+
     #[test]
     fn scrolling_up_adds_a_page_until_the_window_is_full_then_slides_it() {
         let mut state = open(900, 950, 1000);
         let mut firsts = Vec::new();
+        let (mut created, mut removed) = (0, 0);
         for _ in 0..4 {
             let ask = state.older_ask().unwrap();
             let ChatGraphWindowRequest::From { row } = ask.request else {
                 panic!("a window from a row");
             };
             let end = (row + ask.limit).min(1000);
+            let before = rows(&state);
             let id = state.begin().unwrap();
             assert!(state.finish(id, window(row, end, 1000)));
+            let after = rows(&state);
+            created += after.difference(&before).count();
+            removed += before.difference(&after).count();
             let held = state.window.as_ref().unwrap();
             firsts.push((held.first_row, held.end_row));
         }
         assert_eq!(firsts, [(850, 950), (800, 950), (750, 900), (700, 850)]);
-        let work = state.work();
+        assert_eq!(created, 4 * 50, "each page creates one page of rows");
         assert_eq!(
-            work.chats_created - 50,
-            4 * 50,
-            "each page creates one page of rows"
-        );
-        assert_eq!(
-            work.chats_removed, 100,
+            removed, 100,
             "and once full drops one page at the other end"
         );
     }
