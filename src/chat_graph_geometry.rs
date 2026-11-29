@@ -63,23 +63,24 @@ pub fn place_in_own_columns(
     row: i64,
     sources: &[Spot],
 ) -> Option<Placement> {
-    let mut rows = known.clone();
+    // Only the columns this chat uses change, so only they are held apart until the answer is known.
+    let mut changed: HashMap<usize, i64> = HashMap::new();
     let mut rails = Vec::with_capacity(sources.len());
     for source in sources {
-        if rows
+        let last = changed
             .get(&source.column)
-            .is_none_or(|&last| last > source.row)
-        {
+            .or_else(|| known.get(&source.column));
+        if last.is_none_or(|&last| last > source.row) {
             return None;
         }
-        rows.insert(source.column, row);
+        changed.insert(source.column, row);
         rails.push(source.column);
     }
     let column = rails.first().copied().unwrap_or(0);
     if sources.is_empty() {
-        rows.insert(0, row);
+        changed.insert(0, row);
     }
-    *known = rows;
+    known.extend(changed);
     Some(Placement { column, rails })
 }
 

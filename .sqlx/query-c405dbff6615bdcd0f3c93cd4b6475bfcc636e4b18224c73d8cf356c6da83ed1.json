@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT column_no AS \"column_no!: i64\", last_row AS \"last_row!: i64\" FROM graph_column              WHERE world_id = ?",
+  "query": "SELECT column_no AS \"column_no!: i64\", last_row AS \"last_row!: i64\" FROM graph_column WHERE world_id = ?",
   "describe": {
     "columns": [
       {
@@ -22,5 +22,5 @@
       false
     ]
   },
-  "hash": "1044f465fed0762976b20696e6630ecad61945cf95ecf091ca13d6112a6d624e"
+  "hash": "c405dbff6615bdcd0f3c93cd4b6475bfcc636e4b18224c73d8cf356c6da83ed1"
 }
