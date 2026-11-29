@@ -238,6 +238,51 @@ mod tests {
     use crate::store::TestWorld;
     use crate::store::add_test_chat;
     use crate::store::graph_fixtures::{chain, foreign_world, world};
+    use std::collections::HashSet;
+
+    /// What a window read changed on the page: the chats and edges it received, and the ones it drew that the window
+    /// before did not have and the ones it no longer has. A page that keeps what it can draws only the first.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    struct Work {
+        requests: usize,
+        chats_received: usize,
+        edges_received: usize,
+        chats_created: usize,
+        chats_removed: usize,
+        edges_created: usize,
+        edges_removed: usize,
+    }
+
+    impl Work {
+        /// What was done since `before`, an earlier reading of the same counts.
+        fn since(self, before: Work) -> Work {
+            Work {
+                requests: self.requests - before.requests,
+                chats_received: self.chats_received - before.chats_received,
+                edges_received: self.edges_received - before.edges_received,
+                chats_created: self.chats_created - before.chats_created,
+                chats_removed: self.chats_removed - before.chats_removed,
+                edges_created: self.edges_created - before.edges_created,
+                edges_removed: self.edges_removed - before.edges_removed,
+            }
+        }
+    }
+
+    /// The chats and edges a window draws, by the keys the page draws them under.
+    fn drawn(
+        window: Option<&cairnworld::inspection::ChatGraphWindow>,
+    ) -> (HashSet<i64>, HashSet<(i64, i64)>) {
+        window.map_or_else(Default::default, |window| {
+            (
+                window.chats.iter().map(|chat| chat.chat_id).collect(),
+                window
+                    .edges
+                    .iter()
+                    .map(|edge| (edge.chat_id, edge.ordinal))
+                    .collect(),
+            )
+        })
+    }
 
     /// A browser's graph, doing what the page does: it asks for the windows its state says and takes the replies.
     struct Browser<'a> {
@@ -245,6 +290,7 @@ mod tests {
         viewer: i64,
         world_id: i64,
         state: cairnworld::chat_graph_state::ChatGraphState,
+        work: Work,
     }
 
     /// What the server answers, as the page receives it: across the wire into the page's own types.
@@ -259,6 +305,7 @@ mod tests {
                 viewer,
                 world_id,
                 state: cairnworld::chat_graph_state::ChatGraphState::new(),
+                work: Work::default(),
             }
         }
 
@@ -269,25 +316,29 @@ mod tests {
                 .chat_graph_window(self.viewer, self.world_id, wire(&ask.request), ask.limit)
                 .await
                 .unwrap();
+            let (before_chats, before_edges) = drawn(self.state.window.as_ref());
             assert!(self.state.finish(id, wire(&window)));
+            let (chats, edges) = drawn(self.state.window.as_ref());
+            let work = &mut self.work;
+            work.requests += 1;
+            work.chats_received += window.chats.len();
+            work.edges_received += window.edges.len();
+            work.chats_created += chats.difference(&before_chats).count();
+            work.chats_removed += before_chats.difference(&chats).count();
+            work.edges_created += edges.difference(&before_edges).count();
+            work.edges_removed += before_edges.difference(&edges).count();
         }
 
         /// Run `operation` and say what the graph did for it.
-        async fn measured(
-            &mut self,
-            operation: impl AsyncFnOnce(&mut Self),
-        ) -> cairnworld::chat_graph_state::Work {
-            let before = self.state.work();
+        async fn measured(&mut self, operation: impl AsyncFnOnce(&mut Self)) -> Work {
+            let before = self.work;
             operation(self).await;
-            self.state.work().since(before)
+            self.work.since(before)
         }
     }
 
     /// What each use of the graph costs the page in a history of `length` chats.
-    async fn page_costs(
-        name: &str,
-        length: usize,
-    ) -> Vec<(String, cairnworld::chat_graph_state::Work)> {
+    async fn page_costs(name: &str, length: usize) -> Vec<(String, Work)> {
         use cairnworld::chat_graph_state::ChatGraphState;
         let world = world(name).await;
         let (store, viewer, world_id) = (&world.store, world.owner.id, world.installed.world_id);
