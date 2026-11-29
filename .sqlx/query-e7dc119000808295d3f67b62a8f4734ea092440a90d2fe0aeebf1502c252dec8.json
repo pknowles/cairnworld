@@ -1,0 +1,32 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT graph_node.chat_id AS \"chat_id!: i64\", graph_node.row_no AS \"row_no!: i64\", graph_node.column_no AS \"column_no!: i64\" FROM json_each(?) AS wanted CROSS JOIN graph_node ON graph_node.chat_id = wanted.value",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "row_no!: i64",
+        "ordinal": 1,
+        "type_info": "Integer"
+      },
+      {
+        "name": "column_no!: i64",
+        "ordinal": 2,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "e7dc119000808295d3f67b62a8f4734ea092440a90d2fe0aeebf1502c252dec8"
+}

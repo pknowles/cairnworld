@@ -2,16 +2,71 @@
 //! moved (design.md's "Developer navigation"; `chat_graph_geometry` is the rule). The tables are derived from
 //! `chat` and `chat_source`, which stay the record of the graph.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use super::Store;
 use cairnworld::chat_graph_geometry::{Placement, Spot, place, place_in_own_columns};
 
 /// How many chats one transaction of the startup backfill positions.
-const BACKFILL_BATCH: i64 = 500;
+const BACKFILL_BATCH: i64 = 5000;
+
+/// A chat to place, and the world it is in.
+struct ToPlace {
+    chat_id: i64,
+    world_id: i64,
+}
+
+/// What placing chats needs of one world: its next row and the columns the placements have read or changed.
+struct WorldLayout {
+    next_row: i64,
+    /// The latest used row of the columns read so far, with the changes made since.
+    columns: HashMap<usize, i64>,
+    /// The same columns as the database has them, to write only what changed.
+    stored: HashMap<usize, i64>,
+    /// Every column of the world is in `columns`.
+    complete: bool,
+}
+
+impl WorldLayout {
+    /// Take columns read from the database: those read or changed already keep their value.
+    fn remember(&mut self, read: HashMap<usize, i64>) {
+        for (column, last_row) in read {
+            self.stored.insert(column, last_row);
+            self.columns.entry(column).or_insert(last_row);
+        }
+    }
+}
+
+/// What a batch of placements writes: the chats' nodes and their edges' rails.
+#[derive(Default)]
+struct Written {
+    /// Each is `[chat id, world id, row, column]`.
+    nodes: Vec<[i64; 4]>,
+    /// Each is `[chat id, ordinal, rail]`.
+    edges: Vec<[i64; 3]>,
+}
+
+impl Written {
+    /// Note the node of `chat` and the rail of the edge from each of its sources.
+    fn record(
+        &mut self,
+        chat: &ToPlace,
+        row: i64,
+        sources: &[(i64, i64)],
+        placement: &Placement,
+    ) -> Result<()> {
+        let column = i64::try_from(placement.column).context("a graph column fits in i64")?;
+        self.nodes.push([chat.chat_id, chat.world_id, row, column]);
+        for ((ordinal, _), rail) in sources.iter().zip(&placement.rails) {
+            let rail = i64::try_from(*rail).context("a graph column fits in i64")?;
+            self.edges.push([chat.chat_id, *ordinal, rail]);
+        }
+        Ok(())
+    }
+}
 
 /// The columns whose latest used row differs between `before` and `after`, in column order.
 fn changed_columns(before: &HashMap<usize, i64>, after: &HashMap<usize, i64>) -> Vec<(usize, i64)> {
@@ -24,11 +79,16 @@ fn changed_columns(before: &HashMap<usize, i64>, after: &HashMap<usize, i64>) ->
     changed
 }
 
-/// A source of the chat being placed, and where it is.
-struct SourcePlace {
-    ordinal: i64,
-    source_chat_id: i64,
-    spot: Spot,
+/// Where each source of `chat_id` is, in the sources' order. A source that is not in the graph is an error.
+fn spots_of(chat_id: i64, sources: &[(i64, i64)], spots: &HashMap<i64, Spot>) -> Result<Vec<Spot>> {
+    sources
+        .iter()
+        .map(|(_, source)| {
+            spots.get(source).copied().with_context(|| {
+                format!("chat {chat_id} continues chat {source}, which is not in the chat graph")
+            })
+        })
+        .collect()
 }
 
 impl Store {
@@ -46,44 +106,167 @@ impl Store {
         .fetch_one(&mut **transaction)
         .await
         .with_context(|| format!("finding the world of chat {chat_id}"))?;
-        let row = sqlx::query_scalar!(
+        Self::place_chats(transaction, &[ToPlace { chat_id, world_id }]).await
+    }
+
+    /// Place `chats`, oldest first, exactly as placing them one at a time would, and write the result: the
+    /// startup backfill places thousands in one transaction, a new chat is one.
+    async fn place_chats(
+        transaction: &mut Transaction<'_, Sqlite>,
+        chats: &[ToPlace],
+    ) -> Result<()> {
+        let sources = Self::sources_of(transaction, chats).await?;
+        let mut spots = Self::spots_of_sources(transaction, &sources).await?;
+        let mut worlds: HashMap<i64, WorldLayout> = HashMap::new();
+        let mut written = Written::default();
+        for chat in chats {
+            let layout = match worlds.entry(chat.world_id) {
+                Entry::Occupied(world) => world.into_mut(),
+                Entry::Vacant(world) => {
+                    world.insert(Self::start_world(transaction, chat.world_id).await?)
+                }
+            };
+            let chat_sources = sources.get(&chat.chat_id).map_or(&[][..], Vec::as_slice);
+            let source_spots = spots_of(chat.chat_id, chat_sources, &spots)?;
+            let row = layout.next_row;
+            layout.next_row += 1;
+            let placement =
+                Self::place_in_world(transaction, chat.world_id, layout, row, &source_spots)
+                    .await?;
+            spots.insert(
+                chat.chat_id,
+                Spot {
+                    row,
+                    column: placement.column,
+                },
+            );
+            written.record(chat, row, chat_sources, &placement)?;
+        }
+        Self::write_placed(transaction, &written).await?;
+        for (world_id, layout) in &worlds {
+            let changed = changed_columns(&layout.stored, &layout.columns);
+            Self::write_columns(transaction, *world_id, &changed).await?;
+        }
+        Ok(())
+    }
+
+    /// The `(ordinal, source chat)` of each source of each chat, in the sources' order.
+    async fn sources_of(
+        transaction: &mut Transaction<'_, Sqlite>,
+        chats: &[ToPlace],
+    ) -> Result<HashMap<i64, Vec<(i64, i64)>>> {
+        let ids = serde_json::to_string(&chats.iter().map(|chat| chat.chat_id).collect::<Vec<_>>())
+            .context("listing the chats to place")?;
+        let rows = sqlx::query!(
+            "SELECT chat_source.chat_id AS \"chat_id!: i64\", chat_source.ordinal AS \"ordinal!: i64\", \
+                    chat_source.source_chat_id AS \"source_chat_id!: i64\" \
+             FROM json_each(?) AS placed \
+             CROSS JOIN chat_source ON chat_source.chat_id = placed.value \
+             ORDER BY chat_source.chat_id, chat_source.ordinal",
+            ids,
+        )
+        .fetch_all(&mut **transaction)
+        .await
+        .context("reading the sources of the chats to place")?;
+        let mut sources: HashMap<i64, Vec<(i64, i64)>> = HashMap::new();
+        for row in rows {
+            sources
+                .entry(row.chat_id)
+                .or_default()
+                .push((row.ordinal, row.source_chat_id));
+        }
+        Ok(sources)
+    }
+
+    /// Where the sources that are already in the graph are. A source placed by this batch is added as it is placed.
+    async fn spots_of_sources(
+        transaction: &mut Transaction<'_, Sqlite>,
+        sources: &HashMap<i64, Vec<(i64, i64)>>,
+    ) -> Result<HashMap<i64, Spot>> {
+        let wanted: HashSet<i64> = sources
+            .values()
+            .flatten()
+            .map(|(_, source)| *source)
+            .collect();
+        let wanted = serde_json::to_string(&wanted).context("listing the sources to find")?;
+        let rows = sqlx::query!(
+            "SELECT graph_node.chat_id AS \"chat_id!: i64\", graph_node.row_no AS \"row_no!: i64\", \
+                    graph_node.column_no AS \"column_no!: i64\" \
+             FROM json_each(?) AS wanted CROSS JOIN graph_node ON graph_node.chat_id = wanted.value",
+            wanted,
+        )
+        .fetch_all(&mut **transaction)
+        .await
+        .context("finding where the sources are")?;
+        rows.into_iter()
+            .map(|node| {
+                let column =
+                    usize::try_from(node.column_no).context("a graph column is not negative")?;
+                Ok((
+                    node.chat_id,
+                    Spot {
+                        row: node.row_no,
+                        column,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// The world's next row. Its columns are read when a placement needs them.
+    async fn start_world(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+    ) -> Result<WorldLayout> {
+        let next_row = sqlx::query_scalar!(
             "SELECT COALESCE(MAX(row_no) + 1, 0) AS \"row_no!: i64\" FROM graph_node WHERE world_id = ?",
             world_id,
         )
         .fetch_one(&mut **transaction)
         .await
         .with_context(|| format!("finding the next graph row of world {world_id}"))?;
-        let sources = Self::source_places(transaction, chat_id).await?;
-        let spots: Vec<Spot> = sources.iter().map(|source| source.spot).collect();
-        let (placement, changed) =
-            Self::place_among_columns(transaction, world_id, row, &spots).await?;
-
-        Self::write_node(transaction, chat_id, world_id, row, placement.column).await?;
-        Self::write_columns(transaction, world_id, &changed).await?;
-        Self::write_edges(transaction, chat_id, &sources, &placement.rails).await
+        Ok(WorldLayout {
+            next_row,
+            columns: HashMap::new(),
+            stored: HashMap::new(),
+            complete: false,
+        })
     }
 
-    /// The placement of a chat at `row` and the columns whose latest used row it changed. A chat that continues
-    /// each of its sources in the source's own column, which is nearly every chat, needs only those columns, so
-    /// only they are read: the cost does not grow with the columns an old fan left behind. Any other chat looks
-    /// for the leftmost clear column and so reads them all.
-    async fn place_among_columns(
+    /// Place a chat at `row` of the world. A chat whose every rail is its source's own column, which is nearly
+    /// every chat, needs only those columns, so only they are read: the cost does not grow with the columns an old
+    /// fan left behind. Any other chat looks for the leftmost clear column and so reads them all, once.
+    async fn place_in_world(
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
+        layout: &mut WorldLayout,
         row: i64,
         spots: &[Spot],
-    ) -> Result<(Placement, Vec<(usize, i64)>)> {
-        let wanted: Vec<usize> = spots.iter().map(|spot| spot.column).chain([0]).collect();
-        let before = Self::columns_named(transaction, world_id, &wanted).await?;
-        let mut known = before.clone();
-        if let Some(placement) = place_in_own_columns(&mut known, row, spots) {
-            return Ok((placement, changed_columns(&before, &known)));
+    ) -> Result<Placement> {
+        if !layout.complete {
+            let wanted: Vec<usize> = spots
+                .iter()
+                .map(|spot| spot.column)
+                .chain([0])
+                .filter(|column| !layout.columns.contains_key(column))
+                .collect();
+            let named = Self::columns_named(transaction, world_id, &wanted).await?;
+            layout.remember(named);
         }
-        let before = Self::all_columns(transaction, world_id).await?;
-        let mut last_rows: Vec<i64> = (0..before.len()).map(|column| before[&column]).collect();
+        if let Some(placement) = place_in_own_columns(&mut layout.columns, row, spots) {
+            return Ok(placement);
+        }
+        if !layout.complete {
+            let every = Self::all_columns(transaction, world_id).await?;
+            layout.remember(every);
+            layout.complete = true;
+        }
+        let mut last_rows: Vec<i64> = (0..layout.columns.len())
+            .map(|column| layout.columns[&column])
+            .collect();
         let placement = place(&mut last_rows, row, spots);
-        let after: HashMap<usize, i64> = last_rows.into_iter().enumerate().collect();
-        Ok((placement, changed_columns(&before, &after)))
+        layout.columns = last_rows.into_iter().enumerate().collect();
+        Ok(placement)
     }
 
     /// The latest used row of the world's columns `wanted`, found by key (the CROSS JOIN keeps the wanted columns
@@ -93,9 +276,14 @@ impl Store {
         world_id: i64,
         wanted: &[usize],
     ) -> Result<HashMap<usize, i64>> {
+        if wanted.is_empty() {
+            return Ok(HashMap::new());
+        }
         let wanted = serde_json::to_string(wanted).context("listing the graph columns wanted")?;
         let columns = sqlx::query!(
-            "SELECT graph_column.column_no AS \"column_no!: i64\", graph_column.last_row AS \"last_row!: i64\"              FROM json_each(?2) AS wanted              CROSS JOIN graph_column ON graph_column.world_id = ?1 AND graph_column.column_no = wanted.value",
+            "SELECT graph_column.column_no AS \"column_no!: i64\", graph_column.last_row AS \"last_row!: i64\" \
+             FROM json_each(?2) AS wanted \
+             CROSS JOIN graph_column ON graph_column.world_id = ?1 AND graph_column.column_no = wanted.value",
             world_id,
             wanted,
         )
@@ -114,7 +302,8 @@ impl Store {
         world_id: i64,
     ) -> Result<HashMap<usize, i64>> {
         let columns = sqlx::query!(
-            "SELECT column_no AS \"column_no!: i64\", last_row AS \"last_row!: i64\" FROM graph_column              WHERE world_id = ?",
+            "SELECT column_no AS \"column_no!: i64\", last_row AS \"last_row!: i64\" FROM graph_column \
+             WHERE world_id = ?",
             world_id,
         )
         .fetch_all(&mut **transaction)
@@ -126,61 +315,29 @@ impl Store {
             .collect()
     }
 
-    /// Where each source of `chat_id` is, in the sources' order. A source that is not in the graph is an error.
-    async fn source_places(
+    /// Write the nodes, then the edges, whose span the database's trigger records from the nodes.
+    async fn write_placed(
         transaction: &mut Transaction<'_, Sqlite>,
-        chat_id: i64,
-    ) -> Result<Vec<SourcePlace>> {
-        sqlx::query!(
-            "SELECT chat_source.ordinal AS \"ordinal!: i64\", \
-                    chat_source.source_chat_id AS \"source_chat_id!: i64\", \
-                    graph_node.row_no AS \"row_no?: i64\", graph_node.column_no AS \"column_no?: i64\" \
-             FROM chat_source \
-             LEFT JOIN graph_node ON graph_node.chat_id = chat_source.source_chat_id \
-             WHERE chat_source.chat_id = ? ORDER BY chat_source.ordinal",
-            chat_id,
-        )
-        .fetch_all(&mut **transaction)
-        .await
-        .with_context(|| format!("reading the sources of chat {chat_id}"))?
-        .into_iter()
-        .map(|source| {
-            let (Some(row), Some(column)) = (source.row_no, source.column_no) else {
-                bail!(
-                    "chat {chat_id} continues chat {}, which is not in the chat graph",
-                    source.source_chat_id
-                );
-            };
-            Ok(SourcePlace {
-                ordinal: source.ordinal,
-                source_chat_id: source.source_chat_id,
-                spot: Spot {
-                    row,
-                    column: usize::try_from(column).context("a graph column is not negative")?,
-                },
-            })
-        })
-        .collect()
-    }
-
-    async fn write_node(
-        transaction: &mut Transaction<'_, Sqlite>,
-        chat_id: i64,
-        world_id: i64,
-        row: i64,
-        column: usize,
+        written: &Written,
     ) -> Result<()> {
-        let column = i64::try_from(column).context("a graph column fits in i64")?;
+        let nodes = serde_json::to_string(&written.nodes).context("listing the nodes placed")?;
         sqlx::query!(
-            "INSERT INTO graph_node (chat_id, world_id, row_no, column_no) VALUES (?, ?, ?, ?)",
-            chat_id,
-            world_id,
-            row,
-            column,
+            "INSERT INTO graph_node (chat_id, world_id, row_no, column_no) \
+             SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3 FROM json_each(?)",
+            nodes,
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("placing chat {chat_id} in the graph"))?;
+        .context("placing chats in the graph")?;
+        let edges = serde_json::to_string(&written.edges).context("listing the edges routed")?;
+        sqlx::query!(
+            "INSERT INTO graph_edge (chat_id, ordinal, rail) \
+             SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?)",
+            edges,
+        )
+        .execute(&mut **transaction)
+        .await
+        .context("routing the edges of the chats placed")?;
         Ok(())
     }
 
@@ -193,7 +350,8 @@ impl Store {
         for (index, last_row) in changed {
             let index = i64::try_from(*index).context("a graph column fits in i64")?;
             sqlx::query!(
-                "INSERT INTO graph_column (world_id, column_no, last_row) VALUES (?, ?, ?)                  ON CONFLICT (world_id, column_no) DO UPDATE SET last_row = excluded.last_row",
+                "INSERT INTO graph_column (world_id, column_no, last_row) VALUES (?, ?, ?) \
+                 ON CONFLICT (world_id, column_no) DO UPDATE SET last_row = excluded.last_row",
                 world_id,
                 index,
                 last_row,
@@ -201,33 +359,6 @@ impl Store {
             .execute(&mut **transaction)
             .await
             .with_context(|| format!("marking graph column {index} of world {world_id} used"))?;
-        }
-        Ok(())
-    }
-
-    /// Record the rail of the edge from each source to the chat.
-    async fn write_edges(
-        transaction: &mut Transaction<'_, Sqlite>,
-        chat_id: i64,
-        sources: &[SourcePlace],
-        rails: &[usize],
-    ) -> Result<()> {
-        for (source, rail) in sources.iter().zip(rails) {
-            let rail = i64::try_from(*rail).context("a graph column fits in i64")?;
-            sqlx::query!(
-                "INSERT INTO graph_edge (chat_id, ordinal, rail) VALUES (?, ?, ?)",
-                chat_id,
-                source.ordinal,
-                rail,
-            )
-            .execute(&mut **transaction)
-            .await
-            .with_context(|| {
-                format!(
-                    "routing the edge from chat {} to chat {chat_id}",
-                    source.source_chat_id
-                )
-            })?;
         }
         Ok(())
     }
@@ -246,8 +377,9 @@ impl Store {
             .begin()
             .await
             .context("starting a batch of the chat graph backfill")?;
-        let chats: Vec<i64> = sqlx::query_scalar!(
-            "SELECT chat.id FROM chat \
+        let chats: Vec<ToPlace> = sqlx::query!(
+            "SELECT chat.id AS \"chat_id!: i64\", agent.world_id AS \"world_id!: i64\" FROM chat \
+             JOIN agent ON agent.id = chat.agent_id \
              WHERE chat.interaction_group_id IS NOT NULL \
                AND chat.id > COALESCE((SELECT MAX(chat_id) FROM graph_node), 0) \
              ORDER BY chat.id LIMIT ?",
@@ -255,9 +387,15 @@ impl Store {
         )
         .fetch_all(&mut *transaction)
         .await
-        .context("finding the chats the graph does not place yet")?;
-        for chat_id in &chats {
-            Self::position_chat(&mut transaction, *chat_id).await?;
+        .context("finding the chats the graph does not place yet")?
+        .into_iter()
+        .map(|chat| ToPlace {
+            chat_id: chat.chat_id,
+            world_id: chat.world_id,
+        })
+        .collect();
+        if !chats.is_empty() {
+            Self::place_chats(&mut transaction, &chats).await?;
         }
         transaction
             .commit()

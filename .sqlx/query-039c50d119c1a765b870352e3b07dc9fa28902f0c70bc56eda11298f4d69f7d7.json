@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT chat.id AS \"chat_id!: i64\", agent.world_id AS \"world_id!: i64\" FROM chat JOIN agent ON agent.id = chat.agent_id WHERE chat.interaction_group_id IS NOT NULL AND chat.id > COALESCE((SELECT MAX(chat_id) FROM graph_node), 0) ORDER BY chat.id LIMIT ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "world_id!: i64",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "039c50d119c1a765b870352e3b07dc9fa28902f0c70bc56eda11298f4d69f7d7"
+}

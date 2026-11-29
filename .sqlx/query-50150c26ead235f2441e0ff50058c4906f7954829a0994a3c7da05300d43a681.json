@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT graph_column.column_no AS \"column_no!: i64\", graph_column.last_row AS \"last_row!: i64\"              FROM json_each(?2) AS wanted              CROSS JOIN graph_column ON graph_column.world_id = ?1 AND graph_column.column_no = wanted.value",
+  "query": "SELECT graph_column.column_no AS \"column_no!: i64\", graph_column.last_row AS \"last_row!: i64\" FROM json_each(?2) AS wanted CROSS JOIN graph_column ON graph_column.world_id = ?1 AND graph_column.column_no = wanted.value",
   "describe": {
     "columns": [
       {
@@ -22,5 +22,5 @@
       false
     ]
   },
-  "hash": "019e4ce95102fd0ee0552ebeae59934a013f600158df09fecea1e51809aa8b9f"
+  "hash": "50150c26ead235f2441e0ff50058c4906f7954829a0994a3c7da05300d43a681"
 }
