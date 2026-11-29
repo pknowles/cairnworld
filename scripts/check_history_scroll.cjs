@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { createServer } = require("node:http");
 const { WebSocketServer } = require("ws");
-const { fixture, forward, forwardWebSocket, checkBrowser } = require("./browser_check.cjs");
+const { fixture, forward, forwardWebSocket, checkBrowser, releaseOnNavigation } = require("./browser_check.cjs");
 
 // The page shell and the inspection routes are the real server's. The player-chat socket is a fake that only
 // says the player can act, as in check_chat_graph.cjs; the history list does not use it.
@@ -71,6 +71,7 @@ checkBrowser(server, async (tab, port) => {
   });
   tab.on("requestfinished", done);
   tab.on("requestfailed", done);
+  releaseOnNavigation(tab, inflight, done);
   // Nothing is left to load by itself: no page request is on its way, and none started in the two frames after the
   // last one ended, which is when an intersection of the list's end with the pane is reported.
   const settled = async () => {

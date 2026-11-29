@@ -25,8 +25,9 @@ enum How {
     Open(Option<i64>),
     /// Rows were added at an edge: what was on screen stays where it was.
     Extend,
-    /// A change of game data: a pane at its bottom follows the newest chats, any other stays where it was.
-    Refresh,
+    /// A change of game data: a pane at its bottom follows the newest chats, any other stays where it was. `following`
+    /// is whether the reader was at the bottom when it was asked.
+    Refresh { following: bool },
 }
 
 /// The graph's signals, which are all `Copy`, so a request's callback can carry them.
@@ -64,6 +65,17 @@ impl Graph {
 
     /// Show the reply to request `id`; one that is not the request on its way is dropped.
     fn take(self, id: u64, read: ChatGraphWindow, how: How) {
+        // A window read for a reader at the bottom slides to the newest rows. Taken after the reader scrolled up, it
+        // would drop what they are reading, so it is dropped and the window is read again for where they are now.
+        if matches!(how, How::Refresh { following: true })
+            && self.opening.try_get_untracked() != Some(true)
+            && !is_at_pane_bottom(self.root)
+        {
+            if self.state.try_update(|state| state.discard(id)) == Some(true) {
+                self.refresh();
+            }
+            return;
+        }
         let drawing = Drawing::of(&read);
         let missing = read.missing_chat;
         if self.state.try_update(|state| state.finish(id, read)) != Some(true) {
@@ -79,8 +91,8 @@ impl Graph {
                 self.show(linked);
             }
             How::Extend => anchored(self.root, set),
-            How::Refresh if self.opening.try_get_untracked() == Some(true) => set(),
-            How::Refresh => keeping_view(self.root, set),
+            How::Refresh { .. } if self.opening.try_get_untracked() == Some(true) => set(),
+            How::Refresh { .. } => keeping_view(self.root, set),
         }
         if self.stale.try_get_untracked() == Some(true) {
             self.stale.try_set(false);
@@ -98,7 +110,7 @@ impl Graph {
         else {
             return;
         };
-        if !self.read(ask, How::Refresh) {
+        if !self.read(ask, How::Refresh { following }) {
             self.stale.try_set(true);
         }
     }
@@ -213,7 +225,8 @@ pub(super) fn ChatGraphView(
             <p class="font-semibold">"GM chats, oldest first"</p>
             <div node_ref=older_sentinel class="h-px" aria-hidden="true"></div>
             {move || error.get().map(|message| view! { <p class="text-error">{message}</p> })}
-            {move || loading.get().then(|| view! { <p role="status">"Loading chats"</p> })}
+            // Always there, so that its coming and going moves nothing below it.
+            <p role="status" class="h-5">{move || loading.get().then_some("Loading chats")}</p>
             {move || graph.missing.get().map(|chat_id| view! { <p class="text-error">{format!("Chat {chat_id} is not in the graph.")}</p> })}
             <ChatGraphDrawing drawing selection/>
             <div node_ref=newer_sentinel class="h-px" aria-hidden="true"></div>
