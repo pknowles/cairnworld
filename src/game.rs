@@ -7554,14 +7554,19 @@ mod tests {
                 failed.is_empty(),
                 "seed +{repeat}: no turn failed: {failed:?}"
             );
+            // The look the GM approved may itself be a long action, which begins where the digging
+            // was cut, so only the digging must be gone.
             let digging: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM character_activity WHERE character_id = ?",
+                "SELECT COUNT(*) FROM character_activity                  WHERE character_id = ? AND description = 'digging a hole behind the hut'",
             )
             .bind(digger)
             .fetch_one(&store.pool())
             .await
             .unwrap();
-            assert_eq!(digging, 0, "seed +{repeat}: the digging is over");
+            assert_eq!(
+                digging, 0,
+                "seed +{repeat}: the digging is over; the model said {said:#?}"
+            );
             // Everything the GM did in the turn, to be read.
             let inferences: Vec<i64> = sqlx::query_scalar(
                 "SELECT inference.id FROM inference \
