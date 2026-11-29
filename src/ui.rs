@@ -651,13 +651,15 @@ fn fetch_selection(
 ) {
     state.invalidated_during_fetch.set(false);
     state.in_flight.set(true);
-    let apply = move |result: InspectData| {
-        // Stale: the pane has since moved to a different selection, or is gone (Developer Mode
+    // `named` are the agents the response names, which belong to the view only while it is current.
+    let apply = move |result: InspectData, named: Vec<AgentInfo>| {
+        // Stale: the pane has since moved to a different selection or to none, or is gone (Developer Mode
         // switched off) and its signals with it, which reads as `None`.
         if state.generation.try_get_untracked() != Some(for_generation) {
             return;
         }
         state.in_flight.set(false);
+        learn_agents(state.agents, named);
         state.data.set(Some(result));
         // A Changed event for this exact target arrived while this
         // fetch was in flight - the snapshot that just landed may
@@ -673,13 +675,15 @@ fn fetch_selection(
             format!("/world/{world_id}/inspect/chat_turns/{chat_turn_id}"),
             "turn view",
             move |inspection: ChatTurnInspection| {
-                learn_agents(state.agents, inspection.agents);
-                apply(InspectData::ChatTurn {
-                    id: chat_turn_id,
-                    trigger: inspection.trigger,
-                    caused_by: inspection.caused_by,
-                    nodes: inspection.nodes,
-                })
+                apply(
+                    InspectData::ChatTurn {
+                        id: chat_turn_id,
+                        trigger: inspection.trigger,
+                        caused_by: inspection.caused_by,
+                        nodes: inspection.nodes,
+                    },
+                    inspection.agents,
+                )
             },
             state.error,
         ),
@@ -687,8 +691,10 @@ fn fetch_selection(
             format!("/world/{world_id}/inspect/inferences/{inference_id}"),
             "inference view",
             move |inspection: InferenceInspection| {
-                learn_agents(state.agents, inspection.agents);
-                apply(InspectData::Inference(inspection.inference))
+                apply(
+                    InspectData::Inference(inspection.inference),
+                    inspection.agents,
+                )
             },
             state.error,
         ),
@@ -700,23 +706,23 @@ fn fetch_selection(
                     .unwrap_or_default()
             ),
             "chat history",
-            move |window| apply(InspectData::History { chat_id, window }),
+            move |window| apply(InspectData::History { chat_id, window }, Vec::new()),
             state.error,
         ),
         InspectSelection::Agents => fetch_json(
             format!("/world/{world_id}/inspect/agents"),
             "agent list",
-            move |items| apply(InspectData::Agents(items)),
+            move |items| apply(InspectData::Agents(items), Vec::new()),
             state.error,
         ),
-        InspectSelection::Chats { .. } => apply(InspectData::Chats),
+        InspectSelection::Chats { .. } => apply(InspectData::Chats, Vec::new()),
         InspectSelection::Objects { object_type, id } => fetch_json(
             format!(
                 "/world/{world_id}/inspect/objects{}",
                 objects_query(object_type, id)
             ),
             "world objects",
-            move |objects| apply(InspectData::Objects(objects)),
+            move |objects| apply(InspectData::Objects(objects), Vec::new()),
             state.error,
         ),
     }
@@ -1047,13 +1053,15 @@ fn inspect_pane(
 
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
+        // A change to no selection ends the replies on their way as a change to another one does.
+        generation.update(|generation| *generation += 1);
         let Some(selected) = selection.get() else {
             data.set(None);
             error.set(None);
             resync_notice.set(None);
+            agents.set(Vec::new());
             return;
         };
-        generation.update(|generation| *generation += 1);
         let for_generation = generation.get_untracked();
         data.set(None);
         error.set(None);

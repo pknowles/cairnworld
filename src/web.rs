@@ -3378,6 +3378,7 @@ mod tests {
             "check_chat_graph_window.cjs",
             "check_chat_graph_live.cjs",
             "check_chat_graph_wide.cjs",
+            "check_inspector_races.cjs",
             // Only when CAIRNWORLD_GRAPH_SCALE_CHATS builds the long history it measures.
             "check_chat_graph_scale.cjs",
             "check_history_scroll.cjs",
