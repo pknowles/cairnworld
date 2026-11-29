@@ -28,6 +28,7 @@ chatSockets.on("connection", socket => {
 
 checkBrowser(server, async (tab, port) => {
   await replyAfterTheSelectionWasCleared(tab, port);
+  await runningAgentIsNamed(tab, port);
 });
 
 // Holds the first request whose path ends with `suffix` and says when it is held; `release` lets it through.
@@ -65,4 +66,24 @@ async function replyAfterTheSelectionWasCleared(tab, port) {
   await answered;
   await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.equal(await tab.locator("aside button").filter({ hasText: "player" }).count(), 0, "a reply for a view the pane left shows nothing");
+}
+
+// An agent that starts an inference in the open turn is named from its record as soon as it runs, not only when it
+// finishes: the turn is read again on the start.
+async function runningAgentIsNamed(tab, port) {
+  await tab.goto(`http://127.0.0.1:${port}/?inspect=chat_turn&id=${fixture.live_chat_turn_id}`);
+  await tab.locator("aside").getByText("Technical details", { exact: false }).first().waitFor();
+  const reread = tab.waitForResponse(response => new URL(response.url()).pathname.endsWith(`/inspect/chat_turns/${fixture.live_chat_turn_id}`));
+  const started = await post("/browser/inference/start", { agent_id: fixture.live_agent_id, chat_turn_id: fixture.live_chat_turn_id, parent_tool_execution_id: null });
+  await tab.locator("aside").getByText("Running…", { exact: true }).waitFor();
+  await reread;
+  await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await tab.locator("aside").getByText("Loading agent…").count(), 0, "a running agent is named");
+  await post("/browser/inference/finish", { agent_id: fixture.live_agent_id, chat_turn_id: fixture.live_chat_turn_id, inference_id: started, content: "Done." });
+}
+
+async function post(path, body) {
+  const response = await fetch(`${fixture.base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  assert.equal(response.status, 200);
+  return response.json().catch(() => undefined);
 }
