@@ -150,4 +150,12 @@ async function checkBrowser(server, check) {
   }
 }
 
-module.exports = { fixture, forward, forwardWebSocket, forwardWebSockets, checkBrowser };
+// A request that is on its way when the page navigates away is never reported as finished or failed, so a check that
+// waits for its requests to end would wait for ever. Call `release` for each of `pending` when the main frame navigates.
+function releaseOnNavigation(tab, pending, release) {
+  tab.on("framenavigated", frame => {
+    if (frame === tab.mainFrame()) [...pending].forEach(release);
+  });
+}
+
+module.exports = { fixture, forward, forwardWebSocket, forwardWebSockets, checkBrowser, releaseOnNavigation };

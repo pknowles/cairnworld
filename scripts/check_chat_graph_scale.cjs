@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { createServer } = require("node:http");
 const { WebSocketServer } = require("ws");
-const { fixture, forward, forwardWebSocket, checkBrowser } = require("./browser_check.cjs");
+const { fixture, forward, forwardWebSocket, checkBrowser, releaseOnNavigation } = require("./browser_check.cjs");
 
 // The graph in a browser on a very long history (CAIRNWORLD_GRAPH_SCALE_CHATS chats, built by the fixture): chats made
 // while the reader follows the bottom appear quickly; a hundred windows traversed up and a hundred down each cost the
@@ -89,6 +89,7 @@ function watchRequests(run) {
   });
   run.tab.on("requestfinished", done);
   run.tab.on("requestfailed", done);
+  releaseOnNavigation(run.tab, run.inflight, done);
 }
 
 async function openPage(tab, port) {

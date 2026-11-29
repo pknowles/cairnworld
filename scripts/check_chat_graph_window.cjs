@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { createServer } = require("node:http");
 const { WebSocketServer } = require("ws");
-const { fixture, forward, forwardWebSocket, checkBrowser } = require("./browser_check.cjs");
+const { fixture, forward, forwardWebSocket, checkBrowser, releaseOnNavigation } = require("./browser_check.cjs");
 
 // A graph of 400 chats in one chain, longer than the window the graph holds (150 rows). The page shell and the
 // inspection routes are the real server's; the player-chat socket is a fake that only says the player can act, as
@@ -68,12 +68,19 @@ checkBrowser(server, async (tab, port) => {
   });
   tab.on("requestfinished", done);
   tab.on("requestfailed", done);
+  releaseOnNavigation(tab, inflight, done);
+  // Resolves when no window request is on its way; fails, naming them, if one is still on its way after 20 s, which
+  // is far longer than any answer takes and is a request that will never end.
+  const requestsEnd = () => new Promise((resolve, reject) => {
+    const deadline = setTimeout(() => reject(new Error(`window requests still on their way after 20 s: ${[...inflight].map(request => request.url())}`)), 20000);
+    idle = () => { clearTimeout(deadline); resolve(); };
+  });
   // The graph is open, its socket has said it is listening, and no window request is on its way or started in the
   // two frames after the last one ended.
   const settled = async () => {
     await tab.waitForFunction(() => window.__inspectMessages.length > 0);
     for (;;) {
-      if (inflight.size > 0) await new Promise(resolve => { idle = resolve; });
+      if (inflight.size > 0) await requestsEnd();
       await tab.evaluate(() => new Promise(requestAnimationFrame));
       await tab.evaluate(() => new Promise(requestAnimationFrame));
       if (inflight.size === 0) return;
@@ -159,6 +166,7 @@ checkBrowser(server, async (tab, port) => {
   await tab.waitForFunction(chat => document.querySelector(`[data-chat="${chat}"]`)?.className.includes("ring-2"), String(chain[200]));
   await checkLongEdgeIsClipped(tab, chain[200]);
   await readingOlderChats(tab, settled, base);
+  await heldReplyAfterScrollingUp(tab, settled, base);
   // The graph, opened, linked to, scrolled and updated live above, asked for no agent list. The Agents tab does ask,
   // so the count can tell the difference.
   assert.equal(agentRequests, 0, "the graph reads no agent list");
@@ -228,6 +236,48 @@ async function readingOlderChats(tab, settled, base) {
   // Scrolling down to the bottom loads the chat that was made.
   await tab.evaluate(() => { const pane = document.querySelector("aside"); pane.scrollTop = pane.scrollHeight; });
   await tab.waitForFunction(chat => document.querySelector(`[data-chat="${chat}"]`), String(made));
+}
+
+// A reply to a read made while the reader was at the bottom slides a full window to the newest rows, dropping the
+// oldest. The reader may have scrolled up while it was on its way: what they are reading must stay drawn and still.
+async function heldReplyAfterScrollingUp(tab, settled, base) {
+  await tab.goto(`${base}?inspect=chats`);
+  await tab.waitForFunction(count => document.querySelectorAll("[data-chat]").length === count, PAGE);
+  await settled();
+  for (let page = 2; page <= 3; page++) {
+    await Promise.all([
+      tab.waitForResponse(response => response.url().includes("/inspect/chats?") && response.url().includes("from=")),
+      tab.evaluate(() => { document.querySelector("aside").scrollTop = 0; }),
+    ]);
+    await tab.waitForFunction(count => document.querySelectorAll("[data-chat]").length === count, PAGE * page);
+    await settled();
+  }
+  await tab.evaluate(() => { const pane = document.querySelector("aside"); pane.scrollTop = pane.scrollHeight; });
+  await settled();
+  assert.equal((await chatsShown(tab)).length, WINDOW, "a full window at the bottom");
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  let reached;
+  const arrived = new Promise(resolve => { reached = resolve; });
+  const hold = async route => {
+    reached();
+    await held;
+    await route.continue();
+  };
+  await tab.route(url => url.pathname.endsWith("/inspect/chats"), hold);
+  const response = await fetch(`${fixture.base}/browser/gm_chat_in`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ world_id: world, sources: [] }) });
+  assert.equal(response.status, 200);
+  await arrived;
+  await tab.evaluate(() => { document.querySelector("aside").scrollTop = 0; });
+  const anchor = await firstLabelOnScreen(tab);
+  release();
+  await settled();
+  await tab.unroute(url => url.pathname.endsWith("/inspect/chats"), hold);
+  const moved = await tab.evaluate(anchor => {
+    const label = document.querySelector(`[data-chat="${anchor.chat}"]`);
+    return label ? label.getBoundingClientRect().top - document.querySelector("aside").getBoundingClientRect().top - anchor.offset : null;
+  }, anchor);
+  assert.ok(moved !== null && Math.abs(moved) <= 2, `what the reader scrolled up to read moved by ${moved}px (null: no longer drawn)`);
 }
 
 // The row and column of every chat, from the real route, in windows of 200.

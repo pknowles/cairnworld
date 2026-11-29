@@ -149,6 +149,15 @@ impl ChatGraphState {
         self.in_flight = None;
     }
 
+    /// Drop the reply to request `id` unread, so another read can follow; false if it is not the request on its way.
+    pub fn discard(&mut self, id: u64) -> bool {
+        let current = self.in_flight == Some(id);
+        if current {
+            self.in_flight = None;
+        }
+        current
+    }
+
     /// Take the reply to request `id` as the window; false, and nothing taken, if it is not the request on its way.
     pub fn finish(&mut self, id: u64, window: ChatGraphWindow) -> bool {
         if self.in_flight != Some(id) {
@@ -340,6 +349,17 @@ mod tests {
             "a failed request's late reply is dropped"
         );
         assert!(state.begin().is_some(), "and the next can be asked for");
+        state.abandon();
+        let id = state.begin().unwrap();
+        assert!(
+            !state.discard(id + 1),
+            "a reply that is not the one on its way is not discarded"
+        );
+        assert!(state.loading(), "and the request on its way is left alone");
+        assert!(
+            state.discard(id) && !state.loading(),
+            "the reply on its way is dropped, so the next read can start"
+        );
     }
 
     #[test]

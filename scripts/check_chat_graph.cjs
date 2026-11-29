@@ -286,7 +286,7 @@ async function checkShowInGraph(tab, port, real) {
   const label = tab.locator(`[data-chat="${oldest}"]`);
   await appears(tab, label);
   await tab.waitForFunction(chat => document.querySelector(`[data-chat="${chat}"]`)?.className.includes("ring-2"), oldest);
-  await tab.waitForFunction(() => !document.querySelector('[role="status"]'));
+  await tab.waitForFunction(() => !document.querySelector('[role="status"]')?.textContent);
   assert.ok(await label.evaluate(element => {
     const row = element.getBoundingClientRect();
     const pane = element.closest("aside");
