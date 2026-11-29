@@ -6976,6 +6976,11 @@ mod tests {
                 serde_json::json!({"description": "Climb in through the rear window into the back room and quietly carry the flour sack out."}),
             ),
             (
+                "risky attempt",
+                "attempt",
+                serde_json::json!({"kind": "open", "description": "Open the unlatched rear shutter, climb into the back room and quietly take the flour sack."}),
+            ),
+            (
                 "safe",
                 "attempt",
                 serde_json::json!({"kind": "investigate", "description": "Go round the house and examine its back."}),
