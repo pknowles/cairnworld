@@ -7,13 +7,17 @@ const { fixture, forward, forwardWebSocket, checkBrowser, releaseOnNavigation } 
 // The graph in a browser on a very long history: a baseline of 10,000 chats and one of CAIRNWORLD_GRAPH_SCALE_CHATS, both
 // built by the fixture. On each, chats made while the reader follows the bottom appear; a hundred windows traversed up
 // and the way back down are one request each and keep the page's elements and heap from growing; chats made while the
-// reader is deep in the history move nothing they are reading; a link to a chat anywhere is one request; and none of it
-// asks for the agent list. Those pass or fail. Times are a benchmark (coding_standards.md): the large history's average
+// reader is deep in the history move nothing they are reading; a link to a chat anywhere is one request; then, for a
+// minute, ten chats a second are made while the reader scrolls, reads and follows links, with never two window
+// requests at once, what is read staying put and the newest chat shown at the end; and none of it asks for the agent
+// list. Those pass or fail. Times are a benchmark (coding_standards.md): the large history's average
 // and maximum are compared with the baseline's, large ratios are flagged and nothing fails on a time. The report goes to
 // stdout and target/tmp/graph_scale_browser.txt. The page shell and the inspection routes are the real server's; the
 // player-chat socket is a fake that only says the player can act, as in check_chat_graph.cjs. Keep the machine awake.
 assert.ok(fixture.scale_graph, "Run with CAIRNWORLD_GRAPH_SCALE_CHATS set: the fixture builds the long histories");
 const WINDOWS = 100;
+const LIVE_SECONDS = 60;
+const LIVE_CHATS_PER_SECOND = 10;
 // As in src/store/graph_acceptance.rs.
 const AVERAGE_RATIO_LIMIT = 2;
 const MAXIMUM_RATIO_LIMIT = 3;
@@ -48,13 +52,19 @@ function installProbes() {
   };
   // Scrolls the pane to an end and says how long the page took to show the window that follows: from the scroll to the
   // first frame in which the chats on the page are not the ones that were.
-  window.__scrollAndWait = end => new Promise(resolve => {
+  window.__scrollAndWait = end => new Promise((resolve, reject) => {
     const pane = document.querySelector("[data-chat-graph-scroll]");
     const signature = () => { const labels = document.querySelectorAll("[data-chat]"); return `${labels[0]?.dataset.chat}-${labels[labels.length - 1]?.dataset.chat}-${labels.length}`; };
     const before = signature();
     const started = performance.now();
     pane.scrollTop = end === "top" ? 0 : pane.scrollHeight;
-    const poll = () => { if (signature() !== before) resolve(performance.now() - started); else requestAnimationFrame(poll); };
+    // Far longer than any window takes: a page that has stopped loading says where it is.
+    const poll = () => {
+      if (signature() !== before) return resolve(performance.now() - started);
+      if (performance.now() - started < 15000) return requestAnimationFrame(poll);
+      const requests = performance.getEntriesByType("resource").filter(entry => entry.name.includes("/inspect/chats") && entry.startTime >= started);
+      reject(new Error(`scrolling to the ${end} loaded nothing in 15 s: rows ${before}, scrollTop ${pane.scrollTop} of ${pane.scrollHeight}, "${document.querySelector('aside [role="status"]')?.textContent}", ${requests.length} window requests since, the last ${requests.slice(-5).map(entry => entry.name.split("?")[1]).join(" ")}`));
+    };
     requestAnimationFrame(poll);
   });
 }
@@ -79,7 +89,7 @@ function watchRequests(run) {
     if (run.inflight.size === 0 && run.idle) { run.idle(); run.idle = null; }
   };
   run.tab.on("request", request => {
-    if (path(request).endsWith("/inspect/chats")) { run.requests.push(new URL(request.url()).search); run.inflight.add(request); }
+    if (path(request).endsWith("/inspect/chats")) { run.requests.push(new URL(request.url()).search); run.inflight.add(request); run.together = Math.max(run.together, run.inflight.size); }
     if (path(request).endsWith("/inspect/agents")) run.agentReads++;
   });
   run.tab.on("requestfinished", done);
@@ -88,7 +98,7 @@ function watchRequests(run) {
 }
 
 async function preparePage(tab, port) {
-  const run = { tab, base: `http://127.0.0.1:${port}/`, suspensions: [], requests: [], inflight: new Set(), idle: null, agentReads: 0 };
+  const run = { tab, base: `http://127.0.0.1:${port}/`, suspensions: [], requests: [], inflight: new Set(), together: 0, idle: null, agentReads: 0 };
   watchForSuspension(run);
   await tab.addInitScript(installProbes);
   run.cdp = await tab.context().newCDPSession(tab);
@@ -241,6 +251,76 @@ async function openLinks(run) {
   return jumps;
 }
 
+// What the steady chat number `made` continues, given the newest ones, oldest first: mostly the newest, sometimes
+// nothing, a merge of two, or a fork of a chat far back, whose long line crosses every window after it.
+function steadySources(made, recent) {
+  const latest = recent[recent.length - 1];
+  if (made % 10 === 9) return [];
+  if (made % 7 === 6 && recent.length > 3) return [latest, recent[recent.length - 4]];
+  return [made % 5 === 4 ? scale.middle : latest];
+}
+
+// Makes chats at a steady rate until told to stop. Resolves with the newest chat made.
+function makeChatsSteadily(run) {
+  let stop = false;
+  const done = (async () => {
+    const recent = [run.previous];
+    const started = performance.now();
+    let made = 0;
+    while (!stop) {
+      recent.push(await makeChat(run, steadySources(made, recent)));
+      if (recent.length > 8) recent.shift();
+      made++;
+      await new Promise(resolve => setTimeout(resolve, Math.max(0, started + made * 1000 / LIVE_CHATS_PER_SECOND - performance.now())));
+    }
+    return { newest: recent[recent.length - 1], made, seconds: (performance.now() - started) / 1000 };
+  })();
+  return () => { stop = true; return done; };
+}
+
+const twoFrames = run => run.tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+// 5. A minute of chats made steadily while the reader scrolls up and down, reads in place and follows links. Resolves
+// with the time of each window read while scrolling.
+async function readWhileChatsAreMade(run) {
+  await openHistory(run);
+  run.together = 0;
+  const finish = makeChatsSteadily(run);
+  const started = performance.now();
+  const windows = [];
+  for (let round = 0; performance.now() - started < LIVE_SECONDS * 1000; round++) {
+    for (let step = 0; step < 4; step++) windows.push(await run.tab.evaluate(() => window.__scrollAndWait("top")));
+    // Reading in place while chats are made: nothing moves.
+    await run.tab.evaluate(() => { document.querySelector("[data-chat-graph-scroll]").scrollTop += 600; });
+    await twoFrames(run);
+    const anchor = await firstLabel(run);
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    const offset = await movedFrom(run, anchor);
+    assert.ok(offset !== null && Math.abs(offset) <= 2, `round ${round}: what the reader reads moved by ${offset}px while chats were made`);
+    for (let step = 0; step < 2; step++) windows.push(await run.tab.evaluate(() => window.__scrollAndWait("bottom")));
+    const target = round % 2 === 0 ? scale.oldest : scale.middle;
+    await run.tab.goto(`${run.base}?inspect=chats&chat=${target}`);
+    await run.tab.waitForFunction(chat => document.querySelector(`[data-chat="${chat}"]`)?.className.includes("ring-2"), String(target));
+    // Back to the newest chats, which the page then follows as they are made.
+    await run.tab.goto(`${run.base}?inspect=chats`);
+    await run.tab.locator("[data-chat]").first().waitFor();
+    await twoFrames(run);
+    const newestShown = () => run.tab.evaluate(() => { const labels = document.querySelectorAll("[data-chat]"); return Number(labels[labels.length - 1].dataset.chat); });
+    const before = await newestShown();
+    await run.tab.waitForFunction(before => { const labels = document.querySelectorAll("[data-chat]"); return Number(labels[labels.length - 1].dataset.chat) > before; }, before);
+    await run.tab.waitForFunction(() => { const pane = document.querySelector("[data-chat-graph-scroll]"); return pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 24; });
+  }
+  const { newest, made, seconds } = await finish();
+  await appears(run, newest);
+  await settled(run);
+  run.previous = newest;
+  assert.ok(made >= LIVE_SECONDS * LIVE_CHATS_PER_SECOND * 0.9, `chats were made at the rate asked: ${made} in ${seconds.toFixed(0)} s`);
+  assert.equal(run.together, 1, "never two window requests at once");
+  assert.ok(await elements(run) < 10000);
+  console.log(`${scale.count} chats: ${made} chats made in ${seconds.toFixed(0)} s while reading, ${windows.length} windows scrolled`);
+  return windows;
+}
+
 // The average and maximum of `after` against `before`, flagged if either ratio is over its limit.
 function compare(what, before, after, flags) {
   const summary = samples => [samples.reduce((total, sample) => total + sample, 0) / samples.length, Math.max(...samples)];
@@ -263,6 +343,7 @@ checkBrowser(server, async (tab, port) => {
     const times = { "a new chat appearing at the bottom": await followTheBottom(run), "a window while scrolling": await scrollWindows(run) };
     await readDeep(run);
     times["a link to a chat, with the page load"] = await openLinks(run);
+    times["a window while chats are made"] = await readWhileChatsAreMade(run);
     measured.push({ count: scale.count, times });
   }
   assert.equal(run.agentReads, 0, "the graph reads no agent list, however long the history");

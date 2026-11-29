@@ -386,7 +386,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `MAXIMUM_RATIO_LIMIT`, `report_flags` lists the flags last, and live load is reported only) and `scripts/check_chat_graph_scale.cjs` (opt-in with
   `CAIRNWORLD_GRAPH_SCALE_CHATS`: the hydrated graph on a 10,000-chat baseline and on that many chats: a hundred windows
   each way, DOM and heap plateau, appends while following and while reading deep, links, one request per window, no
-  agent-list reads. New-chat, window and link times are a benchmark of the large history against the baseline, with the
+  agent-list reads, and a minute of ten new chats a second while scrolling, reading and following links. New-chat, window and link times are a benchmark of the large history against the baseline, with the
   same comparison and limits as the Store's; the report goes to stdout and `target/tmp/graph_scale_browser.txt`).
   The inspector's views find agent names in `ui.rs`'s `AgentNames`, by agent or by chat id, which each response adds to.
   `store/chat_history.rs` reads a chat's history for Developer Mode in the form its kind of chat has: `Store::open_history`
