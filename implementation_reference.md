@@ -240,7 +240,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   reconstruction and Developer Mode inspection. JSON encoding and semantic
   validation remain at the existing boundaries. `.cargo/config.toml` defaults builds
   to offline checking; `scripts/check-quality.sh` and `scripts/run-tests.sh` (the whole suite, then removing the kept test databases) validates metadata against
-  migrations in `target/sqlx-schema.sqlite` using SQLx CLI 0.8.6.
+  migrations in `target/sqlx-schema.sqlite` (set up by SQLx CLI 0.8.6): `check-quality.sh`'s one Clippy compile runs
+  online, writes the metadata and compares it with `.sqlx`.
   JSON summary extraction retains runtime type checking (`content?: _`) and
   rejects missing text before constructing a Summary.
   `export_item_types` binds the world ID while its private callers select the
@@ -1088,7 +1089,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `web::tests::browser_checks` (excluded from ordinary unit-test runs because it
   requires the built package and Chrome). Each script is timed (no limit of
   ours; Playwright's own waits report a stuck page by name);
-  `CAIRNWORLD_BROWSER_ONLY=check_a.cjs,check_b.cjs` runs just those scripts.
+  `CAIRNWORLD_BROWSER_ONLY=check_a.cjs,check_b.cjs` runs just those scripts. The scripts connect to one shared Chrome
+  (`scripts/browser_server.cjs`), each with its own context. They run in turn (`run_browser_scripts`), because any
+  database write wakes every open inspector and checks count its reads; only checks that write nothing, and the
+  injected-error runs, go beside them.
   Rust supplies the production `GamePage`, page shell, loader and assets, plus a real store/session/router
   for inspection. `scripts/browser_check.cjs` shares browser startup and error
   handling across the loading, player-chat, Developer Mode and world-detail

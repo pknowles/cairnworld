@@ -89,15 +89,18 @@ checkBrowser(server, async (tab, port) => {
     const deadline = setTimeout(() => reject(new Error(`window requests still on their way after 20 s: ${[...inflight].map(request => request.url())}`)), 20000);
     idle = () => { clearTimeout(deadline); resolve(); };
   });
-  // The graph is open, its socket has said it is listening, and no window request is on its way or started in the
-  // two frames after the last one ended.
+  // The graph is open, its socket has said it is listening, no window request is on its way, and the graph no longer
+  // says it is loading: a request can end well before a busy page has taken its reply and asked for what follows. Two
+  // frames after that, the page has drawn and scrolled.
+  const idleGraph = () => !document.querySelector('aside [role="status"]')?.textContent;
   const settled = async () => {
     await tab.waitForFunction(() => window.__inspectMessages.length > 0);
     for (;;) {
       if (inflight.size > 0) await requestsEnd();
+      await tab.waitForFunction(idleGraph);
       await tab.evaluate(() => new Promise(requestAnimationFrame));
       await tab.evaluate(() => new Promise(requestAnimationFrame));
-      if (inflight.size === 0) return;
+      if (inflight.size === 0 && await tab.evaluate(idleGraph)) return;
     }
   };
   // Where every chat is, as the server fixed it: the page must draw each chat there in every window it shows.
