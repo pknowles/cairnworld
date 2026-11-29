@@ -2378,6 +2378,61 @@ mod tests {
         (world_id, chats)
     }
 
+    /// Very long histories, only when CAIRNWORLD_GRAPH_SCALE_CHATS says how long, with a baseline to compare it with:
+    /// for check_chat_graph_scale.cjs, which scrolls, jumps and makes chats in a browser at both sizes.
+    async fn scale_histories(
+        store: &Store,
+        owner: &crate::store::User,
+        scenario: &Scenario,
+        game_load: &GameLoad,
+    ) -> serde_json::Value {
+        let Some(chats) = std::env::var("CAIRNWORLD_GRAPH_SCALE_CHATS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+        else {
+            return serde_json::Value::Null;
+        };
+        let mut histories = Vec::new();
+        for size in [10_000, chats] {
+            histories.push(scale_history(store, owner, scenario, game_load, size).await);
+        }
+        histories.into()
+    }
+
+    /// A world with a history of `chats` GM chats, interleaved with as many of another world, for
+    /// check_chat_graph_scale.cjs.
+    async fn scale_history(
+        store: &Store,
+        owner: &crate::store::User,
+        scenario: &Scenario,
+        game_load: &GameLoad,
+        chats: usize,
+    ) -> serde_json::Value {
+        let mut worlds = Vec::new();
+        for _ in 0..2 {
+            let world_id = store
+                .install_scenario(owner, scenario)
+                .await
+                .unwrap()
+                .world_id;
+            crate::world::World::install(&game_load.worlds, world_id);
+            worlds.push(world_id);
+        }
+        store
+            .set_developer_mode(owner.id, worlds[0], true)
+            .await
+            .unwrap();
+        let mut history = crate::store::graph_acceptance::History::new();
+        history.grow(store, worlds[0], worlds[1], chats).await;
+        serde_json::json!({
+            "world_id": worlds[0],
+            "count": history.chats.len(),
+            "oldest": history.chats[0],
+            "middle": history.chats[history.chats.len() / 2],
+            "newest": history.chats[history.chats.len() - 1],
+        })
+    }
+
     /// Browser fixtures use the production page shell, GamePage, generated
     /// island loader, assets, and authorized inspection routes. Only model/chat
     /// events are scripted in Node, so these UI checks need neither GPU nor OAuth.
@@ -2532,35 +2587,7 @@ mod tests {
         }
         let (wide_graph_world_id, wide_graph_chats) =
             wide_graph_world(&store, &owner, &scenario, &game_load).await;
-        // A very long history, only when CAIRNWORLD_GRAPH_SCALE_CHATS says how long: for check_chat_graph_scale.cjs, which
-        // measures scrolling, jumping and live updates of the graph in a browser at that size.
-        let mut scale_graph = serde_json::Value::Null;
-        if let Some(chats) = std::env::var("CAIRNWORLD_GRAPH_SCALE_CHATS")
-            .ok()
-            .and_then(|value| value.parse::<usize>().ok())
-        {
-            let scale_world_id = store
-                .install_scenario(&owner, &scenario)
-                .await
-                .unwrap()
-                .world_id;
-            crate::world::World::install(&game_load.worlds, scale_world_id);
-            store
-                .set_developer_mode(owner.id, scale_world_id, true)
-                .await
-                .unwrap();
-            let mut history = crate::store::graph_acceptance::History::new();
-            history
-                .grow(&store, scale_world_id, modal_world_id, chats)
-                .await;
-            scale_graph = serde_json::json!({
-                "world_id": scale_world_id,
-                "count": history.chats.len(),
-                "oldest": history.chats[0],
-                "middle": history.chats[history.chats.len() / 2],
-                "newest": history.chats[history.chats.len() - 1],
-            });
-        }
+        let scale_graph = scale_histories(&store, &owner, &scenario, &game_load).await;
         // A late child of the oldest chat: its edge runs the whole length of the chain, for the check that a long edge
         // shows through a window with neither end in it.
         let long_graph_late = crate::store::add_test_chat(
@@ -3415,7 +3442,7 @@ mod tests {
                 output.status,
                 started.elapsed().as_secs_f32()
             );
-            if script == "check_presence_chat.cjs" {
+            if ["check_presence_chat.cjs", "check_chat_graph_scale.cjs"].contains(&script) {
                 println!("{}", String::from_utf8_lossy(&output.stdout));
             }
             // The first failing script ends the run with its own error, not the rest of the suite's.
