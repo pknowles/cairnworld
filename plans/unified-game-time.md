@@ -214,6 +214,10 @@ something reads it.
    below. Reuse the current character/item constructors and holder checks.
    Inspection, scenario installation and the shared Save operation consume the
    data in this slice; do not build unused tables or a second inventory.
+   Built so far: typed current/max HP, STR, DEX and WIL (written `current/max` in the
+   sheet, checked when a sheet is stored) and the GM's `save` tool, which rolls and records the
+   d20 in `save_roll`. Not built: weapon and armor data on items, equipment, slot capacity,
+   attack, damage. The real GM does not yet call `save` for a risky move (plans/agent-tuning.md).
 7. Real combat actions and consequences through those same timing/activity
    owners: CombatMove, Attack, Retreat, TakeDamage, RecoverDamage, morale and death.
    Apply and verify the recorded combat adaptations below, porting straightforward

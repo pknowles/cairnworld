@@ -885,6 +885,19 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   marks it `asked`, runs an "effect ends" GM turn (`gm.effect_request`, all GM tools), and removes
   it only when that turn succeeded, so a failed turn keeps it and does not ask again. Interruption,
   combat and initiative are the rest of plans/unified-game-time.md.
+- Request size guard: `templates/qwen35-lean-tools.jinja` (Qwen3.5's template with each tool as one
+  JSON line) is the dev model's `chat_template` in `default.toml`. The real-model suite's "gm request
+  size" scenario (`gm_request_tokens_by_part`) tokenizes the GM's first Bread Thief request by part and
+  fails above a budget, and `rejected_output` fails any scenario whose request did not fit the context
+  and had to be recovered by compaction.
+- Character sheet stats and saves (migration 0040, `store/character_sheet.rs`). A character's `sheet`
+  stays one JSON object; `hp`, `str`, `dex` and `wil` in it are `Stat` values written `current/max`
+  (such as `5/12`), decoded by `CharacterSheet` and checked by `CharacterSheet::check` whenever a
+  sheet is stored (scenario or Storyteller NPC, `update_npc`); everything else in the sheet is left
+  as written, and single values change in place with `set_sheet_value`. Character creation's rolls
+  and `ready_to_begin` use the same type. `Store::save` rolls a d20 for an attribute plus the GM's
+  modifier (`Save::new`: 1 always passes, 20 always fails) and records it in `save_roll` with the
+  GM's tool call; the GM's `save` tool (`game/rules.rs`) tells the GM only passed or failed.
 - Prompts (`prompts.toml`, `src/prompts.rs`). All model-facing roles,
   per-event request templates, tool descriptions and tool-argument descriptions
   are in `prompts.toml`, grouped by agent (`[gm]`, `[player]`, `[npc]`,

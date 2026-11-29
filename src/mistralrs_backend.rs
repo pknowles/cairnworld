@@ -591,6 +591,16 @@ pub(crate) mod tests {
     use super::*;
     use crate::llm::{Message, Sampling, ToolDefinition};
 
+    /// How many tokens the model's tokenizer makes of a request, as the prompt it would be sent.
+    pub(crate) async fn request_tokens(backend: &MistralRsBackend, request: &Request) -> usize {
+        backend
+            .model
+            .tokenize_chat_request(request_builder(request, 1).unwrap())
+            .await
+            .unwrap()
+            .len()
+    }
+
     pub(crate) async fn generation_prompt_observation_matches_request_reconstruction(
         backend: &MistralRsBackend,
     ) {

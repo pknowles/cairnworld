@@ -314,6 +314,26 @@ tome "would take many hours". Not tried: wording that asks for a realistic estim
 the lower bound of "at least 10" pulls answers to the floor. The user chose to record this and
 move on (2026-11-21), shipping seconds with the conversion description.
 
+## The GM does not call `save` for a risky move
+
+Measured 2026-11-28 with `the_gm_rolls_saves_for_risks` (Bread Thief, whose location note says the
+stealth move into the rear room "requires a DEX save"). The tool works: when the scene note said
+"call the save tool with attribute dex and modifier 0", the GM called it with sensible arguments
+and reasons in 3 of 3 runs, but on the safe look to the back of the house (the note was read as
+covering it), not on the risky move (0 of 3), and narrated a failed save as Toma being alerted.
+With the note as shipped, the GM rolled no save for the risky move in 0 of 3 runs: it approved the
+move with `approve_move` and narrated it as a success. Adding "to avoid the bad outcome of a
+risky choice" to the tool description (0 of 3) or "A risky action is decided by a save, rolled
+before you approve or reject it" to the GM's role (0 of 3; in one run the GM wrote that the move
+"requires a DEX save" and asked about it in plain text instead of calling the tool) changed
+nothing, so neither was kept. The tool may also make the GM answer in plain text: in
+`the_gm_narrates_the_end_of_an_activity`, 3 of 24 seeds (0, 8 and 14) had a plain-text first reply
+with the tool offered and 0 of 24 without it (too few to be sure: a split like that happens by
+chance about one time in four). The real-model suite uses seed 0, whose reply is plain text with
+the tool offered, and it counts a plain-text reply as invalid output. Not tried: tying a save to
+the approval (as the user's InterventionCheck declaration suggests for that tool), and whether
+the tool's name is the problem.
+
 ## The GM narrates nothing when a long activity ends
 
 Measured 2026-11-18 with `the_gm_narrates_the_end_of_an_activity` (`CAIRNWORLD_REPEATS=8`, an hour of

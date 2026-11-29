@@ -28,6 +28,9 @@ path = "models/Qwen3-4B-Q4_K_M.gguf"
 [models.dev-qwen35]
 path = "models/Qwen_Qwen3.5-4B-Q4_K_M.gguf"
 source_model = "Qwen/Qwen3.5-4B"
+# Qwen's own template with each tool's wrapper and `additionalProperties` left out: the GM's
+# request is 488 tokens (13%) smaller (plans/llm-context-size.md).
+chat_template = "templates/qwen35-lean-tools.jinja"
 
 [models.dev-qwen25]
 path = "models/qwen2.5-3b-instruct-q4_k_m.gguf"

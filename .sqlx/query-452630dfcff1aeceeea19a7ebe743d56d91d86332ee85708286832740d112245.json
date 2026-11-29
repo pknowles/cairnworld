@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT sheet FROM character WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "sheet",
+        "ordinal": 0,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "452630dfcff1aeceeea19a7ebe743d56d91d86332ee85708286832740d112245"
+}

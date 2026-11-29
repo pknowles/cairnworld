@@ -10,6 +10,7 @@ mod generation;
 mod narration;
 mod npc;
 mod object_tools;
+mod rules;
 mod worker;
 
 use arbitration::{ArbitrationRequest, GmEvent};
@@ -2897,7 +2898,12 @@ mod tests {
                         background: Some("Born in Saltgate.".into()),
                         motive: Some("Get through the week.".into()),
                         ambition: Some("A quieter life.".into()),
-                        sheet: Some(serde_json::json!({"hp": 4, "str": 10, "dex": 10, "wil": 10})),
+                        sheet: Some(serde_json::json!({
+                            "hp": "4/4",
+                            "str": "10/10",
+                            "dex": "10/10",
+                            "wil": "10/10",
+                        })),
                         ..Fields::default()
                     },
                 )
@@ -3732,8 +3738,16 @@ mod tests {
         .fetch_all(&store.pool())
         .await
         .unwrap();
-        (!report.is_empty() || !refused.is_empty()).then(|| {
-            format!("the model produced invalid output: {report:#?}, plain-text replies refused in inferences {refused:?}; open them in Developer Mode")
+        // Recovering by compaction from a request that did not fit is a production fallback; a
+        // scenario that needs it has a request that is too big.
+        let overflowed: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM inference WHERE error LIKE '%fixed context capacity%' ORDER BY id",
+        )
+        .fetch_all(&store.pool())
+        .await
+        .unwrap();
+        (!report.is_empty() || !refused.is_empty() || !overflowed.is_empty()).then(|| {
+            format!("the model produced invalid output: {report:#?}, plain-text replies refused in inferences {refused:?}, requests that did not fit the context in inferences {overflowed:?}; open them in Developer Mode")
         })
     }
 
@@ -3800,6 +3814,9 @@ mod tests {
         }
     }
     const DEVICE_TEST_SEED: u64 = 1;
+    /// A player character that has rolled everything and is ready to begin.
+    const PLAYER_SHEET: &str =
+        r#"{"hp":"4/4","str":"10/10","dex":"10/10","wil":"10/10","ready":true}"#;
 
     impl DeviceModel {
         pub(crate) async fn load() -> Self {
@@ -5992,6 +6009,12 @@ mod tests {
         )
         .await;
         scenario(
+            "gm request size",
+            60,
+            real_model_gm_request_fits_its_budget(&model),
+        )
+        .await;
+        scenario(
             "interrupted roll",
             120,
             real_model_chats_normally_after_an_interrupted_roll(&model),
@@ -6663,7 +6686,7 @@ mod tests {
         for (player, name) in [(&first, "Rowan"), (&second, "Iris")] {
             sqlx::query("UPDATE character SET name = ?, sheet = ? WHERE id = ?")
                 .bind(name)
-                .bind(r#"{"hp":4,"str":10,"dex":10,"wil":10,"ready":true}"#)
+                .bind(PLAYER_SHEET)
                 .bind(player.character_id)
                 .execute(&store.pool())
                 .await
@@ -6760,6 +6783,253 @@ mod tests {
     async fn the_gm_gives_approved_actions_their_time() {
         let model = DeviceModel::load().await;
         real_model_gm_gives_approved_actions_their_time(&model).await;
+    }
+
+    /// What the GM's first request in Bread Thief costs in the model's tokens, by part
+    /// (plans/llm-context-size.md): the whole request, the request without each tool and part,
+    /// printed as a table; and it must stay within `GM_REQUEST_BUDGET_TOKENS`. The context is
+    /// 4,096 tokens and the GM needs the rest of it for its own calls and the history, so a
+    /// tool or scene text added here is paid for by trimming something else.
+    async fn real_model_gm_request_fits_its_budget(model: &DeviceModel) {
+        use crate::mistralrs_backend::tests::request_tokens;
+        const GM_REQUEST_BUDGET_TOKENS: usize = 3_400;
+        let scenario = Scenario::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/scenarios/bread_thief.json"
+        ))
+        .unwrap();
+        let (backend, requests) = ScriptedBackend::recording([
+            tool_call(
+                "approve_move",
+                serde_json::json!({"action_id": 1, "position": "by the window", "seconds": 30}),
+            ),
+            narrate("Rowan walks to the window."),
+        ]);
+        let (game, store, _db, first, _second) =
+            named_two_player_game_in(scenario, backend, Limits::default(), Sampling::default())
+                .await;
+        gm_resolves_action(
+            &game,
+            &store,
+            &first,
+            Limits::default(),
+            (
+                "move",
+                serde_json::json!({"description": "Walk round the house to the rear window."}),
+            ),
+        )
+        .await
+        .unwrap();
+        let request = requests
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|request| request.tools.iter().any(|tool| tool.name == "approve_move"))
+            .expect("the GM's request")
+            .clone();
+        let backend = &model.backend;
+        let total = request_tokens(backend, &request).await;
+        println!("GMTOKENS total {total}");
+        assert!(
+            total <= GM_REQUEST_BUDGET_TOKENS,
+            "the GM's first request is {total} tokens; the budget is {GM_REQUEST_BUDGET_TOKENS}"
+        );
+        let mut without_tools = request.clone();
+        without_tools.tools.clear();
+        let tools = total - request_tokens(backend, &without_tools).await;
+        println!("GMTOKENS all {} tools {tools}", request.tools.len());
+        for index in 0..request.tools.len() {
+            let mut without = request.clone();
+            let removed = without.tools.remove(index);
+            let cost = total - request_tokens(backend, &without).await;
+            println!("GMTOKENS tool {} {cost}", removed.name);
+        }
+        // The text of the tools against their structure.
+        let mut no_text = request.clone();
+        let mut no_argument_text = request.clone();
+        for tool in &mut no_text.tools {
+            tool.description.clear();
+        }
+        fn clear_descriptions(value: &mut serde_json::Value) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    for (key, child) in map.iter_mut() {
+                        if key == "description" && child.is_string() {
+                            *child = serde_json::json!("");
+                        } else {
+                            clear_descriptions(child);
+                        }
+                    }
+                }
+                serde_json::Value::Array(items) => items.iter_mut().for_each(clear_descriptions),
+                _ => {}
+            }
+        }
+        for tool in no_text.tools.iter_mut().chain(&mut no_argument_text.tools) {
+            clear_descriptions(&mut tool.schema);
+        }
+        println!(
+            "GMTOKENS argument text {}",
+            total - request_tokens(backend, &no_argument_text).await
+        );
+        println!(
+            "GMTOKENS argument text and tool descriptions {}",
+            total - request_tokens(backend, &no_text).await
+        );
+        let mut without_system = request.clone();
+        without_system
+            .messages
+            .retain(|message| message.role != Role::System);
+        let system = total - request_tokens(backend, &without_system).await;
+        println!("GMTOKENS system text (role and scene) {system}");
+        // The scene packet follows the role in the system text.
+        let mut without_scene = request.clone();
+        for message in &mut without_scene.messages {
+            if let MessageContent::Text(text) = &mut message.content
+                && message.role == Role::System
+                && let Some(at) = text.find("Current scene packet:")
+            {
+                text.truncate(at);
+            }
+        }
+        let scene = total - request_tokens(backend, &without_scene).await;
+        println!("GMTOKENS scene packet {scene}");
+        // What each part of the packet costs: the packet without it.
+        let system = request
+            .messages
+            .iter()
+            .find(|message| message.role == Role::System)
+            .and_then(|message| match &message.content {
+                MessageContent::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let (role, packet) = system
+            .split_once(
+                "Current scene packet:
+",
+            )
+            .unwrap();
+        let packet: serde_json::Value = serde_json::from_str(packet).unwrap();
+        let with_packet = |packet: &serde_json::Value| {
+            let mut changed = request.clone();
+            for message in &mut changed.messages {
+                if let MessageContent::Text(text) = &mut message.content
+                    && message.role == Role::System
+                {
+                    *text = format!(
+                        "{role}Current scene packet:
+{packet}"
+                    );
+                }
+            }
+            changed
+        };
+        let whole = request_tokens(backend, &with_packet(&packet)).await;
+        for key in packet.as_object().unwrap().keys() {
+            let mut smaller = packet.clone();
+            smaller.as_object_mut().unwrap().remove(key);
+            let cost = whole - request_tokens(backend, &with_packet(&smaller)).await;
+            println!("GMTOKENS packet {key} {cost}");
+        }
+        for (index, character) in packet["characters"].as_array().unwrap().iter().enumerate() {
+            for field in character.as_object().unwrap().keys() {
+                let mut smaller = packet.clone();
+                smaller["characters"][index]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(field);
+                let cost = whole - request_tokens(backend, &with_packet(&smaller)).await;
+                println!(
+                    "GMTOKENS character {} {field} {cost}",
+                    character["name"].as_str().unwrap()
+                );
+            }
+        }
+        println!("GMTOKENS packet text {packet}");
+        game.shutdown().await.unwrap();
+    }
+
+    /// Alone, to read the table.
+    #[tokio::test]
+    #[ignore = "needs a CUDA GPU; prints a measurement table"]
+    async fn gm_request_tokens_by_part() {
+        let model = DeviceModel::load().await;
+        real_model_gm_request_fits_its_budget(&model).await;
+    }
+
+    /// The real GM is given a risky move and a safe look in Bread Thief, each in a fresh game; the
+    /// scenario says the move needs a DEX save and the look needs no roll. It must not roll a
+    /// save for the look; what it rolls for the risky move, with what modifier and reason, and
+    /// how it narrates the result, are printed to be read. `CAIRNWORLD_REPEATS` runs them again
+    /// with another seed each time.
+    async fn real_model_gm_rolls_saves_for_risks(model: &DeviceModel) {
+        let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
+        let (_, _, _, limits) = model.parts();
+        let cases = [
+            (
+                "risky",
+                "move",
+                serde_json::json!({"description": "Climb in through the rear window into the back room and quietly carry the flour sack out."}),
+            ),
+            (
+                "safe",
+                "attempt",
+                serde_json::json!({"kind": "investigate", "description": "Go round the house and examine its back."}),
+            ),
+        ];
+        let mut failures = Vec::new();
+        for repeat in 0..repeats {
+            for (case, tool, arguments) in &cases {
+                let sampling = Sampling {
+                    seed: model.sampling.seed.map(|seed| seed + repeat),
+                    ..model.sampling.clone()
+                };
+                let scenario = Scenario::read(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/scenarios/bread_thief.json"
+                ))
+                .unwrap();
+                let (game, store, _db, first, _second) = named_two_player_game_in(
+                    scenario,
+                    SharedModel(Arc::clone(&model.backend)),
+                    limits,
+                    sampling,
+                )
+                .await;
+                let outcome =
+                    gm_resolves_action(&game, &store, &first, limits, (tool, arguments.clone()))
+                        .await;
+                let rowan = store.player_actor(&first).await.unwrap().character_id();
+                let saves = saves_of(&store, rowan).await;
+                let reasons: Vec<String> = sqlx::query_scalar("SELECT reason FROM save_roll")
+                    .fetch_all(&store.pool())
+                    .await
+                    .unwrap();
+                println!(
+                    "SAVE {case} seed +{repeat}: {} saves {saves:?} {reasons:?}; narration {:?}",
+                    saves.len(),
+                    narrated_to_npc(&store, "Toma").await
+                );
+                if let Err(error) = outcome {
+                    failures.push(format!("{case}: {error}"));
+                } else if *case == "safe" && !saves.is_empty() {
+                    failures.push(format!("a save was rolled for the look: {saves:?}"));
+                }
+                game.shutdown().await.unwrap();
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    #[tokio::test]
+    #[ignore = "open requirement: the GM must roll the save a risky move needs, and Bread Thief's GM turn must fit the 4,096-token context (plans/agent-tuning.md, plans/llm-context-size.md); needs a CUDA GPU"]
+    async fn the_gm_rolls_saves_for_risks() {
+        let model = DeviceModel::load().await;
+        real_model_gm_rolls_saves_for_risks(&model).await;
     }
 
     /// The real GM resolves a look and a spoken line, each as the product presents them.
@@ -8928,18 +9198,7 @@ mod tests {
     #[tokio::test]
     async fn an_activity_ends_when_no_idle_player_is_earlier_and_the_gm_narrates_it() {
         let scene = speech_scene().await;
-        let busy = scene
-            .store
-            .player_actor(&scene.first)
-            .await
-            .unwrap()
-            .character_id();
-        let other = scene
-            .store
-            .player_actor(&scene.second)
-            .await
-            .unwrap()
-            .character_id();
+        let (busy, other) = scene_characters(&scene).await;
         insert_activity(&scene.store, busy, 0, 60).await;
         set_ready_times(&scene.store, other, 60).await;
         // Mara and Toma then hear the narration and have nothing to add.
@@ -8974,18 +9233,7 @@ mod tests {
     #[tokio::test]
     async fn the_result_of_an_activity_can_be_applied_with_the_gms_tools() {
         let scene = speech_scene().await;
-        let busy = scene
-            .store
-            .player_actor(&scene.first)
-            .await
-            .unwrap()
-            .character_id();
-        let other = scene
-            .store
-            .player_actor(&scene.second)
-            .await
-            .unwrap()
-            .character_id();
+        let (busy, other) = scene_characters(&scene).await;
         insert_activity(&scene.store, busy, 0, 60).await;
         set_ready_times(&scene.store, other, 60).await;
         scene.responses.lock().unwrap().extend([
@@ -9039,6 +9287,13 @@ mod tests {
         assert!(failed_chat_turns(&scene).await.is_empty());
     }
 
+    /// The ids of the scene's two player characters.
+    async fn scene_characters(scene: &SpeechScene) -> (i64, i64) {
+        let first = scene.store.player_actor(&scene.first).await.unwrap();
+        let second = scene.store.player_actor(&scene.second).await.unwrap();
+        (first.character_id(), second.character_id())
+    }
+
     async fn effects_of(store: &Store, character_id: i64) -> Vec<(i64, String, Option<i64>)> {
         sqlx::query_as(
             "SELECT id, description, ends FROM character_effect WHERE character_id = ? ORDER BY id",
@@ -9052,18 +9307,7 @@ mod tests {
     #[tokio::test]
     async fn an_effect_the_gm_adds_ends_in_the_characters_time_and_the_gm_resolves_it() {
         let scene = speech_scene().await;
-        let hurt = scene
-            .store
-            .player_actor(&scene.first)
-            .await
-            .unwrap()
-            .character_id();
-        let other = scene
-            .store
-            .player_actor(&scene.second)
-            .await
-            .unwrap()
-            .character_id();
+        let (hurt, other) = scene_characters(&scene).await;
         // The end of an activity gives the character an effect from its own time, 60.
         insert_activity(&scene.store, hurt, 0, 60).await;
         set_ready_times(&scene.store, other, 100_000).await;
@@ -9129,21 +9373,103 @@ mod tests {
         assert!(failed_chat_turns(&scene).await.is_empty());
     }
 
+    /// Every save rolled for a character: attribute, modifier, target, roll and whether it passed.
+    async fn saves_of(store: &Store, character_id: i64) -> Vec<(String, i64, i64, i64, bool)> {
+        sqlx::query_as(
+            "SELECT attribute, modifier, target, roll, passed FROM save_roll \
+             WHERE character_id = ? ORDER BY id",
+        )
+        .bind(character_id)
+        .fetch_all(&store.pool())
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_gm_rolls_a_save_for_a_character_and_is_told_only_whether_it_passed() {
+        let scene = speech_scene().await;
+        let (climber, other) = scene_characters(&scene).await;
+        insert_activity(&scene.store, climber, 0, 60).await;
+        set_ready_times(&scene.store, other, 100_000).await;
+        set_npc_ready_times(&scene.store, 100_000).await;
+        // A character the scenario gave no attributes has nothing to save with.
+        sqlx::query("UPDATE character SET sheet = '{}' WHERE id = ?")
+            .bind(other)
+            .execute(&scene.store.pool())
+            .await
+            .unwrap();
+        let save = |character_id: i64, modifier: i64| {
+            tool_call(
+                "save",
+                serde_json::json!({
+                    "character_id": character_id,
+                    "attribute": "dex",
+                    "modifier": modifier,
+                    "reason": "climbing the wall",
+                }),
+            )
+        };
+        scene.responses.lock().unwrap().extend([
+            save(climber, -2),
+            save(climber, 11),
+            save(999_999, 0),
+            save(other, 0),
+            narrate("The wall holds or it does not."),
+            do_nothing(),
+            do_nothing(),
+        ]);
+        let_turns_finish(&scene, "activity ends", 1).await;
+
+        // Only the valid call rolled, against the sheet's DEX less the modifier.
+        let sheet: String = sqlx::query_scalar("SELECT sheet FROM character WHERE id = ?")
+            .bind(climber)
+            .fetch_one(&scene.store.pool())
+            .await
+            .unwrap();
+        let dexterity = crate::store::CharacterSheet::parse(&sheet)
+            .unwrap()
+            .dexterity
+            .unwrap()
+            .current;
+        let saves = saves_of(&scene.store, climber).await;
+        assert_eq!(saves.len(), 1, "{saves:?}");
+        let (attribute, modifier, target, roll, passed) = saves[0].clone();
+        assert_eq!(
+            (attribute.as_str(), modifier, target),
+            ("dex", -2, dexterity - 2)
+        );
+        assert!((1..=20).contains(&roll));
+        assert_eq!(passed, roll == 1 || (roll != 20 && roll <= target));
+        assert!(saves_of(&scene.store, other).await.is_empty());
+
+        // The GM was told the outcome in words, and the rejections said why.
+        let seen = scene
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|request| format!("{:?}", request.messages))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let outcome = if passed { "passed" } else { "failed" };
+        assert!(
+            seen.contains(&format!("{outcome} the DEX save (climbing the wall)")),
+            "{seen}"
+        );
+        assert!(
+            !seen.contains(&format!("roll {roll}")),
+            "the number is hidden"
+        );
+        assert!(seen.contains("the modifier is from -10 to 10"), "{seen}");
+        assert!(seen.contains("character 999999 is not in this group"));
+        assert!(seen.contains(" has no DEX"), "{seen}");
+        assert!(failed_chat_turns(&scene).await.is_empty());
+    }
+
     #[tokio::test]
     async fn an_effect_whose_resolution_fails_is_kept_and_not_asked_about_again() {
         let scene = speech_scene().await;
-        let hurt = scene
-            .store
-            .player_actor(&scene.first)
-            .await
-            .unwrap()
-            .character_id();
-        let other = scene
-            .store
-            .player_actor(&scene.second)
-            .await
-            .unwrap()
-            .character_id();
+        let (hurt, other) = scene_characters(&scene).await;
         insert_activity(&scene.store, hurt, 0, 60).await;
         set_ready_times(&scene.store, other, 100_000).await;
         set_npc_ready_times(&scene.store, 100_000).await;
@@ -9192,18 +9518,7 @@ mod tests {
     #[tokio::test]
     async fn a_lasting_effect_stays_until_the_gm_removes_it_and_effects_are_independent() {
         let scene = speech_scene().await;
-        let hurt = scene
-            .store
-            .player_actor(&scene.first)
-            .await
-            .unwrap()
-            .character_id();
-        let other = scene
-            .store
-            .player_actor(&scene.second)
-            .await
-            .unwrap()
-            .character_id();
+        let (hurt, other) = scene_characters(&scene).await;
         insert_activity(&scene.store, hurt, 0, 60).await;
         set_ready_times(&scene.store, other, 100_000).await;
         set_npc_ready_times(&scene.store, 100_000).await;
@@ -9281,18 +9596,7 @@ mod tests {
     #[tokio::test]
     async fn an_approved_wait_makes_the_character_busy_until_it_ends() {
         let scene = speech_scene().await;
-        let waiting = scene
-            .store
-            .player_actor(&scene.first)
-            .await
-            .unwrap()
-            .character_id();
-        let other = scene
-            .store
-            .player_actor(&scene.second)
-            .await
-            .unwrap()
-            .character_id();
+        let (waiting, other) = scene_characters(&scene).await;
         scene.responses.lock().unwrap().extend([
             tool_call(
                 "wait",
@@ -9955,18 +10259,7 @@ mod tests {
     /// 100 seconds, so that is the time anything the digger does now cuts the digging short.
     async fn a_digger_in_a_group_that_has_got_to_100_seconds() -> (SpeechScene, i64) {
         let scene = speech_scene().await;
-        let digger = scene
-            .store
-            .player_actor(&scene.first)
-            .await
-            .unwrap()
-            .character_id();
-        let other = scene
-            .store
-            .player_actor(&scene.second)
-            .await
-            .unwrap()
-            .character_id();
+        let (digger, other) = scene_characters(&scene).await;
         insert_activity(&scene.store, digger, 0, 600).await;
         set_ready_times(&scene.store, other, 100).await;
         set_npc_ready_times(&scene.store, 100).await;
@@ -15418,7 +15711,7 @@ mod tests {
             .collect();
         assert_eq!(
             counts,
-            [("GM", 16), ("player", 8), ("asked player", 7), ("NPC", 8)]
+            [("GM", 17), ("player", 8), ("asked player", 7), ("NPC", 8)]
         );
     }
 
@@ -15427,7 +15720,8 @@ mod tests {
     /// overflows the context (the opening scene did, at 4097 of 4096 tokens).
     #[tokio::test]
     async fn the_gm_tools_stay_within_their_share_of_the_context() {
-        const GM_TOOLS_BUDGET_CHARACTERS: usize = 8_500;
+        // 8,400 before Save (design.md: Save), whose four arguments cost about 700.
+        const GM_TOOLS_BUDGET_CHARACTERS: usize = 9_100;
         let kinds = one_request_per_kind_of_agent().await;
         let gm = &kinds
             .iter()
