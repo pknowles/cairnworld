@@ -36,16 +36,52 @@ checkBrowser(server, async (tab, port) => {
     await tab.goto(`http://127.0.0.1:${port}/?inspect=chats`);
     await tab.locator("[data-chat]").first().waitFor();
     await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await checkShownDot(tab, chats[chats.length - 1], `${width}px, opened at the newest`);
     await checkLabels(tab, width);
     await checkRowsAlign(tab, width);
     await checkSidewaysScrollbarOnScreen(tab, width);
     await checkFarLanes(tab, width);
   }
+  // A link to a chat far to the right brings its dot out too.
+  for (const width of [375, 1280]) {
+    await tab.setViewportSize({ width, height: 700 });
+    await tab.goto(`http://127.0.0.1:${port}/?inspect=chats&chat=${chats[30]}`);
+    await tab.waitForFunction(chat => document.querySelector(`[data-chat="${chat}"]`)?.className.includes("ring-2"), String(chats[30]));
+    await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await checkShownDot(tab, chats[30], `${width}px, linked`);
+  }
   // Resizing a page that is open keeps the labels usable.
   await tab.setViewportSize({ width: 375, height: 700 });
   await checkLabels(tab, "resized to 375");
   await checkClick(tab, port, chats[chats.length - 1]);
+  await checkPaneWidth(tab, port);
 });
+
+// The chat the graph was opened at shows its dot: on screen, and not under the labels pinned over the drawing.
+async function checkShownDot(tab, chat, where) {
+  const found = await tab.evaluate(chat => {
+    const box = selector => document.querySelector(selector).getBoundingClientRect();
+    const dot = box(`[data-node-chat="${chat}"]`);
+    const view = box("[data-chat-graph-scroll]");
+    return { dot: [dot.left, dot.right, dot.top, dot.bottom], from: view.left, to: box("[data-chat-graph-labels]").left, top: view.top, bottom: view.bottom };
+  }, chat);
+  const [left, right, top, bottom] = found.dot;
+  assert.ok(left >= found.from - 1 && right <= found.to + 1 && top >= found.top - 1 && bottom <= found.bottom + 1, `${where}: the dot is not in view: ${JSON.stringify(found)}`);
+}
+
+// On a wide screen the pane widens for the graph, which shows many lines beside readable labels, and is its usual
+// width for another view.
+async function checkPaneWidth(tab, port) {
+  await tab.setViewportSize({ width: 1280, height: 700 });
+  await tab.goto(`http://127.0.0.1:${port}/?inspect=chats`);
+  await tab.locator("[data-chat]").first().waitFor();
+  const widths = () => tab.evaluate(() => ({ pane: document.querySelector("aside").clientWidth, labels: document.querySelector("[data-chat-graph-labels]")?.clientWidth }));
+  const graph = await widths();
+  assert.ok(graph.pane >= 700, `the pane is wide for the graph: ${graph.pane}px`);
+  await tab.locator("aside").getByRole("button", { name: "Objects", exact: true }).click();
+  await tab.waitForURL(url => new URL(url).searchParams.get("inspect") === "objects");
+  assert.ok((await widths()).pane <= 448, "another view has the usual pane");
+}
 
 // Every label is wide enough to read and none is hidden behind the drawing.
 async function checkLabels(tab, width) {

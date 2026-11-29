@@ -1174,7 +1174,13 @@ fn inspect_pane(
             "Inspect"
         </button>
         <aside node_ref=scroll data-scrollport class=move || format!(
-            "min-h-0 w-full max-w-md flex-col gap-3 overflow-y-auto border-l border-base-300 p-3 sm:p-5 {}",
+            "min-h-0 flex-col gap-3 overflow-y-auto border-l border-base-300 p-3 sm:p-5 {} {}",
+            // The chat graph can be many lines wide, so on a wide screen it has most of it.
+            if matches!(selection.get(), Some(InspectSelection::Chats { .. })) {
+                "w-full sm:w-[60vw] sm:max-w-5xl sm:shrink-0"
+            } else {
+                "w-full max-w-md"
+            },
             if inspect_open.get() {
                 if narrow_inspect.get() { "flex" } else { "hidden sm:flex" }
             } else {

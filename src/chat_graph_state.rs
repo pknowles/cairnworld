@@ -172,6 +172,12 @@ impl ChatGraphState {
         true
     }
 
+    /// The newest chat in the window.
+    pub fn newest_drawn(&self) -> Option<i64> {
+        let window = self.window.as_ref()?;
+        window.chats.last().map(|chat| chat.chat_id)
+    }
+
     /// Whether the chat is in the window.
     pub fn draws(&self, chat_id: i64) -> bool {
         self.window
