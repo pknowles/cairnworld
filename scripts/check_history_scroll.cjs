@@ -49,6 +49,50 @@ async function replyInLongChat() {
   await post("finish", { inference_id, content: "Live reply." });
 }
 
+// Changes made faster than the list can read them must not stop scrolling from loading: here each read after a change
+// is given to the page only after another change has been made and the page told of it, so one is always waiting.
+async function pagesLoadWhileChangesKeepComing(tab, port, middle) {
+  let changes = 0;
+  tab.on("websocket", socket => socket.on("framereceived", frame => { if (String(frame.payload).includes("data_changed")) changes++; }));
+  await tab.goto(`http://127.0.0.1:${port}/?inspect=history&chat=${fixture.long_chat_id}&entry=${middle}`);
+  await tab.locator(`#history-entry-${middle}`).waitFor();
+  const nextFrame = () => tab.evaluate(() => new Promise(requestAnimationFrame));
+  const change = async () => {
+    const before = changes;
+    await replyInLongChat();
+    while (changes === before) await nextFrame();
+  };
+  const reread = url => /\/inspect\/history\/linear\?chat=/.test(url.href);
+  let coming = true;
+  const held = new Set();
+  const overtaken = route => {
+    if (!coming) return route.continue();
+    const answered = (async () => {
+      const response = await route.fetch();
+      await change();
+      await route.fulfill({ response });
+    })().finally(() => held.delete(answered));
+    held.add(answered);
+    return answered;
+  };
+  await tab.route(reread, overtaken);
+  await change();
+  for (let page = 1; page <= 3; page++) {
+    const before = (await lines(tab))[0];
+    await tab.locator("aside").first().evaluate(element => { element.scrollTop = 0; });
+    const deadline = Date.now() + 8000;
+    while (!((await lines(tab))[0] < before)) {
+      assert.ok(Date.now() < deadline, `scrolling to the top loaded nothing while changes kept coming (page ${page}, from line ${before})`);
+      await nextFrame();
+    }
+    if ((await lines(tab))[0] === 1) break;
+  }
+  coming = false;
+  // The page is not left while a held reply is still being made.
+  while (held.size > 0) await Promise.all(held);
+  await tab.unroute(reread, overtaken);
+}
+
 // The page requests the list makes, and when none is on its way.
 const earlierPage = /\/inspect\/history\/linear\?after=/;
 const pageRequests = [];
@@ -155,6 +199,8 @@ checkBrowser(server, async (tab, port) => {
   const reached = await lines(tab);
   assert.deepEqual(reached.slice(0, loaded.length), loaded, `what was loaded is still there, in order (page requests: ${requestsAtSnapshot} at the snapshot, ${pageRequests.length} after; loaded ${loaded[0]}-${loaded.at(-1)}, reached ${reached[0]}-${reached.at(-1)})`);
   assert.ok(Math.abs(await placedAt() - placed) <= 2, "the row at the top of the screen stayed where it was");
+
+  await pagesLoadWhileChangesKeepComing(tab, port, middle);
 
   // A page that arrives after the developer has moved on to another view is dropped without touching the
   // list that is gone: browser_check.cjs fails the script on any console error, such as a panic.
