@@ -6,12 +6,13 @@
 //! the bottom, as in a chat. Selecting a chat opens its history in the same pane.
 
 use leptos::prelude::*;
+use wasm_bindgen::{JsCast, closure::Closure};
 
 use super::{
     InspectSelection, fetch_json,
     refresh::{
-        anchored, is_at_pane_bottom, keeping_view, refresh_when_changed, restore_reading,
-        scroll_to_bottom,
+        anchored, is_at_pane_bottom, keep_at_bottom, keeping_view, pane_of, reading_position,
+        refresh_when_changed, restore_reading, scroll_to_bottom,
     },
     sentinel::watch_sentinel,
 };
@@ -47,6 +48,9 @@ struct Graph {
     error: RwSignal<Option<String>>,
     /// A change arrived while a request was on its way: read again once it is answered.
     stale: RwSignal<bool>,
+    /// The view changed height while a request was on its way: fit the window to it once it is answered. A read
+    /// again after a change would not do: it grows the window by a page at most.
+    refit: RwSignal<bool>,
     /// The chat a link named that is not in the graph, which stays said until the link changes, however often the
     /// window is read again.
     missing: RwSignal<Option<i64>>,
@@ -70,16 +74,28 @@ impl Graph {
         true
     }
 
+    /// The chat being read that `read` would take off the page. A reader may scroll while a window is on its way,
+    /// so a window asked for to follow the newest chats, or to add a page at the other end, may no longer hold what
+    /// they are reading. A reader still following the newest chats goes where the newest chats are.
+    fn dropped_from(self, read: &ChatGraphWindow, how: How) -> Option<i64> {
+        let following =
+            matches!(how, How::Refresh { following: true }) && is_at_pane_bottom(self.root);
+        if matches!(how, How::Open { .. })
+            || following
+            || self.opening.try_get_untracked() == Some(true)
+        {
+            return None;
+        }
+        let reading = reading_position(&pane_of(self.root)?)?.chat_id;
+        (!read.chats.iter().any(|chat| chat.chat_id == reading)).then_some(reading)
+    }
+
     /// Show the reply to request `id`; one that is not the request on its way is dropped.
     fn take(self, id: u64, read: ChatGraphWindow, how: How) {
-        // A window read for a reader at the bottom slides to the newest rows. Taken after the reader scrolled up, it
-        // would drop what they are reading, so it is dropped and the window is read again for where they are now.
-        if matches!(how, How::Refresh { following: true })
-            && self.opening.try_get_untracked() != Some(true)
-            && !is_at_pane_bottom(self.root)
-        {
+        // A window without what is being read is dropped, and one around it is read instead.
+        if let Some(reading) = self.dropped_from(&read, how) {
             if self.state.try_update(|state| state.discard(id)) == Some(true) {
-                self.refresh();
+                self.read_around(reading);
             }
             return;
         }
@@ -102,9 +118,42 @@ impl Graph {
             How::Refresh { .. } if self.opening.try_get_untracked() == Some(true) => set(),
             How::Refresh { .. } => keeping_view(self.root, set),
         }
-        if self.stale.try_get_untracked() == Some(true) {
-            self.stale.try_set(false);
+        // Either reads the window as it is now; a resize also gives it its new size.
+        let stale = self.stale.try_update(std::mem::take) == Some(true);
+        if self.refit.try_update(std::mem::take) == Some(true) {
+            self.resize();
+        } else if stale {
             self.refresh();
+        }
+    }
+
+    /// Read the window around a chat on screen, which stays where it is.
+    fn read_around(self, chat_id: i64) {
+        if let Some(ask) = self
+            .state
+            .try_with_untracked(|state| state.ask_for(Some(chat_id)))
+        {
+            self.read(ask, How::Extend);
+        }
+    }
+
+    /// Fit the window to a view that changed height: a reader following the newest chats gets more or fewer of them,
+    /// and any other a window around what they are reading.
+    fn resize(self) {
+        if self.state.try_with_untracked(ChatGraphState::loading) != Some(false) {
+            self.refit.try_set(true);
+            return;
+        }
+        // A view that grew is scrolled to the end of what is loaded, which is following only at the newest chats.
+        let following = self.state.try_with_untracked(ChatGraphState::at_newest) == Some(true)
+            && is_at_pane_bottom(self.root);
+        match pane_of(self.root).and_then(|pane| reading_position(&pane)) {
+            Some(reading) if !following => self.read_around(reading.chat_id),
+            _ => {
+                if let Some(ask) = self.state.try_with_untracked(|state| state.ask_for(None)) {
+                    self.read(ask, How::Refresh { following });
+                }
+            }
         }
     }
 
@@ -155,14 +204,17 @@ pub(super) fn ChatGraphView(
     selection: RwSignal<Option<InspectSelection>>,
     changed: RwSignal<u64>,
     restore: RwSignal<Option<GraphAnchor>>,
+    /// Told the graph's scroll area when scrolling it ends, so that what is being read can be remembered.
+    scrolled: Callback<web_sys::Element>,
 ) -> impl IntoView {
     let graph = Graph {
         world_id,
-        state: RwSignal::new_local(ChatGraphState::new()),
+        state: RwSignal::new_local(ChatGraphState::default()),
         drawing: RwSignal::new(Drawing::default()),
         root: NodeRef::new(),
         error: RwSignal::new(None),
         stale: RwSignal::new(false),
+        refit: RwSignal::new(false),
         missing: RwSignal::new(None),
         opening: RwSignal::new(false),
     };
@@ -187,9 +239,22 @@ pub(super) fn ChatGraphView(
         _ => None,
     };
     let asked_for = RwSignal::new(None::<Option<i64>>);
+    // Whether the view has been measured, which says how many rows a window holds.
+    let sized = RwSignal::new(false);
+    watch_height(root, error, move |height, previous| {
+        if let Some(previous) = previous {
+            keep_at_bottom(root, previous);
+        }
+        let changed = state.try_update(|state| state.fit(height)) == Some(true);
+        if sized.try_get_untracked() == Some(false) {
+            sized.try_set(true);
+        } else if changed {
+            graph.resize();
+        }
+    });
     Effect::new(move |_| {
         let linked = wanted();
-        if loading.get() || asked_for.get_untracked() == Some(linked) {
+        if !sized.get() || loading.get() || asked_for.get_untracked() == Some(linked) {
             return;
         }
         asked_for.set(Some(linked));
@@ -202,7 +267,7 @@ pub(super) fn ChatGraphView(
             graph.show(target, offset);
         } else {
             graph.read(
-                ChatGraphState::first_ask(target),
+                state.with_untracked(|state| state.ask_for(target)),
                 How::Open {
                     chat: target,
                     offset,
@@ -245,17 +310,74 @@ pub(super) fn ChatGraphView(
     );
 
     view! {
-        <div node_ref=root class="flex flex-col gap-2 text-sm">
+        // Fills the pane below its controls.
+        <div class="flex min-h-48 flex-1 flex-col gap-2 text-sm">
             <p class="font-semibold">"GM chats, oldest first"</p>
-            <div node_ref=older_sentinel class="h-px" aria-hidden="true"></div>
             {move || error.get().map(|message| view! { <p class="text-error">{message}</p> })}
             // Always there, so that its coming and going moves nothing below it.
             <p role="status" class="h-5">{move || loading.get().then_some("Loading chats")}</p>
             {move || graph.missing.get().map(|chat_id| view! { <p class="text-error">{format!("Chat {chat_id} is not in the graph.")}</p> })}
-            <ChatGraphDrawing drawing selection/>
-            <div node_ref=newer_sentinel class="h-px" aria-hidden="true"></div>
+            // The graph's one scroll area, both ways, so its scrollbars are on screen wherever in it the reader is.
+            <div
+                node_ref=root
+                class="min-h-0 flex-1 overflow-auto [container-type:inline-size]"
+                data-scrollport
+                data-chat-graph-scroll
+                on:scrollend=move |_| {
+                    if let Some(scroller) = pane_of(root) {
+                        scrolled.run(scroller);
+                    }
+                }
+            >
+                // Stuck to the left, so that scrolling sideways does not take a sentinel out of view.
+                <div node_ref=older_sentinel class="sticky left-0 h-px" aria-hidden="true"></div>
+                <ChatGraphDrawing drawing selection/>
+                <div node_ref=newer_sentinel class="sticky left-0 h-px" aria-hidden="true"></div>
+            </div>
         </div>
     }
+}
+
+/// Calls `changed` with the height of `element` once it is laid out, and whenever that changes, while it has one (a
+/// hidden view has none), along with the height it had before.
+fn watch_height(
+    element: NodeRef<leptos::html::Div>,
+    error: RwSignal<Option<String>>,
+    changed: impl Fn(i32, Option<i32>) + Clone + 'static,
+) {
+    // The observer and its callback live and die together, as in `watch_sentinel`.
+    type Watching = (web_sys::ResizeObserver, Closure<dyn FnMut()>);
+    let watching = StoredValue::new_local(None::<Watching>);
+    on_cleanup(move || {
+        watching.try_update_value(|watching| {
+            if let Some((observer, _callback)) = watching.take() {
+                observer.disconnect();
+            }
+        });
+    });
+    Effect::new(move |_| {
+        let Some(element) = element.get() else {
+            return;
+        };
+        let changed = changed.clone();
+        let watched: web_sys::Element = element.clone().into();
+        let mut previous = None;
+        let callback = Closure::<dyn FnMut()>::new(move || {
+            let height = watched.client_height();
+            if height > 0 {
+                changed(height, previous.replace(height));
+            }
+        });
+        match web_sys::ResizeObserver::new(callback.as_ref().unchecked_ref()) {
+            Ok(observer) => {
+                observer.observe(&element);
+                watching.set_value(Some((observer, callback)));
+            }
+            Err(failure) => error.set(Some(format!(
+                "Could not watch the graph's size: {failure:?}"
+            ))),
+        }
+    });
 }
 
 /// The drawing of the window and each chat's label beside it. Every piece is keyed, so a window with a page more
@@ -281,9 +403,8 @@ fn ChatGraphDrawing(
         })
     };
     view! {
-        <div class="flex font-mono text-xs" data-chat-graph>
-            // A graph wider than the pane scrolls sideways inside its own box, so the labels keep room to be read.
-            <div class="max-w-[60%] shrink-0 overflow-x-auto" data-chat-graph-lanes>
+        // One row, as wide as the drawing and the labels together and never narrower than the scroll area.
+        <div class="flex w-max min-w-full font-mono text-xs" data-chat-graph>
             <svg class="block shrink-0" viewBox=view_box style=style fill="none" stroke-width="2" stroke-linecap="round">
                 <For each=move || verticals.get() key=|stroke| stroke.key.clone() let:stroke>
                     <StrokePath stroke layer="vertical"/>
@@ -299,8 +420,9 @@ fn ChatGraphDrawing(
                     <circle cx=dot.x cy=dot.y r="4.5" fill="gray" stroke="none" data-node-chat=dot.chat_id/>
                 </For>
             </svg>
-            </div>
-            <div class="min-w-0 flex-1">
+            // Half the scroll area, or all the drawing leaves of it, and stuck to its right edge: over the far side of
+            // a drawing wider than that, which scrolling sideways brings out.
+            <div class="sticky right-0 w-[50cqw] shrink-0 grow bg-base-100" data-chat-graph-labels>
                 <For each=move || chats.get() key=|chat| (chat.chat_id, chat_label(chat)) let:chat>
                     <ChatGraphLabel chat selection/>
                 </For>

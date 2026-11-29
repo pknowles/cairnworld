@@ -5,7 +5,7 @@ const { fixture, forward, forwardWebSocket, checkBrowser } = require("./browser_
 
 // A graph wider than the inspector pane: a chat with 40 children, so 40 lines are open at once and the drawing needs
 // more width than a narrow pane has. The labels, which open the chats, must stay readable and clickable, and the lines
-// beyond the pane must be reachable by scrolling the drawing sideways. The page shell and the inspection routes are
+// beyond the pane must be reachable by scrolling the graph sideways, from wherever in its rows the reader is. The page shell and the inspection routes are
 // the real server's; the player-chat socket only says the player can act, as in check_chat_graph_window.cjs.
 const world = fixture.wide_graph_world_id;
 const chats = fixture.wide_graph_chats; // the root first, then its children
@@ -38,6 +38,7 @@ checkBrowser(server, async (tab, port) => {
     await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await checkLabels(tab, width);
     await checkRowsAlign(tab, width);
+    await checkSidewaysScrollbarOnScreen(tab, width);
     await checkFarLanes(tab, width);
   }
   // Resizing a page that is open keeps the labels usable.
@@ -71,9 +72,26 @@ async function checkRowsAlign(tab, width) {
   assert.ok(Math.max(...offsets) <= ROW_TOLERANCE, `${width}px: a dot is ${Math.max(...offsets)}px from its label's row`);
 }
 
-// The lines past the pane are reached by scrolling the drawing sideways, which moves no label.
+// The sideways scrollbar is at the bottom edge of whatever scrolls the drawing sideways. That edge is on screen wherever
+// in the window's rows the reader is, so the far lines can be reached without scrolling to the window's end.
+async function checkSidewaysScrollbarOnScreen(tab, width) {
+  for (const place of [0, 0.5]) {
+    const edge = await tab.evaluate(place => {
+      let element = document.querySelector("[data-chat-graph] svg");
+      while (!["auto", "scroll"].includes(getComputedStyle(element).overflowX)) element = element.parentElement;
+      let vertical = element;
+      while (!(["auto", "scroll"].includes(getComputedStyle(vertical).overflowY) && vertical.scrollHeight > vertical.clientHeight)) vertical = vertical.parentElement;
+      vertical.scrollTop = (vertical.scrollHeight - vertical.clientHeight) * place;
+      return { bottom: element.getBoundingClientRect().bottom, screen: window.innerHeight };
+    }, place);
+    assert.ok(edge.bottom <= edge.screen + 1, `${width}px, ${place} of the way down: the sideways scrollbar is at ${edge.bottom}px of a ${edge.screen}px screen`);
+  }
+}
+
+// The lines past the pane are reached by scrolling the graph sideways, which moves no label: they stay at its right
+// edge, and the drawing's far side comes out from under them.
 async function checkFarLanes(tab, width) {
-  const lanes = tab.locator("[data-chat-graph-lanes]");
+  const lanes = tab.locator("[data-chat-graph-scroll]");
   const before = await tab.evaluate(() => document.querySelector("[data-chat]").getBoundingClientRect().left);
   const reach = await lanes.evaluate(element => {
     element.scrollLeft = element.scrollWidth;
@@ -81,11 +99,12 @@ async function checkFarLanes(tab, width) {
   });
   assert.equal(reach.scrolled + reach.shown >= reach.wide - 1, true, `${width}px: the drawing scrolls to its far edge`);
   const after = await tab.evaluate(() => document.querySelector("[data-chat]").getBoundingClientRect().left);
-  assert.equal(after, before, `${width}px: scrolling the drawing moves no label`);
+  assert.ok(Math.abs(after - before) <= 1, `${width}px: scrolling the drawing moves no label: ${before}px to ${after}px`);
   const last = await tab.evaluate(id => {
     const dot = document.querySelector(`[data-node-chat="${id}"]`).getBoundingClientRect();
-    const lanes = document.querySelector("[data-chat-graph-lanes]").getBoundingClientRect();
-    return dot.right <= lanes.right + 1 && dot.left >= lanes.left - 1;
+    const shown = document.querySelector("[data-chat-graph-scroll]").getBoundingClientRect();
+    const labels = document.querySelector("[data-chat-graph-labels]").getBoundingClientRect();
+    return dot.right <= labels.left + 1 && dot.left >= shown.left - 1;
   }, chats[chats.length - 1]);
   assert.ok(last, `${width}px: the last child's dot is visible once scrolled to the far edge`);
   await lanes.evaluate(element => { element.scrollLeft = 0; });

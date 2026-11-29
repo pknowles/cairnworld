@@ -304,7 +304,7 @@ mod tests {
                 store,
                 viewer,
                 world_id,
-                state: cairnworld::chat_graph_state::ChatGraphState::new(),
+                state: cairnworld::chat_graph_state::ChatGraphState::default(),
                 work: Work::default(),
             }
         }
@@ -339,7 +339,6 @@ mod tests {
 
     /// What each use of the graph costs the page in a history of `length` chats.
     async fn page_costs(name: &str, length: usize) -> Vec<(String, Work)> {
-        use cairnworld::chat_graph_state::ChatGraphState;
         let world = world(name).await;
         let (store, viewer, world_id) = (&world.store, world.owner.id, world.installed.world_id);
         let foreign = foreign_world(store).await;
@@ -348,7 +347,7 @@ mod tests {
 
         let mut browser = Browser::new(store, viewer, world_id);
         let work = browser
-            .measured(async |b| b.read(ChatGraphState::first_ask(None)).await)
+            .measured(async |b| b.read(b.state.ask_for(None)).await)
             .await;
         costs.push(("opened at the newest chats".to_string(), work));
         add_test_chat(store, world_id, "new 1", &[(*chats.last().unwrap(), 0)]).await;
@@ -381,7 +380,7 @@ mod tests {
         for (label, target) in [("middle", chats[length / 2]), ("oldest", chats[0])] {
             let mut browser = Browser::new(store, viewer, world_id);
             let work = browser
-                .measured(async |b| b.read(ChatGraphState::first_ask(Some(target))).await)
+                .measured(async |b| b.read(b.state.ask_for(Some(target))).await)
                 .await;
             assert!(browser.state.draws(target));
             costs.push((format!("jumped to the {label} chat"), work));
