@@ -2512,15 +2512,6 @@ mod tests {
         use std::{collections::VecDeque, sync::Mutex};
 
         std::fs::create_dir_all("target/browser-tests").unwrap();
-        tracing_subscriber::fmt()
-            .with_env_filter("sqlx::query=debug")
-            .with_ansi(false)
-            .with_writer(Mutex::new(
-                std::fs::File::create("target/browser-tests/presence-sql.log").unwrap(),
-            ))
-            .try_init()
-            .unwrap();
-
         struct ScriptedBackend {
             responses: Arc<Mutex<VecDeque<Response>>>,
             /// The answer to the compaction summary request, given to that
@@ -2656,6 +2647,16 @@ mod tests {
         let (wide_graph_world_id, wide_graph_chats) =
             wide_graph_world(&store, &owner, &scenario, &game_load).await;
         let scale_graph = scale_histories(&store, &owner, &scenario, &game_load).await;
+        // Logged from here: the presence check counts the queries it causes, and building long histories logs
+        // hundreds of megabytes that nothing reads.
+        tracing_subscriber::fmt()
+            .with_env_filter("sqlx::query=debug")
+            .with_ansi(false)
+            .with_writer(Mutex::new(
+                std::fs::File::create("target/browser-tests/presence-sql.log").unwrap(),
+            ))
+            .try_init()
+            .unwrap();
         // A late child of the oldest chat: its edge runs the whole length of the chain, for the check that a long edge
         // shows through a window with neither end in it.
         let long_graph_late = crate::store::add_test_chat(

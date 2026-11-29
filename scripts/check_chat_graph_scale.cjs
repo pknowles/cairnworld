@@ -99,7 +99,7 @@ async function preparePage(tab, port) {
 async function openHistory(run) {
   run.previous = scale.newest;
   await run.tab.goto(`${run.base}?inspect=chats`);
-  await run.tab.waitForFunction(count => document.querySelectorAll("[data-chat]").length === count, 50);
+  await run.tab.locator("[data-chat]").first().waitFor();
   await settled(run);
 }
 
