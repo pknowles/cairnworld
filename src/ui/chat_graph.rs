@@ -11,8 +11,8 @@ use wasm_bindgen::{JsCast, closure::Closure};
 use super::{
     InspectSelection, fetch_json,
     refresh::{
-        anchored, is_at_pane_bottom, keep_at_bottom, keeping_view, pane_of, reading_position,
-        refresh_when_changed, restore_reading, scroll_to_bottom,
+        anchored, ends_shown, is_at_pane_bottom, keep_at_bottom, keeping_view, pane_of,
+        reading_position, refresh_when_changed, restore_reading, scroll_to_bottom,
     },
     sentinel::watch_sentinel,
 };
@@ -51,6 +51,9 @@ struct Graph {
     /// The view changed height while a request was on its way: fit the window to it once it is answered. A read
     /// again after a change would not do: it grows the window by a page at most.
     refit: RwSignal<bool>,
+    /// A window has been given to the page and the frame that puts the reader's place back in it has not come.
+    /// Until then where the reader is cannot be told, so no read follows.
+    placing: RwSignal<bool>,
     /// The chat a link named that is not in the graph, which stays said until the link changes, however often the
     /// window is read again.
     missing: RwSignal<Option<i64>>,
@@ -118,6 +121,14 @@ impl Graph {
             How::Refresh { .. } if self.opening.try_get_untracked() == Some(true) => set(),
             How::Refresh { .. } => keeping_view(self.root, set),
         }
+        // After the frame asked for above, which puts the reader's place back.
+        self.placing.try_set(true);
+        request_animation_frame(move || self.placed());
+    }
+
+    /// The window is on the page and the reader's place in it: make the read that was waiting, if one was.
+    fn placed(self) {
+        self.placing.try_set(false);
         // Either reads the window as it is now; a resize also gives it its new size.
         let stale = self.stale.try_update(std::mem::take) == Some(true);
         if self.refit.try_update(std::mem::take) == Some(true) {
@@ -140,7 +151,7 @@ impl Graph {
     /// Fit the window to a view that changed height: a reader following the newest chats gets more or fewer of them,
     /// and any other a window around what they are reading.
     fn resize(self) {
-        if self.state.try_with_untracked(ChatGraphState::loading) != Some(false) {
+        if self.busy() {
             self.refit.try_set(true);
             return;
         }
@@ -157,19 +168,48 @@ impl Graph {
         }
     }
 
+    /// Whether a read must wait: one is on its way, or its window is not yet in place.
+    fn busy(self) -> bool {
+        self.placing.try_get_untracked() != Some(false)
+            || self.state.try_with_untracked(ChatGraphState::loading) != Some(false)
+    }
+
+    /// The page to read if the reader is at an end of the window with more beyond it.
+    fn page_wanted(self) -> Option<Ask> {
+        // A graph still opening has not been scrolled to where it opens.
+        if self.opening.try_get_untracked() != Some(false) {
+            return None;
+        }
+        let pane = pane_of(self.root)?;
+        let (older, newer) = ends_shown(&pane);
+        self.state.try_with_untracked(|state| {
+            let older = older.then(|| state.older_ask()).flatten();
+            older.or_else(|| newer.then(|| state.newer_ask()).flatten())
+        })?
+    }
+
     /// Read the window again, after a change of game data.
     fn refresh(self) {
+        if self.busy() {
+            self.stale.try_set(true);
+            return;
+        }
+        // A reader at an end with more beyond it is asking for that page, which is as new as a read again would be.
+        // It goes first: while changes keep coming, a read again is always waiting, and scrolling would never load.
+        if let Some(ask) = self.page_wanted() {
+            self.read(ask, How::Extend);
+            return;
+        }
         // A reader who has not scrolled yet is about to be at the bottom, as a reader at it is.
-        let following = self.opening.get_untracked() || is_at_pane_bottom(self.root);
+        let following =
+            self.opening.try_get_untracked() == Some(true) || is_at_pane_bottom(self.root);
         let Some(ask) = self
             .state
             .try_with_untracked(|state| state.refresh_ask(following))
         else {
             return;
         };
-        if !self.read(ask, How::Refresh { following }) {
-            self.stale.try_set(true);
-        }
+        self.read(ask, How::Refresh { following });
     }
 
     /// Scroll to a linked chat, or to the newest chats at the bottom; with an `offset`, to where the chat was.
@@ -241,6 +281,7 @@ pub(super) fn ChatGraphView(
         error: RwSignal::new(None),
         stale: RwSignal::new(false),
         refit: RwSignal::new(false),
+        placing: RwSignal::new(false),
         missing: RwSignal::new(None),
         opening: RwSignal::new(false),
     };

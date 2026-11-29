@@ -140,6 +140,12 @@ pub(super) fn pane_of(root: NodeRef<leptos::html::Div>) -> Option<web_sys::Eleme
         .and_then(|root| root.closest("[data-scrollport]").ok().flatten())
 }
 
+/// Whether the pane shows the top and the bottom of what it holds; a hidden pane shows neither.
+pub(super) fn ends_shown(pane: &web_sys::Element) -> (bool, bool) {
+    let shown = pane.client_height() > 0;
+    (shown && pane.scroll_top() <= 1, shown && is_at_bottom(pane))
+}
+
 fn is_at_bottom(pane: &web_sys::Element) -> bool {
     shows_bottom(pane, pane.client_height())
 }

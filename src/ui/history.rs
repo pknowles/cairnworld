@@ -12,7 +12,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
     AgentNames, CompactionCard, ContentBlock, EmptyResponse, InspectSelection, agent_info_label,
-    fetch_json, learn_agents, message_label, sentinel::watch_sentinel,
+    fetch_json, learn_agents, message_label, refresh::ends_shown, sentinel::watch_sentinel,
 };
 use crate::inspection::{
     Direction, LinearPage, MessageContent, MessageOrigin, Page, RawHistoryEntry, Role,
@@ -186,7 +186,7 @@ where
                         later.try_set(page.later);
                     }
                 }
-                loading.try_set(false);
+                finished(loading);
             },
             load_error,
         );
@@ -209,12 +209,29 @@ where
         }
     });
 
+    // The page to load if the reader is at an end with more beyond it.
+    let wanted = move || {
+        let (top, bottom) = ends_shown(&pane()?);
+        let at = |shown: bool, cursor: RwSignal<Option<Cursor>>| {
+            shown.then(|| cursor.get_untracked()).flatten()
+        };
+        at(top, earlier)
+            .map(|cursor| (cursor, Direction::Earlier))
+            .or_else(|| at(bottom, later).map(|cursor| (cursor, Direction::Later)))
+    };
+
     // A change in the world. Paging and this read both change the rows, so one waits for the other, and
-    // a change that arrives meanwhile is read once this one has landed.
+    // a change that arrives meanwhile is read once this one has landed. A page the reader is asking for goes first:
+    // while changes keep coming a read after one is always waiting, and scrolling would never load.
+    let load_wanted = load.clone();
     let seen = RwSignal::new(changed.get_untracked());
     Effect::new(move |_| {
         let latest = changed.get();
         if loading.get() || latest == seen.get_untracked() {
+            return;
+        }
+        if let Some((cursor, direction)) = wanted() {
+            load_wanted(cursor, direction);
             return;
         }
         seen.set(latest);
@@ -240,7 +257,7 @@ where
                 if from.is_none() {
                     earlier.try_set(page.earlier);
                 }
-                loading.try_set(false);
+                finished(loading);
             },
             load_error,
         );
@@ -282,6 +299,14 @@ where
             })}
         </div>
     }
+}
+
+/// A read's rows have been given to the page: the list is loading until the frame after, when they are laid out and
+/// the reader's place is back, so that what is asked next is asked from where the reader really is.
+fn finished(loading: RwSignal<bool>) {
+    request_animation_frame(move || {
+        loading.try_set(false);
+    });
 }
 
 /// Where a read after a change starts: the index of the row in `rows` and the place to open at; `None`

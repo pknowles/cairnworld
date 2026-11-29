@@ -187,6 +187,7 @@ checkBrowser(server, async (tab, port) => {
   await backFromHistory(tab, settled, base);
   await forwardAfterBrowserBack(tab, settled, base);
   await resizing(tab, settled, base, () => requests);
+  await pagesLoadWhileChatsKeepComing(tab, settled, base);
   // The graph, opened, linked to, scrolled and updated live above, asked for no agent list. The Agents tab does ask,
   // so the count can tell the difference.
   assert.equal(agentRequests, 0, "the graph reads no agent list");
@@ -414,6 +415,46 @@ async function resizing(tab, settled, base, requested) {
   await settled();
   assert.ok(await tab.evaluate(() => { const pane = document.querySelector("[data-chat-graph-scroll]"); return pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 24; }), "a graph at its bottom stays there when resized");
   await tab.setViewportSize(size);
+}
+
+// Chats made faster than the graph can read them, so that every reply finds the graph already out of date, must not
+// stop scrolling from loading: each reply here is given to the page only after another chat has been made and the
+// page told of it, so a read again is always waiting to follow.
+async function pagesLoadWhileChatsKeepComing(tab, settled, base) {
+  await openNewest(tab, settled, base);
+  await tab.evaluate(() => { const pane = document.querySelector("[data-chat-graph-scroll]"); pane.scrollTop = pane.scrollHeight / 2; });
+  await settled();
+  const heard = () => tab.evaluate(() => window.__inspectMessages.filter(message => message.includes("data_changed")).length);
+  const makeChat = async () => {
+    const before = await heard();
+    const response = await fetch(`${fixture.base}/browser/gm_chat_in`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ world_id: world, sources: [] }) });
+    assert.equal(response.status, 200);
+    await tab.waitForFunction(before => window.__inspectMessages.filter(message => message.includes("data_changed")).length > before, before);
+  };
+  let coming = true;
+  const overtaken = async route => {
+    if (!coming) return route.continue();
+    const response = await route.fetch();
+    await makeChat();
+    await route.fulfill({ response });
+  };
+  await tab.route(url => url.pathname.endsWith("/inspect/chats"), overtaken);
+  await makeChat();
+  const ends = () => tab.evaluate(() => { const labels = [...document.querySelectorAll("[data-chat]")]; return [Number(labels[0].dataset.chat), Number(labels[labels.length - 1].dataset.chat)]; });
+  for (const [end, index, further] of [["top", 0, (now, then) => now < then], ["bottom", 1, (now, then) => now > then]]) {
+    for (let page = 1; page <= 2; page++) {
+      const before = (await ends())[index];
+      await tab.evaluate(end => { const pane = document.querySelector("[data-chat-graph-scroll]"); pane.scrollTop = end === "top" ? 0 : pane.scrollHeight; }, end);
+      const deadline = Date.now() + 8000;
+      while (!further((await ends())[index], before)) {
+        assert.ok(Date.now() < deadline, `scrolling to the ${end} loaded nothing while chats kept coming (page ${page})`);
+        await tab.evaluate(() => new Promise(requestAnimationFrame));
+      }
+    }
+  }
+  coming = false;
+  await settled();
+  await tab.unroute(url => url.pathname.endsWith("/inspect/chats"), overtaken);
 }
 
 // The row and column of every chat, from the real route, in windows of 200.
