@@ -484,24 +484,32 @@ mod tests {
         agent
     }
 
-    /// Two answered exchanges (positions 0 to 3) and the instruction the agent has still to
-    /// answer (position 4), which is not history.
-    async fn agent_with_a_pending_instruction(store: &Store) -> i64 {
+    async fn agent_with(store: &Store, messages: &[(Role, &str)]) -> i64 {
         let world = store.create_world("test").await.unwrap();
         let agent = store.create_agent(world).await.unwrap();
-        for (role, text) in [
-            (Role::User, "first"),
-            (Role::Assistant, "second"),
-            (Role::User, "third"),
-            (Role::Assistant, "fourth"),
-            (Role::User, "the pending instruction"),
-        ] {
+        for (role, text) in messages {
             store
-                .append_message(agent, &Message::text(role, text))
+                .append_message(agent, &Message::text(role.clone(), *text))
                 .await
                 .unwrap();
         }
         agent
+    }
+
+    /// Two answered exchanges (positions 0 to 3) and the instruction the agent has still to
+    /// answer (position 4), which is not history.
+    async fn agent_with_a_pending_instruction(store: &Store) -> i64 {
+        agent_with(
+            store,
+            &[
+                (Role::User, "first"),
+                (Role::Assistant, "second"),
+                (Role::User, "third"),
+                (Role::Assistant, "fourth"),
+                (Role::User, "the pending instruction"),
+            ],
+        )
+        .await
     }
 
     fn limits(keep_raw_messages: usize) -> Limits {
@@ -763,6 +771,76 @@ mod tests {
             backend.requests.lock().unwrap().is_empty(),
             "no summary was asked for"
         );
+    }
+
+    #[tokio::test]
+    async fn history_ends_before_the_input_being_answered() {
+        let db = database();
+        let store = Store::open(db.path()).await.unwrap();
+        for (messages, history_end) in [
+            // Only an instruction: nothing is history.
+            (vec![(Role::User, "ask")], -1),
+            // An instruction after an answer.
+            (
+                vec![
+                    (Role::User, "ask"),
+                    (Role::Assistant, "answer"),
+                    (Role::User, "ask again"),
+                ],
+                1,
+            ),
+            // Nothing is pending after an answer.
+            (vec![(Role::User, "ask"), (Role::Assistant, "answer")], 1),
+            // A tool call and its results the model is about to read are its input.
+            (
+                vec![
+                    (Role::User, "ask"),
+                    (Role::Assistant, "call"),
+                    (Role::Tool, "result"),
+                    (Role::Tool, "another result"),
+                ],
+                0,
+            ),
+            // A turn that ended in a tool call is history: a new instruction came after it.
+            (
+                vec![
+                    (Role::User, "ask"),
+                    (Role::Assistant, "call"),
+                    (Role::Tool, "result"),
+                    (Role::User, "ask again"),
+                    (Role::User, "and again"),
+                ],
+                2,
+            ),
+        ] {
+            let agent = agent_with(&store, &messages).await;
+            let chat = store.agent_chat(agent).await.unwrap().chat_id();
+            assert_eq!(
+                store.history_end_for_chat(chat).await.unwrap(),
+                history_end,
+                "{messages:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_ended_in_a_tool_call_is_summarised_with_the_instruction_after_it_left_raw()
+    {
+        let db = database();
+        let store = Store::open(db.path()).await.unwrap();
+        let agent = agent_with(
+            &store,
+            &[
+                (Role::User, "narrate the scene"),
+                (Role::Assistant, "narrate_group call"),
+                (Role::Tool, "Narration recorded."),
+                (Role::User, "the pending instruction"),
+            ],
+        )
+        .await;
+        let summary = run_capacity_job(&store, agent, limits(1)).await;
+        assert_eq!(summary.covered_ranges.last().unwrap().last_position, 2);
+        assert_eq!(summary.retained_messages, 1);
     }
 
     #[tokio::test]

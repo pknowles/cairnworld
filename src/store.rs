@@ -4704,15 +4704,49 @@ impl Store {
         .with_context(|| format!("counting uncovered messages for chat {chat_id}"))
     }
 
-    /// The newest position of a chat that is history: up to the last exchange the agent answered.
-    /// What follows is the input of the inference being made, which is not history yet: the
-    /// instruction it was given, or the tool results with the call that produced them. A summary
-    /// is of history, so it never covers those. -1 when nothing has been answered.
+    /// The newest position of a chat that is history. What follows is the input of the inference
+    /// being made, which is not history yet: the instructions it was given, or, when the model
+    /// called tools and nothing has come since, the call with its results. A summary is of
+    /// history, so it never covers those. A call whose results were followed by a new instruction
+    /// is history: that turn ended without the model reading them. -1 when nothing is history.
     pub async fn history_end_for_chat(&self, chat_id: i64) -> Result<i64> {
         let assistant =
             serde_json::to_string(&Role::Assistant).context("encoding the assistant role")?;
         let tool = serde_json::to_string(&Role::Tool).context("encoding the tool role")?;
-        let answered = sqlx::query_scalar!(
+        // The newest message that is not input: a model answer, or the results of its tool calls.
+        let Some(last) = sqlx::query!(
+            "SELECT history_entry.position AS \"position!: i64\", message.role AS \"role!: String\" \
+             FROM message JOIN history_entry ON history_entry.id = message.id \
+             WHERE history_entry.chat_id = ? AND message.role IN (?, ?) \
+             ORDER BY history_entry.position DESC LIMIT 1",
+            chat_id,
+            assistant,
+            tool,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .with_context(|| format!("finding the last answer in chat {chat_id}"))?
+        else {
+            return Ok(-1);
+        };
+        if last.role != tool {
+            return Ok(last.position);
+        }
+        let read_since = sqlx::query_scalar!(
+            "SELECT EXISTS (SELECT 1 FROM message \
+                            JOIN history_entry ON history_entry.id = message.id \
+                            WHERE history_entry.chat_id = ? AND history_entry.position > ?) \
+             AS \"found!: bool\"",
+            chat_id,
+            last.position,
+        )
+        .fetch_one(&self.pool)
+        .await
+        .with_context(|| format!("checking for input after the tool results of chat {chat_id}"))?;
+        if read_since {
+            return Ok(last.position);
+        }
+        let call = sqlx::query_scalar!(
             "SELECT MAX(history_entry.position) AS \"position: i64\" FROM message \
              JOIN history_entry ON history_entry.id = message.id \
              WHERE history_entry.chat_id = ? AND message.role = ?",
@@ -4721,31 +4755,8 @@ impl Store {
         )
         .fetch_one(&self.pool)
         .await
-        .with_context(|| format!("finding the last answer in chat {chat_id}"))?;
-        let Some(answered) = answered else {
-            return Ok(-1);
-        };
-        // An answer that called tools is not complete until its results are read: both are the
-        // input of the next inference while that is still to come.
-        let results_follow = sqlx::query_scalar!(
-            "SELECT EXISTS (SELECT 1 FROM message \
-                            JOIN history_entry ON history_entry.id = message.id \
-                            WHERE history_entry.chat_id = ? AND history_entry.position > ? \
-                              AND message.role = ?) AS \"found!: bool\"",
-            chat_id,
-            answered,
-            tool,
-        )
-        .fetch_one(&self.pool)
-        .await
-        .with_context(|| {
-            format!("checking for tool results after the last answer in chat {chat_id}")
-        })?;
-        Ok(if results_follow {
-            answered - 1
-        } else {
-            answered
-        })
+        .with_context(|| format!("finding the call of the tool results in chat {chat_id}"))?;
+        Ok(call.map_or(-1, |call| call - 1))
     }
 
     /// Find the newest raw suffix containing exactly `keep_raw_messages`
