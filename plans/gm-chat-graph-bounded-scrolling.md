@@ -301,9 +301,11 @@ Use one scrollport inside the graph, sized to the available pane height
 below its controls. It owns horizontal and vertical overflow. Keep the
 SVG at its fixed drawing scale. The drawing and labels are one horizontal
 row with intrinsic content width and a minimum of the scrollport width.
-Give labels a basis of half the scrollport, let them take unused space
-when the drawing is narrow, and pin them with `position: sticky; right: 0`
-and the pane background. The scrollport always exposes its native
+A graph can be many lanes wide: while it shows, give the pane 60% of a wide
+screen. Give labels a basis of 16rem (half a narrow scrollport), let them
+take unused space when the drawing is narrow, and pin them with
+`position: sticky; right: 0` and the pane background. Opening at, or linking
+to, a chat scrolls sideways until its dot is out from under the labels. The scrollport always exposes its native
 horizontal scrolling when the SVG is wide. The two columns share the same
 fixed row height and vertical scroll offset. A Chrome probe of this
 composition kept labels 160 px wide in a 320 px viewport and 224 px in a

@@ -176,14 +176,18 @@ impl Graph {
     fn show(self, linked: Option<i64>, offset: Option<i32>) {
         self.opening.try_set(true);
         let opening = self.opening;
+        let root = self.root;
         let Some(chat_id) = linked else {
-            scroll_to_bottom(self.root, move || {
+            let newest = self.state.try_with_untracked(ChatGraphState::newest_drawn);
+            scroll_to_bottom(root, move || {
+                if let (Some(scroller), Some(Some(newest))) = (pane_of(root), newest) {
+                    reveal_dot(&scroller, newest);
+                }
                 opening.try_set(false);
             });
             return;
         };
         // Once the page has drawn it.
-        let root = self.root;
         request_animation_frame(move || {
             if let Ok(Some(label)) =
                 document().query_selector(&format!("[data-chat=\"{chat_id}\"]"))
@@ -193,8 +197,30 @@ impl Graph {
             if let Some(offset) = offset {
                 restore_reading(root, GraphAnchor { chat_id, offset });
             }
+            if let Some(scroller) = pane_of(root) {
+                reveal_dot(&scroller, chat_id);
+            }
             opening.try_set(false);
         });
+    }
+}
+
+/// Scrolls the graph sideways, if it must, so that a chat's dot is in view and not under the labels pinned over a
+/// wide drawing. Only opening the graph at a chat does this: it never moves a reader sideways afterwards.
+fn reveal_dot(scroller: &web_sys::Element, chat_id: i64) {
+    let find = |selector: &str| scroller.query_selector(selector).ok().flatten();
+    let (Some(dot), Some(labels)) = (
+        find(&format!("[data-node-chat=\"{chat_id}\"]")),
+        find("[data-chat-graph-labels]"),
+    ) else {
+        return;
+    };
+    let dot = dot.get_bounding_client_rect();
+    let from = scroller.get_bounding_client_rect().left();
+    let to = labels.get_bounding_client_rect().left();
+    if dot.left() < from || dot.right() > to {
+        let aside = (dot.left() + dot.right() - from - to) / 2.0;
+        scroller.set_scroll_left(scroller.scroll_left() + aside as i32);
     }
 }
 
@@ -420,9 +446,9 @@ fn ChatGraphDrawing(
                     <circle cx=dot.x cy=dot.y r="4.5" fill="gray" stroke="none" data-node-chat=dot.chat_id/>
                 </For>
             </svg>
-            // Half the scroll area, or all the drawing leaves of it, and stuck to its right edge: over the far side of
-            // a drawing wider than that, which scrolling sideways brings out.
-            <div class="sticky right-0 w-[50cqw] shrink-0 grow bg-base-100" data-chat-graph-labels>
+            // Wide enough to read (16rem, or half a narrow scroll area), or all the drawing leaves, and stuck to the
+            // right edge: over the far side of a drawing wider than the rest, which scrolling sideways brings out.
+            <div class="sticky right-0 w-[min(16rem,50cqw)] shrink-0 grow bg-base-100" data-chat-graph-labels>
                 <For each=move || chats.get() key=|chat| (chat.chat_id, chat_label(chat)) let:chat>
                     <ChatGraphLabel chat selection/>
                 </For>
