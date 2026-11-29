@@ -1,6 +1,7 @@
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::chat_graph_state::GraphAnchor;
 use crate::inspection::{DevEvent, ObjectType};
 
 #[cfg(feature = "hydrate")]
@@ -354,17 +355,28 @@ impl InspectSelection {
             .map_err(|error| format!("could not update inspect URL: {error:?}"))
     }
 
-    fn scroll_position() -> Option<i32> {
-        web_sys::window()?
-            .history()
-            .ok()?
-            .state()
+    /// One number of the history entry's state: `{scroll, chat, offset}` is what the pane was showing when the
+    /// entry was left, where `chat` and `offset` are the graph's reading position.
+    fn state_number(name: &str) -> Option<f64> {
+        let state = web_sys::window()?.history().ok()?.state().ok()?;
+        js_sys::Reflect::get(&state, &JsValue::from_str(name))
             .ok()?
             .as_f64()
-            .and_then(|value| i32::try_from(value as i64).ok())
     }
 
-    fn remember_scroll(scroll_top: i32) -> Result<(), String> {
+    fn scroll_position() -> Option<i32> {
+        Self::state_number("scroll").and_then(|value| i32::try_from(value as i64).ok())
+    }
+
+    /// Where the graph was being read when the entry was left.
+    fn graph_anchor() -> Option<GraphAnchor> {
+        Some(GraphAnchor {
+            chat_id: Self::state_number("chat")? as i64,
+            offset: Self::state_number("offset")? as i32,
+        })
+    }
+
+    fn remember_scroll(scroll_top: i32, reading: Option<GraphAnchor>) -> Result<(), String> {
         let window = web_sys::window().ok_or("no browser window is available")?;
         let location = window.location();
         let path = location
@@ -376,14 +388,20 @@ impl InspectSelection {
         let hash = location
             .hash()
             .map_err(|error| format!("could not read the page fragment: {error:?}"))?;
+        let state = js_sys::Object::new();
+        let set = |name: &str, value: f64| {
+            js_sys::Reflect::set(&state, &JsValue::from_str(name), &JsValue::from_f64(value))
+                .map_err(|error| format!("could not build the saved position: {error:?}"))
+        };
+        set("scroll", f64::from(scroll_top))?;
+        if let Some(reading) = reading {
+            set("chat", reading.chat_id as f64)?;
+            set("offset", f64::from(reading.offset))?;
+        }
         window
             .history()
             .map_err(|error| format!("could not access browser history: {error:?}"))?
-            .replace_state_with_url(
-                &JsValue::from_f64(f64::from(scroll_top)),
-                "",
-                Some(&format!("{path}{search}{hash}")),
-            )
+            .replace_state_with_url(&state, "", Some(&format!("{path}{search}{hash}")))
             .map_err(|error| format!("could not save inspect scroll position: {error:?}"))
     }
 }
@@ -432,6 +450,10 @@ struct PaneState {
     last_selection: RwSignal<Option<InspectSelection>>,
     scroll: NodeRef<leptos::html::Aside>,
     restore_scroll: RwSignal<Option<i32>>,
+    /// The graph's reading position, saved with the history entry when the pane leaves it ...
+    reading: RwSignal<Option<GraphAnchor>>,
+    /// ... and given back to the graph when Back or Forward returns to the entry.
+    restore_anchor: RwSignal<Option<GraphAnchor>>,
 }
 
 /// Everything the Inspect panel needs, created once per page so the chat page
@@ -468,6 +490,8 @@ impl Inspector {
         let initial_selection = default_selection;
         let selection = RwSignal::new(initial_selection);
         let restore_scroll = RwSignal::new(None::<i32>);
+        let reading = RwSignal::new(None::<GraphAnchor>);
+        let restore_anchor = RwSignal::new(None::<GraphAnchor>);
         // Hydrate the same closed layout the server rendered; the selection
         // effect opens it afterward, including when restoring an inspect URL.
         let open = RwSignal::new(false);
@@ -503,10 +527,14 @@ impl Inspector {
                 }
                 if let Some(inspect) = scroll.get() {
                     let inspect: HtmlElement = inspect.unchecked_into();
-                    if let Err(failure) = InspectSelection::remember_scroll(inspect.scroll_top()) {
+                    if let Err(failure) = InspectSelection::remember_scroll(
+                        inspect.scroll_top(),
+                        reading.get_untracked(),
+                    ) {
                         error.set(Some(failure));
                         return;
                     }
+                    reading.set(None);
                 }
                 if selected == default_selection
                     && matches!(InspectSelection::from_location(), Ok(None))
@@ -537,7 +565,14 @@ impl Inspector {
             });
             let on_popstate = Closure::<dyn Fn(Event)>::new(move |_| {
                 applying_popstate.set(true);
-                restore_scroll.set(InspectSelection::scroll_position());
+                // A graph that was being read is put back to where it was, not to a scroll offset of another window.
+                let place = InspectSelection::graph_anchor();
+                restore_anchor.set(place);
+                restore_scroll.set(if place.is_some() {
+                    None
+                } else {
+                    InspectSelection::scroll_position()
+                });
                 match InspectSelection::from_location() {
                     Ok(chosen) => {
                         error.set(None);
@@ -575,6 +610,8 @@ impl Inspector {
                 last_selection,
                 scroll,
                 restore_scroll,
+                reading,
+                restore_anchor,
             },
             narrow,
             developer_mode,
@@ -934,6 +971,8 @@ fn inspect_pane(
 ) -> AnyView {
     let scroll = pane.scroll;
     let restore_scroll = pane.restore_scroll;
+    let reading = pane.reading;
+    let restore_anchor = pane.restore_anchor;
     let selection = pane.selection;
     let inspect_open = pane.open;
     let last_inspecting = pane.last_selection;
@@ -949,6 +988,8 @@ fn inspect_pane(
         dev_reconnect_nonce,
         scroll,
         restore_scroll,
+        reading,
+        restore_anchor,
     );
     #[cfg(feature = "hydrate")]
     let data = RwSignal::new(None::<InspectData>);
@@ -1093,7 +1134,15 @@ fn inspect_pane(
         >
             "Inspect"
         </button>
-        <aside node_ref=scroll class=move || format!(
+        <aside node_ref=scroll on:scrollend=move |_| {
+            // Where the graph is being read, kept for the history entry written when the pane moves on.
+            #[cfg(feature = "hydrate")]
+            if matches!(selection.get_untracked(), Some(InspectSelection::Chats { .. }))
+                && let Some(pane) = scroll.get_untracked()
+            {
+                reading.set(refresh::reading_position(&pane));
+            }
+        } class=move || format!(
             "min-h-0 w-full max-w-md flex-col gap-3 overflow-y-auto border-l border-base-300 p-3 sm:p-5 {}",
             if inspect_open.get() {
                 if narrow_inspect.get() { "flex" } else { "hidden sm:flex" }
@@ -1205,7 +1254,7 @@ fn inspect_pane(
                             <AgentsList world_id initial=listed selection changed=data_changes/>
                         }.into_any(),
                         Some(InspectData::Chats) => view! {
-                            <chat_graph::ChatGraphView world_id selection changed=data_changes/>
+                            <chat_graph::ChatGraphView world_id selection changed=data_changes restore=restore_anchor/>
                         }.into_any(),
                         Some(InspectData::Objects(objects)) => view! {
                             <ObjectsView world_id initial=objects selection changed=data_changes/>

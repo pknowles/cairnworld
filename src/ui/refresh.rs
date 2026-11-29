@@ -3,6 +3,8 @@
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
+use crate::chat_graph_state::GraphAnchor;
+
 /// Calls `fetch` when `changed` counts up: once for a burst of changes. While one call's response is on its
 /// way, further changes wait and make one more call after it. `fetch` is given the flag to clear once its
 /// response has been applied; a failure, reported in `error`, clears it too.
@@ -51,31 +53,47 @@ pub(super) fn keeping_place(root: NodeRef<leptos::html::Div>, change: impl FnOnc
 /// is on screen where it was, however much was added or dropped above it. A label is an element with `data-chat`.
 pub(super) fn anchored(root: NodeRef<leptos::html::Div>, change: impl FnOnce()) {
     let pane = pane_of(root);
-    let anchor = pane.as_ref().and_then(|pane| {
-        let top = pane.get_bounding_client_rect().top();
-        let labels = pane.query_selector_all("[data-chat]").ok()?;
-        (0..labels.length())
-            .filter_map(|index| labels.item(index))
-            .filter_map(|label| label.dyn_into::<web_sys::Element>().ok())
-            .map(|label| {
-                (
-                    label.get_attribute("data-chat"),
-                    label.get_bounding_client_rect().top() - top,
-                )
-            })
-            .find(|(_, offset)| *offset + 24.0 > 0.0)
-    });
+    let anchor = pane.as_ref().and_then(reading_position);
     change();
-    if let (Some(pane), Some((Some(chat), offset))) = (pane, anchor) {
+    if let (Some(pane), Some(anchor)) = (pane, anchor) {
         // Once the change is laid out.
-        request_animation_frame(move || {
-            let top = pane.get_bounding_client_rect().top();
-            if let Ok(Some(label)) = pane.query_selector(&format!("[data-chat=\"{chat}\"]")) {
-                let now = label.get_bounding_client_rect().top() - top;
-                pane.set_scroll_top(pane.scroll_top() + (now - offset) as i32);
-            }
-        });
+        request_animation_frame(move || put_back(&pane, anchor));
     }
+}
+
+/// The first chat label on screen in `pane`, and where it is: what the reader is reading.
+pub(super) fn reading_position(pane: &web_sys::Element) -> Option<GraphAnchor> {
+    let top = pane.get_bounding_client_rect().top();
+    let labels = pane.query_selector_all("[data-chat]").ok()?;
+    (0..labels.length())
+        .filter_map(|index| labels.item(index))
+        .filter_map(|label| label.dyn_into::<web_sys::Element>().ok())
+        .find_map(|label| {
+            let offset = label.get_bounding_client_rect().top() - top;
+            let chat_id = label.get_attribute("data-chat")?.parse().ok()?;
+            (offset + 24.0 > 0.0).then_some(GraphAnchor {
+                chat_id,
+                offset: offset as i32,
+            })
+        })
+}
+
+/// Scrolls `pane` so the chat of `anchor` is at its offset again, if the chat is drawn.
+pub(super) fn put_back(pane: &web_sys::Element, anchor: GraphAnchor) {
+    let top = pane.get_bounding_client_rect().top();
+    if let Ok(Some(label)) = pane.query_selector(&format!("[data-chat=\"{}\"]", anchor.chat_id)) {
+        let now = label.get_bounding_client_rect().top() - top;
+        pane.set_scroll_top(pane.scroll_top() + (now - f64::from(anchor.offset)) as i32);
+    }
+}
+
+/// The pane the view is in, put back to `anchor` once the view is on the page.
+pub(super) fn restore_reading(root: NodeRef<leptos::html::Div>, anchor: GraphAnchor) {
+    request_animation_frame(move || {
+        if let Some(pane) = pane_of(root) {
+            put_back(&pane, anchor);
+        }
+    });
 }
 
 /// Whether the pane the view is in is at its bottom, where the newest content is.

@@ -167,6 +167,7 @@ checkBrowser(server, async (tab, port) => {
   await checkLongEdgeIsClipped(tab, chain[200]);
   await readingOlderChats(tab, settled, base);
   await heldReplyAfterScrollingUp(tab, settled, base);
+  await backFromHistory(tab, settled, base);
   // The graph, opened, linked to, scrolled and updated live above, asked for no agent list. The Agents tab does ask,
   // so the count can tell the difference.
   assert.equal(agentRequests, 0, "the graph reads no agent list");
@@ -278,6 +279,28 @@ async function heldReplyAfterScrollingUp(tab, settled, base) {
     return label ? label.getBoundingClientRect().top - document.querySelector("aside").getBoundingClientRect().top - anchor.offset : null;
   }, anchor);
   assert.ok(moved !== null && Math.abs(moved) <= 2, `what the reader scrolled up to read moved by ${moved}px (null: no longer drawn)`);
+}
+
+// Back from a chat's history returns to what was being read: the same first chat at the same pixel offset, in a window
+// read around it, however deep it was and however the pane had been scrolled.
+async function backFromHistory(tab, settled, base) {
+  const target = chain[200];
+  await tab.goto(`${base}?inspect=chats&chat=${target}`);
+  await tab.waitForFunction(chat => document.querySelector(`[data-chat="${chat}"]`)?.className.includes("ring-2"), String(target));
+  await settled();
+  await tab.evaluate(() => { document.querySelector("aside").scrollTop -= 137; });
+  await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const anchor = await firstLabelOnScreen(tab);
+  await tab.locator(`[data-chat="${chain[205]}"]`).click();
+  await tab.waitForURL(url => new URL(url).searchParams.get("inspect") === "history");
+  await tab.goBack();
+  await tab.waitForFunction(() => document.querySelectorAll("[data-chat]").length > 0);
+  await settled();
+  const moved = await tab.evaluate(anchor => {
+    const label = document.querySelector(`[data-chat="${anchor.chat}"]`);
+    return label ? label.getBoundingClientRect().top - document.querySelector("aside").getBoundingClientRect().top - anchor.offset : null;
+  }, anchor);
+  assert.ok(moved !== null && Math.abs(moved) <= 2, `Back returned ${moved === null ? "to a window without" : `${moved}px from`} the chat that was being read`);
 }
 
 // The row and column of every chat, from the real route, in windows of 200.
