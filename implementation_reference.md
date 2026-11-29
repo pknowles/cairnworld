@@ -381,10 +381,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   large world ids, live load, backfill; `GRAPH_ACCEPTANCE_MAX`. Their times are a benchmark that never fails: `compare`
   prints average and maximum against the smallest size and flags a ratio over `AVERAGE_RATIO_LIMIT` or
   `MAXIMUM_RATIO_LIMIT`, `report_flags` lists the flags last, and live load is reported only) and `scripts/check_chat_graph_scale.cjs` (opt-in with
-  `CAIRNWORLD_GRAPH_SCALE_CHATS`: the hydrated graph on that many chats: bottom-follow latency, a hundred windows each way,
-  DOM and heap plateau, appends while reading deep, links, no agent-list reads, and at most one update in ten of each kind
-  containing a browser task over 50 ms, since a busy machine stalls the browser now and then; the numbers go to
-  `target/tmp/graph_scale_browser.txt`).
+  `CAIRNWORLD_GRAPH_SCALE_CHATS`: the hydrated graph on a 10,000-chat baseline and on that many chats: a hundred windows
+  each way, DOM and heap plateau, appends while following and while reading deep, links, one request per window, no
+  agent-list reads. New-chat, window and link times are a benchmark of the large history against the baseline, with the
+  same comparison and limits as the Store's; the report goes to stdout and `target/tmp/graph_scale_browser.txt`).
   `store/chat_history.rs` reads a chat's history for Developer Mode in the form its kind of chat has: `Store::open_history`
   (`GET /world/{id}/inspect/history?chat=&entry=`) answers `HistoryWindow::Linear` for a player, NPC or role agent and
   `HistoryWindow::Path` for a GM (a chat with an interaction group). A player, NPC or role agent has one chat that never
