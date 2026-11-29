@@ -183,7 +183,7 @@ checkBrowser(server, async (tab, port) => {
   await checkLongEdgeIsClipped(tab, chain[200]);
   await readingOlderChats(tab, settled, base);
   await heldReplyAfterScrollingUp(tab, settled, base);
-  await heldOlderPageAfterScrollingDown(tab, settled, base);
+  for (const asked of ["top", "bottom"]) await heldPageAfterScrollingAway(tab, settled, base, asked);
   await backFromHistory(tab, settled, base);
   await forwardAfterBrowserBack(tab, settled, base);
   await resizing(tab, settled, base, () => requests);
@@ -279,11 +279,20 @@ async function heldReplyAfterScrollingUp(tab, settled, base) {
   assert.ok(moved !== null && Math.abs(moved) <= 2, `what the reader scrolled up to read moved by ${moved}px (null: no longer drawn)`);
 }
 
-// A page of older chats asked for at the top of a full window drops its newest rows. The reader may have scrolled to
-// the bottom while it was on its way: what they are reading then must stay drawn and still.
-async function heldOlderPageAfterScrollingDown(tab, settled, base) {
-  await openNewest(tab, settled, base);
-  await tab.evaluate(() => { const pane = document.querySelector("[data-chat-graph-scroll]"); pane.scrollTop = pane.scrollHeight / 2; });
+// A page asked for at one end of a full window drops as many rows from the other. The reader may have scrolled to that
+// other end while the page was on its way: what they are reading then must stay drawn and still. Rows far from what
+// is on screen are meant to be dropped; the rows on screen never are. `asked` is the end that asks for the page.
+async function heldPageAfterScrollingAway(tab, settled, base, asked) {
+  if (asked === "top") {
+    await openNewest(tab, settled, base);
+  } else {
+    // A window with newer chats still to load.
+    await tab.goto(`${base}?inspect=chats&chat=${chain[200]}`);
+    await tab.locator(`[data-chat="${chain[200]}"]`).waitFor();
+    await settled();
+  }
+  const scrollTo = end => tab.evaluate(end => { const pane = document.querySelector("[data-chat-graph-scroll]"); pane.scrollTop = end === "top" ? 0 : end === "bottom" ? pane.scrollHeight : pane.scrollHeight / 2; }, end);
+  await scrollTo("middle");
   await settled();
   let release;
   const held = new Promise(resolve => { release = resolve; });
@@ -299,9 +308,9 @@ async function heldOlderPageAfterScrollingDown(tab, settled, base) {
     await route.continue();
   };
   await tab.route(url => url.pathname.endsWith("/inspect/chats"), hold);
-  await tab.evaluate(() => { document.querySelector("[data-chat-graph-scroll]").scrollTop = 0; });
+  await scrollTo(asked);
   await arrived;
-  await tab.evaluate(() => { const pane = document.querySelector("[data-chat-graph-scroll]"); pane.scrollTop = pane.scrollHeight; });
+  await scrollTo(asked === "top" ? "bottom" : "top");
   const anchor = await firstLabelOnScreen(tab);
   release();
   await settled();
@@ -310,7 +319,7 @@ async function heldOlderPageAfterScrollingDown(tab, settled, base) {
     const label = document.querySelector(`[data-chat="${anchor.chat}"]`);
     return label ? label.getBoundingClientRect().top - document.querySelector("[data-chat-graph-scroll]").getBoundingClientRect().top - anchor.offset : null;
   }, anchor);
-  assert.ok(moved !== null && Math.abs(moved) <= 2, `what the reader scrolled down to read moved by ${moved}px (null: no longer drawn)`);
+  assert.ok(moved !== null && Math.abs(moved) <= 2, `what the reader scrolled to while the page asked at the ${asked} was on its way moved by ${moved}px (null: no longer drawn)`);
 }
 
 // Back from a chat's history returns to what was being read: the same first chat at the same pixel offset, in a window
