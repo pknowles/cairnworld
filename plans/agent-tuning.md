@@ -331,9 +331,10 @@ nothing, so neither was kept. The tool may also make the GM answer in plain text
 with the tool offered and 0 of 24 without it (too few to be sure: a split like that happens by
 chance about one time in four). The real-model suite uses seed 0, whose reply is plain text with
 the tool offered, and it counts a plain-text reply as invalid output. Debugged against the prompt standards on 2026-11-28, reading the exact request (role, scene,
-17 tools, "Rowan takes action 1: a `move` request ..."). Ruled out: a contradiction in the scene (the
-note says "Explain the consequence before the actual recorded roll" but a narrate tool ends the
-turn; removing that sentence: 0 of 6 risky moves rolled a save), and the action being a move (a
+17 tools, "Rowan takes action 1: a `move` request ..."). Not yet ruled out: a contradiction in the
+scene (the note says "Explain the consequence before the actual recorded roll" but a narrate tool
+ends the turn). With that sentence removed, 0 of 6 risky moves rolled a save, but the laptop slept
+with its lid closed during that run, so it is to be rerun. Ruled out: the action being a move (a
 risky `attempt` that opens the shutter and takes the sack: 0 of 4, as the move was 0 of 4). The tool
 is usable: the GM rolled two correct DEX saves, with reasons, for the safe look in one run, and 3 of
 3 when the scene told it to call the tool. What it does for the risky actions is approve them and
