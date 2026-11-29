@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT column_no AS \"column_no!: i64\", last_row AS \"last_row!: i64\" FROM graph_column              WHERE world_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "column_no!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "last_row!: i64",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "1044f465fed0762976b20696e6630ecad61945cf95ecf091ca13d6112a6d624e"
+}
