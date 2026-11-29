@@ -67,10 +67,10 @@
       "motive": "Avoid imprisonment and find enough food, warmth, and help to reach another settlement.",
       "ambition": "Survive without further injury, keeping as much flour as he can if possible.",
       "sheet": {
-        "hp": 5,
-        "str": 10,
-        "dex": 12,
-        "wil": 8,
+        "hp": "5/5",
+        "str": "10/10",
+        "dex": "12/12",
+        "wil": "8/8",
         "armor": 0,
         "weapon": {
           "name": "wood axe",

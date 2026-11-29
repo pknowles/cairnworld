@@ -679,6 +679,7 @@ where
             ]
             .into_iter()
             .chain(super::activity::tools(&self.game, self.members.clone())?)
+            .chain(super::rules::tools(&self.game, self.members.clone())?)
             .chain([self.tool(
                 &prompts,
                 "intervention_check",

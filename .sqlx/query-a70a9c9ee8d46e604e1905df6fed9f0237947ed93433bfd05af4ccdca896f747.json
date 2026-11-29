@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO save_roll (character_id, attribute, reason, modifier, target, roll, passed, source_tool_execution_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "a70a9c9ee8d46e604e1905df6fed9f0237947ed93433bfd05af4ccdca896f747"
+}

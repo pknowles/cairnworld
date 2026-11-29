@@ -281,6 +281,15 @@ description = "End a character's condition early, such as when it heals."
 character_id = "The character."
 effect_id = "The effect's id, as shown on the character."
 
+[gm.tools.save]
+description = "Roll a character's save against one of their attributes. You are told whether it passed."
+
+[gm.tools.save.arguments]
+character_id = "The character."
+attribute = "str to lift or endure, dex to dodge, sneak or climb, wil to resist or persuade."
+modifier = "Added to the attribute, from -10 to 10: positive eases the save. 0 for none."
+reason = "What it is for, in a few words."
+
 [gm.tools.split_group]
 description = """\
     Form a new group from the listed characters. The others stay together. \
@@ -725,7 +734,7 @@ position = "Where in the location the NPC is."
 background = "What only the NPC knows."
 motive = "What the NPC wants now."
 ambition = "What the NPC wants in the long run."
-sheet = "NPC stats: numbers hp, str, dex, wil, armor, and weapon with name and damage."
+sheet = "NPC stats: hp, str, dex and wil, each written current/max; number armor; and weapon with name and damage."
 stats = "Item type rules numbers."
 
 # The fields are those of create_object, so they are not described again.

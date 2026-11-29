@@ -65,10 +65,10 @@
       "motive": "Keep my earned food for my household without violence.",
       "ambition": "Have my work respected and my household fed.",
       "sheet": {
-        "hp": 6,
-        "str": 12,
-        "dex": 12,
-        "wil": 10,
+        "hp": "6/6",
+        "str": "12/12",
+        "dex": "12/12",
+        "wil": "10/10",
         "armor": 0,
         "weapon": {
           "name": "wood axe",

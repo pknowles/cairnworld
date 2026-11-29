@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT character.id FROM world_member AS member JOIN player_character ON player_character.member_id = member.id JOIN character ON character.id = player_character.character_id WHERE member.id = ? AND member.world_id = ? AND member.user_id = ? AND member.access = 'active' AND player_character.character_id = ? AND player_character.agent_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1bf729fdf28aee4b45adf44cae898fd4283a6969cc3230254e638fcb9a366c91"
+}

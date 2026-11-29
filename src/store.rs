@@ -1,5 +1,6 @@
 mod authoring;
 mod character_effect;
+mod character_sheet;
 mod character_time;
 mod content;
 mod editing;
@@ -15,6 +16,7 @@ mod speech;
 use authoring::Holder;
 pub use authoring::{Fields, ObjectKind};
 pub use character_effect::Effect;
+pub use character_sheet::{Attribute, CharacterSheet, Stat};
 pub use character_time::{Activity, DueWork, Replacement, SHORT_TURN_SECONDS, game_clock};
 use character_time::{Destination, Successor};
 pub use editing::ObjectChange;
@@ -3082,21 +3084,24 @@ impl Store {
         call: Option<i64>,
     ) -> Result<i64> {
         let mut transaction = self.pool.begin().await.context("starting HP roll")?;
-        let (character_id, sheet): (i64, String) = Self::player_sheet(&mut transaction, member)
+        let character_id = Self::player_character_id(&mut transaction, member)
             .await
             .context("loading Adventurer for HP roll")?;
-        let mut sheet: serde_json::Value =
-            serde_json::from_str(&sheet).context("decoding Adventurer sheet")?;
-        if let Some(hp) = sheet.get("hp").and_then(serde_json::Value::as_i64) {
+        if let Some(hp) = Self::sheet_in(&mut transaction, character_id).await?.hp {
             transaction
                 .commit()
                 .await
                 .context("committing existing HP roll")?;
-            return Ok(hp);
+            return Ok(hp.max);
         }
         let hp = rand::rng().random_range(1..=6);
-        sheet["hp"] = serde_json::json!(hp);
-        Self::store_sheet(&mut transaction, character_id, &sheet).await?;
+        Self::set_sheet_value(
+            &mut transaction,
+            character_id,
+            "hp",
+            &serde_json::json!(Stat::full(hp)),
+        )
+        .await?;
         let result = Self::content_in(
             &mut transaction,
             &MessageContent::Text(format!(r#"{{"hp":{hp}}}"#)),
@@ -3120,19 +3125,17 @@ impl Store {
             .begin()
             .await
             .context("starting attribute rolls")?;
-        let (character_id, sheet): (i64, String) = Self::player_sheet(&mut transaction, member)
+        let character_id = Self::player_character_id(&mut transaction, member)
             .await
             .context("loading Adventurer for attribute rolls")?;
-        let mut sheet: serde_json::Value =
-            serde_json::from_str(&sheet).context("decoding Adventurer sheet")?;
-        let values = ["str", "dex", "wil"]
-            .map(|attribute| sheet.get(attribute).and_then(serde_json::Value::as_i64));
+        let sheet = Self::sheet_in(&mut transaction, character_id).await?;
+        let values = [sheet.strength, sheet.dexterity, sheet.willpower];
         if let [Some(strength), Some(dexterity), Some(will)] = values {
             transaction
                 .commit()
                 .await
                 .context("committing existing attribute rolls")?;
-            return Ok((strength, dexterity, will));
+            return Ok((strength.max, dexterity.max, will.max));
         }
         ensure!(
             values.iter().all(Option::is_none),
@@ -3143,10 +3146,15 @@ impl Store {
             let mut roll = || (0..3).map(|_| rng.random_range(1..=6)).sum::<i64>();
             (roll(), roll(), roll())
         };
-        sheet["str"] = serde_json::json!(strength);
-        sheet["dex"] = serde_json::json!(dexterity);
-        sheet["wil"] = serde_json::json!(will);
-        Self::store_sheet(&mut transaction, character_id, &sheet).await?;
+        for (key, value) in [("str", strength), ("dex", dexterity), ("wil", will)] {
+            Self::set_sheet_value(
+                &mut transaction,
+                character_id,
+                key,
+                &serde_json::json!(Stat::full(value)),
+            )
+            .await?;
+        }
         let result = Self::content_in(
             &mut transaction,
             &MessageContent::Text(format!(
@@ -3170,24 +3178,22 @@ impl Store {
         call: Option<i64>,
     ) -> Result<()> {
         let mut transaction = self.pool.begin().await.context("starting ready-to-begin")?;
-        let (character_id, sheet): (i64, String) = Self::player_sheet(&mut transaction, member)
+        let character_id = Self::player_character_id(&mut transaction, member)
             .await
             .context("loading Adventurer to mark ready")?;
-        let mut sheet: serde_json::Value =
-            serde_json::from_str(&sheet).context("decoding Adventurer sheet")?;
         ensure!(
-            sheet
-                .get("hp")
-                .and_then(serde_json::Value::as_i64)
-                .is_some()
-                && ["str", "dex", "wil"].iter().all(|attribute| sheet
-                    .get(*attribute)
-                    .and_then(serde_json::Value::as_i64)
-                    .is_some()),
+            Self::sheet_in(&mut transaction, character_id)
+                .await?
+                .is_rolled(),
             "Adventurer must roll Hit Protection and all attributes before beginning"
         );
-        sheet["ready"] = serde_json::json!(true);
-        Self::store_sheet(&mut transaction, character_id, &sheet).await?;
+        Self::set_sheet_value(
+            &mut transaction,
+            character_id,
+            "ready",
+            &serde_json::json!(true),
+        )
+        .await?;
         let result = Self::content_in(
             &mut transaction,
             &MessageContent::Text(r#"{"ready":true}"#.to_string()),
@@ -3207,16 +3213,13 @@ impl Store {
             .begin()
             .await
             .context("checking Adventurer readiness")?;
-        let (_, sheet) = Self::player_sheet(&mut transaction, member).await?;
+        let character_id = Self::player_character_id(&mut transaction, member).await?;
+        let ready = Self::sheet_in(&mut transaction, character_id).await?.ready;
         transaction
             .commit()
             .await
             .context("committing Adventurer readiness check")?;
-        Ok(serde_json::from_str::<serde_json::Value>(&sheet)
-            .context("decoding Adventurer sheet")?
-            .get("ready")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false))
+        Ok(ready)
     }
 
     /// The character a player may act as: their active membership's character,
@@ -4169,12 +4172,12 @@ impl Store {
         Ok(())
     }
 
-    async fn player_sheet(
+    async fn player_character_id(
         transaction: &mut Transaction<'_, Sqlite>,
         member: &PlayerAgent,
-    ) -> Result<(i64, String)> {
-        sqlx::query!(
-            "SELECT character.id, character.sheet FROM world_member AS member \
+    ) -> Result<i64> {
+        sqlx::query_scalar!(
+            "SELECT character.id FROM world_member AS member \
              JOIN player_character ON player_character.member_id = member.id \
              JOIN character ON character.id = player_character.character_id \
              WHERE member.id = ? AND member.world_id = ? AND member.user_id = ? \
@@ -4184,10 +4187,10 @@ impl Store {
             member.user_id,
             member.character_id,
             member.agent_id,
-        ).map(|row| (row.id, row.sheet,))
+        )
         .fetch_optional(&mut **transaction)
         .await
-        .context("resolving active Adventurer sheet")?
+        .context("resolving active Adventurer")?
         .context("active membership has no Adventurer")
     }
 
@@ -4221,23 +4224,6 @@ impl Store {
         Ok(())
     }
 
-    async fn store_sheet(
-        transaction: &mut Transaction<'_, Sqlite>,
-        character_id: i64,
-        sheet: &serde_json::Value,
-    ) -> Result<()> {
-        let sheet_json = serde_json::to_string(sheet).context("encoding Adventurer sheet")?;
-        sqlx::query!(
-            "UPDATE character SET sheet = ? WHERE id = ?",
-            sheet_json,
-            character_id,
-        )
-        .execute(&mut **transaction)
-        .await
-        .with_context(|| format!("storing Adventurer sheet for character {character_id}"))?;
-        Ok(())
-    }
-
     async fn insert_character(
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
@@ -4253,6 +4239,8 @@ impl Store {
         tool_id: i64,
         character: CharacterSeed<'_>,
     ) -> Result<i64> {
+        CharacterSheet::check(character.sheet)
+            .with_context(|| format!("the sheet of character {}", character.name))?;
         let sheet = Json(character.sheet);
         let gm_notes = Json(&character.notes.gm);
         let storyteller_notes = Json(&character.notes.storyteller);
