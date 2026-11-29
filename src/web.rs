@@ -2378,6 +2378,74 @@ mod tests {
         (world_id, chats)
     }
 
+    /// Starts the Chrome the browser checks share (scripts/browser_server.cjs), which closes when the returned
+    /// process's input is closed. Returns it with the address checks connect to.
+    async fn shared_browser() -> (tokio::process::Child, String) {
+        use tokio::io::AsyncBufReadExt;
+        let mut server = node_command("scripts/browser_server.cjs")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = tokio::io::BufReader::new(server.stdout.take().unwrap());
+        let address = output
+            .lines()
+            .next_line()
+            .await
+            .unwrap()
+            .expect("the shared browser printed no address");
+        (server, address)
+    }
+
+    /// Runs the browser checks of `scripts` in order; the first that fails ends the list with its output. Naming
+    /// scripts in CAIRNWORLD_BROWSER_ONLY (comma separated) runs just those.
+    async fn run_browser_scripts(scripts: &[&str], fixture: &str) -> Result<(), String> {
+        let only = std::env::var("CAIRNWORLD_BROWSER_ONLY").ok();
+        for &script in scripts.iter().filter(|script| {
+            only.as_ref()
+                .is_none_or(|only| only.split(',').any(|name| name == **script))
+        }) {
+            let started = std::time::Instant::now();
+            let output = node_command(&format!("scripts/{script}"))
+                .env("CAIRNWORLD_BROWSER_FIXTURE", fixture)
+                .output()
+                .await
+                .unwrap();
+            println!(
+                "{script}: {} in {:.1}s",
+                output.status,
+                started.elapsed().as_secs_f32()
+            );
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            if ["check_presence_chat.cjs", "check_chat_graph_scale.cjs"].contains(&script) {
+                println!("{stdout}");
+            }
+            if !output.status.success() {
+                return Err(format!(
+                    "{script}: {stdout}\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The hydration check once for each way a page can fail, with that failure injected.
+    async fn injected_browser_errors(fixture: &str) -> Vec<(&'static str, std::process::Output)> {
+        let run = |kind: &'static str| async move {
+            let output = node_command("scripts/check_hydration.cjs")
+                .env("CAIRNWORLD_BROWSER_FIXTURE", fixture)
+                .env("CAIRNWORLD_INJECT_BROWSER_ERROR", kind)
+                .output()
+                .await
+                .unwrap();
+            (kind, output)
+        };
+        let (exception, console, resource) =
+            tokio::join!(run("exception"), run("console"), run("resource"));
+        vec![exception, console, resource]
+    }
+
     /// Very long histories, only when CAIRNWORLD_GRAPH_SCALE_CHATS says how long, with a baseline to compare it with:
     /// for check_chat_graph_scale.cjs, which scrolls, jumps and makes chats in a browser at both sizes.
     async fn scale_histories(
@@ -3362,8 +3430,9 @@ mod tests {
             .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
+        let (mut chrome, chrome_address) = shared_browser().await;
         let fixture = serde_json::json!({
-            "base": base, "cookie": session_cookie(&store, owner.id).await,
+            "base": base, "cookie": session_cookie(&store, owner.id).await, "browser_endpoint": chrome_address,
             "viewer_id": viewer.id, "viewer_cookie": session_cookie(&store, viewer.id).await,
             "joiner_cookie": session_cookie(&store, joiner.id).await,
             "world_id": world_id, "chat_turn_id": chat_turn.id,
@@ -3397,72 +3466,57 @@ mod tests {
                 .await
                 .unwrap();
         });
-        for script in [
-            "check_hydration.cjs",
-            "check_player_chat.cjs",
-            "check_developer_mode.cjs",
-            "check_chat_graph.cjs",
-            "check_chat_graph_window.cjs",
-            "check_chat_graph_live.cjs",
-            "check_chat_graph_wide.cjs",
-            "check_inspector_races.cjs",
-            // Only when CAIRNWORLD_GRAPH_SCALE_CHATS builds the long history it measures.
-            "check_chat_graph_scale.cjs",
-            "check_history_scroll.cjs",
-            "check_world_detail.cjs",
-            "check_invitation_page.cjs",
-            "check_landing.cjs",
-            "check_generation_progress.cjs",
-            "check_presence_chat.cjs",
-            "check_failed_turn_chat.cjs",
-            "check_interrupt_chat.cjs",
-            "check_interrupt_server.cjs",
-            // Last: it stops the fixture's chat sockets for good.
-            "check_shutdown_chat.cjs",
-        ] {
-            if script == "check_chat_graph_scale.cjs"
-                && std::env::var("CAIRNWORLD_GRAPH_SCALE_CHATS").is_err()
-            {
-                continue;
-            }
-            // Naming scripts in CAIRNWORLD_BROWSER_ONLY (comma separated) runs just those.
-            if std::env::var("CAIRNWORLD_BROWSER_ONLY")
-                .is_ok_and(|only| !only.split(',').any(|name| name == script))
-            {
-                continue;
-            }
-            let started = std::time::Instant::now();
-            let output = node_command(&format!("scripts/{script}"))
-                .env("CAIRNWORLD_BROWSER_FIXTURE", &fixture)
-                .output()
+        // Alone and first: only when CAIRNWORLD_GRAPH_SCALE_CHATS builds the long histories, whose times it measures.
+        if std::env::var("CAIRNWORLD_GRAPH_SCALE_CHATS").is_ok() {
+            run_browser_scripts(&["check_chat_graph_scale.cjs"], &fixture)
                 .await
                 .unwrap();
-            println!(
-                "{script}: {} in {:.1}s",
-                output.status,
-                started.elapsed().as_secs_f32()
-            );
-            if ["check_presence_chat.cjs", "check_chat_graph_scale.cjs"].contains(&script) {
-                println!("{}", String::from_utf8_lossy(&output.stdout));
-            }
-            // The first failing script ends the run with its own error, not the rest of the suite's.
-            assert!(
-                output.status.success(),
-                "{script}: {}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
         }
-        let mut negatives = Vec::new();
-        for kind in ["exception", "console", "resource"] {
-            let output = node_command("scripts/check_hydration.cjs")
-                .env("CAIRNWORLD_BROWSER_FIXTURE", &fixture)
-                .env("CAIRNWORLD_INJECT_BROWSER_ERROR", kind)
-                .output()
-                .await
-                .unwrap();
-            negatives.push((kind, output));
-        }
+        // Any write anywhere makes every open graph and inspector read again, and checks count those reads, so only
+        // the checks that write nothing run beside the others.
+        let (in_turn, writing_nothing, negatives) = tokio::join!(
+            run_browser_scripts(
+                &[
+                    "check_developer_mode.cjs",
+                    "check_chat_graph.cjs",
+                    "check_chat_graph_window.cjs",
+                    "check_chat_graph_live.cjs",
+                    "check_chat_graph_wide.cjs",
+                    "check_inspector_races.cjs",
+                    "check_history_scroll.cjs",
+                    "check_world_detail.cjs",
+                    "check_invitation_page.cjs",
+                    "check_landing.cjs",
+                    "check_generation_progress.cjs",
+                ],
+                &fixture,
+            ),
+            run_browser_scripts(
+                &[
+                    "check_hydration.cjs",
+                    "check_player_chat.cjs",
+                    "check_interrupt_chat.cjs",
+                ],
+                &fixture,
+            ),
+            injected_browser_errors(&fixture),
+        );
+        in_turn.unwrap();
+        writing_nothing.unwrap();
+        // Alone: the presence check counts the queries the server makes, and the last stops its chat sockets.
+        run_browser_scripts(
+            &[
+                "check_presence_chat.cjs",
+                "check_failed_turn_chat.cjs",
+                "check_interrupt_server.cjs",
+                "check_shutdown_chat.cjs",
+            ],
+            &fixture,
+        )
+        .await
+        .unwrap();
+        drop(chrome.stdin.take());
+        assert!(chrome.wait().await.unwrap().success());
         shutdown.send(()).unwrap();
         server.await.unwrap();
         for (kind, output) in negatives {

@@ -3,7 +3,13 @@ const { chromium } = require("playwright-core");
 const { WebSocket, WebSocketServer } = require("ws");
 
 const fixture = JSON.parse(process.env.CAIRNWORLD_BROWSER_FIXTURE ?? "null");
-assert.ok(fixture, "Run npm run test:hydration: Rust supplies the real rendered pages and inspection routes");
+
+// How Chrome is started. Playwright finds the installed Google Chrome on any platform; CHROME selects a different
+// executable.
+function launchOptions() {
+  const chosen = process.env.CHROME ? { executablePath: process.env.CHROME } : { channel: "chrome" };
+  return { ...chosen, headless: true, args: ["--no-sandbox"] };
+}
 
 // `cookie` is the session the page acts as: the fixture's owner unless a check says otherwise (an empty one is
 // signed out).
@@ -91,6 +97,7 @@ function forwardWebSocket(errorServer, path, upstreamPath = path, cookie = fixtu
 }
 
 async function checkBrowser(server, check) {
+  assert.ok(fixture, "Run npm run test:hydration: Rust supplies the real rendered pages and inspection routes");
   const failures = [];
   let rejectFailure;
   const failure = new Promise((_, reject) => (rejectFailure = reject));
@@ -103,10 +110,10 @@ async function checkBrowser(server, check) {
   let browser;
   try {
     await Promise.race([new Promise(resolve => server.listen(0, "127.0.0.1", resolve)), failure]);
-    // Playwright finds the installed Google Chrome on any platform; CHROME
-    // selects a different executable.
-    const chosen = process.env.CHROME ? { executablePath: process.env.CHROME } : { channel: "chrome" };
-    browser = await chromium.launch({ ...chosen, headless: true, args: ["--no-sandbox"] });
+    // The run's shared Chrome (browser_server.cjs), or one of its own for a check run by itself. Closing a
+    // connected browser closes only what this check opened.
+    const shared = fixture.browser_endpoint;
+    browser = await (shared ? chromium.connect(shared) : chromium.launch(launchOptions()));
     const context = await browser.newContext();
     // Copy-to-clipboard buttons in Developer Mode need this to be readable
     // back for verification; harmless for checks that never touch it.
@@ -158,4 +165,4 @@ function releaseOnNavigation(tab, pending, release) {
   });
 }
 
-module.exports = { fixture, forward, forwardWebSocket, forwardWebSockets, checkBrowser, releaseOnNavigation };
+module.exports = { fixture, launchOptions, forward, forwardWebSocket, forwardWebSockets, checkBrowser, releaseOnNavigation };
