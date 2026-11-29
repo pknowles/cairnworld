@@ -102,7 +102,8 @@ impl Store {
             // Nothing is before this chat, so the window starts at the start of the path.
             rows.insert(0, HistoryRow::Start(self.chat_side(chat_id).await?));
         }
-        self.path_page(world_id, rows, earlier, later).await
+        self.path_page(world_id, rows, earlier, later, Some(chat_id))
+            .await
     }
 
     /// The page one end of a window asked for. The cursor came from the browser, so the viewer's access
@@ -132,26 +133,28 @@ impl Store {
                     exit,
                 };
                 let (rows, later) = self.read_later(at, bounds, limit).await?;
-                self.path_page(world_id, rows, None, later).await
+                self.path_page(world_id, rows, None, later, None).await
             }
             PathWay::Earlier => {
                 let (rows, earlier) = self
                     .read_earlier(cursor.chat_id, cursor.position, bounds, limit)
                     .await?;
-                self.path_page(world_id, rows, earlier, None).await
+                self.path_page(world_id, rows, earlier, None, None).await
             }
         }
     }
 
-    /// A page of the path with the agents of every chat its rows name, entries and crossings alike.
+    /// A page of the path with the agents of every chat its rows name, entries and crossings alike, and of
+    /// `opened`, the chat a window was opened for, which an empty chat leaves out of every row.
     async fn path_page(
         &self,
         world_id: i64,
         rows: Vec<HistoryRow>,
         earlier: Option<HistoryCursor>,
         later: Option<HistoryCursor>,
+        opened: Option<i64>,
     ) -> Result<HistoryPage> {
-        let mut chat_ids = Vec::new();
+        let mut chat_ids: Vec<i64> = opened.into_iter().collect();
         for row in &rows {
             match row {
                 HistoryRow::Entry { chat_id, .. } => chat_ids.push(*chat_id),
@@ -826,6 +829,23 @@ mod tests {
                 format!("cross {source}->{crowd} [Successor {with_player}]"),
                 format!("{crowd}:c0"),
             ]
+        );
+    }
+
+    /// The page that opens a chat's history names the chat it was opened for, so its heading can say which chat and
+    /// group it is, even when the chat has nothing to show: an empty chat that continues another.
+    #[tokio::test]
+    async fn the_page_that_opens_an_empty_chat_with_a_source_names_that_chat() {
+        let f = Fixture::new("path-empty-opened").await;
+        let source = f.chat("source", &[], &["s0"], &[f.player]).await;
+        let cut = f.end_of(source).await;
+        let blank = f.chat("blank", &[(source, cut)], &[], &[f.player]).await;
+
+        let page = f.open(blank, None, 50).await.unwrap();
+        assert!(
+            page.agents.iter().any(|agent| agent.chat_id == blank),
+            "the agents named do not include chat {blank}: {:?}",
+            page.agents
         );
     }
 
