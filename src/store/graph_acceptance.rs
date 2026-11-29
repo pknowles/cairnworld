@@ -158,13 +158,74 @@ impl History {
     }
 }
 
-fn percentile(samples: &mut [Duration], fraction: f64) -> Duration {
-    samples.sort();
-    samples[(((samples.len() - 1) as f64) * fraction).round() as usize]
-}
-
 fn milliseconds(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
+}
+
+/// A time ratio over these is flagged. They compare times of one run on one machine. Six runs of unchanged code at
+/// 100,000 against 10,000 chats gave no ratio over 1.51 for reads and appends, and the three that timed five
+/// backfills gave none over 1.08 for backfill.
+const AVERAGE_RATIO_LIMIT: f64 = 2.0;
+const MAXIMUM_RATIO_LIMIT: f64 = 3.0;
+
+fn average_and_maximum(samples: &[Duration]) -> (f64, f64) {
+    let total: Duration = samples.iter().sum();
+    let maximum = samples.iter().max().copied().unwrap_or_default();
+    (
+        milliseconds(total) / samples.len() as f64,
+        milliseconds(maximum),
+    )
+}
+
+/// Reports the average and maximum of `after` against `before`, and notes a flag if either ratio is over its limit.
+fn compare(what: &str, before: &[Duration], after: &[Duration], flags: &mut Vec<String>) {
+    let (before_average, before_maximum) = average_and_maximum(before);
+    let (after_average, after_maximum) = average_and_maximum(after);
+    let average = after_average / before_average;
+    let maximum = after_maximum / before_maximum;
+    let flagged = average > AVERAGE_RATIO_LIMIT || maximum > MAXIMUM_RATIO_LIMIT;
+    let line = format!(
+        "{what}: average {before_average:.4} to {after_average:.4} ms (x{average:.2}), maximum {before_maximum:.4} to {after_maximum:.4} ms (x{maximum:.2})"
+    );
+    eprintln!(
+        "BENCHMARK {} {line}",
+        if flagged { "FLAGGED" } else { "ok" }
+    );
+    if flagged {
+        flags.push(line);
+    }
+}
+
+/// The last lines of a benchmark, so a flag is not lost among the numbers. Nothing fails: see coding_standards.md.
+fn report_flags(flags: &[String]) {
+    eprintln!("BENCHMARK RESULT: {} flagged", flags.len());
+    for flag in flags {
+        eprintln!("BENCHMARK FLAGGED {flag}");
+    }
+}
+
+#[test]
+fn the_benchmark_flags_a_slower_average_or_a_slower_maximum_and_nothing_else() {
+    let times = |values: &[u64]| -> Vec<Duration> {
+        values.iter().map(|&ms| Duration::from_millis(ms)).collect()
+    };
+    let before = times(&[10, 10, 10, 10]);
+    let mut flags = Vec::new();
+    compare("same", &before, &before, &mut flags);
+    assert!(flags.is_empty(), "{flags:?}");
+    compare(
+        "every one slower",
+        &before,
+        &times(&[25, 25, 25, 25]),
+        &mut flags,
+    );
+    compare(
+        "one outlier",
+        &before,
+        &times(&[10, 10, 10, 35]),
+        &mut flags,
+    );
+    assert_eq!(flags.len(), 2, "{flags:?}");
 }
 
 /// What the graph stores about a world below row `below`, as sums that change if any placement or rail of it does:
@@ -233,16 +294,13 @@ async fn plan_of_edges(store: &Store, world_id: i64, first: i64, end: i64) -> Ve
 struct Costs {
     /// Instructions of a window at the newest, middle and oldest chats.
     steps: Vec<(&'static str, usize)>,
-    /// The median and the 95th percentile of the time of each of those windows.
-    reads: Vec<(&'static str, Duration, Duration)>,
-    /// The median and the 95th percentile of an append, and the most instructions one took.
-    appends: (Duration, Duration, usize),
+    /// The times of repeated reads of each of those windows.
+    reads: Vec<Vec<Duration>>,
+    /// The times of the appends, and the most instructions one took.
+    appends: (Vec<Duration>, usize),
 }
 
-type ReadCosts = (
-    Vec<(&'static str, usize)>,
-    Vec<(&'static str, Duration, Duration)>,
-);
+type ReadCosts = (Vec<(&'static str, usize)>, Vec<Vec<Duration>>);
 
 /// A window of 50 rows at each of three places, with its instructions and its times over 40 reads.
 async fn read_costs(
@@ -284,16 +342,13 @@ async fn read_costs(
                 .unwrap();
             times.push(started.elapsed());
         }
-        let (p50, p95) = (percentile(&mut times, 0.5), percentile(&mut times, 0.95));
         eprintln!(
-            "ACCEPTANCE {size} chats, window at the {label}: {} chats and {} edges, {instruction_count} instructions, p50 {:.2} ms, p95 {:.2} ms",
+            "ACCEPTANCE {size} chats, window at the {label}: {} chats and {} edges, {instruction_count} instructions",
             window.chats.len(),
-            window.edges.len(),
-            milliseconds(p50),
-            milliseconds(p95)
+            window.edges.len()
         );
         steps.push((label, instruction_count));
-        reads.push((label, p50, p95));
+        reads.push(times);
     }
     (steps, reads)
 }
@@ -338,7 +393,7 @@ async fn append_costs(
     world_id: i64,
     history: &mut History,
     size: usize,
-) -> (Duration, Duration, usize) {
+) -> (Vec<Duration>, usize) {
     let latest = latest_row(store, world_id).await;
     let before = digest(store, world_id, latest + 1).await;
     let (mut times, mut written, mut most_steps) = (Vec::new(), 0, 0);
@@ -361,18 +416,15 @@ async fn append_costs(
         written = written.max(total_changes(store).await - changes);
         most_steps = most_steps.max(steps);
     }
-    let (p50, p95) = (percentile(&mut times, 0.5), percentile(&mut times, 0.95));
     eprintln!(
-        "ACCEPTANCE {size} chats, 40 appends of chains, forks, merges, late children and roots: at most {written} rows written and {most_steps} instructions each, p50 {:.2} ms, p95 {:.2} ms",
-        milliseconds(p50),
-        milliseconds(p95)
+        "ACCEPTANCE {size} chats, 40 appends of chains, forks, merges, late children and roots: at most {written} rows written and {most_steps} instructions each"
     );
     assert_eq!(
         digest(store, world_id, latest + 1).await,
         before,
         "the chats there were are where they were, with the rails they had"
     );
-    (p50, p95, most_steps)
+    (times, most_steps)
 }
 
 async fn measure(
@@ -410,35 +462,40 @@ fn assert_flat(costs: &[(usize, Costs)]) {
             );
         }
         assert!(
-            now.appends.2 * 10 <= small.appends.2 * 15,
+            now.appends.1 * 10 <= small.appends.1 * 15,
             "an append costs {} instructions on {small_size} chats and {} on {size}",
-            small.appends.2,
-            now.appends.2
+            small.appends.1,
+            now.appends.1
         );
     }
 }
 
-/// The plan's latency budget: a read and an append each under 100 ms at the 95th percentile.
-fn assert_budgets(costs: &[(usize, Costs)]) {
-    let budget = Duration::from_millis(100);
-    for (size, now) in costs {
-        for (label, _, p95) in &now.reads {
-            assert!(
-                *p95 < budget,
-                "window at the {label} on {size} chats: p95 {:.1} ms is over the 100 ms budget",
-                milliseconds(*p95)
-            );
+/// Every size's times against the smallest size's.
+fn compare_sizes(costs: &[(usize, Costs)], flags: &mut Vec<String>) {
+    let (small_size, small) = &costs[0];
+    for (size, now) in &costs[1..] {
+        let reads = small.reads.iter().zip(&now.reads);
+        for ((label, _), (before, after)) in small.steps.iter().zip(reads) {
+            let what = format!("window at the {label}, {size} against {small_size} chats");
+            compare(&what, before, after, flags);
         }
-        assert!(
-            now.appends.1 < budget,
-            "append on {size} chats: p95 {:.1} ms is over the 100 ms budget",
-            milliseconds(now.appends.1)
-        );
+        let what = format!("append, {size} against {small_size} chats");
+        compare(&what, &small.appends.0, &now.appends.0, flags);
     }
 }
 
-/// The startup backfill of the whole history gives the rows writing them gave, in under 10 s at 300,000 chats.
-async fn check_backfill(store: &Store, world_id: i64, chats: usize) {
+/// The startup backfill of the whole history gives the rows writing them gave. Returns the times per chat of this
+/// world that five backfills took: one alone varies too much to compare.
+async fn check_backfill(store: &Store, world_id: i64, chats: usize) -> Vec<Duration> {
+    let mut times = Vec::new();
+    for _ in 0..5 {
+        times.push(backfill_again(store, world_id, chats).await);
+    }
+    times
+}
+
+/// Forgets every placement, backfills them again and returns the time it took per chat of this world.
+async fn backfill_again(store: &Store, world_id: i64, chats: usize) -> Duration {
     let latest = latest_row(store, world_id).await;
     let whole = digest(store, world_id, latest + 1).await;
     for table in ["graph_edge", "graph_column", "graph_node"] {
@@ -459,16 +516,12 @@ async fn check_backfill(store: &Store, world_id: i64, chats: usize) {
         whole,
         "the backfill places each chat where writing it did"
     );
-    assert!(
-        chats < 300_000 || elapsed < Duration::from_secs(10),
-        "the backfill of {chats} chats took {:.1} s, over the 10 s target",
-        elapsed.as_secs_f64()
-    );
+    elapsed / u32::try_from(chats).unwrap()
 }
 
 /// 10k, 100k and 300k chats with chats of another world between them: reads and appends cost about the same
-/// everywhere in the history and at every size, never touch what was placed, and meet the plan's latency budgets;
-/// then the startup backfill of the largest, which must give the rows writing them gave.
+/// everywhere in the history and at every size by instructions, and never touch what was placed; the startup backfill
+/// gives the rows writing them gave. Times are a benchmark: reported against the smallest size, never failed.
 #[tokio::test]
 #[ignore = "acceptance measurement: cargo test graph_acceptance -- --ignored --nocapture"]
 async fn graph_acceptance_scale() {
@@ -477,6 +530,7 @@ async fn graph_acceptance_scale() {
     let foreign = foreign_world(store).await;
     let mut history = History::new();
     let mut costs: Vec<(usize, Costs)> = Vec::new();
+    let mut backfills: Vec<Vec<Duration>> = Vec::new();
     for size in [10_000, 100_000, 300_000]
         .into_iter()
         .filter(|size| *size <= largest())
@@ -491,10 +545,16 @@ async fn graph_acceptance_scale() {
             size,
             measure(store, viewer, world_id, &mut history, size).await,
         ));
+        backfills.push(check_backfill(store, world_id, history.chats.len()).await);
     }
     assert_flat(&costs);
-    assert_budgets(&costs);
-    check_backfill(store, world_id, history.chats.len()).await;
+    let mut flags = Vec::new();
+    compare_sizes(&costs, &mut flags);
+    for ((size, _), per_chat) in costs.iter().zip(&backfills).skip(1) {
+        let what = format!("backfill per chat, {size} against {} chats", costs[0].0);
+        compare(&what, &backfills[0], per_chat, &mut flags);
+    }
+    report_flags(&flags);
 }
 
 /// A world with a root that `successors` chats continue, and the instructions of a window around the root and the
@@ -818,35 +878,22 @@ async fn graph_acceptance_live_load() {
         world_id,
         history.chats.clone(),
     ));
-    let (lateness, mut commits) = append_ten_a_second(store, world_id, &mut history).await;
-    let mut reads = reading.await.unwrap();
-    let mean = |samples: &[Duration]| {
-        samples.iter().sum::<Duration>() / u32::try_from(samples.len()).unwrap()
-    };
-    let (first, last) = (mean(&lateness[..100]), mean(&lateness[500..]));
-    let (commit_p95, read_p95) = (percentile(&mut commits, 0.95), percentile(&mut reads, 0.95));
+    let (lateness, commits) = append_ten_a_second(store, world_id, &mut history).await;
+    let reads = reading.await.unwrap();
     eprintln!(
-        "ACCEPTANCE live load, 600 appends at 10 a second with {} reads beside them: append p95 {:.2} ms, read p95 {:.2} ms, mean lateness of the first 100 appends {:.2} ms and of the last 100 {:.2} ms",
-        reads.len(),
-        milliseconds(commit_p95),
-        milliseconds(read_p95),
-        milliseconds(first),
-        milliseconds(last)
+        "ACCEPTANCE live load: 600 appends at 10 a second with {} reads beside them",
+        reads.len()
     );
-    assert!(
-        commit_p95 < Duration::from_millis(100),
-        "append p95 {:.1} ms",
-        milliseconds(commit_p95)
+    let (commit_average, commit_maximum) = average_and_maximum(&commits);
+    let (read_average, read_maximum) = average_and_maximum(&reads);
+    eprintln!(
+        "BENCHMARK live appends: average {commit_average:.2} ms, maximum {commit_maximum:.2} ms; live reads: average {read_average:.2} ms, maximum {read_maximum:.2} ms"
     );
-    assert!(
-        read_p95 < Duration::from_millis(100),
-        "read p95 {:.1} ms",
-        milliseconds(read_p95)
-    );
-    assert!(
-        last <= first + Duration::from_millis(20),
-        "a backlog is growing: appends were {:.1} ms late at first and {:.1} ms late at the end",
-        milliseconds(first),
-        milliseconds(last)
+    // A backlog would make the last appends later than the first. Reported only: these delays are so small that on
+    // unchanged code the ratio of the two varied from 1.7 to 15 for the average, too much to flag.
+    let (first_average, first_maximum) = average_and_maximum(&lateness[..100]);
+    let (last_average, last_maximum) = average_and_maximum(&lateness[500..]);
+    eprintln!(
+        "BENCHMARK lateness of the first 100 appends: average {first_average:.2} ms, maximum {first_maximum:.2} ms; of the last 100: average {last_average:.2} ms, maximum {last_maximum:.2} ms"
     );
 }

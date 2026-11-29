@@ -378,7 +378,9 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `target/tmp/chat-graph.png`. The drawing sits in its own box (`data-chat-graph-lanes`, at most 60% of the row, scrolling sideways), so a wider graph never squeezes the labels; `scripts/check_chat_graph_wide.cjs` (a chat with 40 children, at 375, 800 and 1280 px) checks label width, dots level with labels, the far lanes reachable and clicking. The three graph checks assert the graph makes no `/inspect/agents` request (and that the
   Agents tab makes one, so the count can see it). Beyond the routine suite: `store/graph_acceptance.rs` (ignored tests
   at 10k to 300k chats per world: window and append instruction counts and rows written, the query plan, capped degree,
-  large world ids, live load, backfill; `GRAPH_ACCEPTANCE_MAX`) and `scripts/check_chat_graph_scale.cjs` (opt-in with
+  large world ids, live load, backfill; `GRAPH_ACCEPTANCE_MAX`. Their times are a benchmark that never fails: `compare`
+  prints average and maximum against the smallest size and flags a ratio over `AVERAGE_RATIO_LIMIT` or
+  `MAXIMUM_RATIO_LIMIT`, `report_flags` lists the flags last, and live load is reported only) and `scripts/check_chat_graph_scale.cjs` (opt-in with
   `CAIRNWORLD_GRAPH_SCALE_CHATS`: the hydrated graph on that many chats: bottom-follow latency, a hundred windows each way,
   DOM and heap plateau, appends while reading deep, links, no agent-list reads, and at most one update in ten of each kind
   containing a browser task over 50 ms, since a busy machine stalls the browser now and then; the numbers go to
