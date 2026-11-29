@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO graph_column (world_id, column_no, last_row) VALUES (?, ?, ?)                  ON CONFLICT (world_id, column_no) DO UPDATE SET last_row = excluded.last_row",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "287e6464719b811bf9dc20542f3e67d50e3e5a573d82e5c7394490106aaa690b"
+}

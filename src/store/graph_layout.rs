@@ -2,14 +2,27 @@
 //! moved (design.md's "Developer navigation"; `chat_graph_geometry` is the rule). The tables are derived from
 //! `chat` and `chat_source`, which stay the record of the graph.
 
+use std::collections::HashMap;
+
 use anyhow::{Context, Result, bail};
 use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use super::Store;
-use cairnworld::chat_graph_geometry::{Spot, place};
+use cairnworld::chat_graph_geometry::{Placement, Spot, place, place_in_own_columns};
 
 /// How many chats one transaction of the startup backfill positions.
 const BACKFILL_BATCH: i64 = 500;
+
+/// The columns whose latest used row differs between `before` and `after`, in column order.
+fn changed_columns(before: &HashMap<usize, i64>, after: &HashMap<usize, i64>) -> Vec<(usize, i64)> {
+    let mut changed: Vec<(usize, i64)> = after
+        .iter()
+        .filter(|(column, last)| before.get(column) != Some(last))
+        .map(|(column, last)| (*column, *last))
+        .collect();
+    changed.sort_unstable();
+    changed
+}
 
 /// A source of the chat being placed, and where it is.
 struct SourcePlace {
@@ -41,21 +54,76 @@ impl Store {
         .await
         .with_context(|| format!("finding the next graph row of world {world_id}"))?;
         let sources = Self::source_places(transaction, chat_id).await?;
-        let before = sqlx::query_scalar!(
-            "SELECT last_row FROM graph_column WHERE world_id = ? ORDER BY column_no",
+        let spots: Vec<Spot> = sources.iter().map(|source| source.spot).collect();
+        let (placement, changed) =
+            Self::place_among_columns(transaction, world_id, row, &spots).await?;
+
+        Self::write_node(transaction, chat_id, world_id, row, placement.column).await?;
+        Self::write_columns(transaction, world_id, &changed).await?;
+        Self::write_edges(transaction, chat_id, &sources, &placement.rails).await
+    }
+
+    /// The placement of a chat at `row` and the columns whose latest used row it changed. A chat that continues
+    /// each of its sources in the source's own column, which is nearly every chat, needs only those columns, so
+    /// only they are read: the cost does not grow with the columns an old fan left behind. Any other chat looks
+    /// for the leftmost clear column and so reads them all.
+    async fn place_among_columns(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+        row: i64,
+        spots: &[Spot],
+    ) -> Result<(Placement, Vec<(usize, i64)>)> {
+        let wanted: Vec<usize> = spots.iter().map(|spot| spot.column).chain([0]).collect();
+        let before = Self::columns_named(transaction, world_id, &wanted).await?;
+        let mut known = before.clone();
+        if let Some(placement) = place_in_own_columns(&mut known, row, spots) {
+            return Ok((placement, changed_columns(&before, &known)));
+        }
+        let before = Self::all_columns(transaction, world_id).await?;
+        let mut last_rows: Vec<i64> = (0..before.len()).map(|column| before[&column]).collect();
+        let placement = place(&mut last_rows, row, spots);
+        let after: HashMap<usize, i64> = last_rows.into_iter().enumerate().collect();
+        Ok((placement, changed_columns(&before, &after)))
+    }
+
+    /// The latest used row of the world's columns `wanted`, found by key (the CROSS JOIN keeps the wanted columns
+    /// first, as the plan test checks); a column that does not exist is not in the answer.
+    async fn columns_named(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+        wanted: &[usize],
+    ) -> Result<HashMap<usize, i64>> {
+        let wanted = serde_json::to_string(wanted).context("listing the graph columns wanted")?;
+        let columns = sqlx::query!(
+            "SELECT graph_column.column_no AS \"column_no!: i64\", graph_column.last_row AS \"last_row!: i64\"              FROM json_each(?2) AS wanted              CROSS JOIN graph_column ON graph_column.world_id = ?1 AND graph_column.column_no = wanted.value",
+            world_id,
+            wanted,
+        )
+        .fetch_all(&mut **transaction)
+        .await
+        .with_context(|| format!("reading graph columns of world {world_id}"))?;
+        columns
+            .into_iter()
+            .map(|column| Ok((usize::try_from(column.column_no)?, column.last_row)))
+            .collect()
+    }
+
+    /// The latest used row of every column of the world.
+    async fn all_columns(
+        transaction: &mut Transaction<'_, Sqlite>,
+        world_id: i64,
+    ) -> Result<HashMap<usize, i64>> {
+        let columns = sqlx::query!(
+            "SELECT column_no AS \"column_no!: i64\", last_row AS \"last_row!: i64\" FROM graph_column              WHERE world_id = ?",
             world_id,
         )
         .fetch_all(&mut **transaction)
         .await
         .with_context(|| format!("reading the graph columns of world {world_id}"))?;
-
-        let mut last_rows = before.clone();
-        let spots: Vec<Spot> = sources.iter().map(|source| source.spot).collect();
-        let placement = place(&mut last_rows, row, &spots);
-
-        Self::write_node(transaction, chat_id, world_id, row, placement.column).await?;
-        Self::write_columns(transaction, world_id, &before, &last_rows).await?;
-        Self::write_edges(transaction, chat_id, &sources, &placement.rails).await
+        columns
+            .into_iter()
+            .map(|column| Ok((usize::try_from(column.column_no)?, column.last_row)))
+            .collect()
     }
 
     /// Where each source of `chat_id` is, in the sources' order. A source that is not in the graph is an error.
@@ -120,17 +188,12 @@ impl Store {
     async fn write_columns(
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
-        before: &[i64],
-        after: &[i64],
+        changed: &[(usize, i64)],
     ) -> Result<()> {
-        for (index, last_row) in after.iter().enumerate() {
-            if before.get(index) == Some(last_row) {
-                continue;
-            }
-            let index = i64::try_from(index).context("a graph column fits in i64")?;
+        for (index, last_row) in changed {
+            let index = i64::try_from(*index).context("a graph column fits in i64")?;
             sqlx::query!(
-                "INSERT INTO graph_column (world_id, column_no, last_row) VALUES (?, ?, ?) \
-                 ON CONFLICT (world_id, column_no) DO UPDATE SET last_row = excluded.last_row",
+                "INSERT INTO graph_column (world_id, column_no, last_row) VALUES (?, ?, ?)                  ON CONFLICT (world_id, column_no) DO UPDATE SET last_row = excluded.last_row",
                 world_id,
                 index,
                 last_row,
@@ -208,8 +271,8 @@ impl Store {
 mod tests {
     use super::*;
     use crate::inspection::{ChatGraphWindow, ChatGraphWindowRequest};
-    use crate::store::add_test_chat;
     use crate::store::graph_fixtures::{chain, foreign_world, instructions, world};
+    use crate::store::{add_test_chat, add_test_group};
 
     type Nodes = Vec<(i64, i64, i64, i64)>;
 
@@ -668,5 +731,35 @@ mod tests {
                 "{label}: {short_steps} instructions on 300 chats and {long_steps} on 3000"
             );
         }
+    }
+
+    /// What adding a chat that continues the newest costs, after `fan` children of one chat were made: a fan keeps
+    /// one column per child, so the world has that many columns that the new chat has nothing to do with.
+    async fn continuation_cost_after_a_fan(name: &str, fan: usize) -> usize {
+        let world = world(name).await;
+        let (store, world_id) = (&world.store, world.installed.world_id);
+        // Chats without characters, so that only the graph's writer is measured.
+        let chat = async |name: &str, sources: &[(i64, i64)]| {
+            add_test_group(store, world_id, name, &[], sources).await.1
+        };
+        let root = chat("root", &[]).await;
+        let mut newest = root;
+        for number in 0..fan {
+            newest = chat(&format!("child {number}"), &[(root, 0)]).await;
+        }
+        let (_, steps) = instructions(store, chat("straight on", &[(newest, 0)])).await;
+        steps
+    }
+
+    /// Scalability by counting: a chat that continues the newest, in its own column, reads and writes nothing about
+    /// the other columns, however many an old fan left behind.
+    #[tokio::test]
+    async fn a_straight_continuation_costs_the_same_after_a_wide_history_as_after_a_narrow_one() {
+        let narrow = continuation_cost_after_a_fan("fan-narrow", 3).await;
+        let wide = continuation_cost_after_a_fan("fan-wide", 300).await;
+        assert!(
+            wide * 10 <= narrow * 13,
+            "{narrow} instructions after a fan of 3 and {wide} after a fan of 300"
+        );
     }
 }

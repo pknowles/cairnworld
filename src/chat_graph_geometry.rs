@@ -4,6 +4,8 @@
 //! rail, a column that nothing else uses between the source's row and the chat's row. Only the plain data lives
 //! here: the database keeps the result and the browser draws it.
 
+use std::collections::HashMap;
+
 use crate::inspection::{ChatGraphWindow, WindowChat};
 
 /// Where a source chat is.
@@ -49,6 +51,36 @@ pub fn place(last_rows: &mut Vec<i64>, row: i64, sources: &[Spot]) -> Placement 
         0
     });
     Placement { column, rails }
+}
+
+/// [`place`] for the common case, which needs only a few columns: every rail is its source's own column, and a chat
+/// with no source takes column 0. `known` holds the latest used row of the columns the answer can need, which are
+/// the sources' columns and column 0, and nothing else; a column that is not in it does not exist. Returns the
+/// placement exactly as `place` would, with `known` updated, or `None`, leaving `known` as it was, when the rule
+/// would look at any other column: the caller then has to read every column and call `place`.
+pub fn place_in_own_columns(
+    known: &mut HashMap<usize, i64>,
+    row: i64,
+    sources: &[Spot],
+) -> Option<Placement> {
+    let mut rows = known.clone();
+    let mut rails = Vec::with_capacity(sources.len());
+    for source in sources {
+        if rows
+            .get(&source.column)
+            .is_none_or(|&last| last > source.row)
+        {
+            return None;
+        }
+        rows.insert(source.column, row);
+        rails.push(source.column);
+    }
+    let column = rails.first().copied().unwrap_or(0);
+    if sources.is_empty() {
+        rows.insert(0, row);
+    }
+    *known = rows;
+    Some(Placement { column, rails })
 }
 
 /// A point of an edge's route, in columns across and rows down; a chat's dot is at its row and column.
@@ -652,6 +684,70 @@ mod tests {
                 .zip(&after)
                 .all(|(old, new)| old.key != new.key && old.path == new.path),
             "the same line, in another group, has other keys"
+        );
+    }
+
+    /// The narrow rule answers exactly as the full rule does whenever it answers, and does answer for most chats of
+    /// a graph that mostly continues single chats.
+    #[test]
+    fn placing_in_the_sources_own_columns_agrees_with_placing_among_all_columns() {
+        let mut seed = 12345u64;
+        let mut next = |bound: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) as usize) % bound
+        };
+        let mut last_rows: Vec<i64> = Vec::new();
+        let mut spots: Vec<Spot> = Vec::new();
+        let mut answered = 0;
+        for row in 0..3000i64 {
+            let count = if spots.is_empty() {
+                0
+            } else {
+                [0, 1, 1, 1, 1, 2, 3][next(7)]
+            };
+            let at: Vec<Spot> = (0..count)
+                .map(|_| {
+                    // Mostly the newest chat, as a history mostly is; sometimes one of the last forty.
+                    let back = if next(10) < 7 {
+                        0
+                    } else {
+                        next(spots.len().min(40))
+                    };
+                    spots[spots.len() - 1 - back]
+                })
+                .collect();
+            let mut known: HashMap<usize, i64> = at
+                .iter()
+                .map(|source| source.column)
+                .chain([0])
+                .filter_map(|column| last_rows.get(column).map(|&last| (column, last)))
+                .collect();
+            let before = known.clone();
+            let narrow = place_in_own_columns(&mut known, row, &at);
+            let full = place(&mut last_rows, row, &at);
+            match narrow {
+                Some(narrow) => {
+                    answered += 1;
+                    assert_eq!(narrow, full, "row {row}");
+                    for (column, last) in &known {
+                        assert_eq!(last_rows[*column], *last, "row {row} column {column}");
+                    }
+                }
+                None => assert_eq!(
+                    known, before,
+                    "an answer of none leaves the columns as they were"
+                ),
+            }
+            spots.push(Spot {
+                row,
+                column: full.column,
+            });
+        }
+        assert!(
+            answered > 1500,
+            "the narrow rule answered {answered} of 3000"
         );
     }
 }
