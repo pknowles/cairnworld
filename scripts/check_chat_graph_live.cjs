@@ -143,11 +143,11 @@ checkBrowser(server, async (tab, port) => {
   await slow.goto(`${base}?inspect=chats`);
   await slow.locator("[data-chat-graph]").waitFor();
   await slow.waitForFunction(() => window.__inspectMessages.length > 0);
-  await slow.waitForFunction(() => document.querySelector("aside").scrollHeight > document.querySelector("aside").clientHeight);
+  await slow.waitForFunction(() => document.querySelector("[data-chat-graph-scroll]").scrollHeight > document.querySelector("[data-chat-graph-scroll]").clientHeight);
   // Past the held-back frames of both reads: a result is looked at only once nothing is left to happen.
   for (let frame = 0; frame < 3; frame++) await slow.evaluate(() => new Promise(requestAnimationFrame));
   assert.ok(windowReads >= 1);
-  assert.ok(await slow.evaluate(() => { const pane = document.querySelector("aside"); return pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 24; }), "the graph is at the bottom after an update landed before its opening scroll");
+  assert.ok(await slow.evaluate(() => { const pane = document.querySelector("[data-chat-graph-scroll]"); return pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 24; }), "the graph is at the bottom after an update landed before its opening scroll");
   await slow.close();
 
   // 6. A chat a link names that is not in the graph stays said when the window is read again: the read the graph

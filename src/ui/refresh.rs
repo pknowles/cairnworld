@@ -133,12 +133,28 @@ pub(super) fn scroll_to_bottom(root: NodeRef<leptos::html::Div>, done: impl FnOn
     });
 }
 
-fn pane_of(root: NodeRef<leptos::html::Div>) -> Option<web_sys::Element> {
+/// What scrolls the view: the nearest element around it marked `data-scrollport`, which may be the view itself.
+pub(super) fn pane_of(root: NodeRef<leptos::html::Div>) -> Option<web_sys::Element> {
     root.try_get_untracked()
         .flatten()
-        .and_then(|root| root.closest("aside").ok().flatten())
+        .and_then(|root| root.closest("[data-scrollport]").ok().flatten())
 }
 
 fn is_at_bottom(pane: &web_sys::Element) -> bool {
-    pane.scroll_height() - pane.scroll_top() - pane.client_height() <= 24
+    shows_bottom(pane, pane.client_height())
+}
+
+/// Whether a view `height` pixels high, scrolled as `pane` is, shows the pane's bottom.
+fn shows_bottom(pane: &web_sys::Element, height: i32) -> bool {
+    pane.scroll_height() - pane.scroll_top() - height <= 24
+}
+
+/// A view that gets shorter keeps its top where it is, which takes a reader at the bottom away from it: puts the
+/// pane the view is in back at its bottom if it showed it while it was `previous` pixels high.
+pub(super) fn keep_at_bottom(root: NodeRef<leptos::html::Div>, previous: i32) {
+    if let Some(pane) = pane_of(root)
+        && shows_bottom(&pane, previous)
+    {
+        pane.set_scroll_top(pane.scroll_height());
+    }
 }

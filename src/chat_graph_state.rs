@@ -1,8 +1,9 @@
 //! What Developer Mode's chat graph has loaded: a window of consecutive rows of the world's graph (positions are
 //! fixed on the server, so the same chat is in the same row and column in every window), the one request on its
-//! way, and which request scrolling, a change or a link makes next. Plain data with no browser or reactive types,
-//! so the rules can be tested on the host; `ui::chat_graph` only calls it. Every operation reads one window of at
-//! most [`WINDOW_ROWS`] rows, so its work does not grow with the history or with how far it was scrolled.
+//! way, and which request scrolling, a change, a resize or a link makes next. Plain data with no browser or reactive
+//! types, so the rules can be tested on the host; `ui::chat_graph` only calls it. Every operation reads one window
+//! whose size follows the height of the view ([`window_rows`]), so its work does not grow with the history or with
+//! how far it was scrolled.
 
 use crate::inspection::{ChatGraphWindow, ChatGraphWindowRequest, Participants, WindowChat};
 
@@ -14,10 +15,21 @@ pub struct GraphAnchor {
     pub offset: i32,
 }
 
-/// How many rows scrolling to an edge adds, and how many the graph opens with.
+/// How many rows scrolling to an edge adds.
 pub const PAGE_ROWS: i64 = 50;
-/// The most rows held: the viewport and two pages each side. A page added at one edge drops as many at the other.
-pub const WINDOW_ROWS: i64 = 150;
+/// The height of a chat's row, in CSS pixels.
+const ROW_PIXELS: i64 = 24;
+/// The most rows a window holds, which is the most the server gives.
+const MOST_ROWS: i64 = 1000;
+
+/// How many rows the window holds in a view `view_height` pixels high: two pages more than are visible, and at least
+/// twice as many as are visible, so that a window around the first chat on screen fills the view below it. A page
+/// added at one edge of a full window drops as many at the other.
+pub fn window_rows(view_height: i32) -> i64 {
+    // One more for a row only partly visible.
+    let visible = (i64::from(view_height.max(0)) + ROW_PIXELS - 1) / ROW_PIXELS + 1;
+    (visible + 2 * PAGE_ROWS).max(2 * visible).min(MOST_ROWS)
+}
 
 /// A group's colour, the same wherever the group appears: its lines and its junction blocks. Spread by multiplying by a number coprime with 360, so neighbouring ids differ.
 pub fn group_color(group_id: i64) -> String {
@@ -82,26 +94,42 @@ impl Ask {
 }
 
 /// The window the graph shows and the request on its way.
-#[derive(Default)]
 pub struct ChatGraphState {
     pub window: Option<ChatGraphWindow>,
+    /// How many rows a window holds in the view as it is now.
+    size: i64,
     /// The request on its way, by the number it was given.
     in_flight: Option<u64>,
     issued: u64,
 }
 
+impl Default for ChatGraphState {
+    /// Nothing loaded, and sized for a view not yet measured.
+    fn default() -> Self {
+        Self {
+            window: None,
+            size: window_rows(0),
+            in_flight: None,
+            issued: 0,
+        }
+    }
+}
+
 impl ChatGraphState {
-    pub fn new() -> Self {
-        Self::default()
+    /// Size the window for a view `view_height` pixels high; whether that changes how many rows it holds.
+    pub fn fit(&mut self, view_height: i32) -> bool {
+        let size = window_rows(view_height);
+        std::mem::replace(&mut self.size, size) != size
     }
 
-    /// What to ask for when the graph opens: the chats around a linked chat, or the newest.
-    pub fn first_ask(linked_chat: Option<i64>) -> Ask {
+    /// The window around a chat, or of the newest chats: what the graph opens with, and what it reads to keep a chat
+    /// drawn.
+    pub fn ask_for(&self, chat_id: Option<i64>) -> Ask {
         Ask {
-            request: linked_chat.map_or(ChatGraphWindowRequest::Latest, |chat_id| {
+            request: chat_id.map_or(ChatGraphWindowRequest::Latest, |chat_id| {
                 ChatGraphWindowRequest::Around { chat_id }
             }),
-            limit: PAGE_ROWS,
+            limit: self.size,
         }
     }
 
@@ -167,21 +195,21 @@ impl ChatGraphState {
             .is_some_and(|window| window.first_row > 0)
     }
 
-    /// The window with a page more of the older rows, dropping the newest rows if it would pass [`WINDOW_ROWS`].
+    /// The window with a page more of the older rows, dropping the newest rows if it would pass its size.
     pub fn older_ask(&self) -> Option<Ask> {
         let window = self.window.as_ref().filter(|window| window.first_row > 0)?;
         let from = (window.first_row - PAGE_ROWS).max(0);
         Some(Ask {
             request: ChatGraphWindowRequest::From { row: from },
-            limit: (window.end_row - from).min(WINDOW_ROWS),
+            limit: (window.end_row - from).min(self.size),
         })
     }
 
-    /// The window with a page more of the newer rows, dropping the oldest rows if it would pass [`WINDOW_ROWS`].
+    /// The window with a page more of the newer rows, dropping the oldest rows if it would pass its size.
     pub fn newer_ask(&self) -> Option<Ask> {
         let window = self.window.as_ref().filter(|_| !self.at_newest())?;
         let end = (window.end_row + PAGE_ROWS).min(window.latest_row? + 1);
-        let from = window.first_row.max(end - WINDOW_ROWS);
+        let from = window.first_row.max(end - self.size);
         Some(Ask {
             request: ChatGraphWindowRequest::From { row: from },
             limit: end - from,
@@ -195,20 +223,17 @@ impl ChatGraphState {
     /// loaded when they scroll down to them.
     pub fn refresh_ask(&self, following: bool) -> Ask {
         let Some(window) = &self.window else {
-            return Self::first_ask(None);
+            return self.ask_for(None);
         };
-        let rows = (window.end_row - window.first_row).clamp(1, WINDOW_ROWS);
+        let rows = (window.end_row - window.first_row).clamp(1, self.size);
         let from = ChatGraphWindowRequest::From {
             row: window.first_row,
         };
-        match (self.at_newest(), rows >= WINDOW_ROWS, following) {
-            (true, true, true) => Ask {
-                request: ChatGraphWindowRequest::Latest,
-                limit: WINDOW_ROWS,
-            },
+        match (self.at_newest(), rows >= self.size, following) {
+            (true, true, true) => self.ask_for(None),
             (true, false, _) => Ask {
                 request: from,
-                limit: (rows + PAGE_ROWS).min(WINDOW_ROWS),
+                limit: (rows + PAGE_ROWS).min(self.size),
             },
             _ => Ask {
                 request: from,
@@ -264,8 +289,12 @@ mod tests {
         }
     }
 
+    /// A view whose window holds 150 rows: 50 are visible.
+    const VIEW: i32 = 1176;
+
     fn open(first: i64, end: i64, rows: i64) -> ChatGraphState {
-        let mut state = ChatGraphState::new();
+        let mut state = ChatGraphState::default();
+        state.fit(VIEW);
         let id = state.begin().unwrap();
         assert!(state.finish(id, window(first, end, rows)));
         state
@@ -273,7 +302,7 @@ mod tests {
 
     #[test]
     fn one_request_is_on_its_way_at_a_time_and_only_its_reply_is_taken() {
-        let mut state = ChatGraphState::new();
+        let mut state = ChatGraphState::default();
         let id = state.begin().unwrap();
         assert!(state.loading() && state.begin().is_none());
         assert!(
@@ -309,11 +338,21 @@ mod tests {
 
     #[test]
     fn the_graph_opens_at_the_newest_or_around_a_linked_chat() {
-        assert_eq!(ChatGraphState::first_ask(None).query(), "limit=50");
-        assert_eq!(
-            ChatGraphState::first_ask(Some(7)).query(),
-            "limit=50&around=7"
-        );
+        let mut state = ChatGraphState::default();
+        assert!(state.fit(VIEW));
+        assert_eq!(state.ask_for(None).query(), "limit=150");
+        assert_eq!(state.ask_for(Some(7)).query(), "limit=150&around=7");
+    }
+
+    #[test]
+    fn a_window_holds_two_pages_more_than_are_visible_or_twice_as_many_up_to_the_most() {
+        // No height yet, a pane, a view of 50 rows, tall ones, and one taller than the most the server gives.
+        let sizes = [0, 600, 1176, 2400, 4800, 100_000].map(window_rows);
+        assert_eq!(sizes, [101, 126, 150, 202, 402, 1000]);
+        let mut state = ChatGraphState::default();
+        assert!(state.fit(600));
+        assert!(!state.fit(599), "the same rows are visible");
+        assert!(state.fit(2400));
     }
 
     /// The chats the window holds.
@@ -402,14 +441,17 @@ mod tests {
             from(850, 150),
             "and is read as it was for a reader of older chats, whose rows would be dropped by a slide"
         );
-        assert_eq!(ChatGraphState::new().refresh_ask(true).query(), "limit=50");
+        assert_eq!(
+            ChatGraphState::default().refresh_ask(true).query(),
+            "limit=101"
+        );
     }
 
     #[test]
     fn the_oldest_has_no_older_ask_and_the_first_window_of_a_new_world_ends_at_its_newest() {
         let state = open(0, 50, 50);
         assert!(state.older_ask().is_none() && !state.has_older() && state.at_newest());
-        let mut empty = ChatGraphState::new();
+        let mut empty = ChatGraphState::default();
         let id = empty.begin().unwrap();
         empty.finish(
             id,

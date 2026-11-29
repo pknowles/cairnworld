@@ -47,7 +47,7 @@ time = { version = "0.3.47", optional = true }
 js-sys = { version = "0.3.83", optional = true }
 wasm-bindgen = { version = "0.2.106", optional = true }
 wasm-bindgen-futures = { version = "0.4.56", optional = true }
-web-sys = { version = "0.3.83", optional = true, features = ["Clipboard", "Document", "DomRect", "Element", "Event", "History", "HtmlFormElement", "HtmlInputElement", "IntersectionObserver", "IntersectionObserverEntry", "Location", "MessageEvent", "Navigator", "NodeList", "Response", "UrlSearchParams", "WebSocket", "Window"] }
+web-sys = { version = "0.3.83", optional = true, features = ["Clipboard", "Document", "DomRect", "Element", "Event", "History", "HtmlFormElement", "HtmlInputElement", "IntersectionObserver", "IntersectionObserverEntry", "Location", "MessageEvent", "Navigator", "NodeList", "ResizeObserver", "Response", "UrlSearchParams", "WebSocket", "Window"] }
 
 [dev-dependencies]
 # Drives real Axum handlers with an in-process request/response, for route

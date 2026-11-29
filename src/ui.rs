@@ -970,12 +970,12 @@ fn running_chat_turn_node(
     }
 }
 
-/// Where the graph is being read, kept for the history entry written when the pane moves on, and in the entry
-/// as it is read, so leaving by any way, Back included, leaves it there.
+/// Where the graph is being read in its scroll area `graph`, kept for the history entry written when the pane moves
+/// on, and in the entry as it is read, so leaving by any way, Back included, leaves it there.
 #[cfg(feature = "hydrate")]
 fn save_reading_position(
     selection: RwSignal<Option<InspectSelection>>,
-    scroll: NodeRef<leptos::html::Aside>,
+    graph: &web_sys::Element,
     reading: RwSignal<Option<GraphAnchor>>,
     error: RwSignal<Option<String>>,
 ) {
@@ -985,12 +985,10 @@ fn save_reading_position(
     ) {
         return;
     }
-    let Some(pane) = scroll.get_untracked() else {
-        return;
-    };
-    let position = refresh::reading_position(&pane);
+    let position = refresh::reading_position(graph);
     reading.set(position);
-    if let Err(failure) = InspectSelection::remember_scroll(pane.scroll_top(), position) {
+    // The pane itself does not scroll under the graph.
+    if let Err(failure) = InspectSelection::remember_scroll(0, position) {
         error.set(Some(failure));
     }
 }
@@ -1175,10 +1173,7 @@ fn inspect_pane(
         >
             "Inspect"
         </button>
-        <aside node_ref=scroll on:scrollend=move |_| {
-            #[cfg(feature = "hydrate")]
-            save_reading_position(selection, scroll, reading, dev_error);
-        } class=move || format!(
+        <aside node_ref=scroll data-scrollport class=move || format!(
             "min-h-0 w-full max-w-md flex-col gap-3 overflow-y-auto border-l border-base-300 p-3 sm:p-5 {}",
             if inspect_open.get() {
                 if narrow_inspect.get() { "flex" } else { "hidden sm:flex" }
@@ -1290,7 +1285,8 @@ fn inspect_pane(
                             <AgentsList world_id initial=listed selection changed=data_changes/>
                         }.into_any(),
                         Some(InspectData::Chats) => view! {
-                            <chat_graph::ChatGraphView world_id selection changed=data_changes restore=restore_anchor/>
+                            <chat_graph::ChatGraphView world_id selection changed=data_changes restore=restore_anchor
+                                scrolled=Callback::new(move |graph| save_reading_position(selection, &graph, reading, dev_error))/>
                         }.into_any(),
                         Some(InspectData::Objects(objects)) => view! {
                             <ObjectsView world_id initial=objects selection changed=data_changes/>

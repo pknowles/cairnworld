@@ -213,20 +213,24 @@ async function checkHistoryCrossing(tab, port, real) {
 async function checkNewChatsAppear(tab, port) {
   const size = tab.viewportSize();
   await tab.setViewportSize({ width: size.width, height: 160 });
+  // More chats than the graph's scroll area shows at its smallest.
+  for (let number = 0; number < 8; number++) {
+    assert.equal((await fetch(`${fixture.base}/browser/gm_chat`, { method: "POST" })).status, 200);
+  }
   await tab.goto(`http://127.0.0.1:${port}/?inspect=chats`);
   await appears(tab, tab.locator("[data-chat-graph]"));
   assert.equal(await tab.getByRole("button", { name: "Refresh" }).count(), 0, "nothing needs refreshing");
   const dots = () => tab.evaluate(() => Object.fromEntries([...document.querySelectorAll("[data-node-chat]")].map(node => [node.dataset.nodeChat, [node.getAttribute("cx"), node.getAttribute("cy")]])));
   const drawn = () => tab.evaluate(() => [...document.querySelectorAll("[data-chat]")].map(button => button.dataset.chat));
-  const aside = tab.locator("aside").first();
-  const atBottom = () => aside.evaluate(element => element.scrollHeight - element.scrollTop - element.clientHeight <= 24);
+  const scroller = tab.locator("[data-chat-graph-scroll]");
+  const atBottom = () => scroller.evaluate(element => element.scrollHeight - element.scrollTop - element.clientHeight <= 24);
   const makeChat = async () => {
     const response = await fetch(`${fixture.base}/browser/gm_chat`, { method: "POST" });
     assert.equal(response.status, 200);
     return String(await response.json());
   };
 
-  await tab.waitForFunction(() => { const pane = document.querySelector("aside"); return pane.scrollHeight > pane.clientHeight && pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 24; });
+  await tab.waitForFunction(() => { const pane = document.querySelector("[data-chat-graph-scroll]"); return pane.scrollHeight > pane.clientHeight && pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 24; });
   const held = await drawn();
   const dotsHeld = await dots();
   const first = await makeChat();
@@ -236,19 +240,19 @@ async function checkNewChatsAppear(tab, port) {
   for (const [chat, place] of Object.entries(dotsHeld)) {
     assert.deepEqual(dotsNow[chat], place, `chat ${chat} stayed where it was drawn`);
   }
-  await tab.waitForFunction(chat => { const row = document.querySelector(`[data-chat="${chat}"]`).getBoundingClientRect(); return row.bottom <= document.querySelector("aside").getBoundingClientRect().bottom + 1; }, first);
+  await tab.waitForFunction(chat => { const row = document.querySelector(`[data-chat="${chat}"]`).getBoundingClientRect(); return row.bottom <= document.querySelector("[data-chat-graph-scroll]").getBoundingClientRect().bottom + 1; }, first);
   assert.ok(await atBottom(), "a pane at its bottom follows the new chat");
 
   // Scrolled up: a chat added below leaves what is on screen where it was.
-  await aside.evaluate(element => { element.scrollTop = 0; });
+  await scroller.evaluate(element => { element.scrollTop = 0; });
   const label = tab.locator(`[data-chat="${held[0]}"]`);
-  const offset = () => label.evaluate(element => element.getBoundingClientRect().top - element.closest("aside").getBoundingClientRect().top);
+  const offset = () => label.evaluate(element => element.getBoundingClientRect().top - element.closest("[data-chat-graph-scroll]").getBoundingClientRect().top);
   const placed = await offset();
   const second = await makeChat();
   await appears(tab, tab.locator(`[data-chat="${second}"]`));
   await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.ok(Math.abs(await offset() - placed) <= 2, "a chat added below does not move the chats on screen");
-  assert.ok(await aside.evaluate(element => element.scrollTop === 0), "a pane scrolled to the top stays there");
+  assert.ok(await scroller.evaluate(element => element.scrollTop === 0), "a graph scrolled to the top stays there");
   await tab.setViewportSize(size);
 }
 
@@ -289,7 +293,7 @@ async function checkShowInGraph(tab, port, real) {
   await tab.waitForFunction(() => !document.querySelector('[role="status"]')?.textContent);
   assert.ok(await label.evaluate(element => {
     const row = element.getBoundingClientRect();
-    const pane = element.closest("aside");
+    const pane = element.closest("[data-chat-graph-scroll]");
     return pane.scrollHeight > pane.clientHeight && row.top >= pane.getBoundingClientRect().top - 1 && row.bottom <= pane.getBoundingClientRect().bottom + 1;
   }), "the pane is too short for the whole graph, and the graph is scrolled to the chat");
   assert.deepEqual(requests.map(search => new URLSearchParams(search).has("around")), [true], "one request, for the chats around the linked chat, and none for the newest chats first");

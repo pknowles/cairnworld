@@ -49,7 +49,7 @@ function installProbes() {
   // Scrolls the pane to an end and says how long the page took to show the window that follows: from the scroll to the
   // first frame in which the chats on the page are not the ones that were.
   window.__scrollAndWait = end => new Promise(resolve => {
-    const pane = document.querySelector("aside");
+    const pane = document.querySelector("[data-chat-graph-scroll]");
     const signature = () => { const labels = document.querySelectorAll("[data-chat]"); return `${labels[0]?.dataset.chat}-${labels[labels.length - 1]?.dataset.chat}-${labels.length}`; };
     const before = signature();
     const started = performance.now();
@@ -137,7 +137,7 @@ async function heap(run) {
 // Says how big the drawing, the label and the pane are, since a label with no width is hidden.
 const describeSizes = (run, chat) => run.tab.evaluate(chat => {
   const box = element => { const rect = element?.getBoundingClientRect(); return rect ? `${Math.round(rect.width)}x${Math.round(rect.height)}` : "missing"; };
-  return `drawing ${box(document.querySelector("[data-chat-graph] svg"))}, label ${box(document.querySelector(`[data-chat="${chat}"]`))}, pane ${box(document.querySelector("aside"))}`;
+  return `drawing ${box(document.querySelector("[data-chat-graph] svg"))}, label ${box(document.querySelector(`[data-chat="${chat}"]`))}, pane ${box(document.querySelector("[data-chat-graph-scroll]"))}`;
 }, String(chat));
 
 async function appears(run, chat) {
@@ -158,7 +158,7 @@ async function followTheBottom(run) {
       return made;
     });
   }
-  assert.ok(await run.tab.evaluate(() => { const pane = document.querySelector("aside"); return pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 24; }), "a pane at the bottom follows the chats made");
+  assert.ok(await run.tab.evaluate(() => { const pane = document.querySelector("[data-chat-graph-scroll]"); return pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 24; }), "a pane at the bottom follows the chats made");
   return appearing;
 }
 
@@ -194,7 +194,7 @@ async function scrollWindows(run) {
 
 // The first chat label at least partly on screen, and how far below the pane's top it is.
 const firstLabel = run => run.tab.evaluate(() => {
-  const pane = document.querySelector("aside");
+  const pane = document.querySelector("[data-chat-graph-scroll]");
   const top = pane.getBoundingClientRect().top;
   for (const label of document.querySelectorAll("[data-chat]")) {
     const offset = label.getBoundingClientRect().top - top;
@@ -206,7 +206,7 @@ const firstLabel = run => run.tab.evaluate(() => {
 // How far the anchor label has moved from where it was.
 const movedFrom = (run, anchor) => run.tab.evaluate(anchor => {
   const label = document.querySelector(`[data-chat="${anchor.chat}"]`);
-  return label ? label.getBoundingClientRect().top - document.querySelector("aside").getBoundingClientRect().top - anchor.offset : null;
+  return label ? label.getBoundingClientRect().top - document.querySelector("[data-chat-graph-scroll]").getBoundingClientRect().top - anchor.offset : null;
 }, anchor);
 
 const changesHeard = run => run.tab.evaluate(() => window.__inspectMessages.filter(message => message.includes("data_changed")).length);
