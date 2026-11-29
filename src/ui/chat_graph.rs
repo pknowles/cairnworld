@@ -9,20 +9,27 @@ use leptos::prelude::*;
 
 use super::{
     InspectSelection, fetch_json,
-    refresh::{anchored, is_at_pane_bottom, keeping_view, refresh_when_changed, scroll_to_bottom},
+    refresh::{
+        anchored, is_at_pane_bottom, keeping_view, refresh_when_changed, restore_reading,
+        scroll_to_bottom,
+    },
     sentinel::watch_sentinel,
 };
 use crate::{
     chat_graph_geometry::{CELL_HEIGHT, CELL_WIDTH, Drawing, Stroke},
-    chat_graph_state::{Ask, ChatGraphState, chat_label, group_color},
+    chat_graph_state::{Ask, ChatGraphState, GraphAnchor, chat_label, group_color},
     inspection::{ChatGraphWindow, WindowChat},
 };
 
 /// How a window that has been read is put on the page.
 #[derive(Clone, Copy)]
 enum How {
-    /// The graph opened, or jumped: scroll to the linked chat, or to the newest at the bottom.
-    Open(Option<i64>),
+    /// The graph opened, or jumped: scroll to the linked chat, or to the newest at the bottom. A reader coming back
+    /// to a place they were reading (`offset` is where its first chat was) is put back to it.
+    Open {
+        chat: Option<i64>,
+        offset: Option<i32>,
+    },
     /// Rows were added at an edge: what was on screen stays where it was.
     Extend,
     /// A change of game data: a pane at its bottom follows the newest chats, any other stays where it was. `following`
@@ -85,10 +92,11 @@ impl Graph {
             self.drawing.try_set(drawing);
         };
         match how {
-            How::Open(linked) => {
+            How::Open { chat, offset } => {
                 set();
-                self.missing.try_set(missing);
-                self.show(linked);
+                // A place the reader was reading that is gone is not an error: the newest chats are shown.
+                self.missing.try_set(missing.filter(|_| offset.is_none()));
+                self.show(chat, offset);
             }
             How::Extend => anchored(self.root, set),
             How::Refresh { .. } if self.opening.try_get_untracked() == Some(true) => set(),
@@ -115,8 +123,8 @@ impl Graph {
         }
     }
 
-    /// Scroll to a linked chat, or to the newest chats at the bottom.
-    fn show(self, linked: Option<i64>) {
+    /// Scroll to a linked chat, or to the newest chats at the bottom; with an `offset`, to where the chat was.
+    fn show(self, linked: Option<i64>, offset: Option<i32>) {
         self.opening.try_set(true);
         let opening = self.opening;
         let Some(chat_id) = linked else {
@@ -126,11 +134,15 @@ impl Graph {
             return;
         };
         // Once the page has drawn it.
+        let root = self.root;
         request_animation_frame(move || {
             if let Ok(Some(label)) =
                 document().query_selector(&format!("[data-chat=\"{chat_id}\"]"))
             {
                 label.scroll_into_view();
+            }
+            if let Some(offset) = offset {
+                restore_reading(root, GraphAnchor { chat_id, offset });
             }
             opening.try_set(false);
         });
@@ -142,6 +154,7 @@ pub(super) fn ChatGraphView(
     world_id: i64,
     selection: RwSignal<Option<InspectSelection>>,
     changed: RwSignal<u64>,
+    restore: RwSignal<Option<GraphAnchor>>,
 ) -> impl IntoView {
     let graph = Graph {
         world_id,
@@ -180,10 +193,21 @@ pub(super) fn ChatGraphView(
             return;
         }
         asked_for.set(Some(linked));
-        if linked.is_some_and(|chat_id| state.with_untracked(|state| state.draws(chat_id))) {
-            graph.show(linked);
+        // Coming back to a place that was being read takes the reader to it, whichever chat is linked.
+        let place = restore.get_untracked();
+        restore.set(None);
+        let target = place.map(|place| place.chat_id).or(linked);
+        let offset = place.map(|place| place.offset);
+        if target.is_some_and(|chat_id| state.with_untracked(|state| state.draws(chat_id))) {
+            graph.show(target, offset);
         } else {
-            graph.read(ChatGraphState::first_ask(linked), How::Open(linked));
+            graph.read(
+                ChatGraphState::first_ask(target),
+                How::Open {
+                    chat: target,
+                    offset,
+                },
+            );
         }
     });
     refresh_when_changed(changed, error, move |busy| {

@@ -6,6 +6,14 @@
 
 use crate::inspection::{ChatGraphWindow, ChatGraphWindowRequest, Participants, WindowChat};
 
+/// Where a reader was reading: the first chat on screen and how far below the top of the view its row is, which
+/// is negative while the row is partly above it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GraphAnchor {
+    pub chat_id: i64,
+    pub offset: i32,
+}
+
 /// How many rows scrolling to an edge adds, and how many the graph opens with.
 pub const PAGE_ROWS: i64 = 50;
 /// The most rows held: the viewport and two pages each side. A page added at one edge drops as many at the other.
