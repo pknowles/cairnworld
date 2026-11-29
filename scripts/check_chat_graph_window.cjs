@@ -168,6 +168,7 @@ checkBrowser(server, async (tab, port) => {
   await readingOlderChats(tab, settled, base);
   await heldReplyAfterScrollingUp(tab, settled, base);
   await backFromHistory(tab, settled, base);
+  await forwardAfterBrowserBack(tab, settled, base);
   // The graph, opened, linked to, scrolled and updated live above, asked for no agent list. The Agents tab does ask,
   // so the count can tell the difference.
   assert.equal(agentRequests, 0, "the graph reads no agent list");
@@ -301,6 +302,37 @@ async function backFromHistory(tab, settled, base) {
     return label ? label.getBoundingClientRect().top - document.querySelector("aside").getBoundingClientRect().top - anchor.offset : null;
   }, anchor);
   assert.ok(moved !== null && Math.abs(moved) <= 2, `Back returned ${moved === null ? "to a window without" : `${moved}px from`} the chat that was being read`);
+}
+
+// Leaving the graph by the browser's Back button, not by a link, and coming Forward again returns to the chat and
+// pixel offset that were being read: the position is kept as it is read, not only when a link is followed.
+async function forwardAfterBrowserBack(tab, settled, base) {
+  await tab.goto(`${base}?inspect=objects`);
+  await tab.locator("aside").getByRole("button", { name: "GM chats", exact: true }).click();
+  await tab.waitForFunction(count => document.querySelectorAll("[data-chat]").length === count, PAGE);
+  await settled();
+  await Promise.all([
+    tab.waitForResponse(response => response.url().includes("/inspect/chats?") && response.url().includes("from=")),
+    tab.evaluate(() => { document.querySelector("aside").scrollTop = 0; }),
+  ]);
+  await settled();
+  await tab.evaluate(() => new Promise(resolve => {
+    const pane = document.querySelector("aside");
+    pane.addEventListener("scrollend", resolve, { once: true });
+    pane.scrollTop += 321;
+  }));
+  const anchor = await firstLabelOnScreen(tab);
+  await tab.goBack();
+  await tab.waitForURL(url => new URL(url).searchParams.get("inspect") === "objects");
+  await tab.goForward();
+  await tab.waitForURL(url => new URL(url).searchParams.get("inspect") === "chats");
+  await tab.waitForFunction(() => document.querySelectorAll("[data-chat]").length > 0);
+  await settled();
+  const moved = await tab.evaluate(anchor => {
+    const label = document.querySelector(`[data-chat="${anchor.chat}"]`);
+    return label ? label.getBoundingClientRect().top - document.querySelector("aside").getBoundingClientRect().top - anchor.offset : null;
+  }, anchor);
+  assert.ok(moved !== null && Math.abs(moved) <= 2, `Forward returned ${moved === null ? "to a window without" : `${moved}px from`} the chat that was being read`);
 }
 
 // The row and column of every chat, from the real route, in windows of 200.

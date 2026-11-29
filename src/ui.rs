@@ -853,6 +853,11 @@ impl LiveInspector {
                 ));
             }
         });
+        // Its record is written before this event, so reading the turn again names an agent not seen before.
+        self.refetch_when_idle(InspectSelection::ChatTurn {
+            id: open_chat_turn_id,
+            entry_id: None,
+        });
     }
 
     fn on_inference_completed(self, inference_id: i64) {
@@ -891,10 +896,13 @@ impl LiveInspector {
         if !matches {
             return;
         }
-        // A fetch for the current generation is already in flight:
-        // record the invalidation so `fetch_selection` refetches
-        // once more after that response lands, rather than racing
-        // a second concurrent fetch against the first.
+        self.refetch_when_idle(selected);
+    }
+
+    /// Fetch `selected` again. A fetch for the current generation that is already in flight records the
+    /// invalidation instead, so `fetch_selection` refetches once more after that response lands, rather than
+    /// racing a second concurrent fetch against the first.
+    fn refetch_when_idle(self, selected: InspectSelection) {
         if self.fetch.in_flight.get_untracked() {
             self.fetch.invalidated_during_fetch.set(true);
         } else {
@@ -959,6 +967,31 @@ fn running_chat_turn_node(
         },
         messages: Vec::new(),
         actions: Vec::new(),
+    }
+}
+
+/// Where the graph is being read, kept for the history entry written when the pane moves on, and in the entry
+/// as it is read, so leaving by any way, Back included, leaves it there.
+#[cfg(feature = "hydrate")]
+fn save_reading_position(
+    selection: RwSignal<Option<InspectSelection>>,
+    scroll: NodeRef<leptos::html::Aside>,
+    reading: RwSignal<Option<GraphAnchor>>,
+    error: RwSignal<Option<String>>,
+) {
+    if !matches!(
+        selection.get_untracked(),
+        Some(InspectSelection::Chats { .. })
+    ) {
+        return;
+    }
+    let Some(pane) = scroll.get_untracked() else {
+        return;
+    };
+    let position = refresh::reading_position(&pane);
+    reading.set(position);
+    if let Err(failure) = InspectSelection::remember_scroll(pane.scroll_top(), position) {
+        error.set(Some(failure));
     }
 }
 
@@ -1143,13 +1176,8 @@ fn inspect_pane(
             "Inspect"
         </button>
         <aside node_ref=scroll on:scrollend=move |_| {
-            // Where the graph is being read, kept for the history entry written when the pane moves on.
             #[cfg(feature = "hydrate")]
-            if matches!(selection.get_untracked(), Some(InspectSelection::Chats { .. }))
-                && let Some(pane) = scroll.get_untracked()
-            {
-                reading.set(refresh::reading_position(&pane));
-            }
+            save_reading_position(selection, scroll, reading, dev_error);
         } class=move || format!(
             "min-h-0 w-full max-w-md flex-col gap-3 overflow-y-auto border-l border-base-300 p-3 sm:p-5 {}",
             if inspect_open.get() {
