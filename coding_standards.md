@@ -122,6 +122,14 @@ itself apparent.
   long permutations and tests designed for detecting subtlety. Reflect on your
   testing strategy and adapt if needed.
 
+- Performance timings are benchmarks, not tests: they never fail on an absolute
+  time, because the code runs on many machines. Tests check counted work and
+  behaviour. A benchmark reports average and maximum times and flags large
+  ratios between measurements of the same run. Do not report performance as
+  acceptable while a flag lacks an evidence-backed explanation; tell the user
+  about every unresolved flag. Something slow at every size is not flagged, so
+  read the times too.
+
 ## Compile Warnings and Automated Code Quality Checks
 
 The intent is always good quality code, addressing the intent behind the checks
