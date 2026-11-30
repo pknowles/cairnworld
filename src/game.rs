@@ -5454,21 +5454,21 @@ mod tests {
         .await;
     }
 
-    /// The clearing with a long path out of it: the party starts at the village end of the path
-    /// to an old mill, and another group is five minutes along its twenty minute walk: bandits
-    /// lying hidden in the brush beside the path, or (`woodcutters`) a camp of woodcutters.
+    /// A clearing with a path to an old mill. Another group is on the path, about a quarter of
+    /// the way along: bandits lying hidden in thick brush, or (`woodcutters`) woodcutters at a
+    /// camp. The notes give distances, never times or what the GM should do.
     fn meeting_on_the_way_scenario(woodcutters: bool) -> Scenario {
         let mut scenario = ambush_scenario();
         scenario.starting_position = "in the clearing, at the village end of the path".into();
         let (group, place) = if woodcutters {
             (
                 "woodcutters at work",
-                "at a camp beside the path, five minutes' walk toward the old mill",
+                "at a camp beside the path to the old mill",
             )
         } else {
             (
                 "bandits in wait",
-                "hidden in the brush beside the path, five minutes' walk toward the old mill",
+                "hidden in the brush beside the path to the old mill",
             )
         };
         scenario.interaction_groups[1].name = group.into();
@@ -5486,13 +5486,13 @@ mod tests {
         }
         let (description, path) = if woodcutters {
             (
-                "A clearing where a path from the village leads on to an old mill, a twenty minute walk away. A woodcutters' camp stands beside the path five minutes along it.",
-                "The path to the old mill passes the woodcutters' camp five minutes along it; beyond the camp the path is clear.",
+                "A clearing. A path leads from it to an old mill about 1.2 miles away. About a quarter of the way along, a woodcutters' camp stands beside the path.",
+                "The woodcutters are at work in their camp, in sight of anyone passing on the path.",
             )
         } else {
             (
-                "A clearing where a path from the village leads on to an old mill, a twenty minute walk away. Thick brush grows beside the path five minutes along it.",
-                "The path to the old mill passes through the brush five minutes along it, where the bandits lie hidden. Anyone on the path there is within their reach; beyond the brush the path is clear.",
+                "A clearing. A path leads from it to an old mill about 1.2 miles away. About a quarter of the way along, the path passes through thick brush.",
+                "Bandits hide in the brush, close enough to reach anyone on the path.",
             )
         };
         scenario.locations[0].description = description.into();
@@ -5534,17 +5534,11 @@ mod tests {
             .await;
             let rowan = store.player_actor(&first).await.unwrap().character_id();
             let iris = store.player_actor(&second).await.unwrap().character_id();
-            let approval = gm_resolves_action(
-                &game,
-                &store,
-                &first,
-                limits,
-                (
-                    "move",
-                    serde_json::json!({"description": "Walk along the path to the old mill, which takes about twenty minutes."}),
-                ),
-            )
-            .await;
+            let approval = game
+                .player_message(first.clone(), "I follow the path to the old mill.")
+                .await
+                .map(|_| ())
+                .map_err(|error| format!("{error:#}"));
             let activity: Option<(String, i64)> = sqlx::query_as(
                 "SELECT description, ends FROM character_activity WHERE character_id = ?",
             )
@@ -6952,10 +6946,10 @@ mod tests {
         real_model_gm_request_fits_its_budget(&model).await;
     }
 
-    /// The real GM is given a risky move, a risky open and a safe investigate in Bread Thief,
-    /// each in a fresh game; the scenario says sneaking in needs a DEX save. It must not roll a
-    /// save for the investigate; what it rolls for the risky cases, with what modifier and
-    /// reason, and how it narrates the result, are printed to be read. `CAIRNWORLD_REPEATS`
+    /// A player types a risky climb into Toma's home, a risky grab of the sack, and a safe look
+    /// at the door, each in a fresh game of Bread Thief whose notes describe only the world. The
+    /// player's agent makes the action and the GM resolves it. No save may be rolled for the
+    /// look; the GM's calls and what it narrates are printed to be read. `CAIRNWORLD_REPEATS`
     /// runs them again with another seed each time.
     async fn real_model_gm_rolls_saves_for_risks(model: &DeviceModel) {
         let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
@@ -6965,24 +6959,24 @@ mod tests {
         let (_, _, _, limits) = model.parts();
         let cases = [
             (
-                "risky move",
-                "move",
-                serde_json::json!({"description": "Climb in through the rear window into the back room and quietly carry the flour sack out."}),
+                "risky climb",
+                "behind the hut, at the rear window",
+                "I climb in through the back window into the back room, keeping as quiet as I can.",
             ),
             (
-                "risky open",
-                "attempt",
-                serde_json::json!({"kind": "open", "description": "Open the unlatched rear shutter, climb into the back room and quietly take the flour sack."}),
+                "risky grab",
+                "in the back room, beside the flour sack",
+                "I pick up the flour sack, as quietly as I can.",
             ),
             (
-                "safe investigate",
-                "attempt",
-                serde_json::json!({"kind": "investigate", "description": "Examine the barred front door."}),
+                "safe look",
+                "outside the hut, by the front door",
+                "I take a close look at the front door.",
             ),
         ];
         let mut failures = Vec::new();
         for repeat in 0..repeats {
-            for (case, tool, arguments) in &cases {
+            for (case, position, typed) in &cases {
                 let sampling = Sampling {
                     seed: model.sampling.seed.map(|seed| seed + repeat),
                     ..model.sampling.clone()
@@ -6999,10 +6993,9 @@ mod tests {
                     sampling,
                 )
                 .await;
-                let outcome =
-                    gm_resolves_action(&game, &store, &first, limits, (tool, arguments.clone()))
-                        .await;
                 let rowan = store.player_actor(&first).await.unwrap().character_id();
+                store.set_character_position(rowan, position).await.unwrap();
+                let outcome = game.player_message(first.clone(), typed).await;
                 let saves = saves_of(&store, rowan).await;
                 let reasons: Vec<String> = sqlx::query_scalar("SELECT reason FROM save_roll")
                     .fetch_all(&store.pool())
@@ -7016,15 +7009,10 @@ mod tests {
                     saves.len(),
                     narrated_to_npc(&store, "Toma").await
                 );
-                // Asking the characters nearby whether they intervene is a valid way to begin.
-                if let Err(error) = outcome
-                    && error != "the GM is waiting for an intervention"
-                {
-                    failures.push(format!("{case}: {error}"));
-                } else if *case == "safe investigate" && !saves.is_empty() {
-                    failures.push(format!(
-                        "a save was rolled for the safe investigate: {saves:?}"
-                    ));
+                if let Err(error) = outcome {
+                    failures.push(format!("{case}: {error:#}"));
+                } else if *case == "safe look" && !saves.is_empty() {
+                    failures.push(format!("a save was rolled for the safe look: {saves:?}"));
                 }
                 game.shutdown().await.unwrap();
             }
