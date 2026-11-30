@@ -127,6 +127,14 @@ fn action_kinds() -> Result<Vec<ActionKind>> {
         },
         ActionKind {
             definition: prompts.player.tools.tool(
+                "move",
+                serde_json::to_value(schema_for!(MoveAction))
+                    .expect("move action schema should serialize"),
+            )?,
+            validate: validate_move_action,
+        },
+        ActionKind {
+            definition: prompts.player.tools.tool(
                 "attempt",
                 serde_json::to_value(schema_for!(AttemptAction))
                     .expect("attempt action schema should serialize"),
@@ -140,14 +148,6 @@ fn action_kinds() -> Result<Vec<ActionKind>> {
                     .expect("take action schema should serialize"),
             )?,
             validate: validate_take_action,
-        },
-        ActionKind {
-            definition: prompts.player.tools.tool(
-                "move",
-                serde_json::to_value(schema_for!(MoveAction))
-                    .expect("move action schema should serialize"),
-            )?,
-            validate: validate_move_action,
         },
         ActionKind {
             definition: prompts.player.tools.tool(
