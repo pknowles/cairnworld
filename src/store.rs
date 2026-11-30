@@ -6350,7 +6350,7 @@ pub(crate) async fn record_tool_batch_for_test(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::interaction_group::{Continuations, WorldInteractionGroup};
     use super::*;
     use crate::llm::{Content, ToolCall};
@@ -6388,7 +6388,7 @@ mod tests {
         Ok(inference_id)
     }
 
-    async fn complete_summary(
+    pub(crate) async fn complete_summary(
         store: &Store,
         agent_id: i64,
         prompt_parts: &[PromptPart],

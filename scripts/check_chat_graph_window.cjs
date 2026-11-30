@@ -497,23 +497,32 @@ async function scrollBeforeThePlaceIsPutBack(tab, settled, base, from) {
   assert.ok(Math.abs(now - scrolled) <= 2, `the reader's scroll from the ${from} to ${scrolled}px was undone: the graph is at ${now}px`);
 }
 
-// The row and column of every chat, from the real route, in windows of 200.
+// The row and column of every chat, and the group each line is drawn in, from the real route, in windows of 200.
 async function realPositions() {
   const positions = new Map();
+  positions.groups = new Map();
   for (let from = 0; ; from += 200) {
     const response = await fetch(`${fixture.base}/world/${world}/inspect/chats?limit=200&from=${from}`, { headers: { cookie: fixture.cookie } });
     assert.equal(response.status, 200, await response.clone().text());
     const window = await response.json();
     for (const chat of window.chats) positions.set(chat.chat_id, [chat.column * 16 + 8, (chat.row + 0.5) * 24]);
+    for (const edge of window.edges) positions.groups.set(`${edge.chat_id}-${edge.ordinal}`, edge.group_id);
     if (window.end_row > window.latest_row) return positions;
   }
 }
 
-// Every dot on the page is where the server fixed its chat, in whatever window the page holds.
+// Every dot on the page is where the server fixed its chat, and every piece of a line is in the group the server says
+// travels along that line, in whatever window the page holds.
 async function checkDots(tab, placed) {
   const dots = await tab.locator("svg circle[data-node-chat]").evaluateAll(circles => circles.map(circle => [Number(circle.dataset.nodeChat), Number(circle.getAttribute("cx")), Number(circle.getAttribute("cy"))]));
   assert.ok(dots.length > 0);
   for (const [chat, x, y] of dots) assert.deepEqual([x, y], placed.get(chat), `chat ${chat} is drawn where the server placed it`);
+  const pieces = await tab.locator("svg path[data-edge-piece]").evaluateAll(paths => paths.map(path => [path.dataset.edgePiece.split("-").slice(0, 2).join("-"), Number(path.dataset.group)]));
+  assert.ok(pieces.length > 0);
+  for (const [edge, group] of pieces) {
+    if (placed.groups.has(edge)) assert.equal(group, placed.groups.get(edge), `line ${edge} keeps its group's colour in this window`);
+  }
+  assert.ok(pieces.some(([edge]) => placed.groups.has(edge)), "the window's lines are among those compared");
 }
 
 async function chatsShown(tab) {

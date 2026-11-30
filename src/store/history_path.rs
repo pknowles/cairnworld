@@ -651,6 +651,45 @@ mod tests {
             }
         }
 
+        /// An inference of the chat's agent that failed with `error`, which writes no message.
+        async fn fail_an_inference(&self, chat_id: i64, error: &str) {
+            let chat = self.store().chat(chat_id).await.unwrap();
+            let turn = self
+                .store()
+                .begin_chat_turn(self.world_id(), "a failure")
+                .await
+                .unwrap();
+            let agent_turn_id = self
+                .store()
+                .start_agent_turn(Some(turn.id), chat, None, None)
+                .await
+                .unwrap();
+            let inference = self
+                .store()
+                .start_inference(crate::store::InferenceInput {
+                    agent_id: chat.agent_id(),
+                    chat_turn_id: Some(turn.id),
+                    agent_turn_id,
+                    prompt_parts: &[],
+                    request: &crate::llm::Request {
+                        messages: vec![],
+                        tools: vec![],
+                        sampling: Default::default(),
+                    },
+                    model: "scripted",
+                })
+                .await
+                .unwrap();
+            self.store()
+                .finish_inference(
+                    inference,
+                    crate::store::InferenceOutcome::Error(error.into()),
+                    1,
+                )
+                .await
+                .unwrap();
+        }
+
         /// The last position of `chat_id` now, which a chat continuing it is cut at (-1 when empty).
         async fn end_of(&self, chat_id: i64) -> i64 {
             sqlx::query_scalar("SELECT next_position - 1 FROM chat WHERE id = ?")
@@ -957,6 +996,107 @@ mod tests {
         }
         // Reading from the start of the root takes the same path forwards.
         assert_eq!(shown(&f.whole(root, 2).await), expected);
+    }
+
+    /// What a row is, by the ids it is stored under, never by what it says.
+    fn identities(rows: &[HistoryRow]) -> Vec<String> {
+        rows.iter()
+            .filter_map(|row| match row {
+                HistoryRow::Entry { chat_id, entry } => Some(match entry {
+                    RawHistoryEntry::Message { id, .. } => format!("{chat_id} message {id}"),
+                    RawHistoryEntry::Summary { id, .. } => format!("{chat_id} summary {id}"),
+                    RawHistoryEntry::Inference {
+                        history_entry_id,
+                        error,
+                        ..
+                    } => format!("{chat_id} inference {history_entry_id} {error:?}"),
+                }),
+                HistoryRow::Crossing(crossing) => Some(format!(
+                    "cross {}->{}",
+                    crossing.earlier.chat_id, crossing.later.chat_id
+                )),
+                HistoryRow::Start(_) => None,
+            })
+            .collect()
+    }
+
+    /// Every page boundary, in both directions, over a split and merge whose chats hold a summary, a failed
+    /// inference and messages that say the same thing: each row is read once, in the same order, along the same
+    /// path.
+    #[tokio::test]
+    async fn pages_meet_without_loss_at_summaries_failed_inferences_and_equal_text() {
+        let f = Fixture::new("path-seams").await;
+        let root = f
+            .chat("root", &[], &["same", "same"], &[f.player, f.mara])
+            .await;
+        let cut = f.end_of(root).await;
+        let left = f
+            .chat("left", &[(root, cut)], &["same", "same"], &[f.player])
+            .await;
+        let agent_id = f.store().chat(left).await.unwrap().agent_id();
+        crate::store::tests::complete_summary(
+            f.store(),
+            agent_id,
+            &[],
+            &crate::llm::Request {
+                messages: vec![],
+                tools: vec![],
+                sampling: Default::default(),
+            },
+            "what had happened",
+            f.end_of(left).await,
+        )
+        .await
+        .unwrap();
+        f.fail_an_inference(left, "the model stopped").await;
+        f.append(left, &["same"]).await;
+        let right = f.chat("right", &[(root, cut)], &["same"], &[f.mara]).await;
+        let join = f
+            .chat(
+                "join",
+                &[(left, f.end_of(left).await), (right, f.end_of(right).await)],
+                &["same", "same"],
+                &[f.player, f.mara],
+            )
+            .await;
+
+        let expected = identities(&f.whole(join, 200).await);
+        for kind in ["summary", "inference", "cross"] {
+            assert!(
+                expected.iter().any(|row| row.contains(kind)),
+                "the path holds a {kind}: {expected:?}"
+            );
+        }
+        assert!(expected.iter().any(|row| row.contains("the model stopped")));
+        assert_eq!(
+            expected.len(),
+            expected.iter().collect::<HashSet<_>>().len(),
+            "no row is read twice"
+        );
+        let last_entry: i64 = sqlx::query_scalar(
+            "SELECT id FROM history_entry WHERE chat_id = ? ORDER BY position DESC LIMIT 1",
+        )
+        .bind(join)
+        .fetch_one(&f.store().pool())
+        .await
+        .unwrap();
+        for limit in [1, 2, 3, 4] {
+            assert_eq!(
+                identities(&f.whole(join, limit).await),
+                expected,
+                "forwards in pages of {limit}"
+            );
+            // Backwards, from the last entry to the start.
+            let opened = f.open(join, Some(last_entry), limit).await.unwrap();
+            let (mut rows, mut earlier) = (opened.rows, opened.earlier);
+            while let Some(cursor) = earlier {
+                let mut page = f.more(cursor, limit).await.unwrap();
+                earlier = page.earlier;
+                page.rows.append(&mut rows);
+                rows = page.rows;
+            }
+            assert_eq!(identities(&rows), expected, "backwards in pages of {limit}");
+        }
     }
 
     /// A GM chat nothing split from or merged into has no crossing: only its own entries.

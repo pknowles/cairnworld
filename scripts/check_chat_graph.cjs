@@ -202,9 +202,31 @@ async function checkHistoryCrossing(tab, port, real) {
   await alternatives.hover();
   assert.notEqual(await background(), resting, "the link to the other chat reacts to the pointer");
   assert.ok(!(await alternatives.innerText()).includes("no characters"), `the link says who goes: ${await alternatives.innerText()}`);
+  assert.match(await alternatives.innerText(), /\u2500\u2500\u25B6/, "the arrow to a chat a split leads to points away");
+  // Choosing the other branch leaves what the player is typing alone.
+  const draft = tab.locator('input[name="text"]');
+  await draft.fill("typed while choosing a branch");
   await alternatives.click();
   await tab.waitForURL(`http://127.0.0.1:${port}/?inspect=history&chat=${other}`);
   await tab.locator("aside h3").getByText(/ chat history$/).waitFor();
+  assert.equal(await draft.inputValue(), "typed while choosing a branch");
+  await checkMergeArrow(tab, port);
+}
+
+// The arrow for the chat a merge also continues points into the merge.
+async function checkMergeArrow(tab, port) {
+  const make = async sources => {
+    const response = await fetch(`${fixture.base}/browser/gm_chat_in`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ world_id: fixture.world_id, sources }) });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const sources = [await make([]), await make([])];
+  const merge = await make(sources);
+  await tab.goto(`http://127.0.0.1:${port}/?inspect=history&chat=${merge}`);
+  const arrow = tab.locator(`aside [data-crossing$="-${merge}"] [data-alternative-chat]`);
+  await arrow.waitFor();
+  assert.ok(sources.includes(Number(await arrow.getAttribute("data-alternative-chat"))));
+  assert.match(await arrow.innerText(), /\u25C0\u2500\u2500/, "the arrow from a chat a merge continues points into it");
 }
 
 // Chats made while the graph is open appear below the ones drawn, with nothing to press, and nothing already
