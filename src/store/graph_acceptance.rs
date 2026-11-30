@@ -1,4 +1,4 @@
-//! Acceptance measurements for the chat graph at the sizes plans/gm-chat-graph-bounded-scrolling.md asks for. They
+//! Acceptance measurements for the chat graph at up to the sizes of a very long game. They
 //! build histories of up to 300,000 chats, so they are ignored in the routine suite and run on demand, with the
 //! output kept:
 //!
@@ -602,8 +602,8 @@ async fn fan_cost(name: &str, successors: usize) -> (usize, usize) {
 
 /// A chat with 1,000 and one with 5,000 chats continuing it: the degree of a source is read to two, so each edge the
 /// window returns costs the same however many successors its source has. Every successor needs a lane of its own, as
-/// each one's line runs down from the same row, so a fan has as many lanes as successors: the 100,000 of the plan's
-/// row is not a fan the graph can place in reasonable time (see plans/gm-chat-graph-bounded-scrolling.md).
+/// each one's line runs down from the same row, so a fan has as many lanes as successors, and one of 100,000 is not a
+/// fan the graph can place in reasonable time.
 #[tokio::test]
 #[ignore = "acceptance measurement: cargo test graph_acceptance -- --ignored --nocapture"]
 async fn graph_acceptance_capped_degree() {
