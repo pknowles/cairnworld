@@ -183,6 +183,28 @@ checkBrowser(server, async (tab, port) => {
   assert.equal(await tab.locator("aside ul li").count(), rowsShown + 1, "a renamed object is not a second one");
   assert.equal(await tab.locator('aside li[data-kept="yes"]').count(), 1, "and only its own row was drawn again");
 
+  // A developer may scroll after the list takes a change and before the frame that keeps their place: the scroll
+  // stands. Here that frame is held back until they have scrolled.
+  await tab.evaluate(() => {
+    document.querySelector("aside").scrollTop = 400;
+    const original = window.requestAnimationFrame.bind(window);
+    window.__frames = [];
+    window.requestAnimationFrame = callback => { window.__frames.push(callback); return 0; };
+    window.__releaseFrames = () => { window.requestAnimationFrame = original; for (const callback of window.__frames.splice(0)) original(callback); };
+  });
+  assert.equal((await fetch(`${fixture.base}/browser/item/${madeItem}/name`, { method: "POST", body: "renamed again" })).status, 204);
+  await tab.waitForFunction(name => document.querySelector("aside").innerText.includes(name) && window.__frames.length > 0, `item renamed again (${madeItem})`);
+  const scrolledTo = await tab.evaluate(() => {
+    const pane = document.querySelector("aside");
+    pane.scrollTop -= 150;
+    const at = pane.scrollTop;
+    window.__releaseFrames();
+    return at;
+  });
+  await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const nowAt = await tab.evaluate(() => document.querySelector("aside").scrollTop);
+  assert.ok(Math.abs(nowAt - scrolledTo) <= 2, `the developer's scroll to ${scrolledTo}px was undone: the list is at ${nowAt}px`);
+
   // F.2's server-side object index must search real state before rendering,
   // then a returned typed relationship must navigate to its exact durable
   // target rather than trying to infer it from a repeated display name.
