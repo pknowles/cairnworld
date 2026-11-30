@@ -379,7 +379,10 @@ description = "Mark character creation complete after the required rolls."
 description = "List your current group's characters and whether each is online."
 
 [player.tools.attempt]
-description = "The actions listed under kind."
+description = """\
+    Attempt something other than speaking, taking or moving. To speak to a character, \
+    use speak.\
+    """
 
 [player.tools.attempt.arguments]
 kind = """\
