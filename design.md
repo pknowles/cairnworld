@@ -1024,6 +1024,9 @@ views and developer clients, not a pane rendered for humans.
 
 ### Browser selection and raw fields
 
+On a wide screen the developer resizes the inspection pane by dragging its edge
+(user_exerpts.md, 2026-11-30): a wide chat graph needs more room than other views.
+
 Keep the character game URL and encode inspection in its query string:
 `?inspect=turn&id=42&entry=97`, `?inspect=inference&id=9`,
 `?inspect=history&agent=3&chat=8&entry=97`, or `?inspect=objects&type=item&id=5`.

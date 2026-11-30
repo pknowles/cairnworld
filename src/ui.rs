@@ -454,6 +454,8 @@ struct PaneState {
     reading: RwSignal<Option<GraphAnchor>>,
     /// ... and given back to the graph when Back or Forward returns to the entry.
     restore_anchor: RwSignal<Option<GraphAnchor>>,
+    /// The width in pixels the developer has dragged the pane to on a wide screen, kept across its views.
+    width: RwSignal<Option<i32>>,
 }
 
 /// Everything the Inspect panel needs, created once per page so the chat page
@@ -612,6 +614,7 @@ impl Inspector {
                 restore_scroll,
                 reading,
                 restore_anchor,
+                width: RwSignal::new(None),
             },
             narrow,
             developer_mode,
@@ -993,6 +996,51 @@ fn save_reading_position(
     }
 }
 
+/// The pane's left edge on a wide screen, dragged with a mouse or a finger to resize it: a wide chat graph needs
+/// more room than the other views. Moving left widens the pane.
+fn resize_handle(pane: PaneState) -> impl IntoView {
+    // Where the drag started: the pointer's place, and the pane's width then.
+    let from = RwSignal::new(None::<(i32, i32)>);
+    #[cfg(not(feature = "hydrate"))]
+    let _ = from;
+    let end = move || {
+        #[cfg(feature = "hydrate")]
+        from.set(None);
+    };
+    view! {
+        <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize the inspector"
+            data-inspect-resize
+            class=move || format!(
+                "w-2 shrink-0 cursor-col-resize touch-none self-stretch hover:bg-primary/30 {}",
+                if pane.open.get() { "hidden sm:block" } else { "hidden" },
+            )
+            on:pointerdown=move |_event| {
+                #[cfg(feature = "hydrate")]
+                if let (Some(aside), Some(target)) = (pane.scroll.get_untracked(), _event.target()) {
+                    // The handle hears the pointer wherever it goes until it is let go, and nothing is selected.
+                    _event.prevent_default();
+                    let target: web_sys::Element = target.unchecked_into();
+                    if target.set_pointer_capture(_event.pointer_id()).is_ok() {
+                        from.set(Some((_event.client_x(), aside.offset_width())));
+                    }
+                }
+            }
+            on:pointermove=move |_event| {
+                #[cfg(feature = "hydrate")]
+                if let Some((x, width)) = from.get_untracked() {
+                    // A negative width is no width to a style sheet, which would not hold it to the least.
+                    pane.width.set(Some((width + x - _event.client_x()).max(0)));
+                }
+            }
+            on:pointerup=move |_| end()
+            on:pointercancel=move |_| end()
+        ></div>
+    }
+}
+
 /// The pane is owned by the chat island, so switching views only changes
 /// this local state; the mounted chat and its websocket stay intact
 /// (user_declarations.md: "Links between views are important for
@@ -1173,14 +1221,13 @@ fn inspect_pane(
         >
             "Inspect"
         </button>
-        <aside node_ref=scroll data-scrollport class=move || format!(
-            "min-h-0 flex-col gap-3 overflow-y-auto border-l border-base-300 p-3 sm:p-5 {} {}",
-            // The chat graph can be many lines wide, so on a wide screen it has most of it.
-            if matches!(selection.get(), Some(InspectSelection::Chats { .. })) {
-                "w-full sm:w-[60vw] sm:max-w-5xl sm:shrink-0"
-            } else {
-                "w-full max-w-md"
-            },
+        {resize_handle(pane)}
+        <aside node_ref=scroll data-scrollport
+            // The whole of a narrow screen; on a wide one 28rem until dragged, never so narrow that it cannot be
+            // used or so wide that the chat leaves the screen.
+            style=move || pane.width.get().map(|width| format!("--inspect-width: {width}px"))
+            class=move || format!(
+            "min-h-0 w-full flex-col gap-3 overflow-y-auto border-l border-base-300 p-3 sm:w-[var(--inspect-width,28rem)] sm:min-w-80 sm:max-w-[65vw] sm:shrink-0 sm:p-5 {}",
             if inspect_open.get() {
                 if narrow_inspect.get() { "flex" } else { "hidden sm:flex" }
             } else {

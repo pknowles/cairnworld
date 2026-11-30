@@ -1886,3 +1886,12 @@ Agent design decision, not a user quote: while the graph shows, the side pane ta
 keep a fixed readable width, and opening or linking to a chat scrolls sideways until its dot is in view. Considered:
 a divider the user drags (another control and its state), and narrower lanes (lines run together). The user has not
 reviewed the 60%.
+
+Updated 2026-11-30, replacing the 60% above. Asked whether they were happy with the side pane taking 60% of a wide
+screen while the graph shows:
+
+> not really; can we make it so the user can trivially drag to resize it?
+
+Agent design decision, not a user quote: a handle on the pane's left edge, for every view, dragged by mouse or touch
+(pointer events). Considered: CSS `resize` (its grip is only at a corner, and grows the pane the wrong way for one on
+the right) and a splitter library (a dependency for about forty lines). The width lasts until the page is reloaded.
