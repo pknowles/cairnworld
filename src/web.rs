@@ -2576,8 +2576,8 @@ mod tests {
                     reply(Content::ToolCalls(vec![if regrouping {
                         ToolCall {
                             id: format!("move-{stage}"),
-                            name: "move".into(),
-                            arguments: r#"{"description":"the room"}"#.into(),
+                            name: "attempt".into(),
+                            arguments: r#"{"kind":"move","description":"the room"}"#.into(),
                         }
                     } else {
                         ToolCall {

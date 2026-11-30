@@ -32,8 +32,8 @@ use crate::{
     prompts,
     settings::{GameSettings, Limits},
     store::{
-        AFK_AFTER_MISSES, GmScene, Narration, NarrationText, PendingAction, PlayerAgent,
-        PresenceNarration, SpeakAction, Store,
+        AFK_AFTER_MISSES, DescribedArguments, GmScene, Narration, NarrationText, PendingAction,
+        PlayerAgent, PresenceNarration, SpeakAction, Store,
     },
     tools::{Tool, ToolFuture, ToolOutcome, reject, rejection},
     world::{ChatChange, OpeningState, World, WorldEvent, Worlds},
@@ -140,14 +140,6 @@ fn action_kinds() -> Result<Vec<ActionKind>> {
                     .expect("take action schema should serialize"),
             )?,
             validate: validate_take_action,
-        },
-        ActionKind {
-            definition: prompts.player.tools.tool(
-                "move",
-                serde_json::to_value(schema_for!(MoveAction))
-                    .expect("move action schema should serialize"),
-            )?,
-            validate: validate_move_action,
         },
         ActionKind {
             definition: prompts.player.tools.tool(
@@ -1252,8 +1244,8 @@ where
                             action_id,
                             member.character_id,
                             &format!(
-                                "proposes action {}: a `{tool_name}` request with arguments {arguments}.",
-                                reaction.id
+                                "proposes action {}: a `{}` request with arguments {}.",
+                                reaction.id, reaction.tool, reaction.args
                             ),
                         )
                         .await?;
@@ -1562,6 +1554,7 @@ struct AttemptAction {
 #[serde(rename_all = "lowercase")]
 #[schemars(inline)]
 enum AttemptKind {
+    Move,
     Look,
     Investigate,
     Open,
@@ -1598,13 +1591,6 @@ fn validate_wait_action(arguments: &str) -> Result<()> {
 #[serde(deny_unknown_fields)]
 struct AskGmAction {
     question: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct MoveAction {
-    // Where the character goes, and how.
-    description: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1667,19 +1653,9 @@ fn named_hearers(tool: &str, arguments: &str) -> Vec<String> {
     }
 }
 
-fn validate_move_action(arguments: &str) -> Result<()> {
-    let action: MoveAction =
-        serde_json::from_str(arguments).context("parsing move action arguments")?;
-    ensure!(
-        !action.description.trim().is_empty(),
-        "move description is empty"
-    );
-    Ok(())
-}
-
 /// What a move action says: where the character goes, and how.
 fn moved_description(pending: &PendingAction) -> Result<String> {
-    let action: MoveAction =
+    let action: DescribedArguments =
         serde_json::from_str(&pending.args).context("parsing stored move action arguments")?;
     Ok(action.description)
 }
@@ -4396,8 +4372,8 @@ mod tests {
         let (scripted_backend, recorded_requests) = ScriptedBackend::recording([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-1".into(),
-                name: "move".into(),
-                arguments: r#"{"description":"the room"}"#.into(),
+                name: "attempt".into(),
+                arguments: r#"{"kind":"move","description":"the room"}"#.into(),
             }])),
             // approve_action and split_group in one batch: split_group must
             // not retarget approve_action's own interaction group mid-batch (design.md's
@@ -4647,8 +4623,8 @@ mod tests {
         let (split_backend, _split_requests) = ScriptedBackend::recording([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-1".into(),
-                name: "move".into(),
-                arguments: r#"{"description":"the room"}"#.into(),
+                name: "attempt".into(),
+                arguments: r#"{"kind":"move","description":"the room"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![
                 ToolCall {
@@ -4761,8 +4737,8 @@ mod tests {
         let (merge_backend, merge_requests) = ScriptedBackend::recording([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-2".into(),
-                name: "move".into(),
-                arguments: r#"{"description":"Toma"}"#.into(),
+                name: "attempt".into(),
+                arguments: r#"{"kind":"move","description":"Toma"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![
                 ToolCall {
@@ -5404,7 +5380,10 @@ mod tests {
                     &store,
                     &first,
                     limits,
-                    ("move", serde_json::json!({"description": party_move(case)})),
+                    (
+                        "attempt",
+                        serde_json::json!({"kind": "move", "description": party_move(case)}),
+                    ),
                 )
                 .await;
                 // A move longer than ten seconds changes groups when it is over.
@@ -6714,13 +6693,13 @@ mod tests {
                 Some(120),
             ),
             (
-                "move",
-                serde_json::json!({"description": "Walk slowly round the whole hut, which takes about five minutes."}),
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "Walk slowly round the whole hut, which takes about five minutes."}),
                 Some(300),
             ),
             (
-                "move",
-                serde_json::json!({"description": "Walk round the hut to the rear window."}),
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "Walk round the hut to the rear window."}),
                 None,
             ),
         ];
@@ -6763,7 +6742,7 @@ mod tests {
                     failures.push(format!("{tool} was not approved"));
                 } else if expected.is_some() && seconds != *expected {
                     failures.push(format!("{tool} took {seconds:?} s, not {expected:?}"));
-                } else if *tool == "move" && seconds.is_some() != (destinations == 1) {
+                } else if arguments["kind"] == "move" && seconds.is_some() != (destinations == 1) {
                     failures.push(format!(
                         "a move of {seconds:?} s left {destinations} destinations"
                     ));
@@ -6810,8 +6789,8 @@ mod tests {
             &first,
             Limits::default(),
             (
-                "move",
-                serde_json::json!({"description": "Walk round the house to the rear window."}),
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "Walk round the house to the rear window."}),
             ),
         )
         .await
@@ -7419,7 +7398,15 @@ mod tests {
                 store.reconstruct_inference(id).await.unwrap().outcome
             {
                 match response.content {
-                    Content::ToolCalls(calls) => names.push(calls[0].name.clone()),
+                    // An attempt is named by the action its kind names.
+                    Content::ToolCalls(calls) => {
+                        let arguments: serde_json::Value =
+                            serde_json::from_str(&calls[0].arguments).unwrap_or_default();
+                        names.push(match arguments["kind"].as_str() {
+                            Some(kind) if calls[0].name == "attempt" => kind.to_string(),
+                            _ => calls[0].name.clone(),
+                        });
+                    }
                     Content::Text(_) => names.push("text".to_string()),
                 }
             }
@@ -7706,7 +7693,10 @@ mod tests {
             &store,
             &first,
             limits,
-            ("move", serde_json::json!({"description": description})),
+            (
+                "attempt",
+                serde_json::json!({"kind": "move", "description": description}),
+            ),
         )
         .await;
         // A move longer than ten seconds changes groups when it is over.
@@ -8024,8 +8014,8 @@ mod tests {
         let (backend, recorded_requests) = ScriptedBackend::recording([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-1".into(),
-                name: "move".into(),
-                arguments: r#"{"description":"the room"}"#.into(),
+                name: "attempt".into(),
+                arguments: r#"{"kind":"move","description":"the room"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![
                 ToolCall {
@@ -9834,7 +9824,7 @@ mod tests {
             serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 10, "required_save": a_hard_save()}),
         );
         let (scene, told) = failed_save_scene(
-            tool_call("move", serde_json::json!({"description": "Dash to the far wall."})),
+            tool_call("attempt", serde_json::json!({"kind": "move", "description": "Dash to the far wall."})),
             vec![
                 approve.clone(),
                 approve,
@@ -10006,7 +9996,10 @@ mod tests {
         let before = position().await;
         let (activity, _) = approved_action_then_activity(
             &scene,
-            tool_call("move", serde_json::json!({"description": "the far wall"})),
+            tool_call(
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "the far wall"}),
+            ),
             tool_call(
                 "approve_move",
                 serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 300}),
@@ -10061,7 +10054,7 @@ mod tests {
         };
         let (activity, told) = approved_action_then_activity(
             &scene,
-            tool_call("move", serde_json::json!({"description": "the far wall"})),
+            tool_call("attempt", serde_json::json!({"kind": "move", "description": "the far wall"})),
             tool_call(
                 "approve_move",
                 serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 1200, "check_after": 300}),
@@ -10188,7 +10181,10 @@ mod tests {
     async fn a_group_does_not_change_when_a_long_move_is_approved() {
         let scene = speech_scene().await;
         scene.responses.lock().unwrap().extend([
-            tool_call("move", serde_json::json!({"description": "the far wall"})),
+            tool_call(
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "the far wall"}),
+            ),
             tool_call(
                 "approve_move",
                 serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 1200}),
@@ -10242,7 +10238,10 @@ mod tests {
         let scene = speech_scene().await;
         approved_action_then_activity(
             &scene,
-            tool_call("move", serde_json::json!({"description": "the far wall"})),
+            tool_call(
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "the far wall"}),
+            ),
             tool_call(
                 "approve_move",
                 serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 300}),
@@ -11513,8 +11512,7 @@ mod tests {
                 let asked = requests.iter().any(|request| {
                     matches!(request.messages.last().map(|message| &message.content),
                         Some(MessageContent::Text(text))
-                            if text.contains(&format!("takes action {}: a `attempt` request", index + 1))
-                                && text.contains(&format!("\"kind\":\"{kind}\""))
+                            if text.contains(&format!("takes action {}: a `{kind}` request", index + 1))
                                 && text.contains("the shutters"))
                 });
                 assert!(asked, "the GM was not asked about a `{kind}` attempt");
@@ -13108,8 +13106,8 @@ mod tests {
         // The interaction group splits: first with Mara outside, second with Toma inside.
         scene.responses.lock().unwrap().extend([
             tool_call(
-                "move",
-                serde_json::json!({"description": "the room"}),
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "the room"}),
             ),
             response(Content::ToolCalls(vec![
                 ToolCall {
@@ -13617,8 +13615,8 @@ mod tests {
             narrate("Mara speaks."),
             // While Toma's chosen response waits, the other player splits the interaction group.
             tool_call(
-                "move",
-                serde_json::json!({"description": "the room"}),
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "the room"}),
             ),
             response(Content::ToolCalls(vec![
                 ToolCall {
@@ -13776,8 +13774,8 @@ mod tests {
         // The second player parts from everyone else.
         scene.responses.lock().unwrap().extend([
             tool_call(
-                "move",
-                serde_json::json!({"description": "the room"}),
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "the room"}),
             ),
             response(Content::ToolCalls(vec![
                 call("approve_move", serde_json::json!({"action_id": 1, "position": "by the door", "seconds": 10})),
@@ -13831,7 +13829,10 @@ mod tests {
             propose("It is in the hut.", &speaker, 2),
             approve(3),
             narrate("Mara speaks."),
-            tool_call("move", serde_json::json!({"description": "the yard"})),
+            tool_call(
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "the yard"}),
+            ),
             response(Content::ToolCalls(vec![
                 call(
                     "approve_move",
@@ -13954,8 +13955,8 @@ mod tests {
         // Split first: the first player stays with Mara, the second with Toma.
         scene.responses.lock().unwrap().extend([
             tool_call(
-                "move",
-                serde_json::json!({"description": "the room"}),
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "the room"}),
             ),
             response(Content::ToolCalls(vec![
                 ToolCall {
@@ -14688,8 +14689,8 @@ mod tests {
         responses.lock().unwrap().extend([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-1".into(),
-                name: "move".into(),
-                arguments: r#"{"description":"room"}"#.into(),
+                name: "attempt".into(),
+                arguments: r#"{"kind":"move","description":"room"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![
                 ToolCall {
@@ -14755,8 +14756,8 @@ mod tests {
         responses.lock().unwrap().extend([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-2".into(),
-                name: "move".into(),
-                arguments: r#"{"description":"room"}"#.into(),
+                name: "attempt".into(),
+                arguments: r#"{"kind":"move","description":"room"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![
                 ToolCall {
@@ -15691,8 +15692,8 @@ mod tests {
         script.lock().unwrap().extend([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-1".into(),
-                name: "move".into(),
-                arguments: r#"{"description":"the room"}"#.into(),
+                name: "attempt".into(),
+                arguments: r#"{"kind":"move","description":"the room"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![
                 ToolCall {
@@ -16474,11 +16475,19 @@ mod tests {
             ("Open the rear window.", "attempt", Some(("kind", "open"))),
             (
                 "I climb in through the back window into the back room, trying not to be noticed.",
-                "move",
-                None,
+                "attempt",
+                Some(("kind", "move")),
             ),
-            ("Climb through the rear window.", "move", None),
-            ("I go round to the back of the house.", "move", None),
+            (
+                "Climb through the rear window.",
+                "attempt",
+                Some(("kind", "move")),
+            ),
+            (
+                "I go round to the back of the house.",
+                "attempt",
+                Some(("kind", "move")),
+            ),
             (
                 "Look at the rear window.",
                 "attempt",
@@ -16544,7 +16553,9 @@ mod tests {
             let first_call = chosen.lock().unwrap().first().cloned();
             println!(
                 "ROUTE seed +{repeat} {line:?} -> {:?}",
-                first_call.as_ref().map(|call| (&call.name, &call.arguments))
+                first_call
+                    .as_ref()
+                    .map(|call| (&call.name, &call.arguments))
             );
             let matches = first_call.as_ref().is_some_and(|call| {
                 let arguments: serde_json::Value =
@@ -16561,7 +16572,10 @@ mod tests {
                     })
             });
             if !matches || turn.is_err() {
-                wrong.push(format!("seed +{repeat} {line:?} -> {first_call:?}; {:?}", turn.err()));
+                wrong.push(format!(
+                    "seed +{repeat} {line:?} -> {first_call:?}; {:?}",
+                    turn.err()
+                ));
             }
             game.shutdown().await.unwrap();
         }

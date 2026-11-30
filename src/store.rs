@@ -18,7 +18,9 @@ pub use authoring::{Fields, ObjectKind};
 pub use character_effect::Effect;
 pub use character_sheet::{Attribute, CharacterSheet, Stat};
 use character_time::Successor;
-pub use character_time::{Activity, DueWork, Replacement, SHORT_TURN_SECONDS, game_clock};
+pub use character_time::{
+    Activity, DescribedArguments, DueWork, Replacement, SHORT_TURN_SECONDS, game_clock,
+};
 pub use editing::ObjectChange;
 pub use generation::{FinishedStep, Generation, GenerationStage};
 use history::EntryKind;
@@ -568,6 +570,23 @@ pub struct PendingAction {
     pub gm_chat_id: i64,
     pub tool: String,
     pub args: String,
+}
+
+/// The action a submitted call asks for. `attempt` is not an action: it is the tool that carries
+/// several, and its `kind` names which, so everything after this sees that action and its other
+/// arguments (design.md).
+fn carried_action(tool: &str, args: &str) -> Result<(String, String)> {
+    if tool != "attempt" {
+        return Ok((tool.to_string(), args.to_string()));
+    }
+    let mut arguments: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(args).context("parsing the arguments of an attempt call")?;
+    let kind = match arguments.remove("kind") {
+        Some(serde_json::Value::String(kind)) => kind,
+        other => anyhow::bail!("an attempt call names its action in `kind`, got {other:?}"),
+    };
+    let rest = serde_json::to_string(&arguments).context("encoding an action's arguments")?;
+    Ok((kind, rest))
 }
 
 /// What the GM decides in approving an action besides approving it. An action over a short turn
@@ -3367,6 +3386,8 @@ impl Store {
         requesting_tool_execution_id: i64,
         (tool, args): (&str, &str),
     ) -> Result<PendingAction> {
+        let (tool, args) = carried_action(tool, args)?;
+        let (tool, args) = (tool.as_str(), args.as_str());
         let (character_id, gm_agent_id, gm_chat_id): (i64, i64, i64) = sqlx::query!(
             "SELECT character.id, chat.agent_id, interaction_group.chat_id \
              FROM character \
@@ -3894,7 +3915,7 @@ impl Store {
             // The question is answered by the GM's narration, and takes no time.
             "ask_gm" => (Vec::new(), String::new()),
             // These carry the character's intent to the GM; the GM's narration is their result.
-            "attempt" | "move" | "wait" => {
+            "move" | "look" | "investigate" | "open" | "gesture" | "wait" => {
                 let described: character_time::DescribedArguments =
                     serde_json::from_str(&action.args).with_context(|| {
                         format!("parsing stored {} action arguments", action.tool)
@@ -8239,7 +8260,7 @@ mod tests {
             .begin_chat_turn(installed.world_id, "player message")
             .await
             .unwrap();
-        let args = r#"{"description":"look through the rear window"}"#;
+        let args = r#"{"kind":"look","description":"look through the rear window"}"#;
         let requesting_tool_execution_id = record_tool_call_for_test(
             &store,
             store.agent_chat(installed.member.agent_id).await.unwrap(),
@@ -8260,8 +8281,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(action.id, 1);
-        assert_eq!(action.tool, "attempt");
-        assert_eq!(action.args, args);
+        // The saved action is the one the call's kind names.
+        assert_eq!(action.tool, "look");
+        assert_eq!(
+            action.args,
+            r#"{"description":"look through the rear window"}"#
+        );
         assert_eq!(action.chat_turn_id, chat_turn.id);
         let interaction_group_gm: i64 = sqlx::query_scalar(
             "SELECT chat.agent_id FROM player_character \

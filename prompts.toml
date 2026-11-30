@@ -379,16 +379,13 @@ description = "Mark character creation complete after the required rolls."
 description = "List your current group's characters and whether each is online."
 
 [player.tools.attempt]
-description = """\
-    Attempt something other than speaking, taking or moving. To speak to a character, \
-    use speak.\
-    """
+description = "The actions listed under kind."
 
 [player.tools.attempt.arguments]
 kind = """\
-    look: observe something. investigate: study something closely for clues or \
-    hidden details. open: open a door, container or window. gesture: a nod, wave or \
-    other wordless signal.\
+    move: go somewhere else; the GM decides where you end up. look: observe something. \
+    investigate: study something closely for clues or hidden details. open: open a door, \
+    container or window. gesture: a nod, wave or other wordless signal.\
     """
 description = "What the character does, and to what."
 
@@ -412,12 +409,6 @@ description = """\
 [player.tools.wait.arguments]
 description = "What the character does while waiting."
 seconds = "How long, in seconds, more than 10: 60 is a minute, 3600 an hour."
-
-[player.tools.move]
-description = "Go somewhere else. The GM decides where you end up."
-
-[player.tools.move.arguments]
-description = "Where the character goes, and how."
 
 # Players and NPCs are offered the same actions; NPCs also get eagerness.
 
