@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "DELETE FROM character_next_activity WHERE character_id = ? RETURNING at, description, seconds, destination, check_after, check_for",
+  "query": "DELETE FROM character_next_activity WHERE character_id = ? RETURNING at, description, seconds, destination, check_after",
   "describe": {
     "columns": [
       {
@@ -27,11 +27,6 @@
         "name": "check_after",
         "ordinal": 4,
         "type_info": "Integer"
-      },
-      {
-        "name": "check_for",
-        "ordinal": 5,
-        "type_info": "Text"
       }
     ],
     "parameters": {
@@ -42,9 +37,8 @@
       true,
       true,
       true,
-      false,
       false
     ]
   },
-  "hash": "e7018f7e64f7f44a2561b82fb96a0b9a65b14231ae67d69f6a272a9fdb6f4ff2"
+  "hash": "3933e0ea153127616422d2866af7ff503e6906604c2e21ab062015b513a5e82f"
 }

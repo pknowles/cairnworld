@@ -2496,7 +2496,7 @@ mod tests {
                 let approval = if regrouping {
                     (
                         "approve_move",
-                        serde_json::json!({"action_id": stage + 1, "position": "by the door", "seconds": 10, "check_after": 10, "check_for": "the way"}),
+                        serde_json::json!({"action_id": stage + 1, "position": "by the door", "seconds": 10}),
                     )
                 } else {
                     (

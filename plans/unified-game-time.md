@@ -199,14 +199,14 @@ something reads it.
    how much was dug (4 of 4 seeds, using the ten minutes; an earlier request wording that said
    "apply what was done with your tools" made it write a story into the character's position in 3 of
    4). Combat actions interrupting a long activity wait for the combat actions (step 7).
-   Checks on a long move (user declaration UpdateActivityCheckTime, 2026-11-21; built): the GM's
-   approval of a move gives `check_for` and `check_after_minutes`, the world worker runs a GM turn at
-   the check, and the GM sets the next with `update_activity_check_time` and says how far the
-   character got with `update_position` (design.md). Only moves have checks, as the user declared.
-   The real GM sets a check at the encounter by itself and updates the position at it (8 of 8);
-   it now merges the character's group with the group it meets in the long-move scenarios (6 of 6
-   hidden bandits, 6 of 6 neutral woodcutters); the remaining regrouping gaps are in
-   plans/agent-tuning.md.
+   Checks before an activity ends (user declaration UpdateActivityCheckTime, 2026-11-21; built):
+   an approval of anything long may give `check_after` in seconds, the world worker runs a GM
+   turn at the check, and the GM sets the next with `update_activity_check_time` and says how far
+   a move got with `update_position` (design.md).
+   Not measured on the real model: `check_after` in its current form. The long-move scenario
+   `the_gm_handles_a_long_move_that_meets_a_party` states "five minutes along" in its notes, so
+   it hands the GM its answer; it is to be rewritten as a plain description of the world before
+   it counts as evidence.
    A check says how much of the activity has passed (`checked`), the lower bound of an interruption's time.
    Partial progress of an interrupted move is applied only if the GM uses `update_position`; code
    does not apply it.

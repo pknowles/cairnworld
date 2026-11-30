@@ -111,9 +111,9 @@ presence_request = "{change} Narrate this to the characters present, with a narr
 # A character's long activity has run its course. {character} {activity} {from} {until}.
 activity_request = "{character}'s activity ({activity}) ran from {from} until {until} and is over. Apply any change of groups it causes, then narrate the result of the activity, with a narrate tool."
 
-# A character's move reached a check the GM asked for on the way. {character} {activity} {from}
+# A character's activity reached a check the GM asked for. {character} {activity} {from}
 # {until}; {now} is the time of the check.
-activity_check_request = "{character}'s activity ({activity}) runs from {from} until {until}. It is {now}, when you asked to check on it for: {note} The scene still shows where {character} was when it began. Apply what has changed with your tools, such as where {character} is now and which groups could now notice each other. Then narrate it with a narrate tool, or call narrate_nothing."
+activity_check_request = "{character}'s activity ({activity}) runs from {from} until {until}. It is {now}, when you asked to check on it. The scene still shows where {character} was when it began. Apply what has changed with your tools, such as where {character} is now and which groups could now notice each other. Then narrate it with a narrate tool, or call narrate_nothing."
 
 # A character's activity was cut short before it ended. {character} {activity} {from} {until} {at}.
 activity_interrupted_request = "{character}'s activity ({activity}) began at {from}, was planned to end at {until}, and was cut short at {at}. Narrate how much of it was done by then, with a narrate tool."
@@ -157,6 +157,7 @@ description = """\
 [gm.tools.approve_action.arguments]
 action_id = "The visible action id to approve."
 seconds = "How long it takes, in seconds: 60 is a minute, 3600 an hour, 86400 a day. At least 10."
+check_after = "When to check on it, in seconds after it begins and before it ends, as when another group is on a move's path. Leave out for no check."
 
 [gm.tools.approve_speech]
 description = "Approve the presented speech by its id, saying who hears it."
@@ -174,8 +175,7 @@ description = "Approve the presented move by its id, saying where the character 
 action_id = "The visible action id to approve."
 position = "The move's destination: where the character is when the whole move is over."
 seconds = "How long it takes, in seconds: 60 is a minute, 3600 an hour, 86400 a day. At least 10."
-check_for = "What to look at on the path at the check, such as another group lying on it."
-check_after_minutes = "Minutes after the move begins at which you are asked to check on it. Leave out both when the way is clear."
+check_after = "When to check on it, in seconds after it begins and before it ends, as when another group is on a move's path. Leave out for no check."
 
 [gm.tools.update_position]
 description = "Replace the text that says where in the location a character is, such as how far a move got."
@@ -185,12 +185,11 @@ character_id = "The character in this group."
 position = "The new description of where they are, in words."
 
 [gm.tools.update_activity_check_time]
-description = "Set when you are next asked to check on a character's move along the way, before it ends."
+description = "Set when you are next asked to check on a character's activity, before it ends."
 
 [gm.tools.update_activity_check_time.arguments]
-character_id = "The character whose move it is."
-minutes = "When to check, in minutes after the move began: after the last check, before its end."
-check_for = "What to look at then."
+character_id = "The character whose activity it is."
+check_after = "When to check, in seconds after the activity began: after the last check, before its end."
 
 [gm.tools.reject_action]
 description = """\

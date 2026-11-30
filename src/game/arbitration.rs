@@ -80,6 +80,8 @@ struct ApproveAction {
     action_id: i64,
     // How long it takes, in seconds: 60 is a minute, 3600 an hour, 86400 a day. At least 10.
     seconds: i64,
+    // When to be asked about it before it ends, in seconds after it begins.
+    check_after: Option<i64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -91,11 +93,8 @@ struct ApproveMove {
     position: String,
     // How long it takes, in seconds: 60 is a minute, 3600 an hour, 86400 a day. At least 10.
     seconds: i64,
-    // What on its path you must look at when you check on it; left out when there is no check.
-    check_for: Option<String>,
-    // When you are asked to check on the move along the way, in minutes after it begins;
-    // left out for a move that needs no check.
-    check_after_minutes: Option<i64>,
+    // When to be asked about it before it ends, in seconds after it begins.
+    check_after: Option<i64>,
 }
 
 impl Approval {
@@ -630,6 +629,7 @@ where
                     |this, approval: ApproveAction, id| async move {
                         let approving = Approval::Action {
                             seconds: approval.seconds,
+                            check_after: approval.check_after,
                         };
                         this.approve(approval.action_id, approving, id).await
                     },
@@ -654,11 +654,7 @@ where
                         let approving = Approval::Move {
                             position: approval.position,
                             seconds: approval.seconds,
-                            check_after: approval
-                                .check_after_minutes
-                                .unwrap_or_default()
-                                .saturating_mul(60),
-                            check_for: approval.check_for.unwrap_or_default(),
+                            check_after: approval.check_after,
                         };
                         this.approve(approval.action_id, approving, id).await
                     },
@@ -788,7 +784,7 @@ where
         approval.fit(&pending)?;
         // Every time in the game is at least one short turn.
         let raised = match &mut approval {
-            Approval::Action { seconds } | Approval::Move { seconds, .. }
+            Approval::Action { seconds, .. } | Approval::Move { seconds, .. }
                 if *seconds < SHORT_TURN_SECONDS =>
             {
                 *seconds = SHORT_TURN_SECONDS;
@@ -796,6 +792,14 @@ where
             }
             _ => false,
         };
+        let seconds = approval.seconds();
+        if let Some(check_after) = approval.check_after()
+            && !(seconds > SHORT_TURN_SECONDS && (1..seconds).contains(&check_after))
+        {
+            return reject(format!(
+                "only what takes more than {SHORT_TURN_SECONDS} seconds is checked, after it begins and before it ends, and this takes {seconds}: change check_after, or leave it out"
+            ));
+        }
         let resolved = self
             .game
             .store

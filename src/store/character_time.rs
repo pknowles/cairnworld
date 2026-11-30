@@ -131,16 +131,9 @@ pub(super) enum Slot {
 pub(super) struct Successor<'a> {
     pub description: &'a str,
     pub seconds: i64,
-    pub destination: Option<Destination<'a>>,
-}
-
-/// Where a move ends, and the check the GM asked for before then: seconds after its start, and
-/// what to look at (no check when it is not within the move).
-#[derive(Clone, Copy)]
-pub(super) struct Destination<'a> {
-    pub position: &'a str,
-    pub check_after: i64,
-    pub check_for: &'a str,
+    pub destination: Option<&'a str>,
+    /// When the GM is asked about it before it ends, in seconds after it begins.
+    pub check_after: Option<i64>,
 }
 
 /// A cut-short activity, when it was cut, and what began in its place if anything did.
@@ -365,24 +358,20 @@ impl Store {
             successor.seconds > SHORT_TURN_SECONDS,
             "an activity lasts longer than {SHORT_TURN_SECONDS} seconds"
         );
-        let destination = successor.destination;
-        let position = destination.map(|moving| moving.position);
-        let check_after = destination.map_or(0, |moving| moving.check_after);
-        let check_for = destination.map_or("", |moving| moving.check_for);
+        let check_after = successor.check_after.unwrap_or_default();
         sqlx::query!(
             "INSERT INTO character_next_activity \
-                 (character_id, at, description, seconds, destination, check_after, check_for) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                 (character_id, at, description, seconds, destination, check_after) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
              ON CONFLICT (character_id) DO UPDATE SET description = excluded.description, \
                  seconds = excluded.seconds, destination = excluded.destination, \
-                 check_after = excluded.check_after, check_for = excluded.check_for",
+                 check_after = excluded.check_after",
             character_id,
             at,
             successor.description,
             successor.seconds,
-            position,
+            successor.destination,
             check_after,
-            check_for,
         )
         .execute(connection)
         .await
@@ -409,6 +398,7 @@ impl Store {
                 description,
                 seconds,
                 destination: None,
+                check_after: None,
             };
             Self::queue_interruption(&mut transaction, character_id, at, Some(successor)).await?;
             Replacement::Queued
@@ -464,7 +454,7 @@ impl Store {
             .context("starting a queued activity")?;
         let queued = sqlx::query!(
             "DELETE FROM character_next_activity WHERE character_id = ? \
-             RETURNING at, description, seconds, destination, check_after, check_for",
+             RETURNING at, description, seconds, destination, check_after",
             character_id,
         )
         .fetch_optional(&mut *transaction)
@@ -506,15 +496,11 @@ impl Store {
         .with_context(|| format!("letting character {character_id} act after its activity"))?;
         let replacement = match (queued.description, queued.seconds) {
             (Some(description), Some(seconds)) => {
-                let destination = queued.destination.as_deref().map(|position| Destination {
-                    position,
-                    check_after: queued.check_after,
-                    check_for: &queued.check_for,
-                });
                 let successor = Successor {
                     description: &description,
                     seconds,
-                    destination,
+                    destination: queued.destination.as_deref(),
+                    check_after: (queued.check_after > 0).then_some(queued.check_after),
                 };
                 Some(
                     Self::begin_activity(&mut transaction, character_id, &successor)
@@ -626,10 +612,10 @@ impl Store {
     /// The check of the character's activity has come: take it, and note the activity as looked
     /// at up to its time, before anything is narrated, so a failure while narrating cannot check
     /// it a second time. Returns the activity and the time of the check.
-    pub async fn take_activity_check(&self, character_id: i64) -> Result<(Activity, i64, String)> {
+    pub async fn take_activity_check(&self, character_id: i64) -> Result<(Activity, i64)> {
         let mut transaction = self.pool.begin().await.context("taking a check")?;
         let check = sqlx::query!(
-            "DELETE FROM activity_check WHERE character_id = ? RETURNING at, note",
+            "DELETE FROM activity_check WHERE character_id = ? RETURNING at",
             character_id,
         )
         .fetch_optional(&mut *transaction)
@@ -651,16 +637,16 @@ impl Store {
             .commit()
             .await
             .context("committing a taken check")?;
-        Ok((activity, check.at, check.note))
+        Ok((activity, check.at))
     }
 
     /// The GM's UpdateActivityCheckTime: the next check of the character's activity is
-    /// `seconds` after it began. Returns that time, or why it cannot be: the activity must be
+    /// `check_after` seconds after it began. Returns that time, or why it cannot be: the activity must be
     /// running, and the check comes after the last one and before the end.
     pub async fn set_activity_check(
         &self,
         character_id: i64,
-        (seconds, check_for): (i64, &str),
+        check_after: i64,
     ) -> Result<std::result::Result<i64, String>> {
         let mut transaction = self.pool.begin().await.context("setting a check")?;
         let Some(window) = sqlx::query!(
@@ -673,7 +659,7 @@ impl Store {
         else {
             return Ok(Err("the character is not busy with an activity".to_string()));
         };
-        let at = window.started + seconds;
+        let at = window.started + check_after;
         if at <= window.checked || at >= window.ends {
             return Ok(Err(format!(
                 "the activity began at {}, was last looked at {} and ends at {}: choose a time after the one and before the other",
@@ -683,11 +669,10 @@ impl Store {
             )));
         }
         sqlx::query!(
-            "INSERT INTO activity_check (character_id, at, note) VALUES (?1, ?2, ?3) \
-             ON CONFLICT (character_id) DO UPDATE SET at = excluded.at, note = excluded.note",
+            "INSERT INTO activity_check (character_id, at) VALUES (?1, ?2) \
+             ON CONFLICT (character_id) DO UPDATE SET at = excluded.at",
             character_id,
             at,
-            check_for,
         )
         .execute(&mut *transaction)
         .await

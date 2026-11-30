@@ -17,8 +17,8 @@ use authoring::Holder;
 pub use authoring::{Fields, ObjectKind};
 pub use character_effect::Effect;
 pub use character_sheet::{Attribute, CharacterSheet, Stat};
+use character_time::Successor;
 pub use character_time::{Activity, DueWork, Replacement, SHORT_TURN_SECONDS, game_clock};
-use character_time::{Destination, Successor};
 pub use editing::ObjectChange;
 pub use generation::{FinishedStep, Generation, GenerationStage};
 use history::EntryKind;
@@ -576,15 +576,15 @@ pub enum Approval {
     Speech(Hearing),
     Action {
         seconds: i64,
+        /// When the GM is asked about it before it ends, in seconds after it begins.
+        check_after: Option<i64>,
     },
     /// A move that leaves the character at `position` once it is over: at once when it is a
-    /// short turn, otherwise when its activity ends. A longer one is checked `check_after`
-    /// seconds in, if that is before its end.
+    /// short turn, otherwise when its activity ends.
     Move {
         seconds: i64,
         position: String,
-        check_after: i64,
-        check_for: String,
+        check_after: Option<i64>,
     },
 }
 
@@ -592,32 +592,31 @@ impl Default for Approval {
     fn default() -> Self {
         Self::Action {
             seconds: SHORT_TURN_SECONDS,
+            check_after: None,
         }
     }
 }
 
 impl Approval {
-    /// Where an approved move ends, and when it is checked on the way.
-    fn destination(&self) -> Option<Destination<'_>> {
+    /// Where an approved move ends.
+    fn destination(&self) -> Option<&str> {
         match self {
-            Self::Move {
-                position,
-                check_after,
-                check_for,
-                ..
-            } => Some(Destination {
-                position,
-                check_after: *check_after,
-                check_for,
-            }),
+            Self::Move { position, .. } => Some(position),
             Self::Speech(_) | Self::Action { .. } => None,
+        }
+    }
+
+    pub fn check_after(&self) -> Option<i64> {
+        match self {
+            Self::Speech(_) => None,
+            Self::Action { check_after, .. } | Self::Move { check_after, .. } => *check_after,
         }
     }
 
     pub fn seconds(&self) -> i64 {
         match self {
             Self::Speech(_) => SHORT_TURN_SECONDS,
-            Self::Action { seconds } | Self::Move { seconds, .. } => *seconds,
+            Self::Action { seconds, .. } | Self::Move { seconds, .. } => *seconds,
         }
     }
 }
@@ -3649,6 +3648,7 @@ impl Store {
             description: &doing,
             seconds,
             destination: approval.destination(),
+            check_after: approval.check_after(),
         });
         effects.extend(
             Self::begin_or_interrupt(transaction, action.character_id, interrupting, successor)
@@ -3824,8 +3824,8 @@ impl Store {
     }
 
     /// The character becomes busy with the successor's activity for its seconds, from its own
-    /// time. A move also records where it ends and, when the GM asked for one before its end,
-    /// when it is checked on the way. Returns the activity and what to tell the GM.
+    /// time. A move also records where it ends, and an activity the GM asked to be asked about
+    /// records when. Returns the activity and what to tell the GM.
     async fn begin_activity(
         transaction: &mut Transaction<'_, Sqlite>,
         character_id: i64,
@@ -3840,33 +3840,26 @@ impl Store {
             ends,
         };
         let mut told = vec![format!("busy until {}", game_clock(ends))];
-        let Some(Destination {
-            position,
-            check_after,
-            check_for,
-        }) = successor.destination
-        else {
-            return Ok((activity, told));
-        };
-        sqlx::query!(
-            "INSERT INTO activity_destination (character_id, position) VALUES (?, ?)",
-            character_id,
-            position,
-        )
-        .execute(&mut **transaction)
-        .await
-        .context("recording where the move ends")?;
-        if (1..seconds).contains(&check_after) {
-            let at = ends - seconds + check_after;
+        if let Some(position) = successor.destination {
             sqlx::query!(
-                "INSERT INTO activity_check (character_id, at, note) VALUES (?, ?, ?)",
+                "INSERT INTO activity_destination (character_id, position) VALUES (?, ?)",
                 character_id,
-                at,
-                check_for,
+                position,
             )
             .execute(&mut **transaction)
             .await
-            .context("recording when the move is checked")?;
+            .context("recording where the move ends")?;
+        }
+        if let Some(check_after) = successor.check_after {
+            let at = activity.started + check_after;
+            sqlx::query!(
+                "INSERT INTO activity_check (character_id, at) VALUES (?, ?)",
+                character_id,
+                at,
+            )
+            .execute(&mut **transaction)
+            .await
+            .context("recording when the activity is checked")?;
             told.push(format!("checked at {}", game_clock(at)));
         }
         Ok((activity, told))

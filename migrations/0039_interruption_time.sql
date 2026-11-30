@@ -9,7 +9,6 @@ CREATE TABLE character_next_activity_new (
     seconds INTEGER CHECK (seconds > 10),
     destination TEXT,
     check_after INTEGER NOT NULL DEFAULT 0,
-    check_for TEXT NOT NULL DEFAULT '',
     CHECK ((description IS NULL) = (seconds IS NULL))
 );
 INSERT INTO character_next_activity_new (character_id, at, description, seconds)
