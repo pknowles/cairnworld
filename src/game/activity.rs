@@ -137,15 +137,13 @@ where
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct UpdateActivityCheckTime {
-    // The character in this group whose move is checked.
+    // The character in this group whose activity is checked.
     character_id: i64,
-    // When to check, in minutes after the move began.
-    minutes: i64,
-    // What to look at then.
-    check_for: String,
+    // When to check, in seconds after the activity began.
+    check_after: i64,
 }
 
-/// The GM's tool for choosing when a character of `members` has its move next checked.
+/// The GM's tool for choosing when a character of `members` has its activity next checked.
 pub(super) fn update_activity_check_time_tool<B>(
     game: &Arc<Game<B>>,
     members: Vec<i64>,
@@ -171,7 +169,7 @@ where
                 }
                 match game
                     .store
-                    .set_activity_check(id, (update.minutes.saturating_mul(60), &update.check_for))
+                    .set_activity_check(id, update.check_after)
                     .await?
                 {
                     Ok(at) => Ok(ToolOutcome::Completed(format!(
@@ -295,7 +293,7 @@ impl<B> Game<B>
 where
     B: Backend + Send + Sync + 'static,
 {
-    /// The activity's end, or a check the GM asked for on the way, has come.
+    /// The activity's end, or a check the GM asked for before then, has come.
     pub(super) async fn resolve_due_activity(
         self: &Arc<Self>,
         world_id: i64,
@@ -308,12 +306,12 @@ where
         }
     }
 
-    /// A check on a move along the way has come: the GM looks at it, and may regroup characters,
+    /// A check on an activity has come: the GM looks at it, and may regroup characters,
     /// replace the activity, set the next check or narrate what happens.
     async fn check_activity(self: &Arc<Self>, world_id: i64, character_id: i64) -> Result<()> {
         let turn = self.begin_chat_turn(world_id, "activity check").await?;
         let result: Result<()> = async {
-            let (activity, at, note) = self.store.take_activity_check(character_id).await?;
+            let (activity, at) = self.store.take_activity_check(character_id).await?;
             let request = prompts::fill(
                 &prompts::current()?.gm.activity_check_request,
                 &[
@@ -325,7 +323,6 @@ where
                     ("from", game_clock(activity.started).as_str()),
                     ("until", game_clock(activity.ends).as_str()),
                     ("now", game_clock(at).as_str()),
-                    ("note", note.as_str()),
                 ],
             )?;
             self.narrate_activity(&turn, (character_id, &activity), (request, true))

@@ -262,28 +262,16 @@ GM in `approve_move`'s description that it is asked again when the move is over 
 (0 of 6). So the GM does not split a move into stretches to check each one, and cannot with these
 tools: `replace_activity` carries no position, so a second stretch would lose where the character
 ends up. The user proposed (2026-11-21) giving an activity a time at which the GM is asked to check
-it before it ends, which is built (plans/unified-game-time.md); what follows is how the real GM
-uses it.
+it before it ends, which is built (plans/unified-game-time.md). The check is `check_after`, in
+seconds, and has not been measured on the real model. Earlier measurements of the check's
+timing are void: the scene stated "five minutes along", handing the GM its answer, and the
+arguments were then changed to fit that scene.
 
-What made the GM use the check (2026-11-21 and 22, `the_gm_handles_a_long_move_that_meets_a_party`,
-bandits hidden in brush five minutes along a twenty minute path, 8 to 16 seeds each, approval only
-unless stated). The first scenario contradicted itself (the bandits were listed at the party's
-start), which alone kept the GM from noticing them. Then, one cause at a time:
-- The result the GM reads after approving a move said "Apply the move's group changes with
-  split_group or move_to_group", for every move, so it split the mover off at once in 12 of 16
-  runs; a long move now gets "The move has begun" and 0 of 16 split (a long move cannot change
-  groups until it is over). Found by giving a reviewer the complete input.
-- Writing down first what to look at (`check_for`) made the GM name the brush and the bandits in 16
-  of 16 runs, but it still gave the move's full length as the time in 13 of 16.
-- The scene says "five minutes along" and the argument wanted seconds: asking for minutes (`check_after_minutes`)
-  gave 5 in 16 of 16. Rewording the argument, a role sentence about not being asked again, and a
-  separate tool alone (0 of 8) had not moved it.
-- At the check the GM only narrated until the request said to apply what has changed with its tools;
-  then it said how far the character got with `update_position` in 8 of 8.
-- `approve_move`'s `position` described as "where the character is when the whole move is over" (was
-  "once the move is over") gave the destination as the end position in 8 of 11 runs, against about
-  4 of 12 before; about a quarter are still wrong.
-It also does not stop the walk (`replace_activity`) at the encounter.
+Found in the same scenario by reading the GM's complete input (2026-11-22): the result of
+approving any move told the GM to "Apply the move's group changes with split_group or
+move_to_group", which is wrong for a move that has only begun; a long move now gets "The move
+has begun". At a check the request tells the GM to apply what has changed with its tools.
+`approve_move`'s `position` is described as "where the character is when the whole move is over".
 
 Merging when characters cross paths (user, 2026-11-23: seeing another group is an interaction, the
 groups merge, the GM decides who sees whom first, those who see choose whether to respond). Reading the

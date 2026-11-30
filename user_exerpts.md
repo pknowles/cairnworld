@@ -2040,16 +2040,22 @@ plans/unified-game-time.md step 5 as not decided.
 ## 2026-11-22: Checks on a long move, and where they come from
 
 The user agreed to a check time on an activity ("sounds good") and declared it as
-UpdateActivityCheckTime in user_declarations.md: the GM's approval of a move sets a wake-up-and-check
-time before the move ends, and the GM can update the next check time for long moves; other
-activities probably do not need one, because interruption is usually handled by the event that
-caused it. On the file's line endings: "the important thing is the content, its consistency and
-making it easy to read and maintain" (the user wants churn avoided for traceability).
+UpdateActivityCheckTime in user_declarations.md. The declaration says the idea "may not fit for
+many actions" and that moving "is one activity that necessitates checks along the way"; it does
+not limit checks to moves. On the file's line endings: "the important thing is the content, its
+consistency and making it easy to read and maintain" (the user wants churn avoided for
+traceability).
 
-Agent findings, not said by the user: built as `approve_move`'s `check_for` and `check_after_minutes`
-and the GM's `update_activity_check_time` and `update_position`. The real GM now sets the check at the
-encounter itself (16 of 16) and updates the position at it (8 of 8) but does not yet merge groups
-there (0 of 8); the causes found, one at a time, are in plans/agent-tuning.md.
+2026-11-29, on the check's arguments (an agent had added a note argument, minutes, and a limit to
+moves, none of them declared):
+
+> "seconds_into_move"?? can you stop fucking with arguments. this is not only for moving. what's wrong with you. tautological test scenarios. unnecessary arguments. where did "watch_for" come from?? did I have it in my user declarations?? NO!
+
+> check_after, in seconds.
+>
+> good. keep that. don't fucking regress shit that aint broke. if you think I need to change user declarations and you have evidence fucking ask first
+
+> nobodu is fucking using your broken code, we don't need nigrations. if you made clean git commits you could just git revert your broken stuff
 
 ## 2026-11-23: Characters who cross paths are interacting, so their groups merge
 
