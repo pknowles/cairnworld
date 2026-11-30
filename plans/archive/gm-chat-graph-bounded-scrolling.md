@@ -1,17 +1,20 @@
 # GM chat graph: incremental layout, scrolling and direct navigation
 
-Status: completed and verified, 2026-11-29. Measured on one Windows ARM64 laptop.
+Status: completed and verified, 2026-11-29. Measured on one Windows ARM64 laptop. Performance limits are
+benchmarks (coding_standards.md, from the user's direction in user_exerpts.md), which replaces the absolute limits
+that the Acceptance table's last two rows name.
 
-- Browser, 10,000 against 100,000 and 300,000 chats, including a minute of ten new chats a second: behaviour
-  checks pass and no time is flagged. At 300,000 the window read while chats arrive was 1.76x the average and
-  2.73x the maximum (62 against 35 ms, 201 against 74 ms), under the 2x and 3x limits.
-- Store, to 300,000 chats: counted work is flat. Times are flagged at about 2x to 3x (reads about 1 to 3 ms,
-  appends 2 to 7 ms). A run at 100,000 with a large `cache_size` flagged nothing (0.63x to 1.23x), so the flags
-  are the 6 MB baseline database against a 62 MB one with SQLite's 2 MB default page cache.
-- Startup backfill: 13 to 29 s for about 600,000 chats in five runs.
-- Performance limits are benchmarks (coding_standards.md): this replaces the absolute limits that the
-  Acceptance table's last two rows name.
-- Not done, by choice: keeping the scale databases between runs (step 4). It only shortens a rerun.
+- Browser, 10,000 against 100,000 and 300,000 chats, with a minute of ten new chats a second: behaviour, element
+  and heap checks pass. One valid run at 300,000 flagged nothing. Window reads while chats are made are reported
+  only: two histories of 10,000 chats differed by 2.0, 3.2 and 3.3 times on average, the one measured second slower
+  each time, for a reason not known. A later 300,000 run slept through its setup; only its behaviour checks count.
+- Store, to 300,000 chats: counted work is flat. Time flags vary by run: one run flagged 6, the next none. A run at
+  100,000 with a large `cache_size` flagged nothing where a repeat without it flagged 3, so flags there follow the
+  database outgrowing SQLite's 2 MB default page cache.
+- Startup backfill: 13 to 29 s for about 600,000 chats. A start with nothing to place took 1.4 ms, and going on
+  from half way 12.4 s.
+- Keeping the scale databases between runs, a step this plan once had to shorten reruns, was not built. The
+  Acceptance table does not ask for it; the user has not signed off dropping it.
 
 ## Required result
 

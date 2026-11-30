@@ -658,10 +658,8 @@ initial migration/backfill processes existing history in bulk. Message-only
 changes do no layout work. Measure loading, scrolling, jumps and sustained
 additions at hundreds of thousands of chats; width and visible output still
 affect cost, so this is not a claim of literal constant time for every operation.
-The [bounded-scrolling plan](plans/archive/gm-chat-graph-bounded-scrolling.md) specifies
-transactional appends, interval reads, browser composition and verification.
-It records which parts of gitk's incremental architecture are reused and which
-require adaptation; the reference alone does not establish our performance.
+The design takes from gitk its separation of incremental topology changes from
+visible drawing; the reference alone does not establish our performance.
 
 The graph is presented like a chat, because that is the convention the user has set (user_exerpts.md,
 2026-11-22): the oldest chat at the top and the newest at the bottom, opening scrolled to the bottom, older
