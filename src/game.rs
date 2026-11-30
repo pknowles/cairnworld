@@ -5015,7 +5015,7 @@ mod tests {
             .begin_chat_turn(member.world_id, "merged GM context test")
             .await
             .unwrap();
-        let arguments = serde_json::json!({"description": "the room"}).to_string();
+        let arguments = serde_json::json!({"kind": "look", "description": "the room"}).to_string();
         let requesting = crate::store::record_tool_call_for_test(
             &store,
             store.agent_chat(member.agent_id).await.unwrap(),
@@ -15987,7 +15987,7 @@ mod tests {
             .collect();
         assert_eq!(
             counts,
-            [("GM", 17), ("player", 8), ("asked player", 7), ("NPC", 8)]
+            [("GM", 17), ("player", 7), ("asked player", 6), ("NPC", 7)]
         );
     }
 
