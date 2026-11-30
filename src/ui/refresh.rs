@@ -99,20 +99,18 @@ pub(super) fn reading_position(pane: &web_sys::Element) -> Option<GraphAnchor> {
         })
 }
 
-/// Scrolls `pane` so the chat of `anchor` is at its offset again, if the chat is drawn.
-pub(super) fn put_back(pane: &web_sys::Element, anchor: GraphAnchor) {
-    let top = pane.get_bounding_client_rect().top();
-    if let Ok(Some(label)) = pane.query_selector(&format!("[data-chat=\"{}\"]", anchor.chat_id)) {
-        let now = label.get_bounding_client_rect().top() - top;
-        pane.set_scroll_top(pane.scroll_top() + (now - f64::from(anchor.offset)) as i32);
-    }
-}
-
-/// The pane the view is in, put back to `anchor` once the view is on the page.
+/// The pane the view is in, put back to `anchor` once the view is on the page: its chat at the same offset again,
+/// if the chat is drawn.
 pub(super) fn restore_reading(root: NodeRef<leptos::html::Div>, anchor: GraphAnchor) {
     request_animation_frame(move || {
-        if let Some(pane) = pane_of(root) {
-            put_back(&pane, anchor);
+        let Some(pane) = pane_of(root) else {
+            return;
+        };
+        let top = pane.get_bounding_client_rect().top();
+        if let Ok(Some(label)) = pane.query_selector(&format!("[data-chat=\"{}\"]", anchor.chat_id))
+        {
+            let now = label.get_bounding_client_rect().top() - top;
+            pane.set_scroll_top(pane.scroll_top() + (now - f64::from(anchor.offset)) as i32);
         }
     });
 }
@@ -134,7 +132,7 @@ pub(super) fn keeping_view(root: NodeRef<leptos::html::Div>, change: impl FnOnce
 
 /// Runs `change`, which adds content below what is on screen. A pane at its bottom stays at the bottom, so the
 /// newest content is seen; one scrolled up stays where it was.
-pub(super) fn following_bottom(root: NodeRef<leptos::html::Div>, change: impl FnOnce()) {
+fn following_bottom(root: NodeRef<leptos::html::Div>, change: impl FnOnce()) {
     let pane = pane_of(root);
     let at_bottom = pane
         .as_ref()

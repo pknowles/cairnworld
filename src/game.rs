@@ -4995,40 +4995,69 @@ mod tests {
         .await
         .unwrap();
 
-        let requests = requests.lock().unwrap();
-        let says = |needle: &str| {
-            requests[0].messages.iter().any(|message| {
-                matches!(&message.content, MessageContent::Text(text) if text.contains(needle))
-            })
-        };
+        {
+            let requests = requests.lock().unwrap();
+            let says = |needle: &str| {
+                requests[0].messages.iter().any(|message| {
+                    matches!(&message.content, MessageContent::Text(text) if text.contains(needle))
+                })
+            };
+            assert!(
+                says("the password is heron"),
+                "the side with Mara is missing"
+            );
+            assert!(says("he hid the lantern"), "the side with Toma is missing");
+            assert!(
+                !says("only knows the cellar"),
+                "another world's history leaked in"
+            );
+            // What both sides share from before they split is in it once.
+            let shared = requests[0]
+                .messages
+                .iter()
+                .filter(|message| {
+                    matches!(&message.content, MessageContent::Text(text) if text.contains("takes action 1"))
+                })
+                .count();
+            assert_eq!(shared, 1, "the history both sides share is given once");
+            // Each side's history is labelled with the characters who were in it, not the interaction group's name.
+            let labels: Vec<&str> = requests[0]
+                .messages
+                .iter()
+                .filter_map(|message| match &message.content {
+                    MessageContent::Text(text) if text.starts_with("GM history for ") => {
+                        Some(text.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                labels.len() >= 2,
+                "the merged histories are unlabelled: {labels:?}"
+            );
+            assert!(
+                labels.iter().any(|label| label.ends_with(" Toma:")),
+                "a label should say who was in the group: {labels:?}"
+            );
+        }
+        // Everything recorded up to here can still be inspected, whichever group's chat it ran in.
+        let recorded: Vec<i64> = sqlx::query_scalar("SELECT id FROM inference ORDER BY id")
+            .fetch_all(&store.pool())
+            .await
+            .unwrap();
+        let retired_with_inferences: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM inference JOIN agent_turn ON agent_turn.id = inference.agent_turn_id JOIN chat ON chat.agent_id = inference.agent_id JOIN interaction_group ON interaction_group.id = chat.interaction_group_id WHERE interaction_group.retired_at IS NOT NULL",
+        )
+        .fetch_one(&store.pool())
+        .await
+        .unwrap();
         assert!(
-            says("the password is heron"),
-            "the side with Mara is missing"
+            retired_with_inferences > 0,
+            "the merge retired a group whose GM had run"
         );
-        assert!(says("he hid the lantern"), "the side with Toma is missing");
-        assert!(
-            !says("only knows the cellar"),
-            "another world's history leaked in"
-        );
-        // Each side's history is labelled with the characters who were in it, not the interaction group's name.
-        let labels: Vec<&str> = requests[0]
-            .messages
-            .iter()
-            .filter_map(|message| match &message.content {
-                MessageContent::Text(text) if text.starts_with("GM history for ") => {
-                    Some(text.as_str())
-                }
-                _ => None,
-            })
-            .collect();
-        assert!(
-            labels.len() >= 2,
-            "the merged histories are unlabelled: {labels:?}"
-        );
-        assert!(
-            labels.iter().any(|label| label.ends_with(" Toma:")),
-            "a label should say who was in the group: {labels:?}"
-        );
+        for id in recorded {
+            store.reconstruct_inference(id).await.unwrap();
+        }
     }
 
     /// After a split and merge the GM holds both sides' histories, but a character
