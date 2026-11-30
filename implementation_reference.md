@@ -536,7 +536,12 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   override the resolved model's configured sampling; the other knobs come only
   from configuration. `chat`, `replay`, and `serve` require the selected GGUF to
   fit entirely on the GPU; `--allow-cpu` explicitly permits a CPU/GPU split.
-  `serve [--model <name|path>]` shares the same selection path. `cairnworld
+  `serve [--model <name|path>]` shares the same selection path.
+  **To read what a model actually received** in any recorded run, including a real-model test's
+  database under `target/tmp/test-databases`, use `replay` on it (on a copy, since it records
+  the replay): it prints the verified "Actual model prompt" and the recorded output, then loads
+  the model and runs it again. Do not rebuild a prompt by hand or write code to capture one.
+  `cairnworld
   replay [--model <name|path>] [--database <path>]
   <inference-id>` reconstructs and validates the recorded prompt parts, displays its
   response or error and verified model prompt when available, and records the replay by calling the same context

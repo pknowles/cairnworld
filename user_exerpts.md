@@ -2120,3 +2120,12 @@ Tools must not cost more context each time (user, 2026-11-28): "nah, you need to
 A save as part of approving (user, 2026-11-29, after an agent's prototype of a required `risk` argument on the approval tools): "oh i like that idea. \"risk\" is bad though. lets integrate \"save\" into approve though as a shorthand. maybe it could be useful to roll manually. maybe required_save. nearly self documenting". `user_declarations.md` (edited the same day) says approval "may be conditional on a Save".
 
 Corrections to the first implementation (user, 2026-11-29). On a failed save: "it's an accept an a failure to perform the action", and "failing an action takes time". On its arguments: "save_modifier  should be a modifier that the GM applies to required_save. can you imagine if the GM added a modifier without the save?? the schema should be valid by construction/design. I think you confused that required in required save means the save is required to complete the action, not that the gm is required to add one".
+
+## 2026-11-29: Climbing is the action; staying unnoticed is its own save
+
+Asked whether a character who fails a save to climb in quietly stays outside or gets in and is
+heard:
+
+> the action is climb; save to climb. wtf
+>
+> however, maybe add a scenario for the player wanting to climb and not be noticed. then the GM should make a regular save call after the approve for the climb and if they fail THAT then it can narrate to the characters that heard them that they heard them

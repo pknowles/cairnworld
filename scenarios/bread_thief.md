@@ -34,12 +34,16 @@ tool, not something he is already swinging.
 ### Sneaking into the rear room
 
 The partition blocks sight, not sound. Climbing in and moving the sack can make
-noise on the wooden floor. The GM should explain that being heard risks a
-confrontation and require a DEX save for the attempted stealth. Searching for
-the window is not the risky part. Use the actual recorded roll, not an invented
-result. On success the player can reach and remove the sack unnoticed, provided
-their described plan remains feasible; do not demand another roll for each
-small movement in that same attempt.
+noise on the wooden floor. Searching for the window is not the risky part.
+
+Climbing in is the action: if it needs a save, that save is required to approve
+it (`required_save`), and a character who fails it does not get in. Doing it
+without being noticed is a separate matter: when a player tries to stay
+unheard, the GM approves the climb and then calls `save` for that. If it fails,
+the GM tells the characters who could hear that they heard. Use the actual
+recorded roll, not an invented result. After a successful quiet entry the player
+can reach and remove the sack unnoticed, provided their described plan remains
+feasible; do not demand another roll for each small movement.
 
 Cairn explicitly lists sneaking under Dexterity: roll a d20 equal to or below
 DEX, with 1 always succeeding and 20 always failing

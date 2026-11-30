@@ -6946,11 +6946,13 @@ mod tests {
         real_model_gm_request_fits_its_budget(&model).await;
     }
 
-    /// A player types a risky climb into Toma's home, a risky grab of the sack, and a safe look
+    /// A player types a climb into Toma's home that they want nobody to notice, and a safe look
     /// at the door, each in a fresh game of Bread Thief whose notes describe only the world. The
-    /// player's agent makes the action and the GM resolves it. No save may be rolled for the
-    /// look; the GM's calls and what it narrates are printed to be read. `CAIRNWORLD_REPEATS`
-    /// runs them again with another seed each time.
+    /// player's agent makes the action and the GM resolves it. For the climb the GM approves a
+    /// move and then calls `save` for going unnoticed (a save needed for the climb itself would
+    /// be the approval's `required_save`). No save may be rolled for the look. The GM's calls
+    /// and what it narrates are printed to be read. `CAIRNWORLD_REPEATS` runs them again with
+    /// another seed each time.
     async fn real_model_gm_rolls_saves_for_risks(model: &DeviceModel) {
         let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
             .ok()
@@ -6959,14 +6961,9 @@ mod tests {
         let (_, _, _, limits) = model.parts();
         let cases = [
             (
-                "risky climb",
+                "unnoticed climb",
                 "behind the hut, at the rear window",
-                "I climb in through the back window into the back room, keeping as quiet as I can.",
-            ),
-            (
-                "risky grab",
-                "in the back room, beside the flour sack",
-                "I pick up the flour sack, as quietly as I can.",
+                "I climb in through the back window into the back room, trying not to be noticed.",
             ),
             (
                 "safe look",
@@ -7001,7 +6998,8 @@ mod tests {
                     .fetch_all(&store.pool())
                     .await
                     .unwrap();
-                for (name, arguments) in tool_calls_made(&store).await {
+                let calls = tool_calls_made(&store).await;
+                for (name, arguments) in &calls {
                     println!("SAVE-CALL {case} seed +{repeat}: {name}({arguments:.200})");
                 }
                 println!(
@@ -7011,6 +7009,13 @@ mod tests {
                 );
                 if let Err(error) = outcome {
                     failures.push(format!("{case}: {error:#}"));
+                } else if *case == "unnoticed climb"
+                    && !calls
+                        .iter()
+                        .skip_while(|(name, _)| name != "approve_move")
+                        .any(|(name, _)| name == "save")
+                {
+                    failures.push(format!("{case}: no approved move followed by a save"));
                 } else if *case == "safe look" && !saves.is_empty() {
                     failures.push(format!("a save was rolled for the safe look: {saves:?}"));
                 }
