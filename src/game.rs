@@ -16457,7 +16457,8 @@ mod tests {
 
     /// Natural requests reach the right action: each attempt kind, moving, public and
     /// private speech, and taking. A fresh game per request keeps the context small.
-    /// Each request's first call is printed.
+    /// Each request's first call is printed; `CAIRNWORLD_REPEATS` runs them again with
+    /// another seed each time, and `CAIRNWORLD_CASE` runs only the requests containing it.
     async fn real_model_player_routes_requests_to_the_right_action(model: &DeviceModel) {
         let (_, _model_path, _sampling, limits) = model.parts();
         let requests = [
@@ -16503,8 +16504,21 @@ mod tests {
                 Some(("committed", "false")),
             ),
         ];
+        let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
         let mut wrong = Vec::new();
-        for (line, tool, expected) in requests {
+        for (repeat, (line, tool, expected)) in
+            (0..repeats).flat_map(|repeat| requests.map(|request| (repeat, request)))
+        {
+            if std::env::var("CAIRNWORLD_CASE").is_ok_and(|only| !line.contains(&only)) {
+                continue;
+            }
+            let sampling = Sampling {
+                seed: model.sampling.seed.map(|seed| seed + repeat),
+                ..model.sampling.clone()
+            };
             let chosen = Arc::new(Mutex::new(Vec::new()));
             let backend = RealPlayerOnly {
                 real: Arc::clone(&model.backend),
@@ -16514,7 +16528,7 @@ mod tests {
                 backend,
                 limits,
                 GameSettings::default(),
-                model.sampling.clone(),
+                sampling,
             )
             .await;
             let _first_connection = game.connect(&first).await.unwrap();
@@ -16524,7 +16538,7 @@ mod tests {
             let turn = game.player_message(first.clone(), line).await;
             let first_call = chosen.lock().unwrap().first().cloned();
             println!(
-                "ROUTE {line:?} -> {:?}",
+                "ROUTE seed +{repeat} {line:?} -> {:?}",
                 first_call.as_ref().map(|call| (&call.name, &call.arguments))
             );
             let matches = first_call.as_ref().is_some_and(|call| {
@@ -16542,7 +16556,7 @@ mod tests {
                     })
             });
             if !matches || turn.is_err() {
-                wrong.push(format!("{line:?} -> {first_call:?}; {:?}", turn.err()));
+                wrong.push(format!("seed +{repeat} {line:?} -> {first_call:?}; {:?}", turn.err()));
             }
             game.shutdown().await.unwrap();
         }
