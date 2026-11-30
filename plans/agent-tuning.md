@@ -328,9 +328,9 @@ is usable: the GM rolled two correct DEX saves, with reasons, for the safe look 
 3 when the scene told it to call the tool. What it does for the risky actions is approve them and
 narrate an outcome of its own (noise heard, or silent success) without a roll, and for a move it
 sets `check_for` to Toma. So the GM treats the note as story material, not as a call to make.
-Not tried: tying a save to the approval (as the user's InterventionCheck declaration suggests
-for that tool, and a required risk field on the approval tools would also cost fewer tokens than the
-tool does), and whether the tool's name is the problem.
+The approval tools now take an optional `required_save` (design.md: Save), not yet measured on
+the real model: whether the GM sets it for the risky actions, leaves it out for the safe one, and
+sends it as a well-formed object. Also not tried: whether the tool's name is the problem.
 
 ## The GM narrates nothing when a long activity ends
 

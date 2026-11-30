@@ -44,6 +44,7 @@ use std::{collections::HashMap, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use rand::{Rng, distr::Alphanumeric};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sqlx::{
     FromRow, Sqlite, SqliteConnection, SqlitePool, Transaction,
@@ -578,6 +579,8 @@ pub enum Approval {
         seconds: i64,
         /// When the GM is asked about it before it ends, in seconds after it begins.
         check_after: Option<i64>,
+        /// The save the approval is conditional on.
+        required_save: Option<SaveRequest>,
     },
     /// A move that leaves the character at `position` once it is over: at once when it is a
     /// short turn, otherwise when its activity ends.
@@ -585,6 +588,8 @@ pub enum Approval {
         seconds: i64,
         position: String,
         check_after: Option<i64>,
+        /// The save the approval is conditional on.
+        required_save: Option<SaveRequest>,
     },
 }
 
@@ -593,6 +598,7 @@ impl Default for Approval {
         Self::Action {
             seconds: SHORT_TURN_SECONDS,
             check_after: None,
+            required_save: None,
         }
     }
 }
@@ -619,7 +625,52 @@ impl Approval {
             Self::Action { seconds, .. } | Self::Move { seconds, .. } => *seconds,
         }
     }
+
+    pub fn required_save(&self) -> Option<&SaveRequest> {
+        match self {
+            Self::Speech(_) => None,
+            Self::Action { required_save, .. } | Self::Move { required_save, .. } => {
+                required_save.as_ref()
+            }
+        }
+    }
 }
+
+/// A save as the GM asks for it: what an approval is conditional on, or the `save` tool's.
+// No doc comments on its fields: they would be sent to the GM as part of its schema.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(inline)]
+pub struct SaveRequest {
+    pub attribute: Attribute,
+    // Added to the attribute for this save: positive eases it.
+    pub modifier: i64,
+    // What the save is for.
+    pub reason: String,
+}
+
+/// What carrying out an approved action came to.
+struct CarriedOut {
+    /// What it changed, for the GM, and how its required save came out.
+    effects: Vec<String>,
+    /// What the character is doing while it takes its time.
+    doing: String,
+    /// The character failed the required save: tried, and not done.
+    save_failed: bool,
+}
+
+/// An approval requiring a save of an attribute the character does not have. Nothing was
+/// resolved, so the GM may decide again.
+#[derive(Debug)]
+pub struct NoAttribute(pub Attribute);
+
+impl std::fmt::Display for NoAttribute {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "the character has no {}", self.0.key().to_uppercase())
+    }
+}
+
+impl std::error::Error for NoAttribute {}
 
 /// The persisted, authoritative outcome of resolving one pending action -
 /// `resolve_pending_action`'s sole return shape whether this call newly
@@ -636,6 +687,9 @@ pub struct ResolvedAction {
     /// Who heard it, when this call committed an utterance (not when it
     /// returns an earlier resolution).
     pub heard_by: Vec<String>,
+    /// The character failed the save the approval required: the action was tried, taking its
+    /// time, and not done.
+    pub save_failed: bool,
 }
 
 /// How a resolved action ended. Stored as `action.approved` plus its result
@@ -3426,9 +3480,14 @@ impl Store {
             return Self::already_resolved_action(transaction, world_id, gm_agent_id, action_id)
                 .await;
         };
-        let (outcome, speech) =
-            Self::decide_outcome(transaction, &action, result, approval).await?;
-        if action.tool == "take" && matches!(outcome, ActionOutcome::Applied(_)) {
+        let (outcome, speech, save_failed) = Self::decide_outcome(
+            transaction,
+            &action,
+            result,
+            (approval, approving_tool_execution_id),
+        )
+        .await?;
+        if action.tool == "take" && matches!(outcome, ActionOutcome::Applied(_)) && !save_failed {
             let interaction_group_id =
                 Self::character_interaction_group_in(transaction, action.character_id).await?;
             Self::advance_scene_revision(transaction, interaction_group_id).await?;
@@ -3460,6 +3519,7 @@ impl Store {
             outcome,
             result_content_id,
             heard_by,
+            save_failed,
         };
         owned
             .commit()
@@ -3479,8 +3539,12 @@ impl Store {
         gm_agent_id: i64,
         action_id: i64,
     ) -> Result<ResolvedAction> {
-        let resolved: Option<(bool, i64)> = sqlx::query!(
-            "SELECT action.approved AS \"approved: bool\", action.result_content_id \
+        // A save the approval rolled is recorded under the approving call.
+        let resolved: Option<(bool, i64, bool)> = sqlx::query!(
+            "SELECT action.approved AS \"approved: bool\", action.result_content_id, \
+                    EXISTS (SELECT 1 FROM save_roll \
+                            WHERE save_roll.source_tool_execution_id = action.approving_tool_execution_id \
+                              AND save_roll.passed = 0) AS \"save_failed!: bool\" \
              FROM action \
              JOIN chat_turn ON chat_turn.id = action.chat_turn_id \
              JOIN tool_execution AS approving_tool_execution \
@@ -3493,11 +3557,11 @@ impl Store {
             action_id,
             gm_agent_id,
         )
-        .map(|row| (row.approved, row.result_content_id))
+        .map(|row| (row.approved, row.result_content_id, row.save_failed))
         .fetch_optional(&mut **transaction)
         .await
         .context("checking for an already-resolved action")?;
-        let (approved, result_content_id) = resolved.with_context(|| {
+        let (approved, result_content_id, save_failed) = resolved.with_context(|| {
             format!(
                 "action {action_id} is not pending for group GM {gm_agent_id} in world {world_id}"
             )
@@ -3512,6 +3576,7 @@ impl Store {
             outcome: ActionOutcome::from_record(approved, text),
             result_content_id,
             heard_by: Vec::new(),
+            save_failed,
         })
     }
 
@@ -3521,15 +3586,16 @@ impl Store {
         transaction: &mut Transaction<'_, Sqlite>,
         action: &PendingAction,
         result: &str,
-        approval: &Approval,
-    ) -> Result<(ActionOutcome, Option<speech::SpeechPlan>)> {
+        (approval, source): (&Approval, i64),
+    ) -> Result<(ActionOutcome, Option<speech::SpeechPlan>, bool)> {
         if result != "approved" {
-            return Ok((ActionOutcome::Rejected(result.to_string()), None));
+            return Ok((ActionOutcome::Rejected(result.to_string()), None, false));
         }
         if !Self::character_may_act(transaction, action.character_id).await? {
             return Ok((
                 ActionOutcome::Failed("the character no longer has an active player".to_string()),
                 None,
+                false,
             ));
         }
         if action.tool == "speak" {
@@ -3540,15 +3606,19 @@ impl Store {
             };
             return Ok(
                 match Self::plan_speech(transaction, action, hearing).await? {
-                    Ok(plan) => (ActionOutcome::Applied(plan.words().to_string()), Some(plan)),
-                    Err(reason) => (ActionOutcome::Failed(reason), None),
+                    Ok(plan) => (
+                        ActionOutcome::Applied(plan.words().to_string()),
+                        Some(plan),
+                        false,
+                    ),
+                    Err(reason) => (ActionOutcome::Failed(reason), None, false),
                 },
             );
         }
         Ok(
-            match Self::execute_approved_action(transaction, action, approval).await? {
-                Ok(text) => (ActionOutcome::Applied(text), None),
-                Err(reason) => (ActionOutcome::Failed(reason), None),
+            match Self::execute_approved_action(transaction, action, (approval, source)).await? {
+                Ok((text, save_failed)) => (ActionOutcome::Applied(text), None, save_failed),
+                Err(reason) => (ActionOutcome::Failed(reason), None, false),
             },
         )
     }
@@ -3628,8 +3698,8 @@ impl Store {
     async fn execute_approved_action(
         transaction: &mut Transaction<'_, Sqlite>,
         action: &PendingAction,
-        approval: &Approval,
-    ) -> Result<std::result::Result<String, String>> {
+        (approval, source): (&Approval, i64),
+    ) -> Result<std::result::Result<(String, bool), String>> {
         let seconds = approval.seconds();
         let lasting = seconds > SHORT_TURN_SECONDS;
         let interrupting = Self::interruption_of(transaction, action).await?;
@@ -3640,27 +3710,95 @@ impl Store {
                 Ok(used) => used,
                 Err(reason) => return Ok(Err(reason)),
             };
-        let (mut effects, doing) = match Self::apply_action(transaction, action).await? {
-            Ok(applied) => applied,
+        let CarriedOut {
+            mut effects,
+            doing,
+            save_failed,
+        } = match Self::carry_out(transaction, action, (approval, source)).await? {
+            Ok(carried_out) => carried_out,
             Err(reason) => return Ok(Err(reason)),
         };
         let successor = lasting.then_some(Successor {
             description: &doing,
             seconds,
-            destination: approval.destination(),
-            check_after: approval.check_after(),
+            destination: approval.destination().filter(|_| !save_failed),
+            check_after: approval.check_after().filter(|_| !save_failed),
         });
         effects.extend(
             Self::begin_or_interrupt(transaction, action.character_id, interrupting, successor)
                 .await?,
         );
         if !lasting {
-            Self::finish_short_action(transaction, action, (approval, used)).await?;
+            Self::finish_short_action(
+                transaction,
+                action,
+                (approval.destination().filter(|_| !save_failed), used),
+            )
+            .await?;
         }
-        Ok(Ok(match effects.as_slice() {
+        let result = match effects.as_slice() {
             [] => "approved".to_string(),
             effects => format!("approved: {}", effects.join(", ")),
-        }))
+        };
+        Ok(Ok((result, save_failed)))
+    }
+
+    /// Do what an approved action does, first rolling the save the approval requires, if any:
+    /// once, in the transaction that resolves the action.
+    async fn carry_out(
+        transaction: &mut Transaction<'_, Sqlite>,
+        action: &PendingAction,
+        (approval, source): (&Approval, i64),
+    ) -> Result<std::result::Result<CarriedOut, String>> {
+        let Some(request) = approval.required_save() else {
+            return Ok(Self::apply_action(transaction, action)
+                .await?
+                .map(|(effects, doing)| CarriedOut {
+                    effects,
+                    doing,
+                    save_failed: false,
+                }));
+        };
+        let save = Self::save_in(transaction, action.character_id, request, source)
+            .await?
+            .ok_or(NoAttribute(request.attribute))?;
+        let attribute = request.attribute.key().to_uppercase();
+        if !save.passed {
+            // Tried and not done: nothing changes hands and a move arrives nowhere, but the
+            // time is spent. The activity says so, for whoever resolves its end.
+            let doing = Self::attempted(action)?;
+            return Ok(Ok(CarriedOut {
+                effects: vec![format!(
+                    "failed the {attribute} save, so it was tried and not done"
+                )],
+                doing: format!("{doing} (failed the {attribute} save)"),
+                save_failed: true,
+            }));
+        }
+        Ok(Self::apply_action(transaction, action)
+            .await?
+            .map(|(mut effects, doing)| {
+                effects.insert(0, format!("passed the {attribute} save"));
+                CarriedOut {
+                    effects,
+                    doing,
+                    save_failed: false,
+                }
+            }))
+    }
+
+    /// What the character was trying to do, for an action it did not manage.
+    fn attempted(action: &PendingAction) -> Result<String> {
+        let parsing = || format!("parsing stored {} action arguments", action.tool);
+        Ok(if action.tool == "take" {
+            let arguments: TakeItemArguments =
+                serde_json::from_str(&action.args).with_context(parsing)?;
+            format!("trying to take {}", arguments.item)
+        } else {
+            let described: character_time::DescribedArguments =
+                serde_json::from_str(&action.args).with_context(parsing)?;
+            described.description
+        })
     }
 
     /// When the acting character's activity is cut short by this action: anything but a question
@@ -3712,9 +3850,9 @@ impl Store {
     async fn finish_short_action(
         transaction: &mut Transaction<'_, Sqlite>,
         action: &PendingAction,
-        (approval, used): (&Approval, Option<(i64, i64)>),
+        (arriving, used): (Option<&str>, Option<(i64, i64)>),
     ) -> Result<()> {
-        if let Approval::Move { position, .. } = approval {
+        if let Some(position) = arriving {
             Self::set_position_in(transaction, action.character_id, position).await?;
         }
         if let Some(ready) = used {

@@ -156,6 +156,7 @@ description = """\
 
 [gm.tools.approve_action.arguments]
 action_id = "The visible action id to approve."
+required_save = "A save the character must pass to complete this action, rolled as you approve it, with the save tool's fields. Leave out when none is needed."
 seconds = "How long it takes, in seconds: 60 is a minute, 3600 an hour, 86400 a day. At least 10."
 check_after = "When to check on it, in seconds after it begins and before it ends, as when another group is on a move's path. Leave out for no check."
 
@@ -173,6 +174,7 @@ description = "Approve the presented move by its id, saying where the character 
 
 [gm.tools.approve_move.arguments]
 action_id = "The visible action id to approve."
+required_save = "A save the character must pass to complete this action, rolled as you approve it, with the save tool's fields. Leave out when none is needed."
 position = "The move's destination: where the character is when the whole move is over."
 seconds = "How long it takes, in seconds: 60 is a minute, 3600 an hour, 86400 a day. At least 10."
 check_after = "When to check on it, in seconds after it begins and before it ends, as when another group is on a move's path. Leave out for no check."
@@ -281,11 +283,11 @@ character_id = "The character."
 effect_id = "The effect's id, as shown on the character."
 
 [gm.tools.save]
-description = "Roll a character's save against one of their attributes. You are told whether it passed."
+description = "Roll a character's save against one of their attributes. You are told whether it passed. Never for persuading someone."
 
 [gm.tools.save.arguments]
 character_id = "The character."
-attribute = "str to lift or endure, dex to dodge, sneak or climb, wil to resist or persuade."
+attribute = "str to lift or endure, dex to dodge, sneak or climb, wil to keep one's nerve."
 modifier = "Added to the attribute, from -10 to 10: positive eases the save. 0 for none."
 reason = "What it is for, in a few words."
 

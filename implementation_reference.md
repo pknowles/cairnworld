@@ -898,6 +898,11 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   and `ready_to_begin` use the same type. `Store::save` rolls a d20 for an attribute plus the GM's
   modifier (`Save::new`: 1 always passes, 20 always fails) and records it in `save_roll` with the
   GM's tool call; the GM's `save` tool (`game/rules.rs`) tells the GM only passed or failed.
+  `approve_action` and `approve_move` take an optional `required_save` (`SaveRequest`, checked by
+  `rules::check` as for the `save` tool), which `Store::carry_out` rolls in the transaction that
+  resolves the action. A failed one leaves the action approved and its time spent, but applies no
+  effect or destination, and its activity says the save failed; a repeated approval reads the
+  failure back from `save_roll` (`ResolvedAction::save_failed`). Not exercised on the real model.
 - Prompts (`prompts.toml`, `src/prompts.rs`). All model-facing roles,
   per-event request templates, tool descriptions and tool-argument descriptions
   are in `prompts.toml`, grouped by agent (`[gm]`, `[player]`, `[npc]`,

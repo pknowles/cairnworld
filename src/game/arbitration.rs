@@ -14,6 +14,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 
 use super::{
     Game, NarrationScope, NarrationTools, PresentedActions, asked_question, moved_description, npc,
+    rules,
 };
 use crate::{
     agent::{self, Budget, CallContext},
@@ -22,7 +23,8 @@ use crate::{
     prompts::{self, Prompts},
     store::{
         ActionOutcome, AgentChat, Approval, Decision, Hearing, InvalidHearing, MAX_PREFIX_CHARS,
-        Narration, PendingAction, ResolvedAction, SHORT_TURN_SECONDS, Store,
+        Narration, NoAttribute, PendingAction, ResolvedAction, SHORT_TURN_SECONDS, SaveRequest,
+        Store,
     },
     tools::{self, MembershipChange, Tool, ToolOutcome, reject, rejection},
     world::ChatChange,
@@ -78,6 +80,9 @@ struct InterventionCheck {
 struct ApproveAction {
     // The visible action id to approve.
     action_id: i64,
+    // The save the character must pass to complete the action, when there is one.
+    #[serde(default)]
+    required_save: Option<SaveRequest>,
     // How long it takes, in seconds: 60 is a minute, 3600 an hour, 86400 a day. At least 10.
     seconds: i64,
     // When to be asked about it before it ends, in seconds after it begins.
@@ -89,6 +94,9 @@ struct ApproveAction {
 struct ApproveMove {
     // The visible action id to approve.
     action_id: i64,
+    // The save the character must pass to complete the action, when there is one.
+    #[serde(default)]
+    required_save: Option<SaveRequest>,
     // Where in the location the character now is.
     position: String,
     // How long it takes, in seconds: 60 is a minute, 3600 an hour, 86400 a day. At least 10.
@@ -630,6 +638,7 @@ where
                         let approving = Approval::Action {
                             seconds: approval.seconds,
                             check_after: approval.check_after,
+                            required_save: approval.required_save,
                         };
                         this.approve(approval.action_id, approving, id).await
                     },
@@ -655,6 +664,7 @@ where
                             position: approval.position,
                             seconds: approval.seconds,
                             check_after: approval.check_after,
+                            required_save: approval.required_save,
                         };
                         this.approve(approval.action_id, approving, id).await
                     },
@@ -782,6 +792,9 @@ where
     ) -> Result<ToolOutcome> {
         let pending = self.presented_action(action_id, "approved")?;
         approval.fit(&pending)?;
+        if let Some(request) = approval.required_save() {
+            rules::check(request)?;
+        }
         // Every time in the game is at least one short turn.
         let raised = match &mut approval {
             Approval::Action { seconds, .. } | Approval::Move { seconds, .. }
@@ -812,10 +825,14 @@ where
                 &approval,
             )
             .await
-            // Nothing was resolved for an invalid hearing, so the GM may try again.
+            // Nothing was resolved for an invalid hearing or a save the character cannot
+            // make, so the GM may try again.
             .map_err(|error| match error.downcast::<InvalidHearing>() {
                 Ok(invalid) => rejection(invalid.to_string()),
-                Err(error) => error.context(format!("approving action {action_id}")),
+                Err(error) => match error.downcast::<NoAttribute>() {
+                    Ok(missing) => rejection(missing.to_string()),
+                    Err(error) => error.context(format!("approving action {action_id}")),
+                },
             })?;
         let world = self.game.world(pending.world_id)?;
         if !resolved.heard_by.is_empty() {
@@ -825,7 +842,12 @@ where
             chat_turn_id: Some(pending.chat_turn_id),
             inference_id: None,
         });
-        let moved = approval.moved();
+        // A move tried and not managed leaves the character where it was.
+        let moved = if resolved.save_failed {
+            Moved::No
+        } else {
+            approval.moved()
+        };
         if matches!(moved, Moved::Now) && matches!(resolved.outcome, ActionOutcome::Applied(_)) {
             self.moves
                 .lock()
