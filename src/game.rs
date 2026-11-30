@@ -135,7 +135,7 @@ fn action_kinds() -> Result<Vec<ActionKind>> {
         },
         ActionKind {
             definition: prompts.player.tools.tool(
-                "look_investigate_open_gesture",
+                "attempt",
                 serde_json::to_value(schema_for!(AttemptAction))
                     .expect("attempt action schema should serialize"),
             )?,
@@ -5045,7 +5045,7 @@ mod tests {
             store.agent_chat(member.agent_id).await.unwrap(),
             Some(chat_turn.id),
             "look-9",
-            "look_investigate_open_gesture",
+            "attempt",
             &arguments,
         )
         .await;
@@ -5054,7 +5054,7 @@ mod tests {
                 &store.player_actor(&member).await.unwrap(),
                 chat_turn.id,
                 requesting,
-                "look_investigate_open_gesture",
+                "attempt",
                 &arguments,
             )
             .await
@@ -6299,7 +6299,7 @@ mod tests {
             !answers.is_empty()
                 && answers
                     .iter()
-                    .all(|answer| matches!(answer.as_str(), "do_nothing" | "speak" | "look_investigate_open_gesture")),
+                    .all(|answer| matches!(answer.as_str(), "do_nothing" | "speak" | "attempt")),
             "no asked character gave a valid answer: {answers:?}"
         );
         let undecided: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pending_action")
@@ -6709,7 +6709,7 @@ mod tests {
                 Some(3600),
             ),
             (
-                "look_investigate_open_gesture",
+                "attempt",
                 serde_json::json!({"kind": "investigate", "description": "Search the boards under the rear window for a hidden catch, which takes about two minutes."}),
                 Some(120),
             ),
@@ -7060,7 +7060,7 @@ mod tests {
                     .await;
             for (tool, arguments) in [
                 (
-                    "look_investigate_open_gesture",
+                    "attempt",
                     serde_json::json!({"kind": "look", "description": "Look closely at the rear window."}),
                 ),
                 (
@@ -7900,7 +7900,7 @@ mod tests {
         let (backend, recorded_requests) = ScriptedBackend::recording([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-1".into(),
-                name: "look_investigate_open_gesture".into(),
+                name: "attempt".into(),
                 arguments: r#"{"kind":"look","description":"the room"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![
@@ -9761,7 +9761,7 @@ mod tests {
         let (activity, told) = approved_action_then_activity(
             &scene,
             tool_call(
-                "look_investigate_open_gesture",
+                "attempt",
                 serde_json::json!({"kind": "investigate", "description": "Read the ledger."}),
             ),
             approve_for(1, 3600),
@@ -9905,7 +9905,7 @@ mod tests {
                 let (activity, told) = approved_action_then_activity(
                     &scene,
                     tool_call(
-                        "look_investigate_open_gesture",
+                        "attempt",
                         serde_json::json!({"kind": "open", "description": "Climb the wall."}),
                     ),
                     tool_call(
@@ -9959,7 +9959,7 @@ mod tests {
         let (activity, told) = approved_action_then_activity(
             &scene,
             tool_call(
-                "look_investigate_open_gesture",
+                "attempt",
                 serde_json::json!({"kind": "look", "description": "Look at the door."}),
             ),
             approve_for(1, 3),
@@ -10299,7 +10299,7 @@ mod tests {
             .character_id();
         scene.responses.lock().unwrap().extend([
             tool_call(
-                "look_investigate_open_gesture",
+                "attempt",
                 serde_json::json!({"kind": "look", "description": "I look at the hut."}),
             ),
             approve(1),
@@ -10374,7 +10374,7 @@ mod tests {
         // The second replacement overwrites the first, which has not begun.
         scene.responses.lock().unwrap().extend([
             tool_call(
-                "look_investigate_open_gesture",
+                "attempt",
                 serde_json::json!({"kind": "look", "description": "I look at the hut."}),
             ),
             approve(1),
@@ -10557,7 +10557,7 @@ mod tests {
         let (scene, digger) = a_digger_in_a_group_that_has_got_to_100_seconds().await;
         scene.responses.lock().unwrap().extend([
             tool_call(
-                "look_investigate_open_gesture",
+                "attempt",
                 serde_json::json!({"kind": "look", "description": "I look around."}),
             ),
             approve(1),
@@ -10647,7 +10647,7 @@ mod tests {
         let (scene, digger) = a_digger_in_a_group_that_has_got_to_100_seconds().await;
         scene.responses.lock().unwrap().extend([
             tool_call(
-                "look_investigate_open_gesture",
+                "attempt",
                 serde_json::json!({"kind": "look", "description": "I look around."}),
             ),
             tool_call(
@@ -10917,7 +10917,7 @@ mod tests {
         let scene = speech_scene().await;
         scene.responses.lock().unwrap().extend([
             tool_call(
-                "look_investigate_open_gesture",
+                "attempt",
                 serde_json::json!({"kind": "look", "description": "the room"}),
             ),
             tool_call(
@@ -11129,7 +11129,7 @@ mod tests {
         }
         scene.responses.lock().unwrap().extend([
             tool_call(
-                "look_investigate_open_gesture",
+                "attempt",
                 serde_json::json!({"kind": "look", "description": "the room"}),
             ),
             approve(1),
@@ -11197,7 +11197,7 @@ mod tests {
 
         scene.responses.lock().unwrap().extend([
             tool_call(
-                "look_investigate_open_gesture",
+                "attempt",
                 serde_json::json!({"kind": "look", "description": "the sky"}),
             ),
             approve(2),
@@ -11298,7 +11298,7 @@ mod tests {
         }
         scene.responses.lock().unwrap().extend([
             tool_call(
-                "look_investigate_open_gesture",
+                "attempt",
                 serde_json::json!({"kind": "look", "description": "the room"}),
             ),
             response(Content::ToolCalls(vec![
@@ -11366,7 +11366,7 @@ mod tests {
         }
         scene.responses.lock().unwrap().extend([
             tool_call(
-                "look_investigate_open_gesture",
+                "attempt",
                 serde_json::json!({"kind": "look", "description": "the room"}),
             ),
             // Narrating before the action is decided.
@@ -11480,7 +11480,7 @@ mod tests {
         for (index, kind) in kinds.iter().enumerate() {
             scene.responses.lock().unwrap().extend([
                 tool_call(
-                    "look_investigate_open_gesture",
+                    "attempt",
                     serde_json::json!({"kind": kind, "description": "the shutters"}),
                 ),
                 approve(i64::try_from(index).unwrap() + 1),
@@ -11505,7 +11505,7 @@ mod tests {
             let offered = requests[0]
                 .tools
                 .iter()
-                .filter(|tool| tool.name == "look_investigate_open_gesture")
+                .filter(|tool| tool.name == "attempt")
                 .count();
             assert_eq!(offered, 1);
             // The GM is told which kind was used, and the arguments it carried.
@@ -11851,7 +11851,7 @@ mod tests {
         for action_id in 1..=3 {
             scene.responses.lock().unwrap().extend([
                 tool_call(
-                    "look_investigate_open_gesture",
+                    "attempt",
                     serde_json::json!({"kind": "look", "description": "look around"}),
                 ),
                 intervention_check(action_id, &[second]),
@@ -14825,7 +14825,7 @@ mod tests {
         let (backend, _) = ScriptedBackend::recording([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-1".into(),
-                name: "look_investigate_open_gesture".into(),
+                name: "attempt".into(),
                 arguments: r#"{"kind":"look","description":"room"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![ToolCall {
@@ -15574,7 +15574,7 @@ mod tests {
             responses.lock().unwrap().extend([
                 response(Content::ToolCalls(vec![ToolCall {
                     id: "look-1".into(),
-                    name: "look_investigate_open_gesture".into(),
+                    name: "attempt".into(),
                     arguments: r#"{"kind":"look","description":"Look around."}"#.into(),
                 }])),
                 response(Content::ToolCalls(vec![
@@ -15713,7 +15713,7 @@ mod tests {
             do_nothing(),
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-2".into(),
-                name: "look_investigate_open_gesture".into(),
+                name: "attempt".into(),
                 arguments: r#"{"kind":"look","description":"the room"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![ToolCall {
@@ -16468,10 +16468,10 @@ mod tests {
         let requests = [
             (
                 "Search the floor by the fire carefully for any clues.",
-                "look_investigate_open_gesture",
+                "attempt",
                 Some(("kind", "investigate")),
             ),
-            ("Open the rear window.", "look_investigate_open_gesture", Some(("kind", "open"))),
+            ("Open the rear window.", "attempt", Some(("kind", "open"))),
             (
                 "I climb in through the back window into the back room, trying not to be noticed.",
                 "move",
@@ -16481,12 +16481,12 @@ mod tests {
             ("I go round to the back of the house.", "move", None),
             (
                 "Look at the rear window.",
-                "look_investigate_open_gesture",
+                "attempt",
                 Some(("kind", "look")),
             ),
             (
                 "Nod to Toma without a word.",
-                "look_investigate_open_gesture",
+                "attempt",
                 Some(("kind", "gesture")),
             ),
             ("Ask the GM what the hut is built from.", "ask_gm", None),

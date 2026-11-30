@@ -2582,7 +2582,7 @@ mod tests {
                     } else {
                         ToolCall {
                             id: format!("look-{stage}"),
-                            name: "look_investigate_open_gesture".into(),
+                            name: "attempt".into(),
                             arguments: r#"{"kind":"look","description":"the room"}"#.into(),
                         }
                     }])),
