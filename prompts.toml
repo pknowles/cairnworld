@@ -414,7 +414,7 @@ description = "What the character does while waiting."
 seconds = "How long, in seconds, more than 10: 60 is a minute, 3600 an hour."
 
 [player.tools.move]
-description = "Go somewhere else. The GM decides where you end up."
+description = "Go to a new position, near or far. The GM decides where you end up."
 
 [player.tools.move.arguments]
 description = "Where the character goes, and how."
