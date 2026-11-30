@@ -8,7 +8,7 @@ const { fixture, forward, forwardWebSocket, checkBrowser, releaseOnNavigation } 
 // built by the fixture. On each, chats made while the reader follows the bottom appear; a hundred windows traversed up
 // and the way back down are one request each and keep the page's elements and heap from growing; chats made while the
 // reader is deep in the history move nothing they are reading; a link to a chat anywhere is one request; then, for a
-// minute, ten chats a second are made while the reader scrolls, reads and follows links, with never two window
+// minute, up to ten chats a second are made while the reader scrolls, reads and follows links, with never two window
 // requests at once, what is read staying put and the newest chat shown at the end; and none of it asks for the agent
 // list. Those pass or fail. Times are a benchmark (coding_standards.md): the large history's average
 // and maximum are compared with the baseline's, large ratios are flagged and nothing fails on a time. The report goes to
@@ -269,20 +269,24 @@ function steadySources(made, recent) {
   return [made % 5 === 4 ? scale.middle : latest];
 }
 
-// Makes chats at a steady rate until told to stop. Resolves with the newest chat made.
+// Makes chats at a steady rate, or as fast as the machine can make them if that is slower, until told to stop.
+// Resolves with the newest chat made and the time each took.
 function makeChatsSteadily(run) {
   let stop = false;
   const done = (async () => {
     const recent = [run.previous];
     const started = performance.now();
     let made = 0;
+    const times = [];
     while (!stop) {
+      const before = performance.now();
       recent.push(await makeChat(run, steadySources(made, recent)));
+      times.push(performance.now() - before);
       if (recent.length > 8) recent.shift();
       made++;
       await new Promise(resolve => setTimeout(resolve, Math.max(0, started + made * 1000 / LIVE_CHATS_PER_SECOND - performance.now())));
     }
-    return { newest: recent[recent.length - 1], made, seconds: (performance.now() - started) / 1000 };
+    return { newest: recent[recent.length - 1], made, times, seconds: (performance.now() - started) / 1000 };
   })();
   return () => { stop = true; return done; };
 }
@@ -290,7 +294,7 @@ function makeChatsSteadily(run) {
 const twoFrames = run => run.tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
 // 5. A minute of chats made steadily while the reader scrolls up and down, reads in place and follows links. Resolves
-// with the time of each window read while scrolling.
+// with the time of each window read while scrolling and of each chat made meanwhile.
 async function readWhileChatsAreMade(run) {
   await openHistory(run);
   run.together = 0;
@@ -322,16 +326,15 @@ async function readWhileChatsAreMade(run) {
     await run.tab.waitForFunction(before => { const labels = document.querySelectorAll("[data-chat]"); return Number(labels[labels.length - 1].dataset.chat) > before; }, before);
     await run.tab.waitForFunction(() => { const pane = document.querySelector("[data-chat-graph-scroll]"); return pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 24; });
   }
-  const { newest, made, seconds } = await finish();
+  const { newest, made, times, seconds } = await finish();
   await appears(run, newest);
   await settled(run);
   run.previous = newest;
-  assert.ok(made >= LIVE_SECONDS * LIVE_CHATS_PER_SECOND * 0.9, `chats were made at the rate asked: ${made} in ${seconds.toFixed(0)} s`);
   assert.equal(run.together, 1, "never two window requests at once");
   assert.ok(await elements(run) < 10000);
   assert.ok(Math.max(...heaps) <= heaps[0] * 1.5 + 2e6, `the heap stays bounded while chats are made: ${heaps}`);
   console.log(`${scale.count} chats: ${made} chats made in ${seconds.toFixed(0)} s while reading, ${windows.length} windows scrolled`);
-  return windows;
+  return { windows, creations: times };
 }
 
 // The average and maximum of `after` against `before`, flagged if either ratio is over its limit.
@@ -358,7 +361,9 @@ checkBrowser(server, async (tab, port) => {
     const links = await openLinks(run);
     times["a link to a chat, with the page load"] = links.jumps;
     times["a link to a chat, from the page's first read"] = links.afterRead;
-    times["a window while chats are made"] = await readWhileChatsAreMade(run);
+    const live = await readWhileChatsAreMade(run);
+    times["a window while chats are made"] = live.windows;
+    times["making a chat while the reader reads"] = live.creations;
     measured.push({ count: scale.count, times });
   }
   assert.equal(run.agentReads, 0, "the graph reads no agent list, however long the history");

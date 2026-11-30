@@ -9,8 +9,8 @@ that the Acceptance table's last two rows name.
   only: two histories of 10,000 chats differed by 2.0, 3.2 and 3.3 times on average, the one measured second slower
   each time, for a reason not known. A later 300,000 run slept through its setup; only its behaviour checks count.
 - Store, to 300,000 chats: counted work is flat. Time flags vary by run: one run flagged 6, the next none. A run at
-  100,000 with a large `cache_size` flagged nothing where a repeat without it flagged 3, so flags there follow the
-  database outgrowing SQLite's 2 MB default page cache.
+  100,000 with a large `cache_size` flagged nothing where a repeat without it flagged 3. With flags varying that much
+  from run to run, one pair of runs does not show that SQLite's 2 MB default page cache causes them.
 - Startup backfill: 13 to 29 s for about 600,000 chats. A start with nothing to place took 1.4 ms, and going on
   from half way 12.4 s.
 - Keeping the scale databases between runs, a step this plan once had to shorten reruns, was not built. The
