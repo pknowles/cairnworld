@@ -3,8 +3,8 @@ const { createServer } = require("node:http");
 const { WebSocketServer } = require("ws");
 const { fixture, forward, forwardWebSocket, checkBrowser } = require("./browser_check.cjs");
 
-// A graph wider than the inspector pane: a chat with 40 children, so 40 lines are open at once and the drawing needs
-// more width than a narrow pane has. The labels, which open the chats, must stay readable and clickable, and the lines
+// A graph far wider than the inspector pane: a chat with 300 children, so up to 300 lines are open at once and the
+// drawing needs far more width than any pane has. The labels, which open the chats, must stay readable and clickable, and the lines
 // beyond the pane must be reachable by scrolling the graph sideways, from wherever in its rows the reader is. The page shell and the inspection routes are
 // the real server's; the player-chat socket only says the player can act, as in check_chat_graph_window.cjs.
 const world = fixture.wide_graph_world_id;
@@ -53,7 +53,7 @@ checkBrowser(server, async (tab, port) => {
   // Resizing a page that is open keeps the labels usable.
   await tab.setViewportSize({ width: 375, height: 700 });
   await checkLabels(tab, "resized to 375");
-  await checkClick(tab, port, chats[chats.length - 1]);
+  await checkClick(tab, port, chats[30]);
   await checkPaneWidth(tab, port);
 });
 
@@ -87,7 +87,9 @@ async function checkPaneWidth(tab, port) {
 async function checkLabels(tab, width) {
   const widths = await tab.evaluate(() => [...document.querySelectorAll("[data-chat]")].map(label => label.getBoundingClientRect().width));
   const labelled = await tab.evaluate(() => [...document.querySelectorAll("[data-chat]")].map(label => +label.dataset.chat));
-  assert.ok(chats.every(chat => labelled.includes(chat)), `${width}px: every fixture chat has a label`);
+  assert.ok(labelled.length > 100, `${width}px: the window's chats have labels: ${labelled.length}`);
+  const elements = await tab.evaluate(() => document.querySelectorAll("[data-chat-graph] *").length);
+  assert.ok(elements < 10000, `${width}px: 300 lines are drawn with ${elements} elements`);
   assert.ok(Math.min(...widths) >= MINIMUM_LABEL_WIDTH, `${width}px: the narrowest label is ${Math.min(...widths)}px, needs ${MINIMUM_LABEL_WIDTH}`);
   const pane = await tab.evaluate(() => {
     const box = document.querySelector("aside").getBoundingClientRect();
@@ -136,13 +138,18 @@ async function checkFarLanes(tab, width) {
   assert.equal(reach.scrolled + reach.shown >= reach.wide - 1, true, `${width}px: the drawing scrolls to its far edge`);
   const after = await tab.evaluate(() => document.querySelector("[data-chat]").getBoundingClientRect().left);
   assert.ok(Math.abs(after - before) <= 1, `${width}px: scrolling the drawing moves no label: ${before}px to ${after}px`);
-  const last = await tab.evaluate(id => {
-    const dot = document.querySelector(`[data-node-chat="${id}"]`).getBoundingClientRect();
-    const shown = document.querySelector("[data-chat-graph-scroll]").getBoundingClientRect();
-    const labels = document.querySelector("[data-chat-graph-labels]").getBoundingClientRect();
-    return dot.right <= labels.left + 1 && dot.left >= shown.left - 1;
-  }, chats[chats.length - 1]);
-  assert.ok(last, `${width}px: the last child's dot is visible once scrolled to the far edge`);
+  // The loaded chat furthest to the right comes out from under the labels by scrolling to it.
+  const furthest = await tab.evaluate(() => {
+    const view = document.querySelector("[data-chat-graph-scroll]");
+    const dots = [...view.querySelectorAll("[data-node-chat]")];
+    const dot = dots.reduce((far, dot) => dot.cx.baseVal.value > far.cx.baseVal.value ? dot : far);
+    const labels = view.querySelector("[data-chat-graph-labels]");
+    view.scrollLeft = 0;
+    view.scrollLeft = dot.getBoundingClientRect().left - view.getBoundingClientRect().left - (labels.getBoundingClientRect().left - view.getBoundingClientRect().left) / 2;
+    const box = dot.getBoundingClientRect();
+    return { column: dot.cx.baseVal.value, seen: box.right <= labels.getBoundingClientRect().left + 1 && box.left >= view.getBoundingClientRect().left - 1 };
+  });
+  assert.ok(furthest.column > 100 * 16 && furthest.seen, `${width}px: a dot over 100 lines to the right can be scrolled into view: ${JSON.stringify(furthest)}`);
   await lanes.evaluate(element => { element.scrollLeft = 0; });
 }
 
