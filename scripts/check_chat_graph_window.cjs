@@ -188,6 +188,7 @@ checkBrowser(server, async (tab, port) => {
   await forwardAfterBrowserBack(tab, settled, base);
   await resizing(tab, settled, base, () => requests);
   await pagesLoadWhileChatsKeepComing(tab, settled, base);
+  for (const from of ["bottom", "middle"]) await scrollBeforeThePlaceIsPutBack(tab, settled, base, from);
   // The graph, opened, linked to, scrolled and updated live above, asked for no agent list. The Agents tab does ask,
   // so the count can tell the difference.
   assert.equal(agentRequests, 0, "the graph reads no agent list");
@@ -455,6 +456,35 @@ async function pagesLoadWhileChatsKeepComing(tab, settled, base) {
   coming = false;
   await settled();
   await tab.unroute(url => url.pathname.endsWith("/inspect/chats"), overtaken);
+}
+
+// A reader may scroll after new rows are given to the page and before the frame that keeps their place: the scroll
+// stands, whether they were in the middle or following the newest chats. Here that frame is held back until the
+// reader has scrolled.
+async function scrollBeforeThePlaceIsPutBack(tab, settled, base, from) {
+  await openNewest(tab, settled, base);
+  if (from === "middle") await tab.evaluate(() => { const pane = document.querySelector("[data-chat-graph-scroll]"); pane.scrollTop = pane.scrollHeight / 2; });
+  await settled();
+  await tab.evaluate(() => {
+    const original = window.requestAnimationFrame.bind(window);
+    window.__frames = [];
+    window.requestAnimationFrame = callback => { window.__frames.push(callback); return 0; };
+    window.__releaseFrames = () => { window.requestAnimationFrame = original; for (const callback of window.__frames.splice(0)) original(callback); };
+  });
+  const answered = tab.waitForResponse(response => new URL(response.url()).pathname.endsWith("/inspect/chats"));
+  assert.equal((await fetch(`${fixture.base}/browser/gm_chat_in`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ world_id: world, sources: [] }) })).status, 200);
+  await answered;
+  await tab.waitForFunction(() => window.__frames.length > 0);
+  const scrolled = await tab.evaluate(() => {
+    const pane = document.querySelector("[data-chat-graph-scroll]");
+    pane.scrollTop -= 400;
+    const at = pane.scrollTop;
+    window.__releaseFrames();
+    return at;
+  });
+  await settled();
+  const now = await tab.evaluate(() => document.querySelector("[data-chat-graph-scroll]").scrollTop);
+  assert.ok(Math.abs(now - scrolled) <= 2, `the reader's scroll from the ${from} to ${scrolled}px was undone: the graph is at ${now}px`);
 }
 
 // The row and column of every chat, from the real route, in windows of 200.

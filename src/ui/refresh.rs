@@ -42,9 +42,10 @@ pub(super) fn keeping_place(root: NodeRef<leptos::html::Div>, change: impl FnOnc
     if let (Some(pane), Some((top, height))) = (pane, before)
         && top > 0
     {
-        // Once the change is laid out.
+        // Once the change is laid out. By how much the content grew, from wherever the pane is by then: the reader
+        // may have scrolled meanwhile.
         request_animation_frame(move || {
-            pane.set_scroll_top(top + pane.scroll_height() - height);
+            pane.set_scroll_top(pane.scroll_top() + pane.scroll_height() - height);
         });
     }
 }
@@ -53,12 +54,32 @@ pub(super) fn keeping_place(root: NodeRef<leptos::html::Div>, change: impl FnOnc
 /// is on screen where it was, however much was added or dropped above it. A label is an element with `data-chat`.
 pub(super) fn anchored(root: NodeRef<leptos::html::Div>, change: impl FnOnce()) {
     let pane = pane_of(root);
-    let anchor = pane.as_ref().and_then(reading_position);
+    let anchor = pane.as_ref().and_then(|pane| {
+        let chat_id = reading_position(pane)?.chat_id;
+        Some((chat_id, place_in_content(pane, chat_id)?))
+    });
     change();
-    if let (Some(pane), Some(anchor)) = (pane, anchor) {
-        // Once the change is laid out.
-        request_animation_frame(move || put_back(&pane, anchor));
+    if let (Some(pane), Some((chat_id, before))) = (pane, anchor) {
+        // Once the change is laid out. The pane moves by as far as the chat moved within what it scrolls, from
+        // wherever the pane is by then: the reader may have scrolled meanwhile, and that stands.
+        request_animation_frame(move || {
+            if let Some(after) = place_in_content(&pane, chat_id) {
+                let moved = (after - before).round() as i32;
+                if moved != 0 {
+                    pane.set_scroll_top(pane.scroll_top() + moved);
+                }
+            }
+        });
     }
+}
+
+/// How far down what `pane` scrolls the chat's label is, however the pane is scrolled; none if it is not drawn.
+fn place_in_content(pane: &web_sys::Element, chat_id: i64) -> Option<f64> {
+    let label = pane
+        .query_selector(&format!("[data-chat=\"{chat_id}\"]"))
+        .ok()??;
+    let below = label.get_bounding_client_rect().top() - pane.get_bounding_client_rect().top();
+    Some(below + f64::from(pane.scroll_top()))
 }
 
 /// The first chat label on screen in `pane`, and where it is: what the reader is reading.
@@ -115,10 +136,18 @@ pub(super) fn keeping_view(root: NodeRef<leptos::html::Div>, change: impl FnOnce
 /// newest content is seen; one scrolled up stays where it was.
 pub(super) fn following_bottom(root: NodeRef<leptos::html::Div>, change: impl FnOnce()) {
     let pane = pane_of(root);
-    let at_bottom = pane.as_ref().is_some_and(is_at_bottom);
+    let at_bottom = pane
+        .as_ref()
+        .filter(|pane| is_at_bottom(pane))
+        .map(|pane| pane.scroll_top());
     change();
-    if let (Some(pane), true) = (pane, at_bottom) {
-        request_animation_frame(move || pane.set_scroll_top(pane.scroll_height()));
+    if let (Some(pane), Some(top)) = (pane, at_bottom) {
+        request_animation_frame(move || {
+            // A reader who has scrolled up meanwhile is no longer following.
+            if pane.scroll_top() >= top {
+                pane.set_scroll_top(pane.scroll_height());
+            }
+        });
     }
 }
 
