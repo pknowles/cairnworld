@@ -38,7 +38,7 @@ checkBrowser(server, async (tab, port) => {
 });
 
 async function checkWideGraph(tab, port) {
-  // A narrow screen, short and tall. The wide screen is looked at by the link and the pane's width below.
+  // A narrow screen, short and tall. The wide screen is looked at by the link and the dragging below.
   for (const height of [700, 1600]) {
     const width = 375;
     await tab.setViewportSize({ width, height });
@@ -63,7 +63,7 @@ async function checkWideGraph(tab, port) {
   await tab.setViewportSize({ width: 375, height: 700 });
   await checkLabels(tab, "resized to 375");
   await checkClick(tab, port, linked());
-  await checkPaneWidth(tab, port);
+  await checkDragToResize(tab, port);
 }
 
 // A child far to the right.
@@ -81,18 +81,50 @@ async function checkShownDot(tab, chat, where) {
   assert.ok(left >= found.from - 1 && right <= found.to + 1 && top >= found.top - 1 && bottom <= found.bottom + 1, `${where}: the dot is not in view: ${JSON.stringify(found)}`);
 }
 
-// On a wide screen the pane widens for the graph, which shows many lines beside readable labels, and is its usual
-// width for another view.
-async function checkPaneWidth(tab, port) {
+// On a wide screen the developer drags the pane's left edge to give a wide graph more room. The width stays for other
+// views, leaves the chat on screen however far it is dragged, and a phone's pane keeps the whole screen.
+async function checkDragToResize(tab, port) {
   await tab.setViewportSize({ width: 1280, height: 700 });
   await tab.goto(`http://127.0.0.1:${port}/?inspect=chats`);
   await tab.locator("[data-chat]").first().waitFor();
-  const widths = () => tab.evaluate(() => ({ pane: document.querySelector("aside").clientWidth, labels: document.querySelector("[data-chat-graph-labels]")?.clientWidth }));
-  const graph = await widths();
-  assert.ok(graph.pane >= 700, `the pane is wide for the graph: ${graph.pane}px`);
+  const handle = tab.locator("[data-inspect-resize]");
+  const widths = () => tab.evaluate(() => ({
+    pane: document.querySelector("aside").getBoundingClientRect().width,
+    graph: document.querySelector("[data-chat-graph-scroll]")?.clientWidth,
+    label: document.querySelector("[data-chat]")?.getBoundingClientRect().width,
+    chat: document.querySelector('input[name="text"]').getBoundingClientRect().width,
+  }));
+  const drag = async by => {
+    const box = await handle.boundingBox();
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    await tab.mouse.move(x, y);
+    await tab.mouse.down();
+    await tab.mouse.move(x + by, y, { steps: 5 });
+    await tab.mouse.up();
+    await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+  assert.equal(await handle.evaluate(element => getComputedStyle(element).cursor), "col-resize", "the edge looks draggable");
+  const before = await widths();
+  assert.ok(before.pane <= 449, `the pane opens at its usual width: ${before.pane}px`);
+  await drag(-300);
+  const wider = await widths();
+  assert.ok(Math.abs(wider.pane - before.pane - 300) <= 3, `dragging the edge 300px left widens the pane by that: ${before.pane} to ${wider.pane}`);
+  assert.ok(wider.graph - before.graph >= 297 && wider.label >= MINIMUM_LABEL_WIDTH, `and the graph with it: ${JSON.stringify([before, wider])}`);
+  // The button is up: moving over the page changes nothing.
+  await tab.mouse.move(100, 300);
+  assert.equal((await widths()).pane, wider.pane);
   await tab.locator("aside").getByRole("button", { name: "Objects", exact: true }).click();
   await tab.waitForURL(url => new URL(url).searchParams.get("inspect") === "objects");
-  assert.ok((await widths()).pane <= 448, "another view has the usual pane");
+  assert.equal((await widths()).pane, wider.pane, "another view keeps the width");
+  await drag(-2000);
+  const widest = await widths();
+  assert.ok(widest.pane <= 0.65 * 1280 + 1 && widest.chat >= 120, `the chat stays on screen: ${JSON.stringify(widest)}`);
+  await drag(2000);
+  const narrowest = (await widths()).pane;
+  assert.ok(narrowest >= 319 && narrowest < before.pane, `the pane stays wide enough to use: ${narrowest}px`);
+  await tab.setViewportSize({ width: 375, height: 700 });
+  assert.equal(await handle.isVisible(), false, "a phone's pane has no edge to drag");
+  assert.ok((await widths()).pane >= 320, "and keeps the screen's width");
 }
 
 // Every label is wide enough to read and none is hidden behind the drawing.

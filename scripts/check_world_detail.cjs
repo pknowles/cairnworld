@@ -60,7 +60,7 @@ checkBrowser(server, async (tab, port) => {
     assert.equal(tab.url(), `http://127.0.0.1:${port}/world/${fixture.modal_world_id}`, "opening the panel does not rewrite the address");
     const panel = await tab.locator("aside").boundingBox();
     const page = await tab.locator("section.card").boundingBox();
-    assert.ok(panel.x >= page.x + page.width, "the panel sits beside the page, not below it");
+    assert.ok(panel.x >= page.x + page.width, `the panel sits beside the page, not below it: panel ${JSON.stringify(panel)}, page ${JSON.stringify(page)}`);
 
     // Closing it gives the space back, leaving only the reopen strip.
     await tab.getByRole("button", { name: "Close", exact: true }).click();
@@ -94,6 +94,19 @@ checkBrowser(server, async (tab, port) => {
     assert.equal((await post(`${world}/developer-mode`, fixture.cookie, "enabled=true")).status, 303);
     await tab.locator("aside").waitFor();
     assert.equal(await tab.evaluate(() => window.worldPageMarker), "same page", "the page was updated in place, not reloaded");
+    // On a wide screen this page's pane is resized by its edge too.
+    const size = tab.viewportSize();
+    await tab.setViewportSize({ width: 1280, height: 700 });
+    const paneWidth = () => tab.evaluate(() => document.querySelector("aside").getBoundingClientRect().width);
+    const handle = await tab.locator("[data-inspect-resize]").boundingBox();
+    const opened = await paneWidth();
+    await tab.mouse.move(handle.x + handle.width / 2, handle.y + 50);
+    await tab.mouse.down();
+    await tab.mouse.move(handle.x - 150, handle.y + 50, { steps: 5 });
+    await tab.mouse.up();
+    await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.ok(await paneWidth() - opened >= 145, `dragging widens the world page's pane: ${opened} to ${await paneWidth()}`);
+    await tab.setViewportSize(size);
   } finally {
     allowScripts();
     await tab.waitForLoadState("networkidle");
