@@ -3,8 +3,8 @@ const { createServer } = require("node:http");
 const { WebSocketServer } = require("ws");
 const { fixture, forward, forwardWebSocket, checkBrowser } = require("./browser_check.cjs");
 
-// Replies to the inspector's requests that arrive after the pane has moved on must change nothing: what a view shows
-// and the agent names it was given are those of the selection that is current. The page shell and the inspection
+// Replies to the inspector's requests that arrive after the pane has moved on must change nothing: what a view shows,
+// the error it reports and the agent names it was given are those of the selection that is current. The page shell and the inspection
 // routes are the real server's; the player-chat socket only says the player can act.
 const world = fixture.world_id;
 const inspectPath = `/world/${world}/inspect/events`;
@@ -32,6 +32,8 @@ checkBrowser(server, async (tab, port) => {
   for (const [view, id, shows] of [["chat_turn", fixture.chat_turn_id, "Technical details"], ["inference", fixture.inference_id, "Input"]]) {
     await replyAfterTheViewWasLeft(tab, port, view, id, shows);
   }
+  await lateFailureIsNotShown(tab, port);
+  await lateSuccessLeavesTheError(tab, port);
   await emptyChatIsNamed(tab, port);
   await renamedAgentRowIsUpdated(tab, port);
 });
@@ -43,15 +45,57 @@ async function holdRequest(tab, suffix) {
   let reached;
   const arrived = new Promise(resolve => { reached = resolve; });
   let holding = true;
+  let failed = false;
   const handler = async route => {
     if (!holding) return route.continue();
     holding = false;
     reached();
     await held;
-    await route.continue();
+    await (failed ? route.fulfill(UNREADABLE) : route.continue());
   };
   await tab.route(url => url.pathname.endsWith(suffix), handler);
-  return { arrived, release: () => release() };
+  // A reply no page can read stands for a failed one: the harness itself fails a check on a failing HTTP status.
+  return { arrived, release: () => release(), fail: () => { failed = true; release(); } };
+}
+
+const UNREADABLE = { status: 200, contentType: "application/json", body: "not a reply" };
+
+const frames = tab => tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+// A request for a view the pane has left fails: the view now open reports nothing. One request is the pane's own
+// (an inference), the other a view's (the chat graph's window).
+async function lateFailureIsNotShown(tab, port) {
+  for (const [query, suffix] of [[`?inspect=inference&id=${fixture.inference_id}`, `/inspect/inferences/${fixture.inference_id}`], ["?inspect=chats", "/inspect/chats"]]) {
+    const held = await holdRequest(tab, suffix);
+    await tab.goto(`http://127.0.0.1:${port}/${query}`);
+    await held.arrived;
+    await tab.locator("aside").getByRole("button", { name: "Objects", exact: true }).click();
+    await tab.locator('aside input[placeholder="Search name, type, or ID"]').waitFor();
+    const answered = tab.waitForResponse(response => new URL(response.url()).pathname.endsWith(suffix));
+    held.fail();
+    await (await answered).finished();
+    await frames(tab);
+    assert.equal(await tab.locator("aside").getByText("Could not parse", { exact: false }).count(), 0, `a failure of a view the pane left is not shown (${query})`);
+    await tab.unrouteAll();
+  }
+}
+
+// The view now open failed to load. A reply for the view left before it must not take the message away.
+async function lateSuccessLeavesTheError(tab, port) {
+  const suffix = `/inspect/chat_turns/${fixture.chat_turn_id}`;
+  const held = await holdRequest(tab, suffix);
+  await tab.route(url => url.pathname.endsWith("/inspect/agents"), route => route.fulfill(UNREADABLE));
+  await tab.goto(`http://127.0.0.1:${port}/?inspect=chat_turn&id=${fixture.chat_turn_id}`);
+  await held.arrived;
+  await tab.locator("aside").getByRole("button", { name: "Agents", exact: true }).click();
+  const message = tab.locator("aside").getByText("Could not parse the agent list", { exact: false });
+  await message.waitFor();
+  const answered = tab.waitForResponse(response => new URL(response.url()).pathname.endsWith(suffix));
+  held.release();
+  await (await answered).finished();
+  await frames(tab);
+  assert.equal(await message.count(), 1, "the current view still says why it did not load");
+  await tab.unrouteAll();
 }
 
 // The Agents reply is held while the pane goes Back to a page with no selection; when it arrives the pane stays empty.

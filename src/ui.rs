@@ -654,54 +654,39 @@ fn fetch_selection(
 ) {
     state.invalidated_during_fetch.set(false);
     state.in_flight.set(true);
-    // `named` are the agents the response names, which belong to the view only while it is current.
-    let apply = move |result: InspectData, named: Vec<AgentInfo>| {
-        // Stale: the pane has since moved to a different selection or to none, or is gone (Developer Mode
-        // switched off) and its signals with it, which reads as `None`.
-        if state.generation.try_get_untracked() != Some(for_generation) {
-            return;
-        }
-        state.in_flight.set(false);
-        learn_agents(state.agents, named);
-        state.data.set(Some(result));
-        // A Changed event for this exact target arrived while this
-        // fetch was in flight - the snapshot that just landed may
-        // already be behind it, so reload once more.
-        if state.invalidated_during_fetch.get_untracked() {
-            fetch_selection(world_id, selected, for_generation, state);
-        }
+    let request = ViewRequest {
+        world_id,
+        selected,
+        for_generation,
+        state,
     };
     match selected {
         InspectSelection::ChatTurn {
             id: chat_turn_id, ..
-        } => fetch_json(
+        } => request.read(
             format!("/world/{world_id}/inspect/chat_turns/{chat_turn_id}"),
             "turn view",
             move |inspection: ChatTurnInspection| {
-                apply(
-                    InspectData::ChatTurn {
-                        id: chat_turn_id,
-                        trigger: inspection.trigger,
-                        caused_by: inspection.caused_by,
-                        nodes: inspection.nodes,
-                    },
-                    inspection.agents,
-                )
+                let data = InspectData::ChatTurn {
+                    id: chat_turn_id,
+                    trigger: inspection.trigger,
+                    caused_by: inspection.caused_by,
+                    nodes: inspection.nodes,
+                };
+                (data, inspection.agents)
             },
-            state.error,
         ),
-        InspectSelection::Inference(inference_id) => fetch_json(
+        InspectSelection::Inference(inference_id) => request.read(
             format!("/world/{world_id}/inspect/inferences/{inference_id}"),
             "inference view",
-            move |inspection: InferenceInspection| {
-                apply(
+            |inspection: InferenceInspection| {
+                (
                     InspectData::Inference(inspection.inference),
                     inspection.agents,
                 )
             },
-            state.error,
         ),
-        InspectSelection::History { chat_id, entry_id } => fetch_json(
+        InspectSelection::History { chat_id, entry_id } => request.read(
             format!(
                 "/world/{world_id}/inspect/history?chat={chat_id}{}",
                 entry_id
@@ -709,25 +694,86 @@ fn fetch_selection(
                     .unwrap_or_default()
             ),
             "chat history",
-            move |window| apply(InspectData::History { chat_id, window }, Vec::new()),
-            state.error,
+            move |window| (InspectData::History { chat_id, window }, Vec::new()),
         ),
-        InspectSelection::Agents => fetch_json(
+        InspectSelection::Agents => request.read(
             format!("/world/{world_id}/inspect/agents"),
             "agent list",
-            move |items| apply(InspectData::Agents(items), Vec::new()),
-            state.error,
+            |items| (InspectData::Agents(items), Vec::new()),
         ),
-        InspectSelection::Chats { .. } => apply(InspectData::Chats, Vec::new()),
-        InspectSelection::Objects { object_type, id } => fetch_json(
+        InspectSelection::Chats { .. } => request.show(InspectData::Chats, Vec::new()),
+        InspectSelection::Objects { object_type, id } => request.read(
             format!(
                 "/world/{world_id}/inspect/objects{}",
                 objects_query(object_type, id)
             ),
             "world objects",
-            move |objects| apply(InspectData::Objects(objects), Vec::new()),
-            state.error,
+            |objects| (InspectData::Objects(objects), Vec::new()),
         ),
+    }
+}
+
+/// One request for the view of a selection, which the pane may have left by the time it is answered.
+#[cfg(feature = "hydrate")]
+#[derive(Clone, Copy)]
+struct ViewRequest {
+    world_id: i64,
+    selected: InspectSelection,
+    for_generation: u64,
+    state: FetchState,
+}
+
+#[cfg(feature = "hydrate")]
+impl ViewRequest {
+    /// Read `url` and show what `view` makes of the reply: the view, and the agents it names. A reply that is no
+    /// longer wanted changes nothing, a failure and the pane's error message included.
+    fn read<T: serde::de::DeserializeOwned + 'static>(
+        self,
+        url: String,
+        label: &'static str,
+        view: impl FnOnce(T) -> (InspectData, Vec<AgentInfo>) + 'static,
+    ) {
+        spawn_local(async move {
+            let reply = read_json::<T>(url, label).await;
+            if !self.wanted() {
+                return;
+            }
+            match reply {
+                Ok(reply) => {
+                    self.state.error.set(None);
+                    let (data, named) = view(reply);
+                    self.show(data, named);
+                }
+                Err(failure) => {
+                    self.state.in_flight.set(false);
+                    self.state.error.set(Some(failure));
+                }
+            }
+        });
+    }
+
+    /// Whether the pane still shows the selection asked for. It does not once it has moved to a different one or to
+    /// none, or is gone (Developer Mode switched off) and its signals with it, which reads as `None`.
+    fn wanted(self) -> bool {
+        self.state.generation.try_get_untracked() == Some(self.for_generation)
+    }
+
+    /// Put the view on the pane; `named` are the agents it names, which belong to it only while it is current.
+    fn show(self, data: InspectData, named: Vec<AgentInfo>) {
+        self.state.in_flight.set(false);
+        learn_agents(self.state.agents, named);
+        self.state.data.set(Some(data));
+        // A Changed event for this exact target arrived while this
+        // fetch was in flight - the snapshot that just landed may
+        // already be behind it, so reload once more.
+        if self.state.invalidated_during_fetch.get_untracked() {
+            fetch_selection(
+                self.world_id,
+                self.selected,
+                self.for_generation,
+                self.state,
+            );
+        }
     }
 }
 
@@ -1161,17 +1207,6 @@ fn inspect_pane(
                 element.set_scroll_top(scroll_top);
             }
             restore_scroll.set(None);
-        }
-    });
-
-    // fetch_json reports a failed/unparseable response only through `error`,
-    // never through the success callback `fetch_selection` clears
-    // `fetch_in_flight` in - clear it here too so a later Changed event does
-    // not wait forever on a fetch that already failed.
-    #[cfg(feature = "hydrate")]
-    Effect::new(move |_| {
-        if error.get().is_some() {
-            fetch_in_flight.set(false);
         }
     });
 
@@ -2362,10 +2397,8 @@ impl ObjectList {
     }
 }
 
-/// Fetches one inspection route and deserializes its JSON body, reporting
-/// any failure through `error`. Shared by every view the pane can show - the
-/// fetch/validate/parse mechanics are identical, only the URL and the
-/// deserialize target differ.
+/// Fetches one inspection route into `on_success`, reporting any failure through `error`, which a success
+/// clears. For a view that owns its error message and takes it with it when it closes.
 #[cfg(feature = "hydrate")]
 fn fetch_json<T: serde::de::DeserializeOwned + 'static>(
     url: String,
@@ -2373,64 +2406,46 @@ fn fetch_json<T: serde::de::DeserializeOwned + 'static>(
     on_success: impl Fn(T) + 'static,
     error: RwSignal<Option<String>>,
 ) {
-    let Some(window) = web_sys::window() else {
-        error.set(Some(format!(
-            "Could not open the {label}: no browser window is available."
-        )));
-        return;
-    };
-    let request = window.fetch_with_str(&url);
     spawn_local(async move {
-        let response = match JsFuture::from(request).await {
-            Ok(response) => match response.dyn_into::<WebResponse>() {
-                Ok(response) => response,
-                Err(_) => {
-                    error.set(Some(format!(
-                        "The {label} returned an invalid browser response."
-                    )));
-                    return;
-                }
-            },
-            Err(js_error) => {
-                error.set(Some(format!("Could not open the {label}: {js_error:?}")));
-                return;
-            }
-        };
-        let body = match response.text() {
-            Ok(body) => body,
-            Err(js_error) => {
-                error.set(Some(format!(
-                    "Could not read the {label} response: {js_error:?}"
-                )));
-                return;
-            }
-        };
-        let body = match JsFuture::from(body).await {
-            Ok(body) => body.as_string().unwrap_or_default(),
-            Err(js_error) => {
-                error.set(Some(format!(
-                    "Could not read the {label} response: {js_error:?}"
-                )));
-                return;
-            }
-        };
-        if !response.ok() {
-            error.set(Some(format!(
-                "The {label} request failed (HTTP {}): {body}",
-                response.status()
-            )));
-            return;
-        }
-        match serde_json::from_str::<T>(&body) {
+        match read_json::<T>(url, label).await {
             Ok(fetched) => {
                 error.set(None);
                 on_success(fetched);
             }
-            Err(parse_error) => {
-                error.set(Some(format!("Could not parse the {label}: {parse_error}")));
-            }
+            Err(failure) => error.set(Some(failure)),
         }
     });
+}
+
+/// Fetches one inspection route and deserializes its JSON body, or says why it could not. Shared by every view the
+/// pane can show - the fetch/validate/parse mechanics are identical, only the URL and the deserialize target differ.
+#[cfg(feature = "hydrate")]
+async fn read_json<T: serde::de::DeserializeOwned>(
+    url: String,
+    label: &'static str,
+) -> Result<T, String> {
+    let window = web_sys::window()
+        .ok_or_else(|| format!("Could not open the {label}: no browser window is available."))?;
+    let response = JsFuture::from(window.fetch_with_str(&url))
+        .await
+        .map_err(|js_error| format!("Could not open the {label}: {js_error:?}"))?
+        .dyn_into::<WebResponse>()
+        .map_err(|_| format!("The {label} returned an invalid browser response."))?;
+    let unreadable =
+        |js_error: JsValue| format!("Could not read the {label} response: {js_error:?}");
+    let body = JsFuture::from(response.text().map_err(unreadable)?)
+        .await
+        .map_err(unreadable)?
+        .as_string()
+        .unwrap_or_default();
+    if !response.ok() {
+        return Err(format!(
+            "The {label} request failed (HTTP {}): {body}",
+            response.status()
+        ));
+    }
+    serde_json::from_str::<T>(&body)
+        .map_err(|parse_error| format!("Could not parse the {label}: {parse_error}"))
 }
 
 #[island]
