@@ -2129,3 +2129,12 @@ heard:
 > the action is climb; save to climb. wtf
 >
 > however, maybe add a scenario for the player wanting to climb and not be noticed. then the GM should make a regular save call after the approve for the climb and if they fail THAT then it can narrate to the characters that heard them that they heard them
+
+## 2026-11-29: The tool that carries the kinds is not an action of its own
+
+On the wording "To speak to a character, use speak." and a description saying what the tool is
+for attempting:
+
+> lol really? this is needed or NPCs screw up?
+>
+> I remember saying "attempt" isn't a thing; it's a generic placeholder for a class of tools. then you go on to say this is to "attempt" something!? can it defer to the kind tools and not try to be its own thing?
