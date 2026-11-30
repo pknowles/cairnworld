@@ -11513,7 +11513,10 @@ mod tests {
                 let asked = requests.iter().any(|request| {
                     matches!(request.messages.last().map(|message| &message.content),
                         Some(MessageContent::Text(text))
-                            if text.contains(&format!("takes action {}: a `attempt` request", index + 1))
+                            if text.contains(&format!(
+                                "takes action {}: a `look_investigate_open_gesture` request",
+                                index + 1
+                            ))
                                 && text.contains(&format!("\"kind\":\"{kind}\""))
                                 && text.contains("the shutters"))
                 });
