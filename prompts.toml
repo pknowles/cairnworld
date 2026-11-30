@@ -387,7 +387,7 @@ description = """\
 [player.tools.attempt.arguments]
 kind = """\
     look: observe something. investigate: study something closely for clues or \
-    hidden details. open: open a door, container or window. gesture: a nod, wave or \
+    hidden details. open: open a door or container. gesture: a nod, wave or \
     other wordless signal.\
     """
 description = "What the character does, and to what."
