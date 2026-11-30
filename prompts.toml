@@ -378,12 +378,11 @@ description = "Mark character creation complete after the required rolls."
 [player.tools.party_presence]
 description = "List your current group's characters and whether each is online."
 
-[player.tools.move_look_investigate_open_gesture]
+[player.tools.look_investigate_open_gesture]
 description = "The actions listed under kind."
 
-[player.tools.move_look_investigate_open_gesture.arguments]
+[player.tools.look_investigate_open_gesture.arguments]
 kind = """\
-    move: go to a new position, near or far; the GM decides where you end up. \
     look: observe something. investigate: study something closely for clues or \
     hidden details. open: open a door or container. gesture: a nod, wave or \
     other wordless signal.\
@@ -410,6 +409,12 @@ description = """\
 [player.tools.wait.arguments]
 description = "What the character does while waiting."
 seconds = "How long, in seconds, more than 10: 60 is a minute, 3600 an hour."
+
+[player.tools.move]
+description = "Go to a new position, near or far. The GM decides where you end up."
+
+[player.tools.move.arguments]
+description = "Where the character goes, and how."
 
 # Players and NPCs are offered the same actions; NPCs also get eagerness.
 

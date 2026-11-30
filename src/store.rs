@@ -3894,8 +3894,7 @@ impl Store {
             // The question is answered by the GM's narration, and takes no time.
             "ask_gm" => (Vec::new(), String::new()),
             // These carry the character's intent to the GM; the GM's narration is their result.
-            // TEMPORARY. DO NOT SUBMIT: the first name is the experiment's.
-            "move_look_investigate_open_gesture" | "look_investigate_open_gesture" | "move" | "wait" => {
+            "look_investigate_open_gesture" | "move" | "wait" => {
                 let described: character_time::DescribedArguments =
                     serde_json::from_str(&action.args).with_context(|| {
                         format!("parsing stored {} action arguments", action.tool)
