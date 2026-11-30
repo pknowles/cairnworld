@@ -6,6 +6,8 @@ checklist for each complete slice. In particular, checks like "Check the order
 of implementation works and that the plan doesn't require features that aren't
 there yet". Remove and archive only verified completions.
 
+- [Chat graph speed while chats are made](gm-chat-graph-live-load.md): find why the world measured second is
+  slower under live load, fix it, and verify the graph at 300,000 chats under that load.
 - [Character builder](character-builder.md): character creation works on a
   builder, and the character is created complete with its interacting set and
   position; the `character_interaction_group` table goes.
