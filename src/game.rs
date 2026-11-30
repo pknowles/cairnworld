@@ -16519,9 +16519,9 @@ mod tests {
             .await;
             let _first_connection = game.connect(&first).await.unwrap();
             let _second_connection = game.connect(&second).await.unwrap();
-            game.player_message(first.clone(), line)
-                .await
-                .expect("the player's turn");
+            // A first call that is rejected over and over fails the turn; the other
+            // requests are still measured.
+            let turn = game.player_message(first.clone(), line).await;
             let first_call = chosen.lock().unwrap().first().cloned();
             println!(
                 "ROUTE {line:?} -> {:?}",
@@ -16541,8 +16541,8 @@ mod tests {
                         shown == value
                     })
             });
-            if !matches {
-                wrong.push(format!("{line:?} -> {first_call:?}"));
+            if !matches || turn.is_err() {
+                wrong.push(format!("{line:?} -> {first_call:?}; {:?}", turn.err()));
             }
             game.shutdown().await.unwrap();
         }
