@@ -6124,10 +6124,18 @@ mod tests {
                         .and_then(|rest| rest.split(':').next())
                         .and_then(|id| id.trim().parse().ok())
                         .with_context(|| format!("no action id in the GM request: {text}"))?;
-                    tool_call(
-                        "approve_action",
-                        serde_json::json!({"action_id": action_id, "seconds": 10}),
-                    )
+                    // A move has its own approval.
+                    if text.contains("a `move` request") {
+                        tool_call(
+                            "approve_move",
+                            serde_json::json!({"action_id": action_id, "position": "where it went", "seconds": 10}),
+                        )
+                    } else {
+                        tool_call(
+                            "approve_action",
+                            serde_json::json!({"action_id": action_id, "seconds": 10}),
+                        )
+                    }
                 }
                 content
                     if format!("{content:?}").contains(&prompts::current()?.gm.speech_conveyed) =>
@@ -16447,9 +16455,9 @@ mod tests {
         }
     }
 
-    /// Natural requests reach the right action: each attempt kind, public and
-    /// private speech, and taking. A fresh game per request keeps the context
-    /// small; 5 of 5 repeats of every request matched when this was measured.
+    /// Natural requests reach the right action: each attempt kind, moving, public and
+    /// private speech, and taking. A fresh game per request keeps the context small.
+    /// Each request's first call is printed.
     async fn real_model_player_routes_requests_to_the_right_action(model: &DeviceModel) {
         let (_, _model_path, _sampling, limits) = model.parts();
         let requests = [
@@ -16459,6 +16467,13 @@ mod tests {
                 Some(("kind", "investigate")),
             ),
             ("Open the rear window.", "attempt", Some(("kind", "open"))),
+            (
+                "I climb in through the back window into the back room, trying not to be noticed.",
+                "move",
+                None,
+            ),
+            ("Climb through the rear window.", "move", None),
+            ("I go round to the back of the house.", "move", None),
             (
                 "Look at the rear window.",
                 "attempt",
@@ -16508,6 +16523,10 @@ mod tests {
                 .await
                 .expect("the player's turn");
             let first_call = chosen.lock().unwrap().first().cloned();
+            println!(
+                "ROUTE {line:?} -> {:?}",
+                first_call.as_ref().map(|call| (&call.name, &call.arguments))
+            );
             let matches = first_call.as_ref().is_some_and(|call| {
                 let arguments: serde_json::Value =
                     serde_json::from_str(&call.arguments).unwrap_or_default();
@@ -16528,6 +16547,14 @@ mod tests {
             game.shutdown().await.unwrap();
         }
         assert!(wrong.is_empty(), "wrong routing: {wrong:#?}");
+    }
+
+    /// Alone, to measure a change to the player's action tools.
+    #[tokio::test]
+    #[ignore = "needs a CUDA GPU"]
+    async fn the_player_agent_routes_requests_to_the_right_action() {
+        let model = DeviceModel::load().await;
+        real_model_player_routes_requests_to_the_right_action(&model).await;
     }
 
     /// Whether the words a player agent spoke are the player's.
