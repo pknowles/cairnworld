@@ -125,17 +125,10 @@ fn action_kinds() -> Result<Vec<ActionKind>> {
             )?,
             validate: validate_ask_gm_action,
         },
+        // TEMPORARY. DO NOT SUBMIT: `move` is a kind here to measure the model's choice.
         ActionKind {
             definition: prompts.player.tools.tool(
-                "move",
-                serde_json::to_value(schema_for!(MoveAction))
-                    .expect("move action schema should serialize"),
-            )?,
-            validate: validate_move_action,
-        },
-        ActionKind {
-            definition: prompts.player.tools.tool(
-                "look_investigate_open_gesture",
+                "move_look_investigate_open_gesture",
                 serde_json::to_value(schema_for!(AttemptAction))
                     .expect("attempt action schema should serialize"),
             )?,
@@ -1562,6 +1555,8 @@ struct AttemptAction {
 #[serde(rename_all = "lowercase")]
 #[schemars(inline)]
 enum AttemptKind {
+    // TEMPORARY. DO NOT SUBMIT: measures the model's choice only.
+    Move,
     Look,
     Investigate,
     Open,
@@ -1667,6 +1662,7 @@ fn named_hearers(tool: &str, arguments: &str) -> Vec<String> {
     }
 }
 
+#[allow(dead_code)] // TEMPORARY. DO NOT SUBMIT
 fn validate_move_action(arguments: &str) -> Result<()> {
     let action: MoveAction =
         serde_json::from_str(arguments).context("parsing move action arguments")?;
@@ -16471,25 +16467,37 @@ mod tests {
         let requests = [
             (
                 "Search the floor by the fire carefully for any clues.",
-                "look_investigate_open_gesture",
+                "move_look_investigate_open_gesture",
                 Some(("kind", "investigate")),
             ),
-            ("Open the rear window.", "look_investigate_open_gesture", Some(("kind", "open"))),
+            (
+                "Open the rear window.",
+                "move_look_investigate_open_gesture",
+                Some(("kind", "open")),
+            ),
             (
                 "I climb in through the back window into the back room, trying not to be noticed.",
-                "move",
-                None,
+                "move_look_investigate_open_gesture",
+                Some(("kind", "move")),
             ),
-            ("Climb through the rear window.", "move", None),
-            ("I go round to the back of the house.", "move", None),
+            (
+                "Climb through the rear window.",
+                "move_look_investigate_open_gesture",
+                Some(("kind", "move")),
+            ),
+            (
+                "I go round to the back of the house.",
+                "move_look_investigate_open_gesture",
+                Some(("kind", "move")),
+            ),
             (
                 "Look at the rear window.",
-                "look_investigate_open_gesture",
+                "move_look_investigate_open_gesture",
                 Some(("kind", "look")),
             ),
             (
                 "Nod to Toma without a word.",
-                "look_investigate_open_gesture",
+                "move_look_investigate_open_gesture",
                 Some(("kind", "gesture")),
             ),
             ("Ask the GM what the hut is built from.", "ask_gm", None),
