@@ -16432,6 +16432,9 @@ mod tests {
     struct RealPlayerOnly {
         real: Arc<MistralRsBackend>,
         chosen: Arc<Mutex<Vec<ToolCall>>>,
+        /// Only the first decision is the model's, for a test that judges only it: a
+        /// rejected call is then not retried until the context is full.
+        first_only: bool,
     }
 
     impl Backend for RealPlayerOnly {
@@ -16440,10 +16443,11 @@ mod tests {
             request: crate::llm::Request,
             on_token: impl FnMut(&str) + Send,
         ) -> Result<Response> {
-            if request
-                .tools
-                .iter()
-                .any(|tool| tool.name == "party_presence")
+            if !(self.first_only && !self.chosen.lock().unwrap().is_empty())
+                && request
+                    .tools
+                    .iter()
+                    .any(|tool| tool.name == "party_presence")
             {
                 let response = self.real.complete(request, on_token).await?;
                 if let Content::ToolCalls(calls) = &response.content {
@@ -16523,6 +16527,7 @@ mod tests {
             let backend = RealPlayerOnly {
                 real: Arc::clone(&model.backend),
                 chosen: Arc::clone(&chosen),
+                first_only: true,
             };
             let (game, _store, _db, first, second) = two_player_bread_thief_game_with_sampling(
                 backend,
@@ -16620,6 +16625,7 @@ mod tests {
             let backend = RealPlayerOnly {
                 real: Arc::clone(&model.backend),
                 chosen: Arc::clone(&chosen),
+                first_only: false,
             };
             let sampling = Sampling {
                 seed: model.sampling.seed.map(|seed| seed + repeat),
