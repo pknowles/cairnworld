@@ -324,8 +324,9 @@ async function heldPageAfterScrollingAway(tab, settled, base, asked) {
   assert.ok(moved !== null && Math.abs(moved) <= 2, `what the reader scrolled to while the page asked at the ${asked} was on its way moved by ${moved}px (null: no longer drawn)`);
 }
 
-// Back from a chat's history returns to what was being read: the same first chat at the same pixel offset, in a window
-// read around it, however deep it was and however the pane had been scrolled.
+// Back from a chat's history returns to what was being read, though chats have been made meanwhile: the same first
+// chat at the same pixel offset, in a window read around it, however deep it was and however the pane had been
+// scrolled.
 async function backFromHistory(tab, settled, base) {
   const target = chain[200];
   await tab.goto(`${base}?inspect=chats&chat=${target}`);
@@ -336,6 +337,7 @@ async function backFromHistory(tab, settled, base) {
   const anchor = await firstLabelOnScreen(tab);
   await tab.locator(`[data-chat="${chain[205]}"]`).click();
   await tab.waitForURL(url => new URL(url).searchParams.get("inspect") === "history");
+  await makeChats(3);
   await tab.goBack();
   await tab.waitForFunction(() => document.querySelectorAll("[data-chat]").length > 0);
   await settled();
@@ -344,6 +346,13 @@ async function backFromHistory(tab, settled, base) {
     return label ? label.getBoundingClientRect().top - document.querySelector("[data-chat-graph-scroll]").getBoundingClientRect().top - anchor.offset : null;
   }, anchor);
   assert.ok(moved !== null && Math.abs(moved) <= 2, `Back returned ${moved === null ? "to a window without" : `${moved}px from`} the chat that was being read`);
+}
+
+async function makeChats(count) {
+  for (let made = 0; made < count; made++) {
+    const response = await fetch(`${fixture.base}/browser/gm_chat_in`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ world_id: world, sources: [] }) });
+    assert.equal(response.status, 200);
+  }
 }
 
 // Leaving the graph by the browser's Back button, not by a link, and coming Forward again returns to the chat and
@@ -366,6 +375,7 @@ async function forwardAfterBrowserBack(tab, settled, base) {
   const anchor = await firstLabelOnScreen(tab);
   await tab.goBack();
   await tab.waitForURL(url => new URL(url).searchParams.get("inspect") === "objects");
+  await makeChats(3);
   await tab.goForward();
   await tab.waitForURL(url => new URL(url).searchParams.get("inspect") === "chats");
   await tab.waitForFunction(() => document.querySelectorAll("[data-chat]").length > 0);
