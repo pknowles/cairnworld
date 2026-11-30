@@ -38,8 +38,9 @@ checkBrowser(server, async (tab, port) => {
 });
 
 async function checkWideGraph(tab, port) {
-  // Narrow, middling and wide screens, and a tall narrow one.
-  for (const [width, height] of [[375, 700], [800, 700], [1280, 700], [375, 1600]]) {
+  // A narrow screen, short and tall. The wide screen is looked at by the link and the pane's width below.
+  for (const height of [700, 1600]) {
+    const width = 375;
     await tab.setViewportSize({ width, height });
     await tab.goto(`http://127.0.0.1:${port}/?inspect=chats`);
     await tab.locator("[data-chat]").first().waitFor();

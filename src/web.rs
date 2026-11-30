@@ -3486,7 +3486,6 @@ mod tests {
                     "check_chat_graph.cjs",
                     "check_chat_graph_window.cjs",
                     "check_chat_graph_live.cjs",
-                    "check_chat_graph_wide.cjs",
                     "check_inspector_races.cjs",
                     "check_history_scroll.cjs",
                     "check_world_detail.cjs",
@@ -3501,6 +3500,8 @@ mod tests {
                     "check_hydration.cjs",
                     "check_player_chat.cjs",
                     "check_interrupt_chat.cjs",
+                    // It counts no reads, so a read another check's write causes does not matter to it.
+                    "check_chat_graph_wide.cjs",
                 ],
                 &fixture,
             ),
