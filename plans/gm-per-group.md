@@ -14,9 +14,6 @@ with progress. Remaining: see Open items.
 
 Not done, as of 2026-11-23. Everything else in this plan is implemented and checked in a real browser.
 
-- Required: finish the [GM chat graph](gm-chat-graph-bounded-scrolling.md#remaining-implementation-order).
-  Indexed windows, direct navigation and scoped inspector reads are in place.
-  The graph plan owns the remaining implementation and acceptance checks.
 - The evidence for each Verification row was checked on 2026-11-24 (table at the end of this plan); its Gap column
   lists what is not covered: seam cases with summaries, failed inferences and equal text, line colours across page
   edges in a browser, a merge arrow's drawn direction, and the older game tests' assertions not re-read.
@@ -165,7 +162,7 @@ not introduce a new summarization or history-filtering policy.
 ## Graph implementation decision (2026-11-24)
 
 The authoritative replacement recipe is [GM chat graph: bounded scrolling and
-direct navigation](gm-chat-graph-bounded-scrolling.md). It supersedes this plan's
+direct navigation](archive/gm-chat-graph-bounded-scrolling.md). It supersedes this plan's
 browser-owned streaming layout, accumulated redraw, prefix seek, and prohibition
 on storing layout. Canonical chats/source links remain. The layout now appends
 fixed coordinates and routes with each new chat, using gitk's separation of
@@ -301,7 +298,7 @@ before its fix.
   `AgentInfo` of chats named in their entries, crossings and initial heading.
   Turn and inference responses carry the names for their records. The Agents
   tab owns its list. Follow
-  [Inspector data ownership](gm-chat-graph-bounded-scrolling.md#inspector-data-ownership)
+  [Inspector data ownership](archive/gm-chat-graph-bounded-scrolling.md#inspector-data-ownership)
   for query shape and acceptance, including a newly made chat's heading and a
   newly started inference's agent name.
 - The sentinel owns its observer and the observer's callback together: disconnecting drops both, so

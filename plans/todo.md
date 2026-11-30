@@ -61,21 +61,8 @@ there yet". Remove and archive only verified completions.
 
 ## Independent inspector work
 
-- [GM chat graph: incremental layout, scrolling and direct navigation](gm-chat-graph-bounded-scrolling.md),
-  with remaining [GM/history verification](gm-per-group.md#open-items):
-  finish wide-graph navigation, anchor restore, scoped names and startup backfill,
-  then verify the browser at scale and complete the cross-chat history checks
-  independently of the ordered gameplay work above. The user explicitly
-  prioritized game time over waiting for this view (2026-11-17). It can run in
-  a separately assigned worktree with the completed InteractionGroup/chat naming
-  changes included. Coordinate shared inspection APIs; all new inspector
-  schema/API/UI uses the canonical chat/source names. It does not require GPU inference. Preserve
-  existing chat browsing until its replacement is verified; do not build an
-  intermediate interface just to discard it. Graph completion does not gate
-  game time, and its pending status must remain visible until verified. It
-  is not complete until bounded scrolling/navigation and the remaining checks
-  pass, including live graph updates without a reload, button or lost scroll
-  position. Existing live agent/object updates remain required.
+- [GM history verification](gm-per-group.md#open-items): the cross-chat history checks that
+  plan still lists as gaps. Independent of the ordered gameplay work above; no GPU inference.
 
 Pending user choices are concrete proposals in
 [design.md / Product decisions](../design.md#product-decisions). They block only
