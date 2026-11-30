@@ -491,19 +491,55 @@ async fn check_backfill(store: &Store, world_id: i64, chats: usize) -> Vec<Durat
     for _ in 0..5 {
         times.push(backfill_again(store, world_id, chats).await);
     }
+    report_restarts(store, world_id).await;
     times
 }
 
-/// Forgets every placement, backfills them again and returns the time it took per chat of this world.
-async fn backfill_again(store: &Store, world_id: i64, chats: usize) -> Duration {
+/// The times of a start with nothing left to place, and of one that goes on from an upgrade stopped half way, which
+/// must give the rows an unbroken one does. Reported only.
+async fn report_restarts(store: &Store, world_id: i64) {
+    let started = Instant::now();
+    Store::backfill_graph_layout(&store.pool()).await.unwrap();
+    let warm = started.elapsed();
     let latest = latest_row(store, world_id).await;
     let whole = digest(store, world_id, latest + 1).await;
+    let placed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM graph_node")
+        .fetch_one(&store.pool())
+        .await
+        .unwrap();
+    forget_placements(store).await;
+    let mut redone = 0;
+    while redone < placed / 2 {
+        redone += i64::try_from(Store::backfill_batch(&store.pool(), 5000).await.unwrap()).unwrap();
+    }
+    let started = Instant::now();
+    Store::backfill_graph_layout(&store.pool()).await.unwrap();
+    eprintln!(
+        "ACCEPTANCE start with nothing to place: {:.1} ms; going on after {redone} of {placed} chats were placed: {:.1} s",
+        milliseconds(warm),
+        started.elapsed().as_secs_f64()
+    );
+    assert_eq!(
+        digest(store, world_id, latest + 1).await,
+        whole,
+        "a resumed backfill places each chat where writing it did"
+    );
+}
+
+async fn forget_placements(store: &Store) {
     for table in ["graph_edge", "graph_column", "graph_node"] {
         sqlx::query(&format!("DELETE FROM {table}"))
             .execute(&store.pool())
             .await
             .unwrap();
     }
+}
+
+/// Forgets every placement, backfills them again and returns the time it took per chat of this world.
+async fn backfill_again(store: &Store, world_id: i64, chats: usize) -> Duration {
+    let latest = latest_row(store, world_id).await;
+    let whole = digest(store, world_id, latest + 1).await;
+    forget_placements(store).await;
     let started = Instant::now();
     Store::backfill_graph_layout(&store.pool()).await.unwrap();
     let elapsed = started.elapsed();

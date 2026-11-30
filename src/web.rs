@@ -2344,13 +2344,14 @@ mod tests {
         command
     }
 
-    /// A world whose graph is far wider than the inspector pane: one chat with 300 children made one after another, so the
+    /// A world whose graph is wider than the inspector pane: one chat with `children` made one after another, so the
     /// lines to them are all open at once. For check_chat_graph_wide.cjs. Returns the world and its chats, root first.
     async fn wide_graph_world(
         store: &Store,
         owner: &crate::store::User,
         scenario: &Scenario,
         game_load: &GameLoad,
+        children: usize,
     ) -> (i64, Vec<i64>) {
         let world_id = store
             .install_scenario(owner, scenario)
@@ -2364,7 +2365,7 @@ mod tests {
             .unwrap();
         let root = crate::store::add_test_chat(store, world_id, "wide root", &[]).await;
         let mut chats = vec![root];
-        for number in 0..300 {
+        for number in 0..children {
             chats.push(
                 crate::store::add_test_chat(
                     store,
@@ -2644,8 +2645,12 @@ mod tests {
                 .await,
             );
         }
-        let (wide_graph_world_id, wide_graph_chats) =
-            wide_graph_world(&store, &owner, &scenario, &game_load).await;
+        let mut wide_graphs = Vec::new();
+        for lanes in [29, 300] {
+            let (world_id, chats) =
+                wide_graph_world(&store, &owner, &scenario, &game_load, lanes).await;
+            wide_graphs.push(serde_json::json!({ "world_id": world_id, "chats": chats }));
+        }
         let scale_graph = scale_histories(&store, &owner, &scenario, &game_load).await;
         // Logged from here: the presence check counts the queries it causes, and building long histories logs
         // hundreds of megabytes that nothing reads.
@@ -3445,8 +3450,7 @@ mod tests {
             "long_graph_world_id": long_graph_world_id,
             "long_graph_chats": long_graph_chats,
             "long_graph_late": long_graph_late,
-            "wide_graph_world_id": wide_graph_world_id,
-            "wide_graph_chats": wide_graph_chats,
+            "wide_graphs": wide_graphs,
             "scale_graph": scale_graph,
             "making_world_id": making_world_id,
             "live_agent_id": live_agent_id, "live_chat_turn_id": live_chat_turn.id,

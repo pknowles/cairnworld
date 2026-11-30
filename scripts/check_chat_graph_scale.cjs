@@ -239,16 +239,22 @@ async function readDeep(run) {
 // 4. A link to a chat anywhere is one request, and shows it. The times include the page loading.
 async function openLinks(run) {
   const jumps = [];
+  // From the page's own first read to the chat drawn: what the graph takes once the page's code is running.
+  const afterRead = [];
   for (const [label, target] of [["middle", scale.middle], ["oldest", scale.oldest]]) {
     run.requests = [];
     const started = performance.now();
     await run.tab.goto(`${run.base}?inspect=chats&chat=${target}`);
-    await run.tab.waitForFunction(chat => document.querySelector(`[data-chat="${chat}"]`)?.className.includes("ring-2"), String(target));
+    const drawn = await run.tab.waitForFunction(chat => {
+      const read = performance.getEntriesByType("resource").find(entry => entry.name.includes("/inspect/chats"));
+      return document.querySelector(`[data-chat="${chat}"]`)?.className.includes("ring-2") && read ? performance.now() - read.startTime : false;
+    }, String(target));
+    afterRead.push(await drawn.jsonValue());
     jumps.push(performance.now() - started);
     await settled(run);
     assert.ok(run.requests[0].includes(`around=${target}`) && run.requests.slice(1).every(search => search.includes("from=")), `a link to the ${label} chat is one request around it: ${run.requests}`);
   }
-  return jumps;
+  return { jumps, afterRead };
 }
 
 // What the steady chat number `made` continues, given the newest ones, oldest first: mostly the newest, sometimes
@@ -288,6 +294,7 @@ async function readWhileChatsAreMade(run) {
   const finish = makeChatsSteadily(run);
   const started = performance.now();
   const windows = [];
+  const heaps = [];
   for (let round = 0; performance.now() - started < LIVE_SECONDS * 1000; round++) {
     for (let step = 0; step < 4; step++) windows.push(await run.tab.evaluate(() => window.__scrollAndWait("top")));
     // Reading in place while chats are made: nothing moves.
@@ -298,6 +305,8 @@ async function readWhileChatsAreMade(run) {
     const offset = await movedFrom(run, anchor);
     assert.ok(offset !== null && Math.abs(offset) <= 2, `round ${round}: what the reader reads moved by ${offset}px while chats were made`);
     for (let step = 0; step < 2; step++) windows.push(await run.tab.evaluate(() => window.__scrollAndWait("bottom")));
+    // What a page holds after following, scrolling and reading in place while chats were made.
+    heaps.push(await heap(run));
     const target = round % 2 === 0 ? scale.oldest : scale.middle;
     await run.tab.goto(`${run.base}?inspect=chats&chat=${target}`);
     await run.tab.waitForFunction(chat => document.querySelector(`[data-chat="${chat}"]`)?.className.includes("ring-2"), String(target));
@@ -317,6 +326,7 @@ async function readWhileChatsAreMade(run) {
   assert.ok(made >= LIVE_SECONDS * LIVE_CHATS_PER_SECOND * 0.9, `chats were made at the rate asked: ${made} in ${seconds.toFixed(0)} s`);
   assert.equal(run.together, 1, "never two window requests at once");
   assert.ok(await elements(run) < 10000);
+  assert.ok(Math.max(...heaps) <= heaps[0] * 1.5 + 2e6, `the heap stays bounded while chats are made: ${heaps}`);
   console.log(`${scale.count} chats: ${made} chats made in ${seconds.toFixed(0)} s while reading, ${windows.length} windows scrolled`);
   return windows;
 }
@@ -342,7 +352,9 @@ checkBrowser(server, async (tab, port) => {
     await openHistory(run);
     const times = { "a new chat appearing at the bottom": await followTheBottom(run), "a window while scrolling": await scrollWindows(run) };
     await readDeep(run);
-    times["a link to a chat, with the page load"] = await openLinks(run);
+    const links = await openLinks(run);
+    times["a link to a chat, with the page load"] = links.jumps;
+    times["a link to a chat, from the page's first read"] = links.afterRead;
     times["a window while chats are made"] = await readWhileChatsAreMade(run);
     measured.push({ count: scale.count, times });
   }

@@ -29,6 +29,10 @@ chatSockets.on("connection", socket => {
 checkBrowser(server, async (tab, port) => {
   await replyAfterTheSelectionWasCleared(tab, port);
   await runningAgentIsNamed(tab, port);
+  for (const [view, id, shows] of [["chat_turn", fixture.chat_turn_id, "Technical details"], ["inference", fixture.inference_id, "Input"]]) {
+    await replyAfterTheViewWasLeft(tab, port, view, id, shows);
+  }
+  await emptyChatIsNamed(tab, port);
   await renamedAgentRowIsUpdated(tab, port);
 });
 
@@ -67,6 +71,38 @@ async function replyAfterTheSelectionWasCleared(tab, port) {
   await answered;
   await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.equal(await tab.locator("aside button").filter({ hasText: "player" }).count(), 0, "a reply for a view the pane left shows nothing");
+}
+
+// A turn's or an inference's reply, held while the developer moves to the object list, changes nothing when it
+// arrives: the objects stay, and nothing of the view that was left is shown.
+async function replyAfterTheViewWasLeft(tab, port, view, id, shows) {
+  const suffix = `/inspect/${view}s/${id}`;
+  const held = await holdRequest(tab, suffix);
+  await tab.goto(`http://127.0.0.1:${port}/?inspect=${view}&id=${id}`);
+  await held.arrived;
+  await tab.locator("aside").getByRole("button", { name: "Objects", exact: true }).click();
+  await tab.locator('aside input[placeholder="Search name, type, or ID"]').waitFor();
+  const answered = tab.waitForResponse(response => new URL(response.url()).pathname.endsWith(suffix));
+  held.release();
+  await answered;
+  await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await tab.locator('aside input[placeholder="Search name, type, or ID"]').count(), 1, `the object list stays after a late ${view} reply`);
+  assert.equal(await tab.locator("aside").getByText(shows, { exact: true }).count(), 0, `nothing of the ${view} view that was left is shown`);
+}
+
+// A GM chat with nothing in it yet, continuing another, opens with a heading that names its group.
+async function emptyChatIsNamed(tab, port) {
+  const make = async sources => {
+    const response = await fetch(`${fixture.base}/browser/gm_chat_in`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ world_id: world, sources }) });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const empty = await make([await make([])]);
+  const window = await (await fetch(`${fixture.base}/world/${world}/inspect/chats?limit=50&around=${empty}`, { headers: { cookie: fixture.cookie } })).json();
+  const group = window.chats.find(chat => chat.chat_id === empty).interaction_group_name;
+  await tab.goto(`http://127.0.0.1:${port}/?inspect=history&chat=${empty}`);
+  await tab.locator("aside h3").getByText(group, { exact: false }).waitFor({ timeout: 10000 });
+  assert.equal(await tab.locator("aside").getByText("Loading agent\u2026").count(), 0, "an empty chat's heading is named");
 }
 
 // An agent that starts an inference in the open turn is named from its record as soon as it runs, not only when it

@@ -363,7 +363,7 @@ impl Store {
         Ok(())
     }
 
-    /// Place the GM chats an earlier version of the database made, oldest first, as `position_chat` would have.
+    /// Place the GM chats an earlier version of the database made, oldest first, as writing them would have.
     /// Run once as the store opens and before any writer: each batch is its own transaction, and a restart
     /// continues after the highest chat placed, so nothing placed is placed again.
     pub(super) async fn backfill_graph_layout(pool: &SqlitePool) -> Result<()> {
@@ -372,7 +372,7 @@ impl Store {
     }
 
     /// Place the next `size` chats the graph does not place yet, in one transaction; how many were placed.
-    async fn backfill_batch(pool: &SqlitePool, size: i64) -> Result<usize> {
+    pub(super) async fn backfill_batch(pool: &SqlitePool, size: i64) -> Result<usize> {
         let mut transaction = pool
             .begin()
             .await

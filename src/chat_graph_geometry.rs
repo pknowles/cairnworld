@@ -368,6 +368,10 @@ mod tests {
                     "a rail passes through the dot of chat at row {between}"
                 );
             }
+            // However long, a connection adds at most this many pieces to a drawing: five straight pieces, and a port
+            // where each end of a horizontal one joins a vertical one.
+            let pieces = strokes(1, 0, 1, from, rail, to).len();
+            assert!(pieces <= 9, "an edge is drawn with {pieces} pieces");
             runs.push((rail, from.row, to.row, index));
         }
         for (i, a) in runs.iter().enumerate() {
