@@ -2344,7 +2344,7 @@ mod tests {
         command
     }
 
-    /// A world whose graph is wider than the inspector pane: one chat with 40 children made one after another, so the
+    /// A world whose graph is far wider than the inspector pane: one chat with 300 children made one after another, so the
     /// lines to them are all open at once. For check_chat_graph_wide.cjs. Returns the world and its chats, root first.
     async fn wide_graph_world(
         store: &Store,
@@ -2364,7 +2364,7 @@ mod tests {
             .unwrap();
         let root = crate::store::add_test_chat(store, world_id, "wide root", &[]).await;
         let mut chats = vec![root];
-        for number in 0..40 {
+        for number in 0..300 {
             chats.push(
                 crate::store::add_test_chat(
                     store,
