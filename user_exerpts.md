@@ -1856,3 +1856,33 @@ or shortened long edges. The plan specifies append-only positioned nodes and
 routed edges in the chat's own transaction, plus indexed visible-edge reads.
 This adaptation has a retained SQLite feasibility probe; the Rust/browser
 implementation and its sustained-load verification remain pending.
+
+## Chat graph: speed, width and testing (2026-11-27 to 2026-11-29)
+
+> the main point is as always continuous scrolling and gm chat display needs to work and be fast, i.e. no scaling
+> issues.
+
+> testing must finish in 5 minutes
+
+> like all of testing
+
+> I prefer both average and maximum time thresholds. don't forget this runs on many machines and you can't have tests
+> fail on absolute values. either you write benchmarks, not perf "tests", or you find some logic that holds true on
+> any machine by being relative
+
+> you might want some way to calculate relative perf outliers to stop future agents assuming all is good when numbers
+> are bad because they don't know any better
+
+> please try to make this happen without a pile of machinery/code. KISS. no bloat
+
+Agent interpretation: timings are benchmarks that compare the average and the maximum with the smallest history of
+the same run and flag large ratios; nothing fails on a time (coding_standards.md).
+
+On being told that in a graph more than about 12 lanes wide, dots sat under the labels until scrolled to:
+
+> the UI then needs to support quite a wide graph it sounds like
+
+Agent design decision, not a user quote: while the graph shows, the side pane takes 60% of a wide screen, the labels
+keep a fixed readable width, and opening or linking to a chat scrolls sideways until its dot is in view. Considered:
+a divider the user drags (another control and its state), and narrower lanes (lines run together). The user has not
+reviewed the 60%.

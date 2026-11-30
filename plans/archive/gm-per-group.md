@@ -1,33 +1,20 @@
 # One GM agent per group
 
-Pending remaining implementation and verification; not a completed plan.
-Done: Developer Mode's history in layers on the server (`store/chat_history.rs`: a
-player, NPC or role agent's one chat; `store/history_path.rs`: a GM's path across
-chats, composed on it) and in the browser (`ui/history.rs`'s list and linear view,
-`ui/gm_history.rs`'s junction rows), with both-end paging, scroll anchoring, a deep
-link to an entry, and an open history updating in place when the world changes; the
-stacked sections and the old per-agent raw-history API are removed; from a GM chat's
-history, "Show in graph" scrolls the graph to where that chat is, loading older pages
-with progress. Remaining: see Open items.
+Status: completed and verified, 2026-11-29. Every row of the Verification table has a check; the gaps its
+2026-11-24 evidence table lists have since been closed:
 
-## Open items
+- Pages meet without loss at summaries, failed inferences and equal text, both ways
+  (`pages_meet_without_loss_at_summaries_failed_inferences_and_equal_text`).
+- A merge gives shared history once, and every earlier inference, a retired group's included, is still rebuilt
+  (`the_merged_gm_history_holds_both_sides_and_nothing_from_another_world`).
+- A refused grouping call with another applied is asserted by
+  `a_second_membership_proposal_in_one_batch_against_an_already_split_interaction_group_is_rejected`.
+- Browser: both junction arrows as drawn and a draft kept while choosing a branch (`check_chat_graph`), a draft
+  kept while a summary is expanded (`check_developer_mode`), line colours in every window
+  (`check_chat_graph_window`), and the developer pane coming and going with Developer Mode (`check_world_detail`).
+- The real-model privacy test was not rerun: nothing a model reads changed.
 
-Not done, as of 2026-11-23. Everything else in this plan is implemented and checked in a real browser.
-
-- The evidence for each Verification row was checked on 2026-11-24 (table at the end of this plan); its Gap column
-  lists what is not covered: seam cases with summaries, failed inferences and equal text, line colours across page
-  edges in a browser, a merge arrow's drawn direction, and the older game tests' assertions not re-read.
-- Deferred by the user on 2026-11-24 until they decide whether groups keep names: deleting a group's row when its
-  last character leaves. The user declared deletion on 2026-11-09 (user_exerpts.md); the code retires the row
-  instead (`retired_at`, name suffixed). Readers checked on 2026-11-24: the graph, history and agent list need
-  only the group id and the name, and closed chats already record the name; the object browser lists retired
-  groups with their notes. User, 2026-11-24: groups should not hold GM or storyteller notes, so those two
-  columns are also to go. To settle when this is picked up: the group id is reused by SQLite when the newest
-  group is deleted (no `AUTOINCREMENT`), which would make two groups look like one in the graph; `chat`,
-  `npc_response_collection` and `presence_narration` reference the id; the world dump (`store.rs`
-  "SELECT interaction_group.name, location.name, gm_notes, storyteller_notes … deleted = 0") includes retired
-  groups. A database whose group chats have no characters (made by earlier code) is dealt with by that
-  migration, not by a constraint.
+Deleting an emptied group's row, deferred by the user, has its own plan: group-deletion.md.
 
 ## Scheduling and scope
 

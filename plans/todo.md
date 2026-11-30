@@ -59,10 +59,9 @@ there yet". Remove and archive only verified completions.
   definitions are about 59% of a GM request; two optional chat templates are measured, and the
   text form needs its regression understood before use.
 
-## Independent inspector work
+## Waiting on a user decision
 
-- [GM history verification](gm-per-group.md#open-items): the cross-chat history checks that
-  plan still lists as gaps. Independent of the ordered gameplay work above; no GPU inference.
+- [Delete an emptied group's row](group-deletion.md): until the user decides whether groups keep names.
 
 Pending user choices are concrete proposals in
 [design.md / Product decisions](../design.md#product-decisions). They block only
