@@ -378,10 +378,10 @@ description = "Mark character creation complete after the required rolls."
 [player.tools.party_presence]
 description = "List your current group's characters and whether each is online."
 
-[player.tools.attempt]
+[player.tools.look_investigate_open_gesture]
 description = "The actions listed under kind."
 
-[player.tools.attempt.arguments]
+[player.tools.look_investigate_open_gesture.arguments]
 kind = """\
     look: observe something. investigate: study something closely for clues or \
     hidden details. open: open a door or container. gesture: a nod, wave or \
