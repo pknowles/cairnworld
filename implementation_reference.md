@@ -1208,9 +1208,9 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
     and highlights it. `ObjectsView` reads again what it shows whenever `DataChanged` counts up
     (`ObjectList::read_shown`: the same query, as many objects as are shown and on to the end if the list already
     reached it); the list is keyed by each object's contents, so only an object that changed or is new is drawn, the
-    header reads from the same data, and the search typed and the pages loaded are left alone (`refresh::keeping_place`
-    holds the pane's scroll). `scripts/check_developer_mode.cjs` marks a row, makes and renames an item while the list is
-    open, and checks that the marked row is the same element afterwards.
+    header reads from the same data, and the search typed and the pages loaded are left alone. The browser anchors
+    scrolling to the rows that remain. `scripts/check_developer_mode.cjs` checks that an unchanged row remains the
+    same element and scrolling after a rename retains the reader's position.
   History and inference views label an agent's own messages by who it is (the character for an NPC, "Name's agent" for a player agent, Game Master) and a tool answer "Tool result", once. `InferenceCard` lists the recorded tool definitions (name, description, schema) in an expandable "Tools" section above the input, shows reconstructed input before output, rendering a GM
   `Current scene packet` as labelled scene fields rather than JSON. Its model
   prompt, token usage and verification evidence live in the top-right `…`

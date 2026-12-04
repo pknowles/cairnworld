@@ -2167,17 +2167,15 @@ fn ObjectsView(
         _ => String::new(),
     });
     // The list reads again what it shows when game data changes, leaving the search and the pages loaded alone.
-    let root = NodeRef::<leptos::html::Div>::new();
     let list = ObjectList {
         world_id,
         objects,
         query,
-        root,
         error: load_error,
     };
     refresh::refresh_when_changed(changed, load_error, move |busy| list.read_shown(busy));
     view! {
-        <div node_ref=root class="flex flex-col gap-3 text-sm">
+        <div class="flex flex-col gap-3 text-sm">
             <div class="rounded bg-base-200 p-2">
                 <p class="font-semibold">{move || objects.with(|objects| format!("{} (time {})", objects.name, objects.time))}</p>
                 <p class="whitespace-pre-wrap text-base-content/60">{move || objects.with(|objects| objects.storyteller_summary.clone())}</p>
@@ -2310,15 +2308,13 @@ fn cursor_param(cursor: &crate::inspection::WorldObjectCursor) -> String {
     .expect("an encoded world object cursor is a string")
 }
 
-/// What the object list is made of, so that reading it again takes one value: the objects shown, what the first page
-/// was asked with, the view's root (for keeping the pane where it is) and where a failure is reported.
+/// What the object list shows, what the first page was asked with, and where a failure is reported.
 #[cfg(feature = "hydrate")]
 #[derive(Clone, Copy)]
 struct ObjectList {
     world_id: i64,
     objects: RwSignal<WorldObjects>,
     query: RwSignal<String>,
-    root: NodeRef<leptos::html::Div>,
     error: RwSignal<Option<String>>,
 }
 
@@ -2386,9 +2382,7 @@ impl ObjectList {
                     return;
                 }
                 if self.objects.try_with_untracked(|objects| *objects != read) == Some(true) {
-                    refresh::keeping_place(self.root, || {
-                        self.objects.try_set(read);
-                    });
+                    self.objects.try_set(read);
                 }
                 busy.try_set(false);
             },

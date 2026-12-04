@@ -31,25 +31,6 @@ pub(super) fn refresh_when_changed(
     });
 }
 
-/// Runs `change`, then keeps what is on screen where it was: the pane the view is in scrolls by the height
-/// the change added. A pane at its top stays there, so the newest content is seen.
-pub(super) fn keeping_place(root: NodeRef<leptos::html::Div>, change: impl FnOnce()) {
-    let pane = pane_of(root);
-    let before = pane
-        .as_ref()
-        .map(|pane| (pane.scroll_top(), pane.scroll_height()));
-    change();
-    if let (Some(pane), Some((top, height))) = (pane, before)
-        && top > 0
-    {
-        // Once the change is laid out. By how much the content grew, from wherever the pane is by then: the reader
-        // may have scrolled meanwhile.
-        request_animation_frame(move || {
-            pane.set_scroll_top(pane.scroll_top() + pane.scroll_height() - height);
-        });
-    }
-}
-
 /// Runs `change`, which adds or drops rows above or below what is on screen, and keeps the first chat label that
 /// is on screen where it was, however much was added or dropped above it. A label is an element with `data-chat`.
 pub(super) fn anchored(root: NodeRef<leptos::html::Div>, change: impl FnOnce()) {

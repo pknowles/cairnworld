@@ -183,8 +183,7 @@ checkBrowser(server, async (tab, port) => {
   assert.equal(await tab.locator("aside ul li").count(), rowsShown + 1, "a renamed object is not a second one");
   assert.equal(await tab.locator('aside li[data-kept="yes"]').count(), 1, "and only its own row was drawn again");
 
-  // A developer may scroll after the list takes a change and before the frame that keeps their place: the scroll
-  // stands. Here that frame is held back until they have scrolled.
+  // A scroll after a rename stands when any animation frames queued by the update run.
   await tab.evaluate(() => {
     document.querySelector("aside").scrollTop = 400;
     const original = window.requestAnimationFrame.bind(window);
@@ -193,7 +192,7 @@ checkBrowser(server, async (tab, port) => {
     window.__releaseFrames = () => { window.requestAnimationFrame = original; for (const callback of window.__frames.splice(0)) original(callback); };
   });
   assert.equal((await fetch(`${fixture.base}/browser/item/${madeItem}/name`, { method: "POST", body: "renamed again" })).status, 204);
-  await tab.waitForFunction(name => document.querySelector("aside").innerText.includes(name) && window.__frames.length > 0, `item renamed again (${madeItem})`);
+  await tab.waitForFunction(name => document.querySelector("aside").innerText.includes(name), `item renamed again (${madeItem})`);
   const scrolledTo = await tab.evaluate(() => {
     const pane = document.querySelector("aside");
     pane.scrollTop -= 150;
