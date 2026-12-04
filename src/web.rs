@@ -2479,27 +2479,74 @@ mod tests {
     ) -> serde_json::Value {
         let mut worlds = Vec::new();
         for _ in 0..2 {
-            let world_id = store
-                .install_scenario(owner, scenario)
-                .await
-                .unwrap()
-                .world_id;
-            crate::world::World::install(&game_load.worlds, world_id);
-            worlds.push(world_id);
+            let installed = store.install_scenario(owner, scenario).await.unwrap();
+            crate::world::World::install(&game_load.worlds, installed.world_id);
+            worlds.push(installed);
         }
+        let world = &worlds[0];
+        let world_id = world.world_id;
         store
-            .set_developer_mode(owner.id, worlds[0], true)
+            .set_developer_mode(owner.id, world_id, true)
             .await
             .unwrap();
+        let camp = store
+            .character_interaction_group_id(world.member.character_id)
+            .await
+            .unwrap();
+        let [stays, moves]: [i64; 2] = store
+            .interaction_group_npc_ids(camp)
+            .await
+            .unwrap()
+            .try_into()
+            .expect("the hut has two NPCs");
+        store
+            .split_interaction_group_for_test(camp, None, vec![stays], ("Camp", "Trail"))
+            .await
+            .unwrap();
+        let trail = store.character_interaction_group_id(stays).await.unwrap();
         let mut history = crate::store::graph_acceptance::History::new();
-        history.grow(store, worlds[0], worlds[1], chats).await;
+        history
+            .grow(store, world_id, worlds[1].world_id, chats)
+            .await;
+        // The generated chats supply the old graph. Only the two groups with characters are still active.
+        sqlx::query("UPDATE interaction_group SET retired_at = CURRENT_TIMESTAMP WHERE world_id = ? AND id NOT IN (?, ?)")
+            .bind(world_id)
+            .bind(camp)
+            .bind(trail)
+            .execute(&store.pool())
+            .await
+            .unwrap();
         serde_json::json!({
-            "world_id": worlds[0],
+            "world_id": world_id,
             "count": history.chats.len(),
             "oldest": history.chats[0],
             "middle": history.chats[history.chats.len() / 2],
-            "newest": history.chats[history.chats.len() - 1],
+            "character": moves,
+            "groups": [camp, trail],
         })
+    }
+
+    async fn move_scale_character(
+        store: Store,
+        Json((character, [camp, trail])): Json<(i64, [i64; 2])>,
+    ) -> Json<i64> {
+        let source = store
+            .character_interaction_group_id(character)
+            .await
+            .unwrap();
+        let (target, names) = if source == camp {
+            (trail, ("Camp", "Trail"))
+        } else {
+            assert_eq!(source, trail);
+            (camp, ("Trail", "Camp"))
+        };
+        store
+            .split_interaction_group_for_test(source, Some(target), vec![character], names)
+            .await
+            .unwrap();
+        let from = store.interaction_group_chat(source).await.unwrap();
+        let to = store.interaction_group_chat(target).await.unwrap();
+        Json(from.chat_id().max(to.chat_id()))
     }
 
     /// Browser fixtures use the production page shell, GamePage, generated
@@ -3374,6 +3421,10 @@ mod tests {
             .route("/browser/agent", post(create_agent))
             .route("/browser/gm_chat", post(create_gm_chat))
             .route("/browser/gm_chat_in", post(create_gm_chat_in))
+            .route("/browser/move_scale_character", post({
+                let store = store.clone();
+                move |request| move_scale_character(store.clone(), request)
+            }))
             .route("/browser/item", post(create_item))
             .route("/browser/item/{id}/name", post(rename_item))
             .route("/browser/chat/{index}", get(chat_page))

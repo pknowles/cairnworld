@@ -68,6 +68,10 @@ function forwardWebSocket(errorServer, path, upstreamPath = path, cookie = fixtu
             const pending = [];
             let upstreamOpen = false;
             upstream.on("open", () => {
+                if (downstream.readyState !== WebSocket.OPEN) {
+                    upstream.terminate();
+                    return;
+                }
                 upstreamOpen = true;
                 for (const { payload, isBinary } of pending.splice(0)) upstream.send(payload, { binary: isBinary });
             });
@@ -88,7 +92,10 @@ function forwardWebSocket(errorServer, path, upstreamPath = path, cookie = fixtu
             // Terminate rather than close: a graceful close waits for the server's reply, and `ws`
             // gives up on a missing reply only after 30 seconds, which kept every script that
             // proxies a socket running that long after its check had finished.
-            downstream.on("close", () => upstream.terminate());
+            // If the page leaves during the handshake, the open handler closes the upstream socket.
+            downstream.on("close", () => {
+                if (upstream.readyState !== WebSocket.CONNECTING) upstream.terminate();
+            });
             upstream.on("close", () => downstream.close());
             downstream.on("error", error => errorServer.emit("error", error));
             upstream.on("error", error => errorServer.emit("error", error));

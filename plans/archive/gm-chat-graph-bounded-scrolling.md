@@ -1,7 +1,7 @@
 # GM chat graph: incremental layout, scrolling and direct navigation
 
-Status: built; verified on 2026-11-29 except speed while chats are being made, which is not verified
-(../gm-chat-graph-live-load.md). Measured on one Windows ARM64 laptop. Performance limits are
+Status: built; verified on 2026-11-29 for ordinary use and on 2026-12-01 for
+[live load](gm-chat-graph-live-load.md). The measurements below were taken on one Windows ARM64 laptop. Performance limits are
 benchmarks (coding_standards.md, from the user's direction in user_exerpts.md), which replaces the absolute limits
 that the Acceptance table's last two rows name.
 

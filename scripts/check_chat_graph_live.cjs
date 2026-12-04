@@ -90,7 +90,7 @@ checkBrowser(server, async (tab, port) => {
   let holding = true;
   let reached;
   const behind = new Promise(resolve => { reached = resolve; });
-  await tab.route(url => url.pathname.endsWith("/inspect/chats"), async route => {
+  await tab.route(url => url.pathname.endsWith("/inspect/chats") && url.searchParams.get("around") === oldest, async route => {
     if (!holding) return route.continue();
     holding = false;
     // The server answers now, before the chat below is made, and the page is given the answer later.
