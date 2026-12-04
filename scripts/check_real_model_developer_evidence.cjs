@@ -21,7 +21,7 @@ server.on("upgrade", (request, socket, head) => {
 
 checkBrowser(server, async (tab, port) => {
   await tab.goto(`http://127.0.0.1:${port}/`);
-  const opening = "The player has entered the world and has not chosen to roll yet. Speak directly to them.";
+  const opening = fixture.player_entry;
   await tab.waitForFunction(() => !document.querySelector('#message button[type="submit"]').disabled);
   assert.equal(await tab.locator("#chat").getByText(opening, { exact: true }).count(), 0,
     "snapshot and websocket catch-up must hide the entry instruction");
@@ -49,7 +49,7 @@ checkBrowser(server, async (tab, port) => {
   assert.equal(await tab.locator("aside").getByText(/^prompt evidence:/).count(), 0);
   await tab.goto(`http://127.0.0.1:${port}${playPath}?inspect=inference&id=${fixture.gm_opening_inference_id}`);
   await tab.locator("aside h3").getByText("Inference", { exact: true }).waitFor();
-  const gmInstruction = tab.locator("aside li").filter({ hasText: "A player character has just begun play here." });
+  const gmInstruction = tab.locator("aside li").filter({ hasText: fixture.gm_entrance });
   assert.equal(await gmInstruction.locator("span.font-semibold").textContent(), "instruction",
     "the GM opening request must identify its actual game-side source");
 });

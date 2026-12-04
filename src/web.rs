@@ -3714,13 +3714,21 @@ mod tests {
             .chat_turn_tree(owner.id, installed.world_id, chat_turn.id)
             .await
             .unwrap();
+        let prompts = crate::prompts::current().unwrap();
+        let character = store
+            .character_name(installed.member.character_id)
+            .await
+            .unwrap();
+        let gm_entrance =
+            crate::prompts::fill(&prompts.gm.entrance_request, &[("character", &character)])
+                .unwrap();
         let gm_opening = nodes
             .iter()
             .find(|node| {
                 node.inference.request.messages.iter().any(|message| {
                     message.origin == crate::inspection::MessageOrigin::Instruction
                         && matches!(&message.content, crate::llm::MessageContent::Text(text)
-                            if text.starts_with("A player character has just begun play here."))
+                            if text == &gm_entrance)
                 })
             })
             .expect("the real creation chat turn must include the GM opening instruction");
@@ -3828,6 +3836,8 @@ mod tests {
             "chat_turn_id": chat_turn.id,
             "inference_id": inference_id,
             "gm_opening_inference_id": gm_opening.inference.id,
+            "gm_entrance": gm_entrance,
+            "player_entry": prompts.player.entered,
             "tool": "ready_to_begin",
             "request_json": serde_json::to_string(&recorded.request).unwrap(),
             "model_prompt": prompt,
@@ -3846,6 +3856,7 @@ mod tests {
             .output()
             .await
             .unwrap();
+        game_load.shutdown().await.unwrap();
         shutdown.send(()).unwrap();
         server.await.unwrap();
         assert!(

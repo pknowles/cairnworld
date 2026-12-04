@@ -524,11 +524,12 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   fidelity test drives a normal `Game` opening and compares its reconstructed
   request/prompt and retained token checksum with values observed at the model
   boundary. The ignored real-model browser check drives the normal creation
-  tool round trip, then opens that exact saved tool inference through the
-  production play page, chat socket and inspection route, comparing its raw
-  request, prompt and evidence with those independently observed values. It
-  then changes the current world notes and proves the saved inference still
-  reconstructs identically before reopening it in the browser. The
+  tool round trip, compares the saved inference with the request, prompt and
+  token evidence observed by the backend, and verifies that changing current
+  world notes leaves that reconstruction intact. It opens the saved tool and
+  the GM's entrance inference through the production play page. Chrome checks
+  that the configured player entry and GM entrance appear as game instructions
+  in inspection and that player chat hides the entry instruction. The
   regular browser fixture replays a reviewed response collection captured from the
   configured local model (the GM's opening converted to its scene and entrance
   narrate calls, the scene carrying the captured prose) through the same
