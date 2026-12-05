@@ -34,6 +34,10 @@ Code and tests:
   group description (theirs `0017`, ours `0019`).
 
 Real model (dev-qwen35; 4096 context, compaction 2048, keep 8 raw messages unless stated):
+- The 2026-11-05 handoff reports one completed seed-to-ready run out of three with a
+  4,096-token context. The other two reached the eight-inference limit during object
+  creation, after creating 12 and 15 objects. The handoff also reports a Questioner
+  meta-question reply that reached the 1,024-token output limit.
 - E4. Saltgate test world (summary written in the test), build `d87c223` plus the delete-tool text
   trim of `2c9f7bc`. Creation: 15 replies, 4,508 output tokens, none capped; 4 locations,
   3 connections, 5 NPCs in 3 groups, 1 item type, 1 item; 3 refused calls.

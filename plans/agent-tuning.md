@@ -71,6 +71,10 @@ request as "Update world details on..." and dropped "reply with a short note"; i
 questions", which the Storyteller then answered in prose. Declared compaction (down to no raw
 messages in extreme cases) is working as declared; the summary is what lost the instruction.
 
+In two recorded Storyteller inputs, the summary listed two NPCs as missing while the live
+object list included both. The Questioner's summary also marked a location as reviewed while
+the live list marked it unreviewed. See [the captured inputs](../experiments/0012-storyteller-response-to-questioner-questions.md#wrong-world-facts-in-the-storytellers-and-questioners-summaries-2026-11-15).
+
 What the summariser is told is part of it: "open questions that still matter" collides with a request
 that is a list of the Questioner's questions, so they are kept as questions to answer; the summary
 request has no role, so it cannot tell a standing instruction from one in the request; and it often
@@ -258,14 +262,16 @@ Rowan is at a clearing where the twenty minute path to a mill passes, five minut
 where bandits (another group) lie hidden; the GM's notes say so. The GM runs only when the move is
 approved and when it ends. In 12 of 12 runs it approved the whole walk as one 1200 second move
 and, when it ended, narrated arriving at the mill with no encounter and no regrouping. Telling the
-GM in `approve_move`'s description that it is asked again when the move is over changed nothing
-(0 of 6). So the GM does not split a move into stretches to check each one, and cannot with these
-tools: `replace_activity` carries no position, so a second stretch would lose where the character
-ends up. The user proposed (2026-11-21) giving an activity a time at which the GM is asked to check
+GM in `approve_move`'s description that it is asked again when the move is over produced
+no split into stages in six runs. The `replace_activity` tool had no destination argument.
+The user proposed (2026-11-21) giving an activity a time at which the GM is asked to check
 it before it ends, which is built (plans/unified-game-time.md). The check is `check_after`, in
-seconds, and has not been measured on the real model. Earlier measurements of the check's
-timing are void: the scene stated "five minutes along", handing the GM its answer, and the
-arguments were then changed to fit that scene.
+seconds. The earlier fixture gave the time to reach the brush as "five minutes along". The
+revised fixture places the brush about a quarter of the way to the mill and leaves the timing
+to the GM. In one run on 2026-12-04, `approve_move` set a duration of 60 seconds and a
+destination a short distance from the hut, with no `check_after`. The GM narrated arrival
+at the mill when the activity ended. The two groups were still separate at the test's last
+membership check.
 
 Found in the same scenario by reading the GM's complete input (2026-11-22): the result of
 approving any move told the GM to "Apply the move's group changes with split_group or
@@ -274,13 +280,12 @@ has begun". At a check the request tells the GM to apply what has changed with i
 `approve_move`'s `position` is described as "where the character is when the whole move is over".
 
 Merging when characters cross paths (user, 2026-11-23: seeing another group is an interaction, the
-groups merge, the GM decides who sees whom first, those who see choose whether to respond). Reading the
-GM's context at the end of a move showed it understood the situation ("Rowan is now within reach of
-the bandits", "the bandits can now see them") yet only narrated it. Two causes: the role said a
-group's members "can all perceive each other", which contradicts hidden bandits Rowan cannot perceive,
-and the end request's "apply what has changed with your tools, such as ..." was optional-sounding
-next to "narrate". Now the role says members can interact with each other, the GM decides what each
-notices, and different groups that might notice or interact are joined with `move_to_group`; the end
+groups merge, the GM decides who sees whom first, those who see choose whether to respond). The
+GM's output described Rowan as within reach of the bandits and said they could see him. It
+narrated without calling a group tool. The role said a group's members "can all perceive each
+other", and the end request asked the GM to "apply what has changed with your tools, such as ...".
+The revised role says members can interact with each other, the GM decides what each notices,
+and different groups that might notice or interact are joined with `move_to_group`. The end
 request names `move_to_group` and `split_group`. Passes by case: long move into hidden bandits
 6 of 6 (0 of 8 before); woodcutters 6 of 6 (1 of 6 before); `the_gm_regroups_a_party_that_meets_a_party`
 7 of 12 (the old wording 8 of 12, "who could now notice whom and who no longer could" 3 of 12);
@@ -305,32 +310,38 @@ move on (2026-11-21), shipping seconds with the conversion description.
 ## The GM does not call `save` for a risky move
 
 Measured 2026-11-28 with `the_gm_rolls_saves_for_risks` (Bread Thief, whose location note says the
-stealth move into the rear room "requires a DEX save"). The tool works: when the scene note said
-"call the save tool with attribute dex and modifier 0", the GM called it with sensible arguments
-and reasons in 3 of 3 runs, but on the safe look to the back of the house (the note was read as
-covering it), not on the risky move (0 of 3), and narrated a failed save as Toma being alerted.
-With the note as shipped, the GM rolled no save for the risky move in 0 of 3 runs: it approved the
+stealth move into the rear room "requires a DEX save"). With a scene note that named the tool,
+attribute and modifier, the GM called it for the safe look in 3 of 3 runs and for the risky
+move in 0 of 3. It narrated a failed save as Toma being alerted.
+With the original note, the risky move got a save in 0 of 3 runs: the GM approved the
 move with `approve_move` and narrated it as a success. Adding "to avoid the bad outcome of a
 risky choice" to the tool description (0 of 3) or "A risky action is decided by a save, rolled
 before you approve or reject it" to the GM's role (0 of 3; in one run the GM wrote that the move
-"requires a DEX save" and asked about it in plain text instead of calling the tool) changed
-nothing, so neither was kept. The tool may also make the GM answer in plain text: in
-`the_gm_narrates_the_end_of_an_activity`, 3 of 24 seeds (0, 8 and 14) had a plain-text first reply
-with the tool offered and 0 of 24 without it (too few to be sure: a split like that happens by
-chance about one time in four). The real-model suite uses seed 0, whose reply is plain text with
-the tool offered, and it counts a plain-text reply as invalid output. Debugged against the prompt standards on 2026-11-28, reading the exact request (role, scene,
-17 tools, "Rowan takes action 1: a `move` request ..."). Not yet ruled out: a contradiction in the
-scene (the note says "Explain the consequence before the actual recorded roll" but a narrate tool
-ends the turn). With that sentence removed, 0 of 6 risky moves rolled a save, but the laptop slept
-with its lid closed during that run, so it is to be rerun. Ruled out: the action being a move (a
-risky `attempt` that opens the shutter and takes the sack: 0 of 4, as the move was 0 of 4). The tool
-is usable: the GM rolled two correct DEX saves, with reasons, for the safe look in one run, and 3 of
-3 when the scene told it to call the tool. What it does for the risky actions is approve them and
-narrate an outcome of its own (noise heard, or silent success) without a roll, and for a move it
-sets `check_for` to Toma. So the GM treats the note as story material, not as a call to make.
-The approval tools now take an optional `required_save` (design.md: Save), not yet measured on
-the real model: whether the GM sets it for the risky actions, leaves it out for the safe one, and
-sends it as a well-formed object. Also not tried: whether the tool's name is the problem.
+"requires a DEX save" and asked about it in plain text) yielded no save in those samples.
+In `the_gm_narrates_the_end_of_an_activity`, 3 of 24 seeds (0, 8 and 14) had a plain-text first
+reply with the tool offered and 0 of 24 without it. The suite uses seed 0 and reports a
+plain-text reply as invalid. In separate tests, neither the move nor the attempt to open the
+shutter and take the sack produced a save in four runs each. The GM narrated outcomes without
+a roll and set `check_for` to Toma for a move. A run that removed "Explain the consequence
+before the actual recorded roll" from the scene note was interrupted by the laptop sleeping.
+
+The revised Bread Thief fixture sends typed player requests and describes what Toma can hear.
+In the 2026-12-04 run with the current prompts, the GM rolled nothing for either the climb
+or the ordinary look. The test expects a standalone DEX save after approval of the climb.
+One prompt revision called `save` after approval in 3 of 3 climb samples and in 0 of 3 look
+samples. In a separate suite run with that revision, the player agent called `ask_gm` when
+asked to recall a name from its chat summary. The check expected a direct reply. A different
+revision with a risk rule in the action request rolled a save through `required_save` in
+1 of 3 climb samples. The GM's opening request measured 3,545 tokens in an early approval
+revision with `required_save` and about 3,312 in the earlier revision. The current prompts
+measured 2,994 tokens and passed the device suite's 3,400-token limit.
+
+## The player agent's first action for a climb
+
+The 2026-11-30 commit notes report 9 of 20 first calls choosing Move with the earlier prompt
+and 15 of 20 with the revision that renamed `attempt` to `look_investigate_open_gesture`.
+The notes report 20 of 20 with `move` offered as a kind of `attempt`. The reported counts are
+for those prompt revisions and cover the player's first tool choice.
 
 ## The GM narrates nothing when a long activity ends
 

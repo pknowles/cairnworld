@@ -203,10 +203,10 @@ something reads it.
    an approval of anything long may give `check_after` in seconds, the world worker runs a GM
    turn at the check, and the GM sets the next with `update_activity_check_time` and says how far
    a move got with `update_position` (design.md).
-   Not measured on the real model: `check_after` in its current form. The long-move scenario
-   `the_gm_handles_a_long_move_that_meets_a_party` states "five minutes along" in its notes, so
-   it hands the GM its answer; it is to be rewritten as a plain description of the world before
-   it counts as evidence.
+   Real-model evidence: the plain-scene version of
+   `the_gm_handles_a_long_move_that_meets_a_party` recorded an approval without
+   `check_after` in one run. The groups were separate at the last membership check.
+   See [the long-move measurements](agent-tuning.md#the-gm-does-not-plan-for-what-a-long-move-passes).
    A check says how much of the activity has passed (`checked`), the lower bound of an interruption's time.
    Partial progress of an interrupted move is applied only if the GM uses `update_position`; code
    does not apply it.
