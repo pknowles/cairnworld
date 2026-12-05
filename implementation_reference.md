@@ -58,10 +58,10 @@ constraints are enforced by the implementation:
   as a clickable link to that inference's view, matching the existing pattern
   for a summary's source-inference link.
 - `store::history::AgentChat` carries validated ownership through turns,
-  agent turns, deferred compaction and replay. Browser selection uses
-  `chat_for_viewer`; stored jobs decode ownership from their history chat.
+  agent turns, deferred compaction and replay. A browser-selected chat is checked
+  against its world by `chat_in_world` (`store/chat_history.rs`); stored jobs decode ownership from their history chat.
   The connection-based `chat_for_agent` query also works inside transactions.
-  `RawCursor` validates paging; `reach()` supplies the shared bounded traversal.
+  `reach()` supplies the shared bounded traversal.
 
 D (interaction groups and their heads) and E (raw fields/evidence, including the
 product-path verification against real model boundary captures) are complete.
@@ -241,7 +241,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   reconstruction and Developer Mode inspection. JSON encoding and semantic
   validation remain at the existing boundaries. `.cargo/config.toml` defaults builds
   to offline checking; `scripts/check-quality.sh` and `scripts/run-tests.sh` (the whole suite, then removing the kept test databases) validates metadata against
-  migrations in `target/sqlx-schema.sqlite` using SQLx CLI 0.8.6.
+  migrations in `target/sqlx-schema.sqlite` (set up by SQLx CLI 0.8.6): `check-quality.sh`'s one Clippy compile runs
+  online, writes the metadata and compares it with `.sqlx`.
   JSON summary extraction retains runtime type checking (`content?: _`) and
   rejects missing text before constructing a Summary.
   `export_item_types` binds the world ID while its private callers select the
@@ -288,8 +289,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `agent::Turn`/`context::prompt_parts`/`store::live_prompt_parts` carry that proof,
   so a GM call cannot fall back to an unrelated agent-history chat.
   `Store::agent_chat`, `interaction_group_chat` and `chat` resolve ownership
-  from durable relationships; `chat_for_viewer` also validates the requested
-  world/agent against inspection access before returning an `AgentChat`.
+  from durable relationships.
   `history_entry(chat_id, position, kind)` is the
   one ordered index every message, inference start, and summary activation
   appends to (`src/store/history.rs`'s `allocate_position`/
@@ -302,8 +302,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   covers (`summary.covered_ranges`, JSON `[{chat_id, first_position,
   last_position}, ...]`). `chat_source(chat_id, ordinal, source_chat_id,
   through_position)` is the bounded source list `split_group`/`move_to_group` populate
-  (`Store::replace_chat`, `spawn_interaction_group_chat`): an interaction group whose characters change gets a new chat
-  continuing its old one (each chat is a new GM agent's), plus the source's chat when characters join; a new
+  (`Store::close_chat`/`open_chat`, `spawn_interaction_group_chat`): an interaction group whose characters change has its chat closed at once
+  and, once all of the reply's calls are applied (`Continuations`, `finish_membership_changes`), gets a new chat continuing it (each chat is a new GM agent's), plus the source's chat when characters join; an interaction group left with no characters is retired and gets none; a new
   interaction group's chat continues the source's. A chat records its interaction group's name (`chat.interaction_group_name`) and its characters as IDs
   (`chat_participant`, migration 0027) when it stops being the interaction group's current chat, for the history
   labels; `Store::live_prompt_parts_for` cuts a merged history to the chats the asking character (by ID) was in,
@@ -316,11 +316,6 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `reach(AgentChat, cut)` traverses bounded sources with one recursive query,
   taking the furthest cut for each reached chat. Source IDs precede child IDs,
   so ordering by chat ID gives ancestor-first traversal without a visited set.
-  `RawCursor` adds a fixed cut and next chat/position to that validated owner.
-  `first_raw_cursor`, `raw_cursor_at` and `resume_raw_cursor` construct it; the
-  latter two reject positions outside the selected history's reach.
-  `raw_page(RawCursor, limit)` joins that reach to history entries, selecting all
-  kinds with keyset pagination and one extra row to determine the next cursor.
   `history_live_prompt_parts(AgentChat)` instead selects each reached chat's
   newest summary within its cut, then only messages outside that summary's
   covered range on that chat. Each merged source contributes its own summary
@@ -349,30 +344,89 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   and `RunOutcome.result` keeps the original `anyhow::Error` (not a
   re-wrapped string) so a caller can still `downcast_ref::<ContextCapacityExceeded>`
   through it.
-- `first_raw_history_cursor`, `raw_history_cursor_at` and
-  `resume_raw_history_cursor` validate browser selections before returning a
-  `RawCursor`. `Store::raw_history_window(viewer_id, cursor, limit)` rechecks
-  inspection access, pages through `raw_page`, resolves each entry's payload,
-  and returns `RawHistoryPageResponse{entries, cursor, earlier}`: opaque
-  `RawHistoryCursor{chat_id, cut, next_chat_id, next_position, backward}`
-  values for the next page and, when the page does not start the history, the
-  page just before it (a page opened at an entry still scrolls back to the start). Page boundaries preserve failures and summary activations.
-  A failed inference resolves its own real `inference.id` (not the
-  `history_entry.id` primary key its row shares) as the ID a browser
+- `resolve_raw_history_entry` resolves each history entry's payload for `store/chat_history.rs`'s pages
+  (message, summary activation, or an inference that is not in the chat). A failed inference resolves its own
+  real `inference.id` (not the `history_entry.id` primary key its row shares) as the ID a browser
   inference-view link must name.
-  `web.rs`'s `RawHistoryPage` query param carries the cursor JSON-encoded
-  plus an optional `chat` (D6) used only when `after` is absent.
-  `Store::gm_chat_graph(viewer_id, world_id, agent_id)` (D6)
-  returns the agent's chat (`ChatNode{chat_id, sources:
-  Vec<ChatSource{chat_id, through_position}>, head:
-  Option<InteractingCharactersLabel{group_id, group_name}>}`): one node, since an agent has one
-  chat. `ui.rs`'s `AgentHistoryView` fetches
-  that graph first, then the chat's first history page,
-  combining them into `InspectData::AgentHistory{agent_id,
-  chats: Vec<ChatSection>}`. The interaction group graph and chat navigation that
-  plans/gm-per-group.md specifies replace this multi-section code; until then a
-  GM's view is its one chat with the chats it continues paged inline. The agent
-  list names a GM `Game Master - <interaction_group name>`, the name recorded when its chat closed.
+  The chat graph (design.md "Developer navigation"). Positions are fixed on the server when a chat is made:
+  `attach_chat` calls `Store::position_chat` (`store/graph_layout.rs`) in the writer's transaction, which gives each GM
+  chat the next row of its world and a column, and each source edge a rail, by `chat_graph_geometry::place` (the
+  rule), into `graph_node`, `graph_column`, `graph_edge` and the R*Tree `graph_edge_span` (migration 0043). Nothing
+  placed is ever moved. A chat whose every rail is its source's own column (nearly every chat) is placed by `place_in_own_columns`, which reads only those columns by key, so its cost does not grow with the columns an old fan left behind; any other chat reads every column and uses `place` (`a_straight_continuation_costs_the_same_after_a_wide_history_as_after_a_narrow_one`; a randomized test checks the two rules agree). `Store::open` runs `backfill_graph_layout` for chats made earlier: batches of 5,000 chats go through the same `place_chats` as a new chat (a batch of one), which keeps each world's columns in memory and writes one insert per table per batch.
+  `Store::chat_graph_window(viewer_id, world_id, request, limit)` (`store/graph_window.rs`, route
+  `GET /world/{id}/inspect/chats?around=|from=&limit=`) reads, in one transaction on one connection, consecutive rows
+  with their labels (`participants_by_chat`, `store/participants.rs`: closed chats count their recorded
+  `chat_participant` characters, current chats their group's) and every edge crossing them (through the spatial
+  index, ends in the window or not) as `ChatGraphWindow`; a request around a chat that is not in the graph is
+  answered with the newest rows and `missing_chat`. `ui/chat_graph.rs`'s `ChatGraphView` (the pane's `Chats`
+  selection, `?inspect=chats`; the pane only marks it, as for the agent list) holds a window of rows sized by the height
+  of its view (`window_rows`: two pages more than are visible or twice as many, at most 1,000) in a
+  `chat_graph_state::ChatGraphState` (plain data: the one request on its way, which `finish` takes only if it is that
+  request, and `older_ask`, `newer_ask` and `refresh_ask`, each a window with a page more at one end, dropping rows at
+  the other) and draws it with `chat_graph_geometry::Drawing`: every chat's dot and every edge's straight pieces
+  (`strokes`, in the world's own coordinates, so a piece is the same in every window) as keyed SVG layers (vertical
+  lines, horizontal lines over background halos, junction ports, dots) beside keyed labels. The graph opens at the
+  newest chats, or around the chat of `?inspect=chats&chat=` (the GM history's "Show in graph") in one request however
+  far back it is; the top and bottom sentinels (`ui/sentinel.rs`) read a window with a page more; a change of game data
+  (`refresh_when_changed`) reads the window again, and `ui/refresh.rs`'s `anchored`/`keeping_view` keep what is on
+  screen where it was; an update that lands before the scroll that follows opening has run only sets the data
+  (`Graph.opening`), and a linked chat that is not in the graph is said by the view (`Graph.missing`) until the link
+  changes. Group colours are `chat_graph_state::edge_group` and `group_color`; chat dots are one grey.
+  Scalability is shown by counting: `reading_and_writing_the_graph_cost_the_same_in_a_short_history_and_a_long_one`
+  (SQLite instructions through sqlx's progress handler), `what_the_page_reads_and_draws_for_each_use_does_not_depend_on_the_length_of_the_history`
+  (requests, chats and edges received, rows created and removed) and `scripts/check_chat_graph_window.cjs`
+  (a 400-chat world: the window never passes its size, resizing, replies that arrive after the reader has scrolled
+  away, Back and Forward, a link makes one request, dots are where the server placed
+  them) and `scripts/check_chat_graph_live.cjs` (a chat made after the first read and before the socket listens, while
+  the socket is down, and while a window request is on its way appears without a reload; a resync reads in place; `scripts/check_chat_graph_window.cjs` also holds a read made for a reader at the bottom while they scroll up: `Graph::take` drops that reply and reads again, so the rows they are reading stay). The pane saves the graph's reading position (`GraphAnchor`: first chat on screen and its pixel offset, from `refresh::reading_position` on the pane's `scrollend`) in the history entry's state beside the scroll offset, written as the reader scrolls (`save_reading_position`, so leaving by browser Back keeps it) and when the pane leaves the entry; Back reads it from the popstate (`Inspector` `restore_anchor`) and `ChatGraphView` opens the window around that chat and puts it back at its offset (`How::Open { offset }`), while the URL's chat stays the highlighted one. A reply's agent names and its failure or success are applied with its view, after the stale check (`ViewRequest::read`), a turn open when an inference starts is read again by the in-flight guard (`refetch_when_idle`, so a new agent is named while it runs), and a change to no selection invalidates replies on their way as a change to another does (`scripts/check_inspector_races.cjs`). The "Loading chats" line always takes its height, so its coming and going moves nothing. A check that waits for requests to end releases the ones a navigation abandons (`browser_check.cjs` `releaseOnNavigation`) and fails after 20 s naming a request that never ends. `scripts/check_chat_graph.cjs` checks the drawing of the fixture's split against the real route and saves
+  `target/tmp/chat-graph.png`. The view fills the pane below its controls and has the graph's one scroll area (`data-chat-graph-scroll`, both ways; `ui/refresh.rs` finds it, or the pane for other views, by `data-scrollport`), measured by `watch_height`. On a wide screen the developer drags the pane's left edge to resize it (`resize_handle` in `ui.rs`: 28rem until dragged, between 20rem and 65% of the screen, kept across views until the page is reloaded). The labels are 16rem (half a narrow view) or all the drawing leaves, stuck to the right edge over the far side of a wider drawing, so they are never squeezed; opening or linking scrolls sideways until that chat's dot is out from under them (`reveal_dot`). `scripts/check_chat_graph_wide.cjs` (chats with 29 and with 300 children, on a narrow screen short and tall, links also at 1280 px; elements under 10,000) checks the shown dot, pane and label width, dots level with labels, the sideways scrollbar on screen, the far lanes reachable and clicking. A window that would take the chat being read off the page is dropped and one around that chat read instead (`Graph::dropped_from`); a resize during a request is applied after it (`Graph.refit`). In the graph and in a history alike, a reader at an end with more beyond it gets that page before a waiting read of what changed (`Graph::page_wanted`, `HistoryList`), or steady changes would keep scrolling from ever loading; neither asks again until the reader's place is back. Keeping the reader's place moves the view by as far as the content moved, from wherever it is by then, so a scroll made in between stands. The three graph checks assert the graph makes no `/inspect/agents` request (and that the
+  Agents tab makes one, so the count can see it). Beyond the routine suite: `store/graph_acceptance.rs` (ignored tests
+  at 10k to 300k chats per world: window and append instruction counts and rows written, the query plan, capped degree,
+  large world ids, live load, backfill; `GRAPH_ACCEPTANCE_MAX`. Their times are a benchmark that never fails: `compare`
+  prints average and maximum against the smallest size and flags a ratio over `AVERAGE_RATIO_LIMIT` or
+  `MAXIMUM_RATIO_LIMIT`, `report_flags` lists the flags last, and live load is reported only) and `scripts/check_chat_graph_scale.cjs` (opt-in with
+  `CAIRNWORLD_GRAPH_SCALE_CHATS`: the hydrated graph on a 10,000-chat baseline and on that many chats: a hundred windows
+  each way, DOM and heap plateau, appends while following and while reading deep, links, one request per window, no
+  agent-list reads, and a minute of up to five character moves a second while scrolling, reading and following links.
+  Each move creates two GM chats through the store's group membership code. The fixture moves one character between
+  two groups and keeps the same cast throughout. The move transaction uses `interaction_group_active_by_world`
+  (migration 0045) to find empty active groups. New-chat, character-move, window and link times are a benchmark of
+  the large history against the baseline, with the same comparison and limits as the Store's. The report goes to
+  stdout and `target/tmp/graph_scale_browser.txt`).
+  The inspector's views find agent names in `ui.rs`'s `AgentNames`, by agent or by chat id, which each response adds to.
+  `store/chat_history.rs` reads a chat's history for Developer Mode in the form its kind of chat has: `Store::open_history`
+  (`GET /world/{id}/inspect/history?chat=&entry=`) answers `HistoryWindow::Linear` for a player, NPC or role agent and
+  `HistoryWindow::Path` for a GM (a chat with an interaction group). A player, NPC or role agent has one chat that never
+  splits or merges, so `linear_window`/`linear_continue` (`GET .../inspect/history/linear`, `?chat=&entry=` opens,
+  `?after=<LinearCursor json>` continues one end) read only its entries as a `LinearPage{rows, earlier, later, agents}`
+  with plain position cursors, and a window keeps reading on to entries made after it opened. It also holds the
+  entry reads the path uses (`entries_after`, `entries_up_to`). Every page carries `agents`: the `AgentInfo` of the
+  chats its rows name (`Store::agents_of_chats(world_id, chat_ids)`, which starts from the chat ids and finds each chat and
+  agent by key), which the browser adds to what it knows, so a chat made after the inspector opened is named by its own page. `store/history_path.rs` composes them for a GM's
+  chat (`GET .../inspect/history/path`, `?after=<HistoryCursor json>`):
+  `HistoryPage{rows, earlier, later, agents}` where a row is a chat's entry, a `Start` (the first chat of the window, with its members) or a
+  `Crossing{earlier, later, alternatives}`: the two chats as `ChatSide{chat_id, interaction_group_id, members}` and a `ChatLink`
+  (chat, `Successor` or `Source`, the `characters` who travel between it and the crossing, which is empty for a group's continuation with other characters, boundary entry) for each chat the path did not follow. At a split or merge the path takes
+  the chat with the most recorded player characters, then the most characters (`chat_participant`, or the
+  group's own for a chat still in use), then the lowest chat ID (`choose`); a source's cut
+  (`through_position`) bounds the rows read from it. A cursor records the exit chosen on entering a chat and
+  the newest chat and entry when the window opened, so later requests neither change path nor reach newer
+  data; a page holds at most its limit of rows plus the crossing that ends it, so a chain of empty chats
+  still ends a page. Every request rechecks Developer Mode, membership and that the cursor's chat is in
+  the world, and an exit must be a real edge. `chat_source_by_source` (migration 0041) serves the forward
+  lookup. `character_interaction_group_by_group` and `interaction_group_by_chat` (migration 0042) serve the
+  participant counts of a page of chats; without them a page scanned every group. `build.rs` reruns when `migrations/`
+  changes, since the migrations are embedded at compile time. `Store::chat_entries` (tests) reads a chat's own entries the way
+  the browser does.
+  `AgentInfo` carries each agent's one chat (`chat_one_per_agent`), which is how the browser goes from an agent to its
+  history. Each view is sent the agents it names, and the pane teaches them to `agents` (`learn_agents`) and clears them
+  when the selection changes: history pages carry them for their rows (above), `ChatTurnInspection.agents` and
+  `InferenceInspection.agents` for the agents of the inferences shown (`Store::agents_named`, by agent id), and the chat
+  graph needs none (`WindowChat` has its group's name). The pane reads no agent list of its own. `world_agents` is the Agents
+  tab's list only: the agents that are not game masters (a world has one GM agent per graph chat, and a GM chat is reached
+  through the chat graph), read through the partial index `agent_list_chats` on chats with no interaction group (migration
+  0044, `store/agent_list_chats.sql`), so it does not grow with the GM chats. `reading_agents_costs_the_same_in_a_short_history_and_a_long_one`
+  counts the three reads' instructions and `the_agent_reads_use_keys_and_the_partial_index` checks the plan.
 - `src/store/content.rs` - `recorded_content.body` serializes one event's
   whole `MessageContent` and reasoning together (`ContentBody`), written
   fresh on every `content_in` call with **no uniqueness constraint**: two
@@ -455,8 +509,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   calls first - it requires an active membership and the toggle on, so a
   disabled world or a removed member is rejected before any data query. The
   world-scoped queries `world_chat_turns` (cursor-paged), `chat_turn_tree`,
-  `inference_evidence`, `world_agents`, `agent_raw_history` (cursor-paged over
-  the ordered history index - see above) and `world_objects` (world,
+  `inference_evidence`, `world_agents`, `open_history`/`linear_continue`/`history_continue`
+  (cursor-paged over a chat's ordered history entries - see above) and `world_objects` (world,
   character, location, item and path families with their notes - current
   state, never a `PromptPart`) each reject a record from another world by name.
 - `src/store/prompt.rs` - model prompt formatting evidence. Mistral's normal
@@ -492,7 +546,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   browser both use: model request/response (`Request`, `Response`, `Message`,
   etc., moved from `src/llm.rs`, which re-exports them) and the inspection
   view types (`RecordedInference`, `ChatTurnNode`, `RawHistoryEntry`,
-  `ChatNode`/`ChatSource`/`InteractingCharactersLabel`, `WorldObjects`/`GameObject`/
+  `HistoryPage`/`HistoryRow`/`ChatSource`/`InteractionGroupLabel`, `WorldObjects`/`GameObject`/
   `ConnectionObject`, etc., moved from `src/store.rs`, which re-exports them).
   Exposed unconditionally through `lib.rs` (`pub mod inspection`) with no
   sqlx/tokio/mistralrs dependency, so the `hydrate` (browser/wasm) build can
@@ -713,7 +767,15 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   The world worker takes one step per stage after NPC steps (`Store::next_generation`,
   `Game::run_generation_step`, which has no inference limits; an interrupted step is closed
   without an error and runs again, and `World.failure` is set only once the stage is `failed`).
-  The world page shows `Store::generation_progress` in the `GenerationProgressPanel` island,
+  The world page and the landing page keep what they show up to date while open (`src/world_page.rs` holds the data
+  they share with the browser: `WorldPage` with its members and, for the owner, invitations, and `WorldLink`). A member's
+  page hears from `GET /world/{id}/changes/ws`, a signed-in user's landing page from `GET /changes/ws`: each sends
+  "changed" for every `Store::changes()` bump and nothing else (a member's socket ends once they stop being one), and the page
+  reads once when the socket opens, for what changed since it was rendered. The `WorldPageLive` and `LandingWorlds` islands
+  (`ui/world_page.rs`) then read `GET /world/{id}/page` (a member only) or `GET /worlds/list` (the user's own worlds) through
+  `refresh_when_changed` and redraw only when the data differs; their lists are plain mapped lists, since a keyed `<For>` did
+  not hydrate cleanly from server HTML. The generation panel no longer reloads the page when the world is ready: the
+  live page reads that itself. The world page shows `Store::generation_progress` in the `GenerationProgressPanel` island,
   kept current by the `/world/{id}/progress/ws` socket (a `ServerEvent::Progress`, like chat): the
   Questioner answers `questioner.example_questions` and `meta_questions` once (its
   history keeps them), then one `ask` turn: `ask_questions` runs the Storyteller inside the call
@@ -1048,7 +1110,9 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   otherwise), and every entry link names
   its exact character. Landing,
   world, invitation, and membership routes all resolve access through `Store`
-  rather than trusting a client user or agent id. `POST
+  rather than trusting a client user or agent id. The invitation page (`/invite/:token`, island
+  `InvitationLive`) shows `Store::invitation_status` (open, used up, gone) and keeps it current through
+  `/invite/:token/changes/ws` and `/invite/:token/status`; holding the link is the access. `POST
   /world/:id/developer-mode` is the owner-only toggle; the `GET
   /world/:id/inspect/*` routes (chat turns, one chat turn, one inference, agents,
   one agent's history, objects) each resolve the signed-in viewer and return
@@ -1124,8 +1188,13 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   initializes the island hydrator before the generated loader invokes each
   island. `npm run test:hydration` builds the frontend and explicitly runs
   `web::tests::browser_checks` (excluded from ordinary unit-test runs because it
-  requires the built package and Chrome). Rust supplies the production `GamePage`,
-  `GameLoading`, page shell, loader and assets, plus a real store/session/router
+  requires the built package and Chrome). Each script is timed (no limit of
+  ours; Playwright's own waits report a stuck page by name);
+  `CAIRNWORLD_BROWSER_ONLY=check_a.cjs,check_b.cjs` runs just those scripts. The scripts connect to one shared Chrome
+  (`scripts/browser_server.cjs`), each with its own context. They run in turn (`run_browser_scripts`), because any
+  database write wakes every open inspector and checks count its reads; only checks that write nothing, and the
+  injected-error runs, go beside them.
+  Rust supplies the production `GamePage`, page shell, loader and assets, plus a real store/session/router
   for inspection. `scripts/browser_check.cjs` shares browser startup and error
   handling across the loading, player-chat, Developer Mode and world-detail
   scripts. Its `forward()` proxy relays a real incoming request's method,
@@ -1199,33 +1268,45 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
     standalone, plus a link back to its turn - clicking an "inference N" badge
     anywhere (turn view, agent history) opens this, matching "messages in the
     debug view should link to an inference view."
-  - The agent chat history view (`InspectSelection::AgentHistory`,
-    `AgentHistoryView`/`ChatSectionView`/`RawHistoryEntryRow`) fetches
-    `/world/{id}/inspect/agents/{id}/chats` (D6) for the whole chat DAG,
-    then every returned chat's own first page from
-    `/world/{id}/inspect/agents/{id}/history?chat={chat_id}` in
-    parallel, and renders each chat's raw messages with compaction
-    summaries and inference failures inlined at the point they actually
-    occurred in the ordered history index (`store/history.rs`'s traversal -
-    see "Persistence and recording" above). Each section watches a sentinel
-    above and below its entries with `IntersectionObserver` and loads the earlier
-    or later page (opaque `RawHistoryCursor`, JSON-encoded in the `after` query
-    param) into that chat's section only; a page opened at an entry scrolls
-    that entry into view first and keeps the view steady as earlier entries load. Every agent has exactly one
-    chat and renders with no heading. A summary entry's heading names every one of its `covered_ranges` as
+  - The chat history view (`InspectSelection::History{chat_id, entry_id}`, URL `?inspect=history&chat=&entry=`;
+    `HistoryWindow` from the server picks the view) fetches `/world/{id}/inspect/history?chat=&entry=` and shows the
+    chat in layers. `ui/history.rs`'s `HistoryList` is generic over a form's rows and cursors (`HistoryItem`) and
+    knows nothing about what a row shows: it loads the page above or below from its form's route when
+    `ui/sentinel.rs`'s `watch_sentinel` (also used by the chat graph) sees its `IntersectionObserver` sentinel; rows
+    are keyed by what they show so a row already shown is kept, a page opened at an entry scrolls that entry into
+    view first, and rows added above keep what was on screen where it was (`scripts/check_history_scroll.cjs`
+    holds that request and measures a row before and after). A world change does not reload an open history:
+    `LiveInspector` counts it and the list reads again from its earliest still-running inference, or else its
+    last entry, to the end, leaving the rows before it and the scroll position alone (the same script adds a
+    reply to the long chat and checks both). A caller passes the row renderer. A player, NPC or role agent is one
+    chat, shown by `AgentHistoryView` with entries only. A GM chat is shown by `ui/gm_history.rs`'s
+    `GmHistoryView`, which implements `HistoryItem` for path rows and adds a junction row (`data-crossing`) where
+    the path passes into another chat, as a barrier: the chat before above it, the chat after below it (each with its
+    group's colour and members, `ChatBlock`) and between them a button (`data-alternative-chat`) for each chat the path did
+    not follow, an arrow to the right for a split or from the right for a merge, with the characters who go or come, opening
+    that chat at its side of the barrier. `StartRow` (`data-start`) lists the first chat's starting members. Both share the entry rows
+    (raw messages with compaction summaries and inference failures inlined where they occurred) and the
+    headline, the chat's agent. `EntryRow` makes every entry, including one that shows nothing (an inference whose
+    reply is the message after it), a row with `history-entry-{entry id}` that a link opens the history at and
+    highlights; a summary's `id` is its entry's. A summary entry's heading names every one of its `covered_ranges` as
     `chat {id} #{first}-#{last}` - each range's own chat_id and
     first_position, not only its last_position, since a summary made after a
     merge can cover ranges from more than one chat.
   - The world object/agent navigator (`InspectSelection::Agents`/`Objects`,
     `AgentsList`/`ObjectsView`) is always reachable from the pane header and
-    fetches `/world/{id}/inspect/agents` or a stable cursor page from
+    fetches `/world/{id}/inspect/agents` (the agents that are not game masters) or a stable cursor page from
     `/world/{id}/inspect/objects`. The object index is ordered by typed
     `(type, id)` keys; the server filters name/type/ID searches before paging,
     and returns typed relationship targets (current holder/type, interaction group,
     location, connection, and members) as direct `?inspect=objects&type=…&id=…`
     links. The browser appends each requested page and preserves the active
     search while doing so; selecting a relationship reloads its exact target
-    and highlights it.
+    and highlights it. `ObjectsView` reads again what it shows whenever `DataChanged` counts up
+    (`ObjectList::read_shown`: the same query, as many objects as are shown and on to the end if the list already
+    reached it); the list is keyed by each object's contents, so only an object that changed or is new is drawn, the
+    header reads from the same data, and the search typed and the pages loaded are left alone. The browser anchors
+    scrolling to the rows that remain. `scripts/check_developer_mode.cjs` checks that an unchanged row remains the
+    same element and scrolling after a rename retains the reader's position.
   History and inference views label an agent's own messages by who it is (the character for an NPC, "Name's agent" for a player agent, Game Master) and a tool answer "Tool result", once. `InferenceCard` lists the recorded tool definitions (name, description, schema) in an expandable "Tools" section above the input, shows reconstructed input before output, rendering a GM
   `Current scene packet` as labelled scene fields rather than JSON. Its model
   prompt, token usage and verification evidence live in the top-right `…`
@@ -1250,7 +1331,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   authorization decision - both `inspecting` (HTTP routes) and the websocket
   build on it, so membership and mode stay authoritative from one source
   rather than a cache. `inspection::DevEvent` and
-  `RawHistoryPageResponse` are shared wire types for the runtime, routes and
+  `HistoryPage` are shared wire types for the runtime, routes and
   hydrated browser, rather than mirrored server/browser types.
   `World::set_developer_mode` and `remove_member` perform the authorized write
   and then publish its notifications. `context::Inference` retains a recorded
@@ -1264,7 +1345,16 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   after `set_developer_mode`/`remove_member` commit, never itself an
   authorization decision), `ChangedObject { chat_turn_id, inference_id }` (published
   by the operation after its inference/action completion commits), and
-  `ResyncRequired { skipped }`; `Token` now carries `offset` (the emitted
+  `ResyncRequired { skipped }`, and `DataChanged`: the database reports each commit of game data (`Store::open` puts
+  a commit hook and an update hook on its one connection: a transaction that changed a table other than the session
+  library's `tower_sessions` bumps `Store::changes()` once at commit, a rollback forgets it), and
+  `dev_events_connection` forwards each bump as a content-free `DataChanged` (to a viewer still in Developer Mode, after
+  the same access recheck), and sends one `DataChanged` as soon as a connection is active (`DevSubscriptions` are
+  subscribed before the access query), so a view that read before the socket was listening reads again. The pool has
+  one connection, so a reader woken by it cannot run before the commit is complete. The pane counts them in `data_changes`; each view reads what is new when it counts up
+  (`ui/refresh.rs`'s `refresh_when_changed` runs a fetch once per burst, with one more after it if changes arrived
+  meanwhile). So far an open history (`HistoryList`), the chat graph, the objects view and the Agents tab (`AgentsList`
+  owns the list it was opened with) update this way; the turn and inference views read their record again on `Changed`. `Token` now carries `offset` (the emitted
   UTF-8 byte count before this chunk, tracked by
   `context::run_prompt_parts` for every backend), letting a receiver that
   missed earlier chunks tell its accumulated text is short.
@@ -1289,8 +1379,9 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   coding_standards.md forbids.
   `inspect_pane` tracks a `generation: RwSignal<u64>` bumped on every
   selection change; `fetch_selection` tags its request with the active
-  generation and discards a response that arrives after the pane has moved
-  on. A `ChangedObject` event matching the open view refetches immediately, or - if
+  generation, and a reply that arrives after the pane has moved on changes
+  nothing, the pane's error message included (`ViewRequest::read`; a view that
+  owns its error message reads through `fetch_json`). A `ChangedObject` event matching the open view refetches immediately, or - if
   a fetch for the current generation is already in flight
   (`fetch_in_flight`) - marks `invalidated_during_fetch` so the just-landed
   snapshot is refetched once more rather than trusted (never a refetch loop).
@@ -1298,14 +1389,15 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   silently rendering a short prefix as whole. `InferenceCompleted` refreshes
   either the open turn or a standalone inference view opened on that same
   inference. `ResyncRequired` shows a persistent `resync_notice`, clears
-  `live_tokens`, and reloads the current selection. `DeveloperModeChanged {
+  `live_tokens`, and reloads the current selection (an open history or chat graph counts up `data_changes` and reads
+  again in place instead, `LiveInspector::refetch`). `DeveloperModeChanged {
   enabled: false }` clears all pane state (`data`/`error`/`resync_notice`/
   `live_tokens`) and the selection itself, not just hiding the pane -
   independent of, and without touching, the chat's own websocket.
   Both the "Input" panel (turn/inference views) and the raw history show the
   exact, untruncated `request.messages`/message content, reasoning, and
   post-template `model_prompt` when recorded. `inspection::DevEvent` and
-  `inspection::RawHistoryPageResponse` are shared by the server and hydrated
+  `inspection::HistoryPage` are shared by the server and hydrated
   browser; inspect views render those shared records rather than maintaining
   narrower client-side wire mirrors. All inspect-pane code is
   `#[cfg(feature = "hydrate")]`-only, since it never renders anything

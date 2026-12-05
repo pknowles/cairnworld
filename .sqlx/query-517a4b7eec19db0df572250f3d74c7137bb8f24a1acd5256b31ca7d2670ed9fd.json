@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT through_position FROM chat_source WHERE source_chat_id = ? AND chat_id = ? AND chat_id <= ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "through_position",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "517a4b7eec19db0df572250f3d74c7137bb8f24a1acd5256b31ca7d2670ed9fd"
+}

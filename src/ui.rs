@@ -1,23 +1,33 @@
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::chat_graph_state::GraphAnchor;
 use crate::inspection::{DevEvent, ObjectType};
+
+#[cfg(feature = "hydrate")]
+mod chat_graph;
+#[cfg(feature = "hydrate")]
+mod gm_history;
+#[cfg(feature = "hydrate")]
+mod history;
+#[cfg(feature = "hydrate")]
+mod refresh;
+#[cfg(feature = "hydrate")]
+mod sentinel;
+mod world_page;
+pub use world_page::{InvitationLive, LandingWorlds, WorldPageLive};
 
 #[cfg(feature = "hydrate")]
 use {
     crate::inspection::{
-        AgentInfo, ChatNode, ChatSource, ChatTurnInspection, ChatTurnNode, Content,
-        InteractionGroupLabel, MessageContent, MessageOrigin, RawHistoryCursor, RawHistoryEntry,
-        RawHistoryPageResponse, RecordedAction, RecordedInference, RecordedOutcome, Request,
-        Response, Role, ToolCall, WorldObjects,
+        AgentInfo, ChatTurnInspection, ChatTurnNode, Content, GameObject, HistoryWindow,
+        InferenceInspection, MessageContent, MessageOrigin, RecordedAction, RecordedInference,
+        RecordedOutcome, Request, Response, Role, ToolCall, WorldObjects,
     },
     std::{cell::RefCell, rc::Rc},
     wasm_bindgen::{JsCast, JsValue, closure::Closure},
     wasm_bindgen_futures::{JsFuture, spawn_local},
-    web_sys::{
-        Event, HtmlElement, IntersectionObserver, IntersectionObserverEntry, MessageEvent,
-        Response as WebResponse, WebSocket,
-    },
+    web_sys::{Event, HtmlElement, MessageEvent, Response as WebResponse, WebSocket},
 };
 
 /// Messages accepted from the browser's player-chat transport.
@@ -85,6 +95,8 @@ pub enum ServerEvent {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChatActivity {
+    /// The model is still loading, so the game cannot answer yet.
+    StartingGame,
     WorldBeingCreated,
     PreparingOpening,
     Responding,
@@ -127,7 +139,7 @@ pub struct ChatEntry {
 /// What the Developer Mode inspect pane is currently showing. Selecting a
 /// different view never navigates or reopens the chat socket - the pane just
 /// re-fetches and re-renders in place. Matches user_declarations.md's four
-/// views: the turn (chat turn) view, the inference view, the agent chat
+/// views: the turn (chat turn) view, the inference view, the chat
 /// history view, and the world object/agent navigator.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InspectSelection {
@@ -136,16 +148,87 @@ pub enum InspectSelection {
         entry_id: Option<i64>,
     },
     Inference(i64),
-    AgentHistory {
-        agent_id: i64,
-        chat_id: Option<i64>,
+    /// A chat's history, opened at one of its entries if given.
+    History {
+        chat_id: i64,
         entry_id: Option<i64>,
     },
     Agents,
+    /// The world-wide graph of GM chats; selecting a chat in it opens `History`. Given a chat, the graph loads
+    /// older pages until that chat is drawn, then scrolls to it and highlights it.
+    Chats {
+        chat: Option<i64>,
+    },
     Objects {
         object_type: Option<ObjectType>,
         id: Option<i64>,
     },
+}
+
+/// The parameters of an inspect URL, read for the view it names. Each view's parameters are read by one
+/// method, so a new view adds one small method and no branches to a larger one.
+#[cfg(feature = "hydrate")]
+struct InspectParams<'a> {
+    kind: &'a str,
+    query: &'a web_sys::UrlSearchParams,
+}
+
+#[cfg(feature = "hydrate")]
+impl InspectParams<'_> {
+    fn required(&self, name: &str) -> Result<i64, String> {
+        self.query
+            .get(name)
+            .ok_or_else(|| format!("inspect={} needs {name}", self.kind))?
+            .parse::<i64>()
+            .map_err(|_| format!("inspect={} has an invalid {name}", self.kind))
+    }
+
+    fn optional(&self, name: &str) -> Result<Option<i64>, String> {
+        self.query
+            .get(name)
+            .map(|value| value.parse())
+            .transpose()
+            .map_err(|_| format!("inspect={} has an invalid {name}", self.kind))
+    }
+
+    fn chat_turn(&self) -> Result<InspectSelection, String> {
+        Ok(InspectSelection::ChatTurn {
+            id: self.required("id")?,
+            entry_id: self.optional("entry")?,
+        })
+    }
+
+    fn inference(&self) -> Result<InspectSelection, String> {
+        Ok(InspectSelection::Inference(self.required("id")?))
+    }
+
+    fn history(&self) -> Result<InspectSelection, String> {
+        Ok(InspectSelection::History {
+            chat_id: self.required("chat")?,
+            entry_id: self.optional("entry")?,
+        })
+    }
+
+    fn chats(&self) -> Result<InspectSelection, String> {
+        Ok(InspectSelection::Chats {
+            chat: self.optional("chat")?,
+        })
+    }
+
+    fn objects(&self) -> Result<InspectSelection, String> {
+        let object_type = self
+            .query
+            .get("type")
+            .map(|value| {
+                ObjectType::parse(&value)
+                    .ok_or_else(|| format!("inspect=objects has an invalid type {value:?}"))
+            })
+            .transpose()?;
+        Ok(InspectSelection::Objects {
+            object_type,
+            id: self.optional("id")?,
+        })
+    }
 }
 
 /// The inspect part of the existing game-page URL. It is deliberately a
@@ -173,44 +256,17 @@ impl InspectSelection {
         let Some(kind) = query.get("inspect") else {
             return Ok(None);
         };
-        let required = |name: &str| {
-            query
-                .get(name)
-                .ok_or_else(|| format!("inspect={kind} needs {name}"))?
-                .parse::<i64>()
-                .map_err(|_| format!("inspect={kind} has an invalid {name}"))
-        };
-        let optional = |name: &str| {
-            query
-                .get(name)
-                .map(|value| value.parse())
-                .transpose()
-                .map_err(|_| format!("inspect={kind} has an invalid {name}"))
-        };
-        Ok(Some(match kind.as_str() {
-            "chat_turn" => Self::ChatTurn {
-                id: required("id")?,
-                entry_id: optional("entry")?,
-            },
-            "inference" => Self::Inference(required("id")?),
-            "history" => Self::AgentHistory {
-                agent_id: required("agent")?,
-                chat_id: optional("chat")?,
-                entry_id: optional("entry")?,
-            },
-            "agents" => Self::Agents,
-            "objects" => Self::Objects {
-                object_type: query
-                    .get("type")
-                    .map(|value| {
-                        ObjectType::parse(&value)
-                            .ok_or_else(|| format!("inspect=objects has an invalid type {value:?}"))
-                    })
-                    .transpose()?,
-                id: optional("id")?,
-            },
-            _ => return Err(format!("unknown inspect view {kind:?}")),
-        }))
+        let params = InspectParams { kind: &kind, query };
+        match kind.as_str() {
+            "chat_turn" => params.chat_turn(),
+            "inference" => params.inference(),
+            "history" => params.history(),
+            "agents" => Ok(Self::Agents),
+            "chats" => params.chats(),
+            "objects" => params.objects(),
+            _ => Err(format!("unknown inspect view {kind:?}")),
+        }
+        .map(Some)
     }
 
     fn write_to_location(selection: Option<Self>) -> Result<(), String> {
@@ -222,7 +278,7 @@ impl InspectSelection {
         if selection.is_none() && query.get("inspect").is_none() {
             return Ok(());
         }
-        for name in ["inspect", "id", "agent", "chat", "entry", "type"] {
+        for name in ["inspect", "id", "chat", "entry", "type"] {
             query.delete(name);
         }
         if let Some(selection) = selection {
@@ -245,21 +301,20 @@ impl InspectSelection {
                 query.set("inspect", "inference");
                 query.set("id", &id.to_string());
             }
-            Self::AgentHistory {
-                agent_id,
-                chat_id,
-                entry_id,
-            } => {
+            Self::History { chat_id, entry_id } => {
                 query.set("inspect", "history");
-                query.set("agent", &agent_id.to_string());
-                if let Some(chat_id) = chat_id {
-                    query.set("chat", &chat_id.to_string());
-                }
+                query.set("chat", &chat_id.to_string());
                 if let Some(entry_id) = entry_id {
                     query.set("entry", &entry_id.to_string());
                 }
             }
             Self::Agents => query.set("inspect", "agents"),
+            Self::Chats { chat } => {
+                query.set("inspect", "chats");
+                if let Some(chat) = chat {
+                    query.set("chat", &chat.to_string());
+                }
+            }
             Self::Objects { object_type, id } => {
                 query.set("inspect", "objects");
                 if let Some(object_type) = object_type {
@@ -300,17 +355,28 @@ impl InspectSelection {
             .map_err(|error| format!("could not update inspect URL: {error:?}"))
     }
 
-    fn scroll_position() -> Option<i32> {
-        web_sys::window()?
-            .history()
-            .ok()?
-            .state()
+    /// One number of the history entry's state: `{scroll, chat, offset}` is what the pane was showing when the
+    /// entry was left, where `chat` and `offset` are the graph's reading position.
+    fn state_number(name: &str) -> Option<f64> {
+        let state = web_sys::window()?.history().ok()?.state().ok()?;
+        js_sys::Reflect::get(&state, &JsValue::from_str(name))
             .ok()?
             .as_f64()
-            .and_then(|value| i32::try_from(value as i64).ok())
     }
 
-    fn remember_scroll(scroll_top: i32) -> Result<(), String> {
+    fn scroll_position() -> Option<i32> {
+        Self::state_number("scroll").and_then(|value| i32::try_from(value as i64).ok())
+    }
+
+    /// Where the graph was being read when the entry was left.
+    fn graph_anchor() -> Option<GraphAnchor> {
+        Some(GraphAnchor {
+            chat_id: Self::state_number("chat")? as i64,
+            offset: Self::state_number("offset")? as i32,
+        })
+    }
+
+    fn remember_scroll(scroll_top: i32, reading: Option<GraphAnchor>) -> Result<(), String> {
         let window = web_sys::window().ok_or("no browser window is available")?;
         let location = window.location();
         let path = location
@@ -322,31 +388,22 @@ impl InspectSelection {
         let hash = location
             .hash()
             .map_err(|error| format!("could not read the page fragment: {error:?}"))?;
+        let state = js_sys::Object::new();
+        let set = |name: &str, value: f64| {
+            js_sys::Reflect::set(&state, &JsValue::from_str(name), &JsValue::from_f64(value))
+                .map_err(|error| format!("could not build the saved position: {error:?}"))
+        };
+        set("scroll", f64::from(scroll_top))?;
+        if let Some(reading) = reading {
+            set("chat", reading.chat_id as f64)?;
+            set("offset", f64::from(reading.offset))?;
+        }
         window
             .history()
             .map_err(|error| format!("could not access browser history: {error:?}"))?
-            .replace_state_with_url(
-                &JsValue::from_f64(f64::from(scroll_top)),
-                "",
-                Some(&format!("{path}{search}{hash}")),
-            )
+            .replace_state_with_url(&state, "", Some(&format!("{path}{search}{hash}")))
             .map_err(|error| format!("could not save inspect scroll position: {error:?}"))
     }
-}
-
-/// One chat's own paged entries inside the whole-DAG response from
-/// `/inspect/agents/:id/chats`, keyed separately from every sibling
-/// chat's paging state - a merge's shared ancestor is one `ChatSection`
-/// referenced by more than one child, never duplicated.
-#[cfg(feature = "hydrate")]
-#[derive(Clone, Debug)]
-struct ChatSection {
-    chat_id: i64,
-    sources: Vec<ChatSource>,
-    head: Option<InteractionGroupLabel>,
-    entries: Vec<RawHistoryEntry>,
-    cursor: Option<RawHistoryCursor>,
-    earlier: Option<RawHistoryCursor>,
 }
 
 /// Whichever view is currently loaded in the pane, keyed by `InspectSelection`.
@@ -360,14 +417,14 @@ enum InspectData {
         nodes: Vec<ChatTurnNode>,
     },
     Inference(Box<RecordedInference>),
-    /// `chats` is never empty: a plain player/NPC/Storyteller agent has
-    /// exactly one section here, with no parents and no head, rendered
-    /// exactly as the single linear view always has been.
-    AgentHistory {
-        agent_id: i64,
-        chats: Vec<ChatSection>,
+    History {
+        chat_id: i64,
+        window: HistoryWindow,
     },
+    /// The agents the Agents tab lists; the tab reads it again itself when game data changes.
     Agents(Vec<AgentInfo>),
+    /// The chat graph reads its own windows, and needs no agent list.
+    Chats,
     Objects(WorldObjects),
 }
 
@@ -378,6 +435,7 @@ enum InspectData {
 #[derive(Clone, Copy)]
 struct FetchState {
     generation: RwSignal<u64>,
+    agents: RwSignal<AgentNames>,
     data: RwSignal<Option<InspectData>>,
     error: RwSignal<Option<String>>,
     invalidated_during_fetch: RwSignal<bool>,
@@ -392,6 +450,12 @@ struct PaneState {
     last_selection: RwSignal<Option<InspectSelection>>,
     scroll: NodeRef<leptos::html::Aside>,
     restore_scroll: RwSignal<Option<i32>>,
+    /// The graph's reading position, saved with the history entry when the pane leaves it ...
+    reading: RwSignal<Option<GraphAnchor>>,
+    /// ... and given back to the graph when Back or Forward returns to the entry.
+    restore_anchor: RwSignal<Option<GraphAnchor>>,
+    /// The width in pixels the developer has dragged the pane to on a wide screen, kept across its views.
+    width: RwSignal<Option<i32>>,
 }
 
 /// Everything the Inspect panel needs, created once per page so the chat page
@@ -428,6 +492,8 @@ impl Inspector {
         let initial_selection = default_selection;
         let selection = RwSignal::new(initial_selection);
         let restore_scroll = RwSignal::new(None::<i32>);
+        let reading = RwSignal::new(None::<GraphAnchor>);
+        let restore_anchor = RwSignal::new(None::<GraphAnchor>);
         // Hydrate the same closed layout the server rendered; the selection
         // effect opens it afterward, including when restoring an inspect URL.
         let open = RwSignal::new(false);
@@ -463,10 +529,14 @@ impl Inspector {
                 }
                 if let Some(inspect) = scroll.get() {
                     let inspect: HtmlElement = inspect.unchecked_into();
-                    if let Err(failure) = InspectSelection::remember_scroll(inspect.scroll_top()) {
+                    if let Err(failure) = InspectSelection::remember_scroll(
+                        inspect.scroll_top(),
+                        reading.get_untracked(),
+                    ) {
                         error.set(Some(failure));
                         return;
                     }
+                    reading.set(None);
                 }
                 if selected == default_selection
                     && matches!(InspectSelection::from_location(), Ok(None))
@@ -497,7 +567,14 @@ impl Inspector {
             });
             let on_popstate = Closure::<dyn Fn(Event)>::new(move |_| {
                 applying_popstate.set(true);
-                restore_scroll.set(InspectSelection::scroll_position());
+                // A graph that was being read is put back to where it was, not to a scroll offset of another window.
+                let place = InspectSelection::graph_anchor();
+                restore_anchor.set(place);
+                restore_scroll.set(if place.is_some() {
+                    None
+                } else {
+                    InspectSelection::scroll_position()
+                });
                 match InspectSelection::from_location() {
                     Ok(chosen) => {
                         error.set(None);
@@ -535,6 +612,9 @@ impl Inspector {
                 last_selection,
                 scroll,
                 restore_scroll,
+                reading,
+                restore_anchor,
+                width: RwSignal::new(None),
             },
             narrow,
             developer_mode,
@@ -574,146 +654,126 @@ fn fetch_selection(
 ) {
     state.invalidated_during_fetch.set(false);
     state.in_flight.set(true);
-    let apply = move |result: InspectData| {
-        // Stale: the pane has since moved to a different selection.
-        if state.generation.get_untracked() != for_generation {
-            return;
-        }
-        state.in_flight.set(false);
-        state.data.set(Some(result));
-        // A Changed event for this exact target arrived while this
-        // fetch was in flight - the snapshot that just landed may
-        // already be behind it, so reload once more.
-        if state.invalidated_during_fetch.get_untracked() {
-            fetch_selection(world_id, selected, for_generation, state);
-        }
+    let request = ViewRequest {
+        world_id,
+        selected,
+        for_generation,
+        state,
     };
     match selected {
         InspectSelection::ChatTurn {
             id: chat_turn_id, ..
-        } => fetch_json(
+        } => request.read(
             format!("/world/{world_id}/inspect/chat_turns/{chat_turn_id}"),
             "turn view",
             move |inspection: ChatTurnInspection| {
-                apply(InspectData::ChatTurn {
+                let data = InspectData::ChatTurn {
                     id: chat_turn_id,
                     trigger: inspection.trigger,
                     caused_by: inspection.caused_by,
                     nodes: inspection.nodes,
-                })
+                };
+                (data, inspection.agents)
             },
-            state.error,
         ),
-        InspectSelection::Inference(inference_id) => fetch_json(
+        InspectSelection::Inference(inference_id) => request.read(
             format!("/world/{world_id}/inspect/inferences/{inference_id}"),
             "inference view",
-            move |inference| apply(InspectData::Inference(Box::new(inference))),
-            state.error,
-        ),
-        InspectSelection::AgentHistory {
-            agent_id,
-            chat_id,
-            entry_id,
-        } => fetch_json(
-            format!("/world/{world_id}/inspect/agents/{agent_id}/chats"),
-            "agent chat graph",
-            move |nodes: Vec<ChatNode>| {
-                fetch_chat_sections(
-                    world_id,
-                    agent_id,
-                    chat_id,
-                    entry_id,
-                    nodes,
-                    apply,
-                    state.error,
-                );
+            |inspection: InferenceInspection| {
+                (
+                    InspectData::Inference(Box::new(inspection.inference)),
+                    inspection.agents,
+                )
             },
-            state.error,
         ),
-        InspectSelection::Agents => fetch_json(
+        InspectSelection::History { chat_id, entry_id } => request.read(
+            format!(
+                "/world/{world_id}/inspect/history?chat={chat_id}{}",
+                entry_id
+                    .map(|entry| format!("&entry={entry}"))
+                    .unwrap_or_default()
+            ),
+            "chat history",
+            move |window| (InspectData::History { chat_id, window }, Vec::new()),
+        ),
+        InspectSelection::Agents => request.read(
             format!("/world/{world_id}/inspect/agents"),
             "agent list",
-            move |agents| apply(InspectData::Agents(agents)),
-            state.error,
+            |items| (InspectData::Agents(items), Vec::new()),
         ),
-        InspectSelection::Objects { object_type, id } => fetch_json(
+        InspectSelection::Chats { .. } => request.show(InspectData::Chats, Vec::new()),
+        InspectSelection::Objects { object_type, id } => request.read(
             format!(
-                "/world/{world_id}/inspect/objects{}{}",
-                object_type
-                    .map(|value| format!("?type={}", value.as_str()))
-                    .unwrap_or_default(),
-                id.map(|value| format!(
-                    "{}id={value}",
-                    if object_type.is_some() { "&" } else { "?" }
-                ))
-                .unwrap_or_default()
+                "/world/{world_id}/inspect/objects{}",
+                objects_query(object_type, id)
             ),
             "world objects",
-            move |objects| apply(InspectData::Objects(objects)),
-            state.error,
+            |objects| (InspectData::Objects(objects), Vec::new()),
         ),
     }
 }
 
-/// Fetches every chat's own first history page and combines them into
-/// one `InspectData::AgentHistory` once all have arrived - a single
-/// linear agent has exactly one node here, so this costs one extra small
-/// unpaged request over the old direct history fetch, not an extra round
-/// trip for the common case (both requests fire in parallel).
+/// One request for the view of a selection, which the pane may have left by the time it is answered.
 #[cfg(feature = "hydrate")]
-fn fetch_chat_sections(
+#[derive(Clone, Copy)]
+struct ViewRequest {
     world_id: i64,
-    agent_id: i64,
-    selected_chat: Option<i64>,
-    selected_entry: Option<i64>,
-    nodes: Vec<ChatNode>,
-    apply: impl Fn(InspectData) + Clone + 'static,
-    error: RwSignal<Option<String>>,
-) {
-    let remaining = Rc::new(RefCell::new(nodes.len()));
-    let sections: Rc<RefCell<Vec<Option<ChatSection>>>> =
-        Rc::new(RefCell::new(vec![None; nodes.len()]));
-    for (index, node) in nodes.into_iter().enumerate() {
-        let remaining = remaining.clone();
-        let sections = sections.clone();
-        let apply = apply.clone();
-        let ChatNode {
-            chat_id,
-            sources,
-            head,
-        } = node;
-        let entry = (selected_chat == Some(chat_id))
-            .then_some(selected_entry)
-            .flatten();
-        fetch_json(
-            format!(
-                "/world/{world_id}/inspect/agents/{agent_id}/history?chat={chat_id}{}",
-                entry
-                    .map(|entry| format!("&entry={entry}"))
-                    .unwrap_or_default()
-            ),
-            "agent chat history",
-            move |page: RawHistoryPageResponse| {
-                sections.borrow_mut()[index] = Some(ChatSection {
-                    chat_id,
-                    sources: sources.clone(),
-                    head: head.clone(),
-                    entries: page.entries,
-                    cursor: page.cursor,
-                    earlier: page.earlier,
-                });
-                *remaining.borrow_mut() -= 1;
-                if *remaining.borrow() == 0 {
-                    let chats = sections
-                        .borrow_mut()
-                        .iter_mut()
-                        .map(|section| section.take().expect("every chat section was filled"))
-                        .collect();
-                    apply(InspectData::AgentHistory { agent_id, chats });
+    selected: InspectSelection,
+    for_generation: u64,
+    state: FetchState,
+}
+
+#[cfg(feature = "hydrate")]
+impl ViewRequest {
+    /// Read `url` and show what `view` makes of the reply: the view, and the agents it names. A reply that is no
+    /// longer wanted changes nothing, a failure and the pane's error message included.
+    fn read<T: serde::de::DeserializeOwned + 'static>(
+        self,
+        url: String,
+        label: &'static str,
+        view: impl FnOnce(T) -> (InspectData, Vec<AgentInfo>) + 'static,
+    ) {
+        spawn_local(async move {
+            let reply = read_json::<T>(url, label).await;
+            if !self.wanted() {
+                return;
+            }
+            match reply {
+                Ok(reply) => {
+                    self.state.error.set(None);
+                    let (data, named) = view(reply);
+                    self.show(data, named);
                 }
-            },
-            error,
-        );
+                Err(failure) => {
+                    self.state.in_flight.set(false);
+                    self.state.error.set(Some(failure));
+                }
+            }
+        });
+    }
+
+    /// Whether the pane still shows the selection asked for. It does not once it has moved to a different one or to
+    /// none, or is gone (Developer Mode switched off) and its signals with it, which reads as `None`.
+    fn wanted(self) -> bool {
+        self.state.generation.try_get_untracked() == Some(self.for_generation)
+    }
+
+    /// Put the view on the pane; `named` are the agents it names, which belong to it only while it is current.
+    fn show(self, data: InspectData, named: Vec<AgentInfo>) {
+        self.state.in_flight.set(false);
+        learn_agents(self.state.agents, named);
+        self.state.data.set(Some(data));
+        // A Changed event for this exact target arrived while this
+        // fetch was in flight - the snapshot that just landed may
+        // already be behind it, so reload once more.
+        if self.state.invalidated_during_fetch.get_untracked() {
+            fetch_selection(
+                self.world_id,
+                self.selected,
+                self.for_generation,
+                self.state,
+            );
+        }
     }
 }
 
@@ -735,13 +795,9 @@ fn changed_matches(
             }) || inference_id.is_some_and(|id| nodes.iter().any(|node| node.inference.id == id))
         }
         InspectData::Inference(inference) => inference_id == Some(inference.id),
-        // A history page is a durable timeline for this world. Changed
-        // events do not carry every affected chat, so refresh an open
-        // history for any committed world change rather than leaving it
-        // stale until the developer reopens it.
-        InspectData::AgentHistory { .. } => true,
-        InspectData::Objects(_) => true,
-        InspectData::Agents(_) => false,
+        // These read what is new themselves when game data changes (DevEvent::DataChanged).
+        InspectData::History { .. } | InspectData::Agents(_) | InspectData::Chats => false,
+        InspectData::Objects(_) => false,
     }
 }
 
@@ -753,6 +809,8 @@ struct LiveInspector {
     selection: RwSignal<Option<InspectSelection>>,
     live_tokens: RwSignal<std::collections::HashMap<i64, String>>,
     resync_notice: RwSignal<Option<String>>,
+    /// Counts the changes of game data a view is to read what is new for; see `refresh::refresh_when_changed`.
+    data_changes: RwSignal<u64>,
     fetch: FetchState,
 }
 
@@ -782,12 +840,21 @@ impl LiveInspector {
             } => self.on_changed(chat_turn_id, inference_id),
             DevEvent::ResyncRequired { skipped } => self.on_resync(skipped),
             DevEvent::DeveloperModeChanged { enabled } => self.on_developer_mode(enabled),
+            DevEvent::DataChanged => self.data_changes.update(|changes| *changes += 1),
             DevEvent::AccessChanged => {}
         }
     }
 
-    /// Fetch `selected` again for the current generation.
+    /// Fetch `selected` again for the current generation. An open history or chat graph is not fetched
+    /// again: it keeps what the developer has scrolled through and reads what changed itself.
     fn refetch(self, selected: InspectSelection) {
+        if matches!(
+            selected,
+            InspectSelection::History { .. } | InspectSelection::Chats { .. }
+        ) {
+            self.data_changes.update(|changes| *changes += 1);
+            return;
+        }
         let for_generation = self.fetch.generation.get_untracked();
         fetch_selection(self.world_id, selected, for_generation, self.fetch);
     }
@@ -813,16 +880,6 @@ impl LiveInspector {
         chat_turn_id: Option<i64>,
         parent_inference_id: Option<i64>,
     ) {
-        if let Some(InspectSelection::AgentHistory {
-            agent_id: open_agent_id,
-            ..
-        }) = self.selection.get_untracked()
-            && open_agent_id == agent_id
-            && let Some(selected) = self.selection.get_untracked()
-        {
-            self.refetch(selected);
-            return;
-        }
         let Some(InspectSelection::ChatTurn {
             id: open_chat_turn_id,
             ..
@@ -844,6 +901,11 @@ impl LiveInspector {
                     parent_inference_id,
                 ));
             }
+        });
+        // Its record is written before this event, so reading the turn again names an agent not seen before.
+        self.refetch_when_idle(InspectSelection::ChatTurn {
+            id: open_chat_turn_id,
+            entry_id: None,
         });
     }
 
@@ -883,10 +945,13 @@ impl LiveInspector {
         if !matches {
             return;
         }
-        // A fetch for the current generation is already in flight:
-        // record the invalidation so `fetch_selection` refetches
-        // once more after that response lands, rather than racing
-        // a second concurrent fetch against the first.
+        self.refetch_when_idle(selected);
+    }
+
+    /// Fetch `selected` again. A fetch for the current generation that is already in flight records the
+    /// invalidation instead, so `fetch_selection` refetches once more after that response lands, rather than
+    /// racing a second concurrent fetch against the first.
+    fn refetch_when_idle(self, selected: InspectSelection) {
         if self.fetch.in_flight.get_untracked() {
             self.fetch.invalidated_during_fetch.set(true);
         } else {
@@ -954,6 +1019,74 @@ fn running_chat_turn_node(
     }
 }
 
+/// Where the graph is being read in its scroll area `graph`, kept for the history entry written when the pane moves
+/// on, and in the entry as it is read, so leaving by any way, Back included, leaves it there.
+#[cfg(feature = "hydrate")]
+fn save_reading_position(
+    selection: RwSignal<Option<InspectSelection>>,
+    graph: &web_sys::Element,
+    reading: RwSignal<Option<GraphAnchor>>,
+    error: RwSignal<Option<String>>,
+) {
+    if !matches!(
+        selection.get_untracked(),
+        Some(InspectSelection::Chats { .. })
+    ) {
+        return;
+    }
+    let position = refresh::reading_position(graph);
+    reading.set(position);
+    // The pane itself does not scroll under the graph.
+    if let Err(failure) = InspectSelection::remember_scroll(0, position) {
+        error.set(Some(failure));
+    }
+}
+
+/// The pane's left edge on a wide screen, dragged with a mouse or a finger to resize it: a wide chat graph needs
+/// more room than the other views. Moving left widens the pane.
+fn resize_handle(pane: PaneState) -> impl IntoView {
+    // Where the drag started: the pointer's place, and the pane's width then.
+    let from = RwSignal::new(None::<(i32, i32)>);
+    #[cfg(not(feature = "hydrate"))]
+    let _ = from;
+    let end = move || {
+        #[cfg(feature = "hydrate")]
+        from.set(None);
+    };
+    view! {
+        <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize the inspector"
+            data-inspect-resize
+            class=move || format!(
+                "w-2 shrink-0 cursor-col-resize touch-none self-stretch hover:bg-primary/30 {}",
+                if pane.open.get() { "hidden sm:block" } else { "hidden" },
+            )
+            on:pointerdown=move |_event| {
+                #[cfg(feature = "hydrate")]
+                if let (Some(aside), Some(target)) = (pane.scroll.get_untracked(), _event.target()) {
+                    // The handle hears the pointer wherever it goes until it is let go, and nothing is selected.
+                    _event.prevent_default();
+                    let target: web_sys::Element = target.unchecked_into();
+                    if target.set_pointer_capture(_event.pointer_id()).is_ok() {
+                        from.set(Some((_event.client_x(), aside.offset_width())));
+                    }
+                }
+            }
+            on:pointermove=move |_event| {
+                #[cfg(feature = "hydrate")]
+                if let Some((x, width)) = from.get_untracked() {
+                    // A negative width is no width to a style sheet, which would not hold it to the least.
+                    pane.width.set(Some((width + x - _event.client_x()).max(0)));
+                }
+            }
+            on:pointerup=move |_| end()
+            on:pointercancel=move |_| end()
+        ></div>
+    }
+}
+
 /// The pane is owned by the chat island, so switching views only changes
 /// this local state; the mounted chat and its websocket stay intact
 /// (user_declarations.md: "Links between views are important for
@@ -969,6 +1102,8 @@ fn inspect_pane(
 ) -> AnyView {
     let scroll = pane.scroll;
     let restore_scroll = pane.restore_scroll;
+    let reading = pane.reading;
+    let restore_anchor = pane.restore_anchor;
     let selection = pane.selection;
     let inspect_open = pane.open;
     let last_inspecting = pane.last_selection;
@@ -984,14 +1119,17 @@ fn inspect_pane(
         dev_reconnect_nonce,
         scroll,
         restore_scroll,
+        reading,
+        restore_anchor,
     );
     #[cfg(feature = "hydrate")]
     let data = RwSignal::new(None::<InspectData>);
-    // The existing authorized agent list is the one source of human-facing
-    // identities for every inspection view. Inference records retain only the
-    // durable foreign key; do not introduce copied names into every record.
+    // The human-facing identities of the agents the open view shows, taught by
+    // its own responses and released when the selection changes. Inference
+    // records retain only the durable foreign key; do not introduce copied
+    // names into every record.
     #[cfg(feature = "hydrate")]
-    let agents = RwSignal::new(Vec::<AgentInfo>::new());
+    let agents = RwSignal::new(AgentNames::default());
     let error = RwSignal::new(None::<String>);
     // A persistent notice from a broadcast-lag resync, shown until the next
     // selection loads cleanly. Distinct from `error` (a failed fetch/parse):
@@ -1006,6 +1144,8 @@ fn inspect_pane(
     // live turn does not change.
     #[cfg(feature = "hydrate")]
     let live_tokens = RwSignal::new(std::collections::HashMap::<i64, String>::new());
+    #[cfg(feature = "hydrate")]
+    let data_changes = RwSignal::new(0u64);
     // Bumped on every selection change; an in-flight fetch tags itself with
     // the generation active when it started and is discarded on arrival if
     // the pane has since moved on (design.md: "a response applies only to
@@ -1029,6 +1169,7 @@ fn inspect_pane(
     #[cfg(feature = "hydrate")]
     let fetch_state = FetchState {
         generation,
+        agents,
         data,
         error,
         invalidated_during_fetch,
@@ -1037,26 +1178,21 @@ fn inspect_pane(
 
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
+        // A change to no selection ends the replies on their way as a change to another one does.
+        generation.update(|generation| *generation += 1);
         let Some(selected) = selection.get() else {
             data.set(None);
             error.set(None);
             resync_notice.set(None);
+            agents.set(AgentNames::default());
             return;
         };
-        generation.update(|generation| *generation += 1);
         let for_generation = generation.get_untracked();
         data.set(None);
         error.set(None);
         resync_notice.set(None);
         live_tokens.set(std::collections::HashMap::new());
-        if agents.get_untracked().is_empty() {
-            fetch_json(
-                format!("/world/{world_id}/inspect/agents"),
-                "agent identities",
-                move |items| agents.set(items),
-                error,
-            );
-        }
+        agents.set(AgentNames::default());
         fetch_selection(world_id, selected, for_generation, fetch_state);
     });
 
@@ -1074,17 +1210,6 @@ fn inspect_pane(
         }
     });
 
-    // fetch_json reports a failed/unparseable response only through `error`,
-    // never through the success callback `fetch_selection` clears
-    // `fetch_in_flight` in - clear it here too so a later Changed event does
-    // not wait forever on a fetch that already failed.
-    #[cfg(feature = "hydrate")]
-    Effect::new(move |_| {
-        if error.get().is_some() {
-            fetch_in_flight.set(false);
-        }
-    });
-
     #[cfg(feature = "hydrate")]
     {
         let live = LiveInspector {
@@ -1092,6 +1217,7 @@ fn inspect_pane(
             selection,
             live_tokens,
             resync_notice,
+            data_changes,
             fetch: fetch_state,
         };
         Effect::new(move |_| {
@@ -1130,8 +1256,13 @@ fn inspect_pane(
         >
             "Inspect"
         </button>
-        <aside node_ref=scroll class=move || format!(
-            "min-h-0 w-full max-w-md flex-col gap-3 overflow-y-auto border-l border-base-300 p-3 sm:p-5 {}",
+        {resize_handle(pane)}
+        <aside node_ref=scroll data-scrollport
+            // The whole of a narrow screen; on a wide one 28rem until dragged, never so narrow that it cannot be
+            // used or so wide that the chat leaves the screen.
+            style=move || pane.width.get().map(|width| format!("--inspect-width: {width}px"))
+            class=move || format!(
+            "min-h-0 w-full flex-col gap-3 overflow-y-auto border-l border-base-300 p-3 sm:w-[var(--inspect-width,28rem)] sm:min-w-80 sm:max-w-[65vw] sm:shrink-0 sm:p-5 {}",
             if inspect_open.get() {
                 if narrow_inspect.get() { "flex" } else { "hidden sm:flex" }
             } else {
@@ -1142,6 +1273,7 @@ fn inspect_pane(
                 <h2 class="text-lg font-semibold">"Inspect"</h2>
                 <div class="flex gap-1">
                     <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Agents))>"Agents"</button>
+                    <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Chats { chat: None }))>"GM chats"</button>
                     <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Objects { object_type: None, id: None }))>"Objects"</button>
                     <button class="btn btn-ghost btn-sm" on:click=move |_| inspect_open.set(false)>
                         "Close"
@@ -1231,14 +1363,21 @@ fn inspect_pane(
                         Some(InspectData::Inference(inference)) => view! {
                             <InferenceCard inference=*inference selection agents live_tokens/>
                         }.into_any(),
-                        Some(InspectData::AgentHistory { agent_id, chats }) => view! {
-                            <AgentHistoryView world_id agent_id chats agents selection/>
+                        Some(InspectData::History { chat_id, window: HistoryWindow::Linear(page) }) => view! {
+                            <history::AgentHistoryView world_id chat_id page agents selection changed=data_changes/>
                         }.into_any(),
-                        Some(InspectData::Agents(agents)) => view! {
-                            <AgentsList agents selection/>
+                        Some(InspectData::History { chat_id, window: HistoryWindow::Path(page) }) => view! {
+                            <gm_history::GmHistoryView world_id chat_id page agents selection changed=data_changes/>
+                        }.into_any(),
+                        Some(InspectData::Agents(listed)) => view! {
+                            <AgentsList world_id initial=listed selection changed=data_changes/>
+                        }.into_any(),
+                        Some(InspectData::Chats) => view! {
+                            <chat_graph::ChatGraphView world_id selection changed=data_changes restore=restore_anchor
+                                scrolled=Callback::new(move |graph| save_reading_position(selection, &graph, reading, dev_error))/>
                         }.into_any(),
                         Some(InspectData::Objects(objects)) => view! {
-                            <ObjectsView world_id initial=objects selection/>
+                            <ObjectsView world_id initial=objects selection changed=data_changes/>
                         }.into_any(),
                     }).into_any()
                 }
@@ -1448,44 +1587,68 @@ fn CopyButton(text: String) -> impl IntoView {
     }
 }
 
+/// The agents the open view's responses have named, found by their own id or by their chat's: a chat has one agent
+/// and an agent one chat. Each response adds its names without reading those already known, and a row finds its own
+/// directly, however much history is loaded.
+#[cfg(feature = "hydrate")]
+#[derive(Default)]
+struct AgentNames {
+    agents: std::collections::HashMap<i64, AgentInfo>,
+    of_chat: std::collections::HashMap<i64, i64>,
+}
+
+#[cfg(feature = "hydrate")]
+impl AgentNames {
+    /// Add the agents a response names, replacing the ones already known.
+    fn learn(&mut self, named: Vec<AgentInfo>) {
+        for agent in named {
+            self.of_chat.insert(agent.chat_id, agent.id);
+            self.agents.insert(agent.id, agent);
+        }
+    }
+
+    fn by_id(&self, agent_id: i64) -> Option<&AgentInfo> {
+        self.agents.get(&agent_id)
+    }
+
+    fn by_chat(&self, chat_id: i64) -> Option<&AgentInfo> {
+        self.by_id(*self.of_chat.get(&chat_id)?)
+    }
+}
+
 /// Human labels come from the durable owner relationship already returned by
 /// the authorized agent list. Numeric IDs stay in links, never as a substitute
 /// for the actor a developer is trying to understand.
 #[cfg(feature = "hydrate")]
-fn agent_label(agent_id: i64, agents: RwSignal<Vec<AgentInfo>>) -> String {
-    let Some(agent) = agents.get().into_iter().find(|agent| agent.id == agent_id) else {
-        return "Loading agent…".to_string();
-    };
-    agent_info_label(&agent)
+fn agent_label(agent_id: i64, agents: RwSignal<AgentNames>) -> String {
+    agents.with(|agents| match agents.by_id(agent_id) {
+        Some(agent) => agent_info_label(agent),
+        None => "Loading agent…".to_string(),
+    })
 }
 
 /// What the author of an agent's own messages is called in a history view. To
 /// the model they are all `assistant`; to a reader they are the character, the
-/// player's agent or the GM speaking.
+/// player's agent or the GM speaking. An agent not loaded yet is just `assistant`.
 #[cfg(feature = "hydrate")]
-fn author_label(agent_id: i64, agents: RwSignal<Vec<AgentInfo>>) -> String {
-    let Some(agent) = agents.get().into_iter().find(|agent| agent.id == agent_id) else {
+fn author_label(agent: Option<&AgentInfo>) -> String {
+    let Some(agent) = agent else {
         return "assistant".to_string();
     };
     match (agent.role.as_str(), agent.character_name.as_ref()) {
         ("npc", Some(name)) => name.clone(),
         ("player", Some(name)) => format!("{name}'s agent"),
         ("gm", _) => "Game Master".to_string(),
-        _ => agent_info_label(&agent),
+        _ => agent_info_label(agent),
     }
 }
 
-/// One label per message: who wrote it, or that it answers a tool call.
+/// One label per message: who wrote it (`author`), or that it answers a tool call.
 #[cfg(feature = "hydrate")]
-fn message_label(
-    role: Role,
-    origin: MessageOrigin,
-    agent_id: i64,
-    agents: RwSignal<Vec<AgentInfo>>,
-) -> String {
+fn message_label(role: Role, origin: MessageOrigin, author: Option<&AgentInfo>) -> String {
     match (origin, role) {
         (MessageOrigin::Instruction, _) => "instruction".to_string(),
-        (_, Role::Assistant) => author_label(agent_id, agents),
+        (_, Role::Assistant) => author_label(author),
         (_, Role::Tool) => "Tool result".to_string(),
         (_, role) => role.as_str().to_string(),
     }
@@ -1537,7 +1700,7 @@ fn reset_after_delay(copied: RwSignal<bool>) {
 fn ChatTurnNodeCard(
     node: ChatTurnNode,
     selection: RwSignal<Option<InspectSelection>>,
-    agents: RwSignal<Vec<AgentInfo>>,
+    agents: RwSignal<AgentNames>,
     live_tokens: RwSignal<std::collections::HashMap<i64, String>>,
 ) -> impl IntoView {
     if let Some(cause_inference_id) = node.inference.cause_inference_id {
@@ -1631,7 +1794,7 @@ fn InferenceSummaryCard(
     inference: RecordedInference,
     actions: Vec<RecordedAction>,
     selection: RwSignal<Option<InspectSelection>>,
-    agents: RwSignal<Vec<AgentInfo>>,
+    agents: RwSignal<AgentNames>,
     live_tokens: RwSignal<std::collections::HashMap<i64, String>>,
 ) -> impl IntoView {
     let inference_id = inference.id;
@@ -1651,7 +1814,7 @@ fn InferenceSummaryCard(
     view! {
         <div class="flex flex-col gap-1">
             <div class="flex flex-wrap items-center gap-1">
-                <button class="font-semibold text-left hover:underline" on:click=move |_| selection.set(Some(InspectSelection::AgentHistory { agent_id, chat_id: Some(chat_id), entry_id: Some(history_entry_id) }))>
+                <button class="font-semibold text-left hover:underline" on:click=move |_| selection.set(Some(InspectSelection::History { chat_id, entry_id: Some(history_entry_id) }))>
                     {move || agent_label(agent_id, agents)}
                 </button>
                 <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::Inference(inference_id)))>
@@ -1701,7 +1864,7 @@ fn InferenceSummaryCard(
 fn InferenceCard(
     inference: RecordedInference,
     selection: RwSignal<Option<InspectSelection>>,
-    agents: RwSignal<Vec<AgentInfo>>,
+    agents: RwSignal<AgentNames>,
     live_tokens: RwSignal<std::collections::HashMap<i64, String>>,
 ) -> impl IntoView {
     let is_running = matches!(inference.outcome, RecordedOutcome::Running);
@@ -1785,7 +1948,7 @@ fn InferenceHeader(
     chat_turn_id: Option<i64>,
     parent_inference_id: Option<i64>,
     selection: RwSignal<Option<InspectSelection>>,
-    agents: RwSignal<Vec<AgentInfo>>,
+    agents: RwSignal<AgentNames>,
     model: String,
     duration_ms: Option<u64>,
     usage: Option<crate::inspection::Usage>,
@@ -1795,7 +1958,7 @@ fn InferenceHeader(
     view! {
         <div class="flex flex-wrap items-center gap-2">
             <h3 class="text-sm font-semibold">"Inference"</h3>
-            <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::AgentHistory { agent_id, chat_id: Some(chat_id), entry_id: Some(history_entry_id) }))>
+            <button class="btn btn-ghost btn-xs" on:click=move |_| selection.set(Some(InspectSelection::History { chat_id, entry_id: Some(history_entry_id) }))>
                 {move || agent_label(agent_id, agents)}
             </button>
             {parent_inference_id.map(|parent| view! {
@@ -1861,7 +2024,7 @@ fn InferenceTools(tools: Vec<crate::inspection::ToolDefinition>) -> impl IntoVie
 fn InferenceInput(
     messages: Vec<crate::inspection::Message>,
     agent_id: i64,
-    agents: RwSignal<Vec<AgentInfo>>,
+    agents: RwSignal<AgentNames>,
 ) -> impl IntoView {
     view! {
         <section class="border-t border-base-300 pt-1">
@@ -1869,7 +2032,7 @@ fn InferenceInput(
             <ul class="mt-1 space-y-1">
                 {messages.into_iter().map(|message| { let (role, origin) = (message.role.clone(), message.origin.clone()); view! {
                     <li>
-                        <span class="font-semibold">{move || message_label(role.clone(), origin.clone(), agent_id, agents)}</span>
+                        <span class="font-semibold">{move || agents.with(|agents| message_label(role.clone(), origin.clone(), agents.by_id(agent_id)))}</span>
                         <ContentBlock content=message.content/>
                         {(!message.reasoning.is_empty()).then(|| view! {
                             <details class="text-base-content/60">
@@ -1932,349 +2095,57 @@ fn running_text(
         .unwrap_or_else(|| "Running…".to_string())
 }
 
-/// The agent chat history view: linear raw messages, with compaction
-/// summaries and inference failures inlined where they occurred. A plain
-/// player/NPC/Storyteller agent has exactly one section and renders exactly
-/// as the single linear view always has.
+/// The world agents navigator (user_declarations.md: "Browseable world
+/// objects, descriptions, tools, agents and links to their chat histories"). Game Masters are not
+/// listed: a GM chat belongs to a group that splits and merges, so they are reached through the chat graph, and the
+/// server leaves them out. The list reads again when game data changes, for as long as the tab is open.
 #[cfg(feature = "hydrate")]
 #[component]
-fn AgentHistoryView(
+fn AgentsList(
     world_id: i64,
-    agent_id: i64,
-    chats: Vec<ChatSection>,
-    agents: RwSignal<Vec<AgentInfo>>,
+    initial: Vec<AgentInfo>,
     selection: RwSignal<Option<InspectSelection>>,
+    changed: RwSignal<u64>,
 ) -> impl IntoView {
-    let single = chats.len() == 1;
-    let order: Vec<i64> = chats.iter().map(|section| section.chat_id).collect();
-    view! {
-        <div class="flex flex-col gap-3">
-            <h3 class="text-sm font-semibold">{move || format!("{} chat history", agent_label(agent_id, agents))}</h3>
-            {chats.into_iter().map(|section| view! {
-                <ChatSectionView world_id agent_id agents section order=order.clone() show_heading=!single selection/>
-            }).collect_view()}
-        </div>
-    }
-}
-
-/// One chat's own section: its entries, which scroll in both directions (a
-/// page opened at an entry starts there, with earlier entries above it), and -
-/// only when the agent has more than one chat - a numbered heading naming the
-/// interaction group it is currently the chat for (or "earlier" for a split/merge source)
-/// and the chats it continues from.
-#[cfg(feature = "hydrate")]
-#[component]
-fn ChatSectionView(
-    world_id: i64,
-    agent_id: i64,
-    agents: RwSignal<Vec<AgentInfo>>,
-    section: ChatSection,
-    order: Vec<i64>,
-    show_heading: bool,
-    selection: RwSignal<Option<InspectSelection>>,
-) -> impl IntoView {
-    let chat_id = section.chat_id;
-    let entries = RwSignal::new(section.entries);
-    let later = RwSignal::new(section.cursor);
-    let earlier = RwSignal::new(section.earlier);
-    let loading = RwSignal::new(false);
+    let agents = RwSignal::new(initial);
     let load_error = RwSignal::new(None::<String>);
-    let list = NodeRef::<leptos::html::Ul>::new();
-    let top = NodeRef::<leptos::html::Div>::new();
-    let bottom = NodeRef::<leptos::html::Div>::new();
-
-    // The pane that scrolls this list, so entries added above can keep what is
-    // on screen where it is.
-    let pane = move || {
-        list.get_untracked()
-            .and_then(|list| list.closest("aside").ok().flatten())
-    };
-    let load = Rc::new(move |cursor: RawHistoryCursor| {
-        loading.set(true);
-        let query = serde_json::to_string(&cursor).expect("raw history cursor serializes");
-        let encoded = js_sys::encode_uri_component(&query);
-        let height_before = pane().map(|pane| pane.scroll_height());
+    refresh::refresh_when_changed(changed, load_error, move |busy| {
         fetch_json(
-            format!("/world/{world_id}/inspect/agents/{agent_id}/history?after={encoded}"),
-            "agent chat history page",
-            move |page: RawHistoryPageResponse| {
-                if cursor.backward {
-                    entries.update(|entries| {
-                        entries.splice(0..0, page.entries);
-                    });
-                    earlier.set(page.earlier);
-                    if let (Some(pane), Some(before)) = (pane(), height_before) {
-                        // Once the new entries are laid out.
-                        request_animation_frame(move || {
-                            pane.set_scroll_top(pane.scroll_top() + pane.scroll_height() - before);
-                        });
-                    }
-                } else {
-                    entries.update(|entries| entries.extend(page.entries));
-                    later.set(page.cursor);
-                }
-                loading.set(false);
+            format!("/world/{world_id}/inspect/agents"),
+            "agent list",
+            move |items| {
+                agents.try_set(items);
+                busy.try_set(false);
             },
             load_error,
         );
     });
-
-    // Opened at an entry: bring it into view before anything above it loads.
-    Effect::new(move |_| {
-        if list.get().is_none() {
-            return;
-        }
-        let Some(InspectSelection::AgentHistory {
-            entry_id: Some(entry_id),
-            ..
-        }) = selection.get_untracked()
-        else {
-            return;
-        };
-        if let Some(row) = document().get_element_by_id(&format!("history-entry-{entry_id}")) {
-            row.scroll_into_view();
-        }
-    });
-
-    // Load the next page whenever a sentinel at either end is on screen. The
-    // observer is made again after each page so a sentinel that is still on
-    // screen asks for the page after it.
-    let watch = |sentinel: NodeRef<leptos::html::Div>,
-                 cursor: RwSignal<Option<RawHistoryCursor>>| {
-        let load = load.clone();
-        let observer: Rc<RefCell<Option<IntersectionObserver>>> = Rc::new(RefCell::new(None));
-        Effect::new(move |_| {
-            let (Some(element), Some(next)) = (sentinel.get(), cursor.get()) else {
-                return;
-            };
-            if let Some(old) = observer.borrow_mut().take() {
-                old.disconnect();
-            }
-            let load = load.clone();
-            let callback = Closure::<dyn FnMut(js_sys::Array, IntersectionObserver)>::new(
-                move |hits: js_sys::Array, _: IntersectionObserver| {
-                    if hits
-                        .iter()
-                        .filter_map(|hit| hit.dyn_into::<IntersectionObserverEntry>().ok())
-                        .any(|hit| hit.is_intersecting())
-                        && !loading.get_untracked()
-                    {
-                        load(next);
-                    }
-                },
-            );
-            match IntersectionObserver::new(callback.as_ref().unchecked_ref()) {
-                Ok(created) => {
-                    created.observe(&element);
-                    callback.forget();
-                    *observer.borrow_mut() = Some(created);
-                }
-                Err(error) => load_error.set(Some(format!(
-                    "Could not observe more agent history: {error:?}"
-                ))),
-            }
-        });
-    };
-    watch(top, earlier);
-    watch(bottom, later);
-
-    let heading = show_heading.then(|| {
-        let number = |id: i64| order.iter().position(|&other| other == id).map_or(0, |index| index + 1);
-        let label = match section.head.as_ref() {
-            Some(head) => format!("Chat {} - {} (current)", number(chat_id), head.interaction_group_name),
-            None => format!("Chat {} - earlier", number(chat_id)),
-        };
-        let sources = section.sources.clone();
-        view! {
-            <div class="flex flex-wrap items-baseline gap-2 border-t border-base-300 pt-2 text-xs">
-                <span class="font-semibold">{label}</span>
-                {(!sources.is_empty()).then(|| view! {
-                    <span class="text-base-content/60">
-                        {format!(
-                            "continues from {}",
-                            sources.iter()
-                                .map(|parent| format!("chat {} @{}", number(parent.chat_id), parent.through_position))
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                        )}
-                    </span>
-                })}
-            </div>
-        }
-    });
+    let listed = move || agents.get();
     view! {
-        <div class="flex flex-col gap-2">
-            {heading}
-            <div node_ref=top class="h-px" aria-hidden="true"></div>
-            <ul node_ref=list class="flex flex-col gap-1 text-sm">
-                {move || entries.get().into_iter().map(|entry| view! { <RawHistoryEntryRow entry agent_id agents selection/> }).collect_view()}
-            </ul>
-            <div node_ref=bottom class="h-px" aria-hidden="true"></div>
-            {move || loading.get().then(|| view! { <div class="text-center text-xs text-base-content/60">"Loading…"</div> })}
-            {move || load_error.get().map(|message| view! {
-                <div class="alert alert-error text-sm">{message}</div>
-            })}
+        <div class="flex flex-col gap-1 text-sm">
+        {move || load_error.get().map(|error| view! { <p class="text-error">{error}</p> })}
+        <ul class="flex flex-col gap-1">
+            <For
+                each=listed
+                // Drawn again when what the row says changes, such as after a character is renamed.
+                key=|agent| (agent.id, agent_info_label(agent))
+                children=move |agent| view! {
+                    <li>
+                        <button class="btn btn-ghost btn-sm w-full justify-start" on:click=move |_| selection.set(Some(InspectSelection::History { chat_id: agent.chat_id, entry_id: None }))>
+                            {agent_info_label(&agent)}
+                        </button>
+                    </li>
+                }
+            />
+        </ul>
         </div>
     }
 }
 
+/// Add the agents a page names to those the view knows.
 #[cfg(feature = "hydrate")]
-#[component]
-fn RawHistoryEntryRow(
-    entry: RawHistoryEntry,
-    agent_id: i64,
-    agents: RwSignal<Vec<AgentInfo>>,
-    selection: RwSignal<Option<InspectSelection>>,
-) -> impl IntoView {
-    match entry {
-        RawHistoryEntry::Message { id, role, origin, content, reasoning, source_inference_id, answers_tool_execution_id, output_rejected } => view! {
-            <HistoryMessageRow id role origin content reasoning source_inference_id answers_tool_execution_id output_rejected agent_id agents selection/>
-        }.into_any(),
-        RawHistoryEntry::Summary { id, covered_ranges, inference_id, text, reason, retained_messages, cause_inference_id } => view! {
-            <li id=format!("history-entry-{id}") class=move || history_entry_class(id, selection)>
-                <CompactionCard inference_id cause_inference_id text covered_ranges selection reason retained_messages/>
-            </li>
-        }.into_any(),
-        RawHistoryEntry::Inference { id, history_entry_id, error, aside, running } => view! {
-            <HistoryInferenceRow id history_entry_id error aside running selection/>
-        }.into_any(),
-    }
-}
-
-/// A message of the chat. A tool result with nothing in it shows nothing.
-#[cfg(feature = "hydrate")]
-#[component]
-fn HistoryMessageRow(
-    id: i64,
-    role: Role,
-    origin: MessageOrigin,
-    content: MessageContent,
-    reasoning: String,
-    source_inference_id: Option<i64>,
-    answers_tool_execution_id: Option<i64>,
-    output_rejected: bool,
-    agent_id: i64,
-    agents: RwSignal<Vec<AgentInfo>>,
-    selection: RwSignal<Option<InspectSelection>>,
-) -> impl IntoView {
-    let silent_assistant_response = role == Role::Assistant
-        && matches!(&content, MessageContent::Text(text) if text.is_empty());
-    let empty_tool_result =
-        matches!(&content, MessageContent::ToolResult { content, .. } if content.is_empty());
-    if empty_tool_result {
-        return ().into_any();
-    }
-    view! {
-        <li id=format!("history-entry-{id}") class=move || history_entry_class(id, selection)>
-            <div class="flex flex-wrap items-center gap-2">
-                <span class="badge badge-ghost badge-sm">{format!("message {id}")}</span>
-                <span class="font-semibold">{move || message_label(role.clone(), origin.clone(), agent_id, agents)}</span>
-                {output_rejected.then(|| view! { <span class="badge badge-error badge-sm">"Invalid output rejected - investigate"</span> })}
-                {source_inference_id.filter(|_| answers_tool_execution_id.is_none()).map(|inference_id| view! {
-                    <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Inference(inference_id)))>
-                        "View inference"
-                    </button>
-                })}
-            </div>
-            {if silent_assistant_response {
-                view! { <EmptyResponse/> }.into_any()
-            } else {
-                view! { <ContentBlock content/> }.into_any()
-            }}
-            {(!reasoning.is_empty()).then(|| view! {
-                <details class="text-base-content/60">
-                    <summary class="cursor-pointer select-none">"Model working text (not sent to the player)"</summary>
-                    <p class="mt-1 whitespace-pre-wrap">{reasoning}</p>
-                </details>
-            })}
-        </li>
-    }.into_any()
-}
-
-/// An inference started in the chat: while it runs, a side inference whose reply never entered
-/// the chat, or a failure. A finished one that did enter the chat shows nothing here.
-#[cfg(feature = "hydrate")]
-#[component]
-fn HistoryInferenceRow(
-    id: i64,
-    history_entry_id: i64,
-    error: Option<String>,
-    aside: Option<MessageContent>,
-    running: bool,
-    selection: RwSignal<Option<InspectSelection>>,
-) -> impl IntoView {
-    if running {
-        return view! {
-            <li class="flex items-center gap-2 text-sm text-base-content/60" role="status">
-                <span class="loading loading-dots loading-sm" aria-hidden="true"></span>
-                <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Inference(id)))>
-                    "View inference"
-                </button>
-            </li>
-        }.into_any();
-    }
-    if let Some(content) = aside {
-        return view! {
-            <li class=move || format!("rounded border border-dashed border-warning p-2 {}", if history_entry_selected(history_entry_id, selection) { "ring-2 ring-primary" } else { "" })>
-                <div class="flex flex-wrap items-center gap-2">
-                    <span class="badge badge-warning badge-sm" title="Not part of this agent's chat: the agent does not see it in later calls.">"Side inference - not in chat"</span>
-                    <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Inference(id)))>
-                        "View inference"
-                    </button>
-                </div>
-                <ContentBlock content/>
-            </li>
-        }.into_any();
-    }
-    let Some(error) = error else {
-        return ().into_any();
-    };
-    view! {
-        <li class=move || format!("alert alert-error text-sm {}", if history_entry_selected(history_entry_id, selection) { "ring-2 ring-primary" } else { "" })>
-            <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Inference(id)))>
-                "View inference"
-            </button>
-            <span>{error}</span>
-        </li>
-    }.into_any()
-}
-
-#[cfg(feature = "hydrate")]
-fn history_entry_selected(id: i64, selection: RwSignal<Option<InspectSelection>>) -> bool {
-    matches!(selection.get(), Some(InspectSelection::AgentHistory { entry_id: Some(entry_id), .. }) if entry_id == id)
-}
-
-#[cfg(feature = "hydrate")]
-fn history_entry_class(id: i64, selection: RwSignal<Option<InspectSelection>>) -> String {
-    format!(
-        "rounded p-2 {}",
-        if history_entry_selected(id, selection) {
-            "bg-primary/20 ring-2 ring-primary"
-        } else {
-            "bg-base-200"
-        },
-    )
-}
-
-/// The world agents/GMs navigator (user_declarations.md: "Browseable world
-/// objects, descriptions, tools, agents and links to their chat histories").
-#[cfg(feature = "hydrate")]
-#[component]
-fn AgentsList(
-    agents: Vec<AgentInfo>,
-    selection: RwSignal<Option<InspectSelection>>,
-) -> impl IntoView {
-    view! {
-        <ul class="flex flex-col gap-1 text-sm">
-            {agents.into_iter().map(|agent| view! {
-                <li>
-                    <button class="btn btn-ghost btn-sm w-full justify-start" on:click=move |_| selection.set(Some(InspectSelection::AgentHistory { agent_id: agent.id, chat_id: None, entry_id: None }))>
-                        {agent_info_label(&agent)}
-                    </button>
-                </li>
-            }).collect_view()}
-        </ul>
-    }
+fn learn_agents(known: RwSignal<AgentNames>, named: Vec<AgentInfo>) {
+    known.try_update(|known| known.learn(named));
 }
 
 /// The world object browser (user_declarations.md: present objects and their
@@ -2285,70 +2156,69 @@ fn ObjectsView(
     world_id: i64,
     initial: WorldObjects,
     selection: RwSignal<Option<InspectSelection>>,
+    changed: RwSignal<u64>,
 ) -> impl IntoView {
-    let world_title = initial.name.clone();
-    let storyteller_summary = initial.storyteller_summary.clone();
-    let initial_prompt = initial.initial_prompt.clone();
-    let gm_notes = initial.gm_notes.clone();
-    let storyteller_notes = initial.storyteller_notes.clone();
     let objects = RwSignal::new(initial);
     let search = RwSignal::new(String::new());
     let load_error = RwSignal::new(None::<String>);
-    let object_rows = move || {
-        objects.get().objects.into_iter().map(|object| {
-        let object_type = object.object_type;
-        let id = object.id;
-        view! {
-            <li class=move || if matches!(selection.get(), Some(InspectSelection::Objects { object_type: Some(kind), id: Some(selected_id) }) if kind == object_type && selected_id == id) { "rounded bg-primary/20 p-2" } else { "rounded bg-base-200 p-2" }>
-                <button class="font-semibold text-left hover:underline" on:click=move |_| selection.set(Some(InspectSelection::Objects { object_type: Some(object_type), id: Some(id) }))>
-                    {format!("{} {} ({})", object.object_type.as_str(), object.name, object.id)}
-                </button>
-                <p class="whitespace-pre-wrap">{object.description}</p>
-                {(!object.fields.is_empty()).then(|| view! {
-                    <dl class="mt-1 text-base-content/60">{object.fields.into_iter().map(|field| view! { <div>{format!("{}: {}", field.label, field.value)}</div> }).collect_view()}</dl>
-                })}
-                {(!object.relationships.is_empty()).then(|| view! {
-                    <div class="mt-1 flex flex-wrap gap-1">{object.relationships.into_iter().map(|link| {
-                        let link_type = link.object_type;
-                        let link_id = link.id;
-                        view! { <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Objects { object_type: Some(link_type), id: Some(link_id) }))>{format!("{} {} ({})", link_type.as_str(), link.label, link_id)}</button> }
-                    }).collect_view()}</div>
-                })}
-                {(!object.gm_notes.is_empty()).then(|| view! { <p class="whitespace-pre-wrap text-base-content/60">{format!("GM notes: {}", object.gm_notes)}</p> })}
-                {(!object.storyteller_notes.is_empty()).then(|| view! { <p class="whitespace-pre-wrap text-base-content/60">{format!("Storyteller notes: {}", object.storyteller_notes)}</p> })}
-            </li>
-        }
-    }).collect_view()
+    // What the first page of the list was asked with: the selected object, or the last search.
+    let query = RwSignal::new(match selection.get_untracked() {
+        Some(InspectSelection::Objects { object_type, id }) => objects_query(object_type, id),
+        _ => String::new(),
+    });
+    // The list reads again what it shows when game data changes, leaving the search and the pages loaded alone.
+    let list = ObjectList {
+        world_id,
+        objects,
+        query,
+        error: load_error,
     };
+    refresh::refresh_when_changed(changed, load_error, move |busy| list.read_shown(busy));
     view! {
         <div class="flex flex-col gap-3 text-sm">
             <div class="rounded bg-base-200 p-2">
-                <p class="font-semibold">{world_title}</p>
-                <p class="whitespace-pre-wrap text-base-content/60">{storyteller_summary}</p>
-                {(!initial_prompt.is_empty()).then(|| view! {
-                    <details class="mt-1">
-                        <summary class="cursor-pointer select-none text-base-content/60">"Initial prompt"</summary>
-                        <p class="whitespace-pre-wrap">{initial_prompt}</p>
-                    </details>
-                })}
-                {(!gm_notes.is_empty()).then(|| view! { <p class="whitespace-pre-wrap text-base-content/60">{format!("GM notes: {gm_notes}")}</p> })}
-                {(!storyteller_notes.is_empty()).then(|| view! { <p class="whitespace-pre-wrap text-base-content/60">{format!("Storyteller notes: {storyteller_notes}")}</p> })}
+                <p class="font-semibold">{move || objects.with(|objects| objects.name.clone())}</p>
+                <p class="whitespace-pre-wrap text-base-content/60">{move || objects.with(|objects| objects.storyteller_summary.clone())}</p>
+                {move || {
+                    let initial_prompt = objects.with(|objects| objects.initial_prompt.clone());
+                    (!initial_prompt.is_empty()).then(|| view! {
+                        <details class="mt-1">
+                            <summary class="cursor-pointer select-none text-base-content/60">"Initial prompt"</summary>
+                            <p class="whitespace-pre-wrap">{initial_prompt}</p>
+                        </details>
+                    })
+                }}
+                {move || {
+                    let gm_notes = objects.with(|objects| objects.gm_notes.clone());
+                    (!gm_notes.is_empty()).then(|| view! { <p class="whitespace-pre-wrap text-base-content/60">{format!("GM notes: {gm_notes}")}</p> })
+                }}
+                {move || {
+                    let storyteller_notes = objects.with(|objects| objects.storyteller_notes.clone());
+                    (!storyteller_notes.is_empty()).then(|| view! { <p class="whitespace-pre-wrap text-base-content/60">{format!("Storyteller notes: {storyteller_notes}")}</p> })
+                }}
             </div>
             <form class="flex gap-1" on:submit=move |event| {
                 event.prevent_default();
                 let encoded = js_sys::encode_uri_component(&search.get_untracked()).as_string().expect("encoded world object search is a string");
-                fetch_json(format!("/world/{world_id}/inspect/objects?search={encoded}"), "world object search", move |page| objects.set(page), load_error);
+                let applied = format!("?search={encoded}");
+                query.set(applied.clone());
+                fetch_json(format!("/world/{world_id}/inspect/objects{applied}"), "world object search", move |page| objects.set(page), load_error);
             }>
                 <input class="input input-sm min-w-0 flex-1" placeholder="Search name, type, or ID" prop:value=move || search.get() on:input=move |event| search.set(event_target_value(&event))/>
                 <button class="btn btn-sm" type="submit">"Search"</button>
             </form>
             {move || load_error.get().map(|error| view! { <p class="text-error">{error}</p> })}
-            <ul class="flex flex-col gap-1">{object_rows}</ul>
+            <ul class="flex flex-col gap-1">
+                <For
+                    each=move || objects.with(|objects| objects.objects.clone())
+                    key=object_key
+                    children=move |object| view! { <ObjectRow object selection/> }
+                />
+            </ul>
             {move || objects.get().cursor.map(|cursor| view! {
                 <button class="btn btn-outline btn-sm self-start" on:click=move |_| {
-                    let cursor = js_sys::encode_uri_component(&serde_json::to_string(&cursor).expect("world object cursor serializes")).as_string().expect("encoded world object cursor is a string");
-                    let search = js_sys::encode_uri_component(&search.get_untracked()).as_string().expect("encoded world object search is a string");
-                    fetch_json(format!("/world/{world_id}/inspect/objects?after={cursor}&search={search}"), "next world object page", move |next: WorldObjects| objects.update(|current| { current.objects.extend(next.objects); current.cursor = next.cursor; }), load_error);
+                    let url = format!("/world/{world_id}/inspect/objects{}", with_param(&query.get_untracked(), &format!("after={}", cursor_param(&cursor))));
+                    fetch_json(url, "next world object page", move |next: WorldObjects| objects.update(|current| { current.objects.extend(next.objects); current.cursor = next.cursor; }), load_error);
                 }>
                     "Load more"
                 </button>
@@ -2357,10 +2227,172 @@ fn ObjectsView(
     }
 }
 
-/// Fetches one inspection route and deserializes its JSON body, reporting
-/// any failure through `error`. Shared by every view the pane can show - the
-/// fetch/validate/parse mechanics are identical, only the URL and the
-/// deserialize target differ.
+/// One object of the list: what it is, its description and fields, and links to the objects it relates to.
+#[cfg(feature = "hydrate")]
+#[component]
+fn ObjectRow(object: GameObject, selection: RwSignal<Option<InspectSelection>>) -> impl IntoView {
+    let object_type = object.object_type;
+    let id = object.id;
+    view! {
+        <li class=move || if matches!(selection.get(), Some(InspectSelection::Objects { object_type: Some(kind), id: Some(selected_id) }) if kind == object_type && selected_id == id) { "rounded bg-primary/20 p-2" } else { "rounded bg-base-200 p-2" }>
+            <button class="font-semibold text-left hover:underline" on:click=move |_| selection.set(Some(InspectSelection::Objects { object_type: Some(object_type), id: Some(id) }))>
+                {format!("{} {} ({})", object.object_type.as_str(), object.name, object.id)}
+            </button>
+            <p class="whitespace-pre-wrap">{object.description}</p>
+            {(!object.fields.is_empty()).then(|| view! {
+                <dl class="mt-1 text-base-content/60">{object.fields.into_iter().map(|field| view! { <div>{format!("{}: {}", field.label, field.value)}</div> }).collect_view()}</dl>
+            })}
+            {(!object.relationships.is_empty()).then(|| view! {
+                <div class="mt-1 flex flex-wrap gap-1">{object.relationships.into_iter().map(|link| {
+                    let link_type = link.object_type;
+                    let link_id = link.id;
+                    view! { <button class="badge badge-outline badge-sm" on:click=move |_| selection.set(Some(InspectSelection::Objects { object_type: Some(link_type), id: Some(link_id) }))>{format!("{} {} ({})", link_type.as_str(), link.label, link_id)}</button> }
+                }).collect_view()}</div>
+            })}
+            {(!object.gm_notes.is_empty()).then(|| view! { <p class="whitespace-pre-wrap text-base-content/60">{format!("GM notes: {}", object.gm_notes)}</p> })}
+            {(!object.storyteller_notes.is_empty()).then(|| view! { <p class="whitespace-pre-wrap text-base-content/60">{format!("Storyteller notes: {}", object.storyteller_notes)}</p> })}
+        </li>
+    }
+}
+
+/// What identifies a row as a list shows it: which one it is and everything about it, so a row that has not
+/// changed is kept and one that has is drawn again.
+#[cfg(feature = "hydrate")]
+fn content_key(kind: &str, id: i64, value: &impl serde::Serialize) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(value)
+        .expect("a row serializes")
+        .hash(&mut hasher);
+    format!("{kind}-{id}-{:x}", hasher.finish())
+}
+
+#[cfg(feature = "hydrate")]
+fn object_key(object: &GameObject) -> String {
+    content_key(object.object_type.as_str(), object.id, object)
+}
+
+/// The parameters that ask for one object, or for none in particular.
+#[cfg(feature = "hydrate")]
+fn objects_query(object_type: Option<ObjectType>, id: Option<i64>) -> String {
+    let mut parameters = Vec::new();
+    if let Some(object_type) = object_type {
+        parameters.push(format!("type={}", object_type.as_str()));
+    }
+    if let Some(id) = id {
+        parameters.push(format!("id={id}"));
+    }
+    if parameters.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", parameters.join("&"))
+    }
+}
+
+/// \`query\` (empty or starting with \`?\`) with one more parameter.
+#[cfg(feature = "hydrate")]
+fn with_param(query: &str, parameter: &str) -> String {
+    if query.is_empty() {
+        format!("?{parameter}")
+    } else {
+        format!("{query}&{parameter}")
+    }
+}
+
+#[cfg(feature = "hydrate")]
+fn cursor_param(cursor: &crate::inspection::WorldObjectCursor) -> String {
+    js_sys::encode_uri_component(
+        &serde_json::to_string(cursor).expect("world object cursor serializes"),
+    )
+    .as_string()
+    .expect("an encoded world object cursor is a string")
+}
+
+/// What the object list shows, what the first page was asked with, and where a failure is reported.
+#[cfg(feature = "hydrate")]
+#[derive(Clone, Copy)]
+struct ObjectList {
+    world_id: i64,
+    objects: RwSignal<WorldObjects>,
+    query: RwSignal<String>,
+    error: RwSignal<Option<String>>,
+}
+
+#[cfg(feature = "hydrate")]
+impl ObjectList {
+    /// Read again what the list shows: the same query, as many objects as are shown (at least a page), and on to
+    /// the end if the list already reached it, so an object made since is not left out. A reply for a list that has
+    /// since changed, because the developer searched or loaded more, is dropped and read again.
+    fn read_shown(self, busy: RwSignal<bool>) {
+        let (Some((shown, at_end)), Some(asked)) = (
+            self.objects
+                .try_with_untracked(|objects| (objects.objects.len(), objects.cursor.is_none())),
+            self.query.try_get_untracked(),
+        ) else {
+            return;
+        };
+        self.read_through(busy, shown, at_end, asked, None);
+    }
+
+    /// The first `shown` objects of `asked` (all of them if `to_the_end`), page by page, merged into `collected`,
+    /// then drawn.
+    fn read_through(
+        self,
+        busy: RwSignal<bool>,
+        shown: usize,
+        to_the_end: bool,
+        asked: String,
+        collected: Option<WorldObjects>,
+    ) {
+        let parameter = match collected
+            .as_ref()
+            .and_then(|collected| collected.cursor.as_ref())
+        {
+            Some(cursor) => format!("after={}", cursor_param(cursor)),
+            None => format!("limit={}", shown.clamp(50, 200)),
+        };
+        let url = format!(
+            "/world/{}/inspect/objects{}",
+            self.world_id,
+            with_param(&asked, &parameter)
+        );
+        fetch_json(
+            url,
+            "world objects update",
+            move |page: WorldObjects| {
+                let read = match collected.clone() {
+                    Some(mut collected) => {
+                        collected.objects.extend(page.objects);
+                        collected.cursor = page.cursor;
+                        collected
+                    }
+                    None => page,
+                };
+                if read.cursor.is_some() && (to_the_end || read.objects.len() < shown) {
+                    self.read_through(busy, shown, to_the_end, asked.clone(), Some(read));
+                    return;
+                }
+                let still_asked = self
+                    .objects
+                    .try_with_untracked(|objects| objects.objects.len())
+                    == Some(shown)
+                    && self.query.try_get_untracked().as_deref() == Some(asked.as_str());
+                if !still_asked {
+                    self.read_shown(busy);
+                    return;
+                }
+                if self.objects.try_with_untracked(|objects| *objects != read) == Some(true) {
+                    self.objects.try_set(read);
+                }
+                busy.try_set(false);
+            },
+            self.error,
+        );
+    }
+}
+
+/// Fetches one inspection route into `on_success`, reporting any failure through `error`, which a success
+/// clears. For a view that owns its error message and takes it with it when it closes.
 #[cfg(feature = "hydrate")]
 fn fetch_json<T: serde::de::DeserializeOwned + 'static>(
     url: String,
@@ -2368,140 +2400,46 @@ fn fetch_json<T: serde::de::DeserializeOwned + 'static>(
     on_success: impl Fn(T) + 'static,
     error: RwSignal<Option<String>>,
 ) {
-    let Some(window) = web_sys::window() else {
-        error.set(Some(format!(
-            "Could not open the {label}: no browser window is available."
-        )));
-        return;
-    };
-    let request = window.fetch_with_str(&url);
     spawn_local(async move {
-        let response = match JsFuture::from(request).await {
-            Ok(response) => match response.dyn_into::<WebResponse>() {
-                Ok(response) => response,
-                Err(_) => {
-                    error.set(Some(format!(
-                        "The {label} returned an invalid browser response."
-                    )));
-                    return;
-                }
-            },
-            Err(js_error) => {
-                error.set(Some(format!("Could not open the {label}: {js_error:?}")));
-                return;
-            }
-        };
-        let body = match response.text() {
-            Ok(body) => body,
-            Err(js_error) => {
-                error.set(Some(format!(
-                    "Could not read the {label} response: {js_error:?}"
-                )));
-                return;
-            }
-        };
-        let body = match JsFuture::from(body).await {
-            Ok(body) => body.as_string().unwrap_or_default(),
-            Err(js_error) => {
-                error.set(Some(format!(
-                    "Could not read the {label} response: {js_error:?}"
-                )));
-                return;
-            }
-        };
-        if !response.ok() {
-            error.set(Some(format!(
-                "The {label} request failed (HTTP {}): {body}",
-                response.status()
-            )));
-            return;
-        }
-        match serde_json::from_str::<T>(&body) {
+        match read_json::<T>(url, label).await {
             Ok(fetched) => {
                 error.set(None);
                 on_success(fetched);
             }
-            Err(parse_error) => {
-                error.set(Some(format!("Could not parse the {label}: {parse_error}")));
-            }
+            Err(failure) => error.set(Some(failure)),
         }
     });
 }
 
-/// Waits once for the server's model lifecycle transition, then reloads into
-/// the server-rendered game page with its stored history.
-#[island]
-pub fn GameLoading() -> impl IntoView {
-    let message = RwSignal::new("Preparing the game world…".to_string());
-
-    #[cfg(feature = "hydrate")]
-    wait_for_game(message);
-
-    view! {
-        <main class="min-h-dvh bg-base-200 p-4 sm:p-8">
-            <section class="card mx-auto max-w-xl bg-base-100 shadow-xl">
-                <div class="card-body">
-                    <h1 class="card-title text-2xl">"Cairnworld"</h1>
-                    <span class="loading loading-spinner loading-md text-primary" aria-hidden="true"></span>
-                    <p role="status">{move || message.get()}</p>
-                </div>
-            </section>
-        </main>
-    }
-}
-
+/// Fetches one inspection route and deserializes its JSON body, or says why it could not. Shared by every view the
+/// pane can show - the fetch/validate/parse mechanics are identical, only the URL and the deserialize target differ.
 #[cfg(feature = "hydrate")]
-fn wait_for_game(message: RwSignal<String>) {
-    let Some(window) = web_sys::window() else {
-        message.set("Could not start the game-ready check: no browser window is available.".into());
-        return;
-    };
-    let request = window.fetch_with_str("/game-status");
-    spawn_local(async move {
-        let response = match JsFuture::from(request).await {
-            Ok(response) => match response.dyn_into::<WebResponse>() {
-                Ok(response) => response,
-                Err(_) => {
-                    message
-                        .set("The game-ready check returned an invalid browser response.".into());
-                    return;
-                }
-            },
-            Err(error) => {
-                message.set(format!(
-                    "Could not check whether the game is ready: {error:?}"
-                ));
-                return;
-            }
-        };
-        if response.ok() {
-            if let Err(error) = window.location().reload() {
-                message.set(format!(
-                    "The game is ready, but this page could not reload: {error:?}"
-                ));
-            }
-        } else {
-            let status = response.status();
-            let body = match response.text() {
-                Ok(body) => body,
-                Err(error) => {
-                    message.set(format!(
-                        "The game could not start (HTTP {status}); obtaining the server error failed: {error:?}"
-                    ));
-                    return;
-                }
-            };
-            match JsFuture::from(body).await {
-                Ok(body) => message.set(format!(
-                    "The game could not start (HTTP {status}): {}",
-                    body.as_string().unwrap_or_else(|| "the server returned a non-text error".into())
-                )),
-                Err(error) => message.set(format!(
-                    "The game could not start (HTTP {status}); reading the server error failed: {error:?}"
-                )),
-            }
-        }
-    });
+async fn read_json<T: serde::de::DeserializeOwned>(
+    url: String,
+    label: &'static str,
+) -> Result<T, String> {
+    let window = web_sys::window()
+        .ok_or_else(|| format!("Could not open the {label}: no browser window is available."))?;
+    let response = JsFuture::from(window.fetch_with_str(&url))
+        .await
+        .map_err(|js_error| format!("Could not open the {label}: {js_error:?}"))?
+        .dyn_into::<WebResponse>()
+        .map_err(|_| format!("The {label} returned an invalid browser response."))?;
+    let unreadable =
+        |js_error: JsValue| format!("Could not read the {label} response: {js_error:?}");
+    let body = JsFuture::from(response.text().map_err(unreadable)?)
+        .await
+        .map_err(unreadable)?
+        .as_string()
+        .unwrap_or_default();
+    if !response.ok() {
+        return Err(format!(
+            "The {label} request failed (HTTP {}): {body}",
+            response.status()
+        ));
+    }
+    serde_json::from_str::<T>(&body)
+        .map_err(|parse_error| format!("Could not parse the {label}: {parse_error}"))
 }
 
 #[island]
@@ -2885,12 +2823,7 @@ fn follow_generation(
                 phase.set(progress.phase);
                 inferences.set(progress.inferences);
                 objects.set(progress.objects);
-                // The rest of the page changes when the world is ready.
-                if progress.finished
-                    && let Some(window) = web_sys::window()
-                {
-                    let _ = window.location().reload();
-                }
+                // The rest of the page reads that the world is ready by itself.
             }
             Ok(ServerEvent::Stopping) => error.set(Some(
                 "The server is stopping. Reload this page once it is running again.".into(),
@@ -2917,6 +2850,45 @@ fn follow_generation(
     on_close.forget();
 }
 
+/// Count up `changes` each time the server says game data changed, on the socket at `path`, and once when the
+/// socket opens, for what changed between the page being made and the socket being open. The server says
+/// nothing else: the page reads what it shows itself.
+#[cfg(feature = "hydrate")]
+fn follow_changes(path: String, changes: RwSignal<u64>, notice: RwSignal<Option<String>>) {
+    let url = match websocket_url(&path) {
+        Ok(url) => url,
+        Err(message) => {
+            notice.set(Some(format!("This page cannot update itself: {message}.")));
+            return;
+        }
+    };
+    let websocket = match WebSocket::new(&url) {
+        Ok(websocket) => websocket,
+        Err(failure) => {
+            notice.set(Some(format!("This page cannot update itself: {failure:?}")));
+            return;
+        }
+    };
+    let on_message = Closure::<dyn FnMut(Event)>::new(move |_| {
+        changes.try_update(|changes| *changes += 1);
+    });
+    websocket.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+    // The browser owns this callback until the document unloads with its WebSocket.
+    on_message.forget();
+    let on_open = Closure::<dyn FnMut(Event)>::new(move |_| {
+        changes.try_update(|changes| *changes += 1);
+    });
+    websocket.set_onopen(Some(on_open.as_ref().unchecked_ref()));
+    on_open.forget();
+    let on_close = Closure::<dyn FnMut(Event)>::new(move |_| {
+        notice.try_set(Some(
+            "This page stopped updating itself. Reload to reconnect.".into(),
+        ));
+    });
+    websocket.set_onclose(Some(on_close.as_ref().unchecked_ref()));
+    on_close.forget();
+}
+
 /// A websocket address on this page's own host.
 #[cfg(feature = "hydrate")]
 fn websocket_url(path: &str) -> Result<String, String> {
@@ -2934,8 +2906,9 @@ fn websocket_url(path: &str) -> Result<String, String> {
     Ok(format!("{scheme}://{host}{path}"))
 }
 
-/// The Inspect panel on a world's own page, so Developer Mode can follow a
-/// world that has no interaction group to play in yet. It starts open on the agent list.
+/// The Inspect panel on a world's own page, so Developer Mode can follow a world that has no interaction
+/// group to play in yet. It is on the page whether or not Developer Mode is on and appears or disappears as the
+/// mode changes; it starts open on the agent list. Beside the page on wide screens, below it on narrow ones.
 #[island]
 pub fn WorldInspector(world_id: i64, developer_mode: bool) -> impl IntoView {
     let inspector = Inspector::new(world_id, developer_mode, Some(InspectSelection::Agents));
@@ -2946,7 +2919,13 @@ pub fn WorldInspector(world_id: i64, developer_mode: bool) -> impl IntoView {
             inspector.narrow.set(true);
         }
     });
-    inspector.panel()
+    move || {
+        inspector.developer_mode.get().then(|| view! {
+            <div class="w-full lg:sticky lg:top-8 lg:flex lg:h-[calc(100dvh-4rem)] lg:w-auto lg:shrink-0">
+                {inspector.panel()}
+            </div>
+        })
+    }
 }
 
 fn chat_status_line(
@@ -2986,6 +2965,7 @@ fn chat_status_line(
 
 fn chat_activity_text(activity: ChatActivity) -> &'static str {
     match activity {
+        ChatActivity::StartingGame => "The game is starting: its model is still loading…",
         ChatActivity::WorldBeingCreated => {
             "This world is still being created. You can start once it is ready."
         }

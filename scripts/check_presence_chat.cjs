@@ -28,7 +28,7 @@ checkBrowser(server, async (tab, port) => {
   const inspect = async () => {
     const started = performance.now();
     const response = await fetch(`${fixture.base}/world/${fixture.world_id}/inspect/agents`, {headers: {cookie: fixture.cookie}});
-    assert.equal(response.status, 200);
+    assert.equal(response.status, 200, await response.clone().text());
     await response.arrayBuffer();
     return performance.now() - started;
   };

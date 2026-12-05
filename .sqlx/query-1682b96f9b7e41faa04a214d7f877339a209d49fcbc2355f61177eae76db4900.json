@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT graph_node.chat_id AS \"chat_id!: i64\", graph_node.row_no, graph_node.column_no, chat.interaction_group_id AS \"interaction_group_id!: i64\", COALESCE(chat.interaction_group_name, interaction_group.name) AS \"interaction_group_name!: String\", chat.interaction_group_name IS NOT NULL AS \"closed!: bool\" FROM graph_node JOIN chat ON chat.id = graph_node.chat_id JOIN interaction_group ON interaction_group.id = chat.interaction_group_id WHERE graph_node.world_id = ? AND graph_node.row_no >= ? AND graph_node.row_no < ? ORDER BY graph_node.row_no",
+  "describe": {
+    "columns": [
+      {
+        "name": "chat_id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "row_no",
+        "ordinal": 1,
+        "type_info": "Integer"
+      },
+      {
+        "name": "column_no",
+        "ordinal": 2,
+        "type_info": "Integer"
+      },
+      {
+        "name": "interaction_group_id!: i64",
+        "ordinal": 3,
+        "type_info": "Integer"
+      },
+      {
+        "name": "interaction_group_name!: String",
+        "ordinal": 4,
+        "type_info": "Null"
+      },
+      {
+        "name": "closed!: bool",
+        "ordinal": 5,
+        "type_info": "Null"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "1682b96f9b7e41faa04a214d7f877339a209d49fcbc2355f61177eae76db4900"
+}

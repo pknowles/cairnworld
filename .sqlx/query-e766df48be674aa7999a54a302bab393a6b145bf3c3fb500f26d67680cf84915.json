@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT retired_at IS NOT NULL AS \"retired!: bool\" FROM interaction_group WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "retired!: bool",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e766df48be674aa7999a54a302bab393a6b145bf3c3fb500f26d67680cf84915"
+}

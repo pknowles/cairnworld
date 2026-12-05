@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COALESCE(MAX(column_no) + 1, 0) AS \"width!: i64\" FROM graph_column WHERE world_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "width!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "886903d1c7a110d20418f89cb45d2e573e719b12f758933510d3d5b3deea966e"
+}

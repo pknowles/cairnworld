@@ -3305,12 +3305,8 @@ mod tests {
             .into_iter()
             .find(|agent| agent.role == "storyteller")
             .unwrap();
-        let cursor = store
-            .first_raw_history_cursor(owner.id, member.world_id, storyteller.id, None)
-            .await
-            .unwrap();
-        let (entries, _) = store
-            .agent_raw_history(owner.id, cursor, 100)
+        let entries = store
+            .chat_entries(owner.id, member.world_id, storyteller.chat_id, 100)
             .await
             .unwrap();
         let asides: Vec<String> = entries
@@ -4120,17 +4116,8 @@ mod tests {
             )
             .await
             .unwrap();
-        let gm_cursor = store
-            .first_raw_history_cursor(
-                owner.id,
-                installed.world_id,
-                gm_history.agent_id(),
-                Some(gm_history.chat_id()),
-            )
-            .await
-            .unwrap();
-        let (gm_history, _) = store
-            .agent_raw_history(owner.id, gm_cursor, 100)
+        let gm_history = store
+            .chat_entries(owner.id, installed.world_id, gm_history.chat_id(), 100)
             .await
             .unwrap();
         assert!(
@@ -4917,18 +4904,36 @@ mod tests {
         .fetch_all(&store.pool())
         .await
         .unwrap();
-        // The interaction group left with nobody got a final empty chat after the chat it brought.
-        let leavers_final_chat = store
+        // The interaction group left with nobody has no chat after the one it brought: that chat, which recorded who was
+        // in it, is its last, and only the joined chat continues it.
+        let leavers_last_chat = store
             .interaction_group_chat(adventurer_interaction_group)
             .await
             .unwrap()
             .chat_id();
-        let leavers_chat: i64 =
-            sqlx::query_scalar("SELECT source_chat_id FROM chat_source WHERE chat_id = ?")
-                .bind(leavers_final_chat)
+        let continued_by: Vec<i64> =
+            sqlx::query_scalar("SELECT chat_id FROM chat_source WHERE source_chat_id = ?")
+                .bind(leavers_last_chat)
+                .fetch_all(&store.pool())
+                .await
+                .unwrap();
+        assert_eq!(continued_by, vec![joined_chat]);
+        // Its history stays: the chat is closed with the group's name and the characters who were in it.
+        let recorded_name: Option<String> =
+            sqlx::query_scalar("SELECT interaction_group_name FROM chat WHERE id = ?")
+                .bind(leavers_last_chat)
                 .fetch_one(&store.pool())
                 .await
                 .unwrap();
+        let recorded_characters: Vec<i64> =
+            sqlx::query_scalar("SELECT character_id FROM chat_participant WHERE chat_id = ?")
+                .bind(leavers_last_chat)
+                .fetch_all(&store.pool())
+                .await
+                .unwrap();
+        assert!(recorded_name.is_some());
+        assert!(!recorded_characters.is_empty());
+        let leavers_chat = leavers_last_chat;
         assert_eq!(sources.len(), 2, "the new chat continues both chats");
         assert_eq!(sources[1], leavers_chat);
         // The chat the joined interaction group left behind says whose it was.
@@ -5066,40 +5071,69 @@ mod tests {
         .await
         .unwrap();
 
-        let requests = requests.lock().unwrap();
-        let says = |needle: &str| {
-            requests[0].messages.iter().any(|message| {
-                matches!(&message.content, MessageContent::Text(text) if text.contains(needle))
-            })
-        };
+        {
+            let requests = requests.lock().unwrap();
+            let says = |needle: &str| {
+                requests[0].messages.iter().any(|message| {
+                    matches!(&message.content, MessageContent::Text(text) if text.contains(needle))
+                })
+            };
+            assert!(
+                says("the password is heron"),
+                "the side with Mara is missing"
+            );
+            assert!(says("he hid the lantern"), "the side with Toma is missing");
+            assert!(
+                !says("only knows the cellar"),
+                "another world's history leaked in"
+            );
+            // What both sides share from before they split is in it once.
+            let shared = requests[0]
+                .messages
+                .iter()
+                .filter(|message| {
+                    matches!(&message.content, MessageContent::Text(text) if text.contains("takes action 1"))
+                })
+                .count();
+            assert_eq!(shared, 1, "the history both sides share is given once");
+            // Each side's history is labelled with the characters who were in it, not the interaction group's name.
+            let labels: Vec<&str> = requests[0]
+                .messages
+                .iter()
+                .filter_map(|message| match &message.content {
+                    MessageContent::Text(text) if text.starts_with("GM history for ") => {
+                        Some(text.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                labels.len() >= 2,
+                "the merged histories are unlabelled: {labels:?}"
+            );
+            assert!(
+                labels.iter().any(|label| label.ends_with(" Toma:")),
+                "a label should say who was in the group: {labels:?}"
+            );
+        }
+        // Everything recorded up to here can still be inspected, whichever group's chat it ran in.
+        let recorded: Vec<i64> = sqlx::query_scalar("SELECT id FROM inference ORDER BY id")
+            .fetch_all(&store.pool())
+            .await
+            .unwrap();
+        let retired_with_inferences: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM inference JOIN agent_turn ON agent_turn.id = inference.agent_turn_id JOIN chat ON chat.agent_id = inference.agent_id JOIN interaction_group ON interaction_group.id = chat.interaction_group_id WHERE interaction_group.retired_at IS NOT NULL",
+        )
+        .fetch_one(&store.pool())
+        .await
+        .unwrap();
         assert!(
-            says("the password is heron"),
-            "the side with Mara is missing"
+            retired_with_inferences > 0,
+            "the merge retired a group whose GM had run"
         );
-        assert!(says("he hid the lantern"), "the side with Toma is missing");
-        assert!(
-            !says("only knows the cellar"),
-            "another world's history leaked in"
-        );
-        // Each side's history is labelled with the characters who were in it, not the interaction group's name.
-        let labels: Vec<&str> = requests[0]
-            .messages
-            .iter()
-            .filter_map(|message| match &message.content {
-                MessageContent::Text(text) if text.starts_with("GM history for ") => {
-                    Some(text.as_str())
-                }
-                _ => None,
-            })
-            .collect();
-        assert!(
-            labels.len() >= 2,
-            "the merged histories are unlabelled: {labels:?}"
-        );
-        assert!(
-            labels.iter().any(|label| label.ends_with(" Toma:")),
-            "a label should say who was in the group: {labels:?}"
-        );
+        for id in recorded {
+            store.reconstruct_inference(id).await.unwrap();
+        }
     }
 
     /// After a split and merge the GM holds both sides' histories, but a character
@@ -5751,51 +5785,40 @@ mod tests {
         shown: &mut std::collections::HashSet<i64>,
     ) -> String {
         let mut text = String::new();
-        let mut cursor = store
-            .first_raw_history_cursor(member.user_id, member.world_id, agent.id, None)
+        let entries = store
+            .chat_entries(member.user_id, member.world_id, agent.chat_id, 200)
             .await
             .unwrap();
-        loop {
-            let page = store
-                .raw_history_window(member.user_id, cursor, 200)
-                .await
-                .unwrap();
-            for entry in page.entries {
-                let (id, line) = match entry {
-                    crate::inspection::RawHistoryEntry::Message {
-                        id, role, content, ..
-                    } => (id, format!("{role:?}: {content:?}")),
-                    crate::inspection::RawHistoryEntry::Summary { id, text, .. } => {
-                        (id, format!("SUMMARY: {text}"))
-                    }
-                    crate::inspection::RawHistoryEntry::Inference {
-                        history_entry_id,
-                        error,
-                        aside,
-                        ..
-                    } => (
-                        history_entry_id,
-                        format!("INFERENCE error {error:?} aside {aside:?}"),
-                    ),
-                };
-                if shown.insert(id) {
-                    let line: String = line.chars().take(900).collect();
-                    let who = agent
-                        .character_name
-                        .as_deref()
-                        .or(agent.interaction_group_name.as_deref());
-                    text += &format!(
-                        "[{} {} {who:?}] {line}
-",
-                        agent.role, agent.id
-                    );
+        for entry in entries {
+            let (id, line) = match entry {
+                crate::inspection::RawHistoryEntry::Message {
+                    id, role, content, ..
+                } => (id, format!("{role:?}: {content:?}")),
+                crate::inspection::RawHistoryEntry::Summary { id, text, .. } => {
+                    (id, format!("SUMMARY: {text}"))
                 }
+                crate::inspection::RawHistoryEntry::Inference {
+                    history_entry_id,
+                    error,
+                    aside,
+                    ..
+                } => (
+                    history_entry_id,
+                    format!("INFERENCE error {error:?} aside {aside:?}"),
+                ),
+            };
+            if shown.insert(id) {
+                let line: String = line.chars().take(900).collect();
+                let who = agent
+                    .character_name
+                    .as_deref()
+                    .or(agent.interaction_group_name.as_deref());
+                text += &format!(
+                    "[{} {} {who:?}] {line}
+",
+                    agent.role, agent.id
+                );
             }
-            let Some(next) = page.cursor else { break };
-            cursor = store
-                .resume_raw_history_cursor(member.user_id, member.world_id, agent.id, next)
-                .await
-                .unwrap();
         }
         text
     }
@@ -5829,11 +5852,7 @@ mod tests {
                 "GROUP {id} {name:?} {state}: chat {chat} of agent {agent}, members {members:?}\n"
             );
         }
-        for agent in store
-            .world_agents(member.user_id, member.world_id)
-            .await
-            .unwrap()
-        {
+        for agent in store.every_agent_in_world(member.world_id).await.unwrap() {
             text += &live_chat_new_entries(store, member, &agent, shown).await;
         }
         text
@@ -8185,12 +8204,13 @@ mod tests {
             .set_developer_mode(member.user_id, member.world_id, true)
             .await
             .unwrap();
-        let cursor = store
-            .first_raw_history_cursor(member.user_id, member.world_id, member.agent_id, None)
-            .await
-            .unwrap();
-        let (history, _) = store
-            .agent_raw_history(member.user_id, cursor, 100)
+        let history = store
+            .chat_entries(
+                member.user_id,
+                member.world_id,
+                store.agent_chat(member.agent_id).await.unwrap().chat_id(),
+                100,
+            )
             .await
             .unwrap();
         assert!(
@@ -10990,19 +11010,9 @@ mod tests {
             )
             .await
             .unwrap();
-        let cursor = scene
+        let entries = scene
             .store
-            .first_raw_history_cursor(
-                owner.id,
-                scene.first.world_id,
-                gm_history.agent_id(),
-                Some(gm_history.chat_id()),
-            )
-            .await
-            .unwrap();
-        let (entries, _) = scene
-            .store
-            .agent_raw_history(owner.id, cursor, 200)
+            .chat_entries(owner.id, scene.first.world_id, gm_history.chat_id(), 200)
             .await
             .unwrap();
         let flagged: Vec<_> = entries

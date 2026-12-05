@@ -329,7 +329,7 @@ impl Store {
         )
         .execute(&mut **transaction)
         .await
-        .with_context(|| format!("creating interaction interaction group {}", interaction_group.name))?
+        .with_context(|| format!("creating interaction group {}", interaction_group.name))?
         .last_insert_rowid();
         Self::attach_chat(transaction, chat_id, interaction_group_id).await?;
         Ok(interaction_group_id)

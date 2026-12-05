@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT summary.covered_ranges, summary.inference_id, summary.reason, summary.retained_messages, (SELECT agent_turn.cause_inference_id FROM inference JOIN agent_turn ON agent_turn.id = inference.agent_turn_id WHERE inference.id = summary.inference_id) AS cause_inference_id, json_extract(summary.body, '$.content.value') AS \"content?: _\" FROM summary_content AS summary WHERE summary.history_entry_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "covered_ranges",
+        "ordinal": 0,
+        "type_info": "Text"
+      },
+      {
+        "name": "inference_id",
+        "ordinal": 1,
+        "type_info": "Integer"
+      },
+      {
+        "name": "reason",
+        "ordinal": 2,
+        "type_info": "Text"
+      },
+      {
+        "name": "retained_messages",
+        "ordinal": 3,
+        "type_info": "Integer"
+      },
+      {
+        "name": "cause_inference_id",
+        "ordinal": 4,
+        "type_info": "Integer"
+      },
+      {
+        "name": "content?: _",
+        "ordinal": 5,
+        "type_info": "Null"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "644d9c8e4bc90fd0f0b9991d3ac09c8b4d22e24007e94b7af2c3e8f1ef48d11e"
+}

@@ -18,7 +18,10 @@ becomes overrun, hallucinations destroy the experience and the chat is all too
 easily guided by the user's text simply allowing any action or plan to happen
 without good consequences. The hope is the structure introduced here allow
 better separation between characters, context management, fixed structure and
-real dice rolls.
+real dice rolls. Reducing required context and maintaining memory of important
+details is key since this game will use local LLMs run on regular individual
+GPUs. This is partly an exercise in working around LLM limitations. It'd be
+worth exploring the citation graph for https://arxiv.org/pdf/2511.12869v1.
 
 # Game setting and story narrative
 
@@ -269,9 +272,10 @@ The Questioner concept is executed to review and add detail during object
 creation too. The Questioner is given the world summary and the seed prompt
 provided by the Storyteller as context.
 
-Introducing randomness in LLMs is difficult. My favorite idea so far is to
-choose questions and meta-questions at random. Maybe also a small list of random
-nouns labelled to draw creative inspiration from.
+Introducing randomness in LLMs is difficult - see
+https://arxiv.org/abs/2605.26492. My favorite idea so far is to choose questions
+and meta-questions at random. Maybe also a small list of random nouns labelled
+to draw creative inspiration from.
 
 Ideally the story should start small and simple. We get that working well first.
 Later, the world and setting can grow during gameplay, with the storyteller
@@ -1728,6 +1732,10 @@ agents - the Storyteller, GM and NPCs.
 This is the main page where the game is actually played. It is simple: one big
 chat history, a box at the bottom to enter text and a send button.
 
+Everything in the UI must automatically update incrementally. When there is new
+data, such as chat messages, it MUST be shown. This should go without saying.
+Same for all views, dev mode etc.
+
 There needs to be an interrupt button that may be used to pause NPC discussions
 or say something mid-combat - specifically, prevent future NPC replies until the
 player(s) acts. Like a toggle to put your hand up in a teams meeting. NPCs have
@@ -1894,13 +1902,15 @@ The developer view will need to be able to display the following.
   agentic loop and tool calls etc that would normally be hidden from the player.
 - To support multiple GMs, we should have a group/GM view rendered as a graph
   (just like a git graph with branches and merges). Nodes in the graph are
-  groups and GM chats (this is 1:1) and clicking on a node jumps to its chat
-  history view. Scrolling a GM's history view to the beginning (after a merge)
-  or end (before a split) can move to another GM/group but should take the path
-  with the most player characters in the group. If tied, the most characters and
-  if still tied, it doesn't matter. There must be an item in the linear history
-  to deliniate the point of the merge/split, showing the group name and that
-  jumps to the other merged or split group when clicked.
+  groups and GM chats (I expected this to be 1:1 but agentd chose to further
+  split groups by separate chats whenever the members change) and clicking on a
+  node jumps to its chat history view. Scrolling a GM's history view to the
+  beginning (after a merge) or end (before a split) can move to another GM/group
+  but should take the path with the most player characters in the group. If
+  tied, the most characters and if still tied, it doesn't matter. There must be
+  an item in the linear history to deliniate the point of the merge/split,
+  showing the group name and that jumps to the other merged or split group when
+  clicked.
 
 There needs to be a button on chat entries on the left to inspect them, which
 will open and highlight their entry in the turn view on the right. This will be

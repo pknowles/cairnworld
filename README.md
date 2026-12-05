@@ -1,8 +1,33 @@
 # CairnWorld
 
-A multiplayer text adventure RPG with AI storytelling
-
 ![banner image](media/banner.png)
+
+A multiplayer text adventure RPG with AI storytelling.
+
+Ever asked ChatGPT to be a GM? Wished it could handle longer games and be
+multiplayer with your friends? This project aims to solve that. It is a rust
+webserver that hosts a multiplayer RPG - just a chat box - run by local LLMs. It
+requires a GPU with ~5GB VRAM free. No API keys or external services needed.
+
+How does it work?
+
+- You chat to a *player agent*, which makes tool calls to the GM on your behalf.
+- Every NPC is an agent that decides what to do as time progresses and how to
+  react to observed events.
+- There are multiple GMs - one for each interacting group of characters. This
+  reduces its responsibility and required context size.
+- A storyteller agent creates and updates the world dynamically, providing
+  material to the GMs, which in turn resolve local character interaction and
+  report back to the storyteller.
+- Combat actions and dice rolls happen in the game code but the GM and
+  storyteller have creative freedom to leave notes on game objects, invent
+  interactions and consequences.
+
+The intent is to use LLMs to create an interactive environment and story with
+the open creativeness available to a human GM in a TTRPG, while working around
+their flaws with a balance of rigid structure. This is primarily done by
+limiting each agent's responsibility, providing long term memories via notes,
+and moving some of the game mechanics into code for consistency and fairness.
 
 ## Build prerequisites
 
@@ -21,8 +46,8 @@ download archives, or environment bootstrap scripts under it.
   the `wasm32-unknown-unknown` target and `cargo-leptos` in the normal Cargo tools
   directory.
 - A C++ toolchain with Clang and CMake. The current HTTPS dependencies compile
-  native cryptographic code. On Windows ARM64 that is the Visual Studio C++
-  ARM64 build tools and Windows SDK.
+  native cryptographic code. On Windows that is the Visual Studio C++ build
+  tools for the machine's architecture and the Windows SDK.
 - The NVIDIA driver and a CUDA toolkit that supports your GPU and platform;
   Windows ARM64 needs CUDA 13.4 or newer. The vendored inference dependency
   combines upstream CUDA 13.4 support with Windows paged-attention compatibility.
@@ -34,9 +59,9 @@ The `wasm-bindgen-cli` version must match `wasm-bindgen` in `Cargo.lock` so
 `cargo-leptos` can use it from `PATH`.
 JavaScript packages use the ordinary project-local `npm ci` installation.
 
-On Windows ARM64, build in an ARM64 Visual Studio Developer PowerShell with
-`clang-cl` and `nvcc` on `PATH` (`nvcc` needs `cl.exe` there). The CUDA compiler
-flags are set in `.cargo/config.toml`.
+On Windows, build in a Visual Studio Developer PowerShell for the machine's
+architecture, with `clang-cl` and `nvcc` on `PATH` (`nvcc` needs `cl.exe` there). The
+CUDA compiler flags, which are MSVC's, are set in `.cargo/config.toml`.
 
 ```powershell
 $env:CUDAFORGE_HOME = "$env:USERPROFILE\.cudaforge" # PowerShell has no HOME; reuses the CUTLASS cache
@@ -44,13 +69,12 @@ $env:HF_HOME = "$PWD/models/huggingface"
 cargo build --locked --bin cairnworld -j 4
 ```
 
-The first build compiles CUDA kernels and takes about an hour on this machine, nearly
-all of it one single-threaded file, `gdn.cu` in mistral.rs (measured: every other
-kernel finishes in under a minute). Cargo reuses those artifacts on subsequent builds,
-but each worktree has its own `target`, so a new worktree pays the hour again.
+The first build compiles CUDA kernels and can take tens of minutes. Cargo reuses those
+artifacts in the same worktree. See [New worktree](#new-worktree) for sharing compiled
+kernels across worktrees.
 
 `HF_HOME` above reuses the downloaded model metadata. CUDA headers, compiler,
-ARM64 import libraries, and runtime DLLs must come from the same toolkit.
+import libraries, and runtime DLLs must come from the same toolkit.
 On Windows ARM64, `build.rs` uses `CUDA_PATH` to put ARM64 libraries first for
 the final application link; the binding crate's automatic search still includes
 x64 directories.
@@ -70,23 +94,46 @@ and [mistral.rs paged attention](https://docs.mistralrs.dev/guides/perf/paged-at
 
 ## New worktree
 
-Submodules start empty. Clone them from the main checkout, not GitHub (which
-prompts for credentials):
+Run this from the main checkout. Replace the example branch and directory names
+and choose the commit you want to start from. The submodules use the local clones.
 
 ```sh
-git worktree add -b <branch> ../<dir> <commit> && cd ../<dir>
-main=<path to main checkout>
-export GIT_TERMINAL_PROMPT=0
-git -c protocol.file.allow=always \
-    -c submodule.cairn.url=$main/cairn \
-    -c submodule.third_party/mistral.rs.url=$main/third_party/mistral.rs \
-    submodule update --init
+main_checkout="$(pwd -P)"
+git worktree add -b my-feature ../cairnworld-my-feature HEAD &&
+    cd ../cairnworld-my-feature &&
+    GIT_TERMINAL_PROMPT=0 git -c protocol.file.allow=always \
+        -c "submodule.cairn.url=$main_checkout/cairn" \
+        -c "submodule.third_party/mistral.rs.url=$main_checkout/third_party/mistral.rs" \
+        submodule update --init
 ```
 
-Then build as above, in PowerShell with `CUDAFORGE_HOME` set. nvcc takes an hour for
-one file, `gdn.cu`. To skip it, copy the compiled `gdn-*.o` from an existing
-worktree's `target/debug/build/mistralrs-core-*/out/` into the new worktree's
-matching directory (it appears once the build starts). Untested.
+Set `MISTRALRS_CUDA_BUILD_ROOT` to the same absolute path in each worktree's build
+shell. The first build with this setting populates the shared directory. The
+mistral.rs core, quantization, and paged-attention crates reuse compatible kernel
+objects there. Cargo still builds and links the application in each worktree's
+own `target` directory.
+
+On Linux, use `main_checkout` from the Bash setup above. Clear the Windows host
+compiler flags from `.cargo/config.toml` for the build:
+
+```sh
+export MISTRALRS_CUDA_BUILD_ROOT="$main_checkout/target/cuda-kernels"
+NVCC_PREPEND_FLAGS= cargo build --locked --bin cairnworld
+```
+
+On Windows, set the same path in the Visual Studio Developer PowerShell where
+you run Cargo. Set `CUDAFORGE_HOME` as shown in the Windows build instructions
+above.
+
+```powershell
+$env:MISTRALRS_CUDA_BUILD_ROOT = "C:\src\cairnworld\target\cuda-kernels"
+cargo build --locked --bin cairnworld
+```
+
+Use separate cache directories for different CUDA toolkits or host compilers.
+Finish one build before starting another that writes to the same cache. To
+check reuse, add `-vv` to the build command. A CUDA build script reusing all its
+objects reports `Compiling 0 of N kernels` when it runs.
 
 ## Browser development
 

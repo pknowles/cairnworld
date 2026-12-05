@@ -3,6 +3,8 @@ use std::{env, path::PathBuf};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=build.rs");
+    // The migrations are embedded in the binary at compile time: a new file must trigger a rebuild.
+    println!("cargo:rerun-if-changed=migrations");
     println!("cargo:rerun-if-env-changed=CUDA_PATH");
     if env::var("TARGET")? == "aarch64-pc-windows-msvc"
         && env::var_os("CARGO_FEATURE_SSR").is_some()

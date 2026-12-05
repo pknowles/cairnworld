@@ -62,19 +62,9 @@ there yet". Remove and archive only verified completions.
   definitions are about 59% of a GM request; two optional chat templates are measured, and the
   text form needs its regression understood before use.
 
-## Independent inspector work
+## Waiting on a user decision
 
-- [GM chat graph and continuous history](gm-per-group.md#inspector-implementation-decision-api-review-2026-11-17):
-  implement the full infinitely scrolling graph and cross-chat history view
-  independently of the ordered gameplay work above. The user explicitly
-  prioritized game time over waiting for this view (2026-11-17). It can run in
-  a separately assigned worktree only after the rename plan above is completed,
-  verified and committed, with those commits included before implementation
-  starts. Coordinate shared inspection APIs; all new inspector schema/API/UI
-  uses the canonical chat/source names. It does not require GPU inference. Preserve
-  existing chat browsing until its replacement is verified; do not build an
-  intermediate interface just to discard it. Graph completion does not gate
-  game time, and its pending status must remain visible until verified.
+- [Delete an emptied group's row](group-deletion.md): until the user decides whether groups keep names.
 
 Pending user choices are concrete proposals in
 [design.md / Product decisions](../design.md#product-decisions). They block only

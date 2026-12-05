@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT chat.interaction_group_id IS NOT NULL AS \"gm!: bool\" FROM chat JOIN agent ON agent.id = chat.agent_id WHERE chat.id = ? AND agent.world_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "gm!: bool",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "be981834015338c8cebd5527f078dd84580f29ecc6c74c08241f85dde75960f9"
+}

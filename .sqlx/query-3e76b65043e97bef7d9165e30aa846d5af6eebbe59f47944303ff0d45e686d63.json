@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT (max_uses IS NULL OR uses < max_uses) AS \"has_slots!: bool\", EXISTS (SELECT 1 FROM world_member WHERE world_member.world_id = world_invitation.world_id AND world_member.user_id = ?) AS \"member!: bool\" FROM world_invitation WHERE token = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "has_slots!: bool",
+        "ordinal": 0,
+        "type_info": "Null"
+      },
+      {
+        "name": "member!: bool",
+        "ordinal": 1,
+        "type_info": "Null"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "3e76b65043e97bef7d9165e30aa846d5af6eebbe59f47944303ff0d45e686d63"
+}

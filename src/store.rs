@@ -2,13 +2,23 @@ mod authoring;
 mod character_effect;
 mod character_sheet;
 mod character_time;
+mod chat_history;
 mod content;
 mod editing;
 mod generation;
+#[cfg(test)]
+pub(crate) mod graph_acceptance;
+#[cfg(test)]
+mod graph_fixtures;
+mod graph_layout;
+mod graph_window;
+pub use graph_window::MAX_WINDOW_ROWS;
 mod history;
+mod history_path;
 mod interaction_group;
 mod interruption;
 mod npc_responses;
+mod participants;
 mod prompt;
 mod reply;
 mod review;
@@ -24,7 +34,7 @@ pub use character_time::{
 pub use editing::ObjectChange;
 pub use generation::{FinishedStep, Generation, GenerationStage};
 use history::EntryKind;
-pub use history::{AgentChat, PositionRange, RawCursor};
+pub use history::{AgentChat, PositionRange};
 pub use interaction_group::AcceptedInteractionGroupChanges;
 pub use npc_responses::{Decision, NpcResponseStep, ResponseCollection, with_eagerness};
 pub use prompt::PromptEvidence;
@@ -36,13 +46,20 @@ pub use speech::{Hearing, InvalidHearing, MAX_PREFIX_CHARS, SpeakAction};
 // crate::inspection's doc comment. Re-exported here since this module's
 // queries build and return them.
 pub use crate::inspection::{
-    AgentInfo, ChatNode, ChatSource, ChatTurnInspection, ChatTurnNode, ChatTurnSummary, GameObject,
-    InferenceMessage, InteractionGroupLabel, MessageOrigin, ObjectField, ObjectLink, ObjectType,
-    PromptPart, RawHistoryCursor, RawHistoryEntry, RawHistoryPageResponse, RecordedAction,
-    RecordedInference, RecordedOutcome, WorldObjectCursor, WorldObjects,
+    AgentInfo, ChatTurnInspection, ChatTurnNode, ChatTurnSummary, GameObject, InferenceInspection,
+    InferenceMessage, MessageOrigin, ObjectField, ObjectLink, ObjectType, PromptPart,
+    RawHistoryEntry, RecordedAction, RecordedInference, RecordedOutcome, WorldObjectCursor,
+    WorldObjects,
 };
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use anyhow::{Context, Result, ensure};
 use rand::{Rng, distr::Alphanumeric};
@@ -53,6 +70,7 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
     types::Json,
 };
+use tokio::sync::watch;
 
 use crate::llm::{
     Content, Message, MessageContent, Request, Response, Role, Sampling, ToolCall, ToolDefinition,
@@ -62,6 +80,7 @@ use crate::scenario::{
     Connection as ScenarioConnection, InteractionGroup as ScenarioInteractionGroup, Item, ItemType,
     Location, Notes, Npc, Scenario,
 };
+use cairnworld::world_page::InvitationStatus;
 
 /// The result of `Store::access_for`, the one indexed query every inspection
 /// authorization decision is based on.
@@ -74,7 +93,13 @@ pub struct Access {
 #[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
+    /// Counts the commits that changed game data. The database reports each one itself (see `open`), so
+    /// nothing that writes has to announce it.
+    changes: Arc<watch::Sender<u64>>,
 }
+
+/// The session library's table: a request refreshes its session there, which is not game data.
+const SESSION_TABLE: &str = "tower_sessions";
 
 /// Hash model input without game-side provenance. Preserve the original wire
 /// shape so saved inference hashes still verify when inspection gains metadata.
@@ -333,6 +358,71 @@ impl TestWorld {
 /// When parked NPCs next need the world: never, within a test.
 #[cfg(test)]
 pub(crate) const NPCS_PARKED: i64 = 1_000_000;
+
+/// A new interaction group in the world's first location, with its own chat continuing `sources`
+/// (each a chat and the last position of it that this chat continues). A group always has a character, so
+/// the group has one new NPC named for it. Returns the new chat's ID.
+#[cfg(test)]
+pub(crate) async fn add_test_chat(
+    store: &Store,
+    world_id: i64,
+    name: &str,
+    sources: &[(i64, i64)],
+) -> i64 {
+    add_test_group(
+        store,
+        world_id,
+        name,
+        &[&format!("Member of {name}")],
+        sources,
+    )
+    .await
+    .1
+}
+
+/// `add_test_chat` with the given named characters as the group's members. Returns the group and its chat.
+#[cfg(test)]
+pub(crate) async fn add_test_group(
+    store: &Store,
+    world_id: i64,
+    name: &str,
+    members: &[&str],
+    sources: &[(i64, i64)],
+) -> (i64, i64) {
+    let location_id: i64 =
+        sqlx::query_scalar("SELECT id FROM location WHERE world_id = ? ORDER BY id LIMIT 1")
+            .bind(world_id)
+            .fetch_one(&store.pool())
+            .await
+            .unwrap();
+    let mut transaction = store.pool().begin().await.unwrap();
+    let (interaction_group_id, chat_id) =
+        Store::spawn_interaction_group_chat(&mut transaction, world_id, location_id, name, sources)
+            .await
+            .unwrap();
+    for member in members {
+        Store::insert_npc(
+            &mut transaction,
+            world_id,
+            interaction_group_id,
+            &crate::scenario::Npc {
+                name: member.to_string(),
+                interaction_group: name.to_string(),
+                position: "in the middle of the room".to_string(),
+                description: "A test character.".to_string(),
+                background: String::new(),
+                motive: String::new(),
+                ambition: String::new(),
+                sheet: serde_json::json!({}),
+                notes: Notes::default(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    transaction.commit().await.unwrap();
+    (interaction_group_id, chat_id)
+}
 
 #[derive(Clone, Debug, FromRow, PartialEq)]
 pub struct User {
@@ -1088,7 +1178,6 @@ struct RawMessageRow {
 
 #[derive(Debug, FromRow)]
 struct RawSummaryRow {
-    id: i64,
     covered_ranges: String,
     inference_id: i64,
     content: Option<String>,
@@ -1286,8 +1375,35 @@ impl Store {
             .journal_mode(SqliteJournalMode::Wal);
         #[cfg(test)]
         let options = options.synchronous(sqlx::sqlite::SqliteSynchronous::Off);
+        let changes = Arc::new(watch::channel(0).0);
+        let reported = Arc::clone(&changes);
+        // The pool has one connection, so a reader woken by a change cannot run until the commit that made it
+        // has finished and sees the change.
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
+            .after_connect(move |connection, _| {
+                let reported = Arc::clone(&reported);
+                Box::pin(async move {
+                    // Whether the transaction in progress has changed game data; a rollback forgets it.
+                    let touched = Arc::new(AtomicBool::new(false));
+                    let mut handle = connection.lock_handle().await?;
+                    let on_change = Arc::clone(&touched);
+                    handle.set_update_hook(move |change| {
+                        if change.table != SESSION_TABLE {
+                            on_change.store(true, Ordering::Relaxed);
+                        }
+                    });
+                    let on_rollback = Arc::clone(&touched);
+                    handle.set_rollback_hook(move || on_rollback.store(false, Ordering::Relaxed));
+                    handle.set_commit_hook(move || {
+                        if touched.swap(false, Ordering::Relaxed) {
+                            reported.send_modify(|commits| *commits += 1);
+                        }
+                        true
+                    });
+                    Ok(())
+                })
+            })
             .connect_with(options)
             .await
             .with_context(|| format!("opening SQLite database {}", path.display()))?;
@@ -1295,7 +1411,14 @@ impl Store {
             .run(&pool)
             .await
             .context("running database migrations")?;
-        Ok(Self { pool })
+        Self::backfill_graph_layout(&pool).await?;
+        Ok(Self { pool, changes })
+    }
+
+    /// Changes whenever a commit has changed game data; the value only says that something did. A reader
+    /// that then queries sees the change.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
     }
 
     /// Sessions and game records intentionally share SQLite's durability and
@@ -1391,15 +1514,27 @@ impl Store {
     /// "Live inspection protocol". A single query keeps membership and mode
     /// authoritative from one source rather than caching either half.
     pub async fn access_for(&self, viewer_id: i64, world_id: i64) -> Result<Access> {
+        let mut connection = self
+            .pool
+            .acquire()
+            .await
+            .context("acquiring a connection to check inspection access")?;
+        Self::access_on(&mut connection, viewer_id, world_id).await
+    }
+
+    /// `access_for` on a connection the caller already holds, so a read that checks access and then reads in one
+    /// transaction never asks the one-connection pool for a second connection.
+    pub(super) async fn access_on(
+        connection: &mut SqliteConnection,
+        viewer_id: i64,
+        world_id: i64,
+    ) -> Result<Access> {
         let row = sqlx::query_scalar!(
-            "SELECT world.developer_mode AS \"developer_mode: bool\" FROM world_member \
-             JOIN world ON world.id = world_member.world_id \
-             WHERE world_member.world_id = ? AND world_member.user_id = ? \
-               AND world_member.access = 'active'",
+            "SELECT world.developer_mode AS \"developer_mode: bool\" FROM world_member              JOIN world ON world.id = world_member.world_id              WHERE world_member.world_id = ? AND world_member.user_id = ?                AND world_member.access = 'active'",
             world_id,
             viewer_id,
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(connection)
         .await
         .with_context(|| format!("checking inspection access for user {viewer_id}"))?;
         Ok(match row {
@@ -1420,8 +1555,12 @@ impl Store {
     /// before any data query runs.
     async fn inspecting(&self, viewer_id: i64, world_id: i64) -> Result<()> {
         let access = self.access_for(viewer_id, world_id).await?;
-        // One combined check and one message: a non-member must not learn
-        // whether the world exists or what its developer-mode state is.
+        Self::ensure_inspecting(access, viewer_id, world_id)
+    }
+
+    /// One combined check and one message: a non-member must not learn whether the world exists or what its
+    /// developer-mode state is.
+    fn ensure_inspecting(access: Access, viewer_id: i64, world_id: i64) -> Result<()> {
         ensure!(
             access.active_member && access.developer_mode,
             "user {viewer_id} cannot inspect world {world_id}: not an active member, or developer mode is off"
@@ -1471,6 +1610,31 @@ impl Store {
             world_id,
             max_uses,
             uses: 0,
+        })
+    }
+
+    /// Whether `accept_invitation` would let `user_id` (nobody, when not signed in) in through `token`: a
+    /// player of the world already can whatever the uses left.
+    pub async fn invitation_status(
+        &self,
+        token: &str,
+        user_id: Option<i64>,
+    ) -> Result<InvitationStatus> {
+        let row = sqlx::query!(
+            "SELECT (max_uses IS NULL OR uses < max_uses) AS \"has_slots!: bool\", \
+                    EXISTS (SELECT 1 FROM world_member WHERE world_member.world_id = world_invitation.world_id \
+                            AND world_member.user_id = ?) AS \"member!: bool\" \
+             FROM world_invitation WHERE token = ?",
+            user_id,
+            token,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .context("loading an invitation's status")?;
+        Ok(match row {
+            None => InvitationStatus::Gone,
+            Some(row) if row.has_slots || row.member => InvitationStatus::Open,
+            Some(_) => InvitationStatus::UsedUp,
         })
     }
 
@@ -2277,55 +2441,6 @@ impl Store {
         .await
         .with_context(|| format!("looking up world for interaction group {interaction_group_id}"))?
         .with_context(|| format!("interaction group {interaction_group_id} does not exist"))
-    }
-
-    /// This agent's chat, with its ordered bounded sources (the chats it continues) and, when
-    /// a non-retired interaction group currently uses it as its chat, that interaction group's identity. A plain
-    /// player/NPC/Storyteller agent's has no parents and no interaction group.
-    pub async fn gm_chat_graph(
-        &self,
-        viewer_id: i64,
-        world_id: i64,
-        agent_id: i64,
-    ) -> Result<Vec<ChatNode>> {
-        self.inspecting(viewer_id, world_id).await?;
-        ensure!(
-            self.world_id_for_agent(agent_id).await? == world_id,
-            "agent {agent_id} is not in world {world_id}"
-        );
-        let chat_ids: Vec<i64> = sqlx::query_scalar!(
-            "SELECT id FROM chat WHERE agent_id = ? ORDER BY id",
-            agent_id,
-        )
-        .fetch_all(&self.pool)
-        .await
-        .with_context(|| format!("loading chats for agent {agent_id}"))?;
-        let mut nodes = Vec::with_capacity(chat_ids.len());
-        for chat_id in chat_ids {
-            let sources = sqlx::query_as!(
-                ChatSource,
-                "SELECT source_chat_id AS chat_id, through_position FROM chat_source \
-                 WHERE chat_id = ? ORDER BY ordinal",
-                chat_id,
-            )
-            .fetch_all(&self.pool)
-            .await
-            .with_context(|| format!("loading parents of chat {chat_id}"))?;
-            let head = sqlx::query_as!(
-                InteractionGroupLabel,
-                "SELECT id AS interaction_group_id, name AS interaction_group_name FROM interaction_group WHERE chat_id = ? AND retired_at IS NULL",
-                chat_id,
-            )
-            .fetch_optional(&self.pool)
-            .await
-            .with_context(|| format!("checking current interaction group head for chat {chat_id}"))?;
-            nodes.push(ChatNode {
-                chat_id,
-                sources,
-                head,
-            });
-        }
-        Ok(nodes)
     }
 
     /// Display names for a set of characters, in the order given by the
@@ -5390,6 +5505,7 @@ impl Store {
         Ok(inference_id)
     }
 
+    #[cfg(test)]
     pub async fn world_id_for_agent(&self, agent_id: i64) -> Result<i64> {
         sqlx::query_scalar!("SELECT world_id FROM agent WHERE id = ?", agent_id,)
             .fetch_one(&self.pool)
@@ -6087,10 +6203,14 @@ impl Store {
             }
         }
         nodes.extend(own_nodes);
+        let mut agent_ids: Vec<i64> = nodes.iter().map(|node| node.inference.agent_id).collect();
+        agent_ids.sort_unstable();
+        agent_ids.dedup();
         Ok(ChatTurnInspection {
             trigger,
             caused_by,
             nodes,
+            agents: self.agents_named(world_id, &agent_ids).await?,
         })
     }
 
@@ -6135,7 +6255,7 @@ impl Store {
         viewer_id: i64,
         world_id: i64,
         inference_id: i64,
-    ) -> Result<RecordedInference> {
+    ) -> Result<InferenceInspection> {
         self.inspecting(viewer_id, world_id).await?;
         let in_world: Option<i64> = sqlx::query_scalar!(
             "SELECT 1 FROM inference JOIN agent ON agent.id = inference.agent_id \
@@ -6150,160 +6270,94 @@ impl Store {
             in_world.is_some(),
             "inference {inference_id} is not in world {world_id}"
         );
-        self.reconstruct_inference(inference_id).await
+        let inference = self.reconstruct_inference(inference_id).await?;
+        let agents = self.agents_named(world_id, &[inference.agent_id]).await?;
+        Ok(InferenceInspection { inference, agents })
     }
 
-    /// Every chat agent in a world - player, NPC, interaction group GM (including the GMs an interaction group has
-    /// replaced), Storyteller and Questioner - with its game role, for the inspection
-    /// navigation tree.
+    /// The agent list's chats, as SQL, so a test can ask SQLite for its plan.
+    #[cfg(test)]
+    pub(crate) const AGENT_LIST_CHATS_SQL: &'static str =
+        include_str!("store/agent_list_chats.sql");
+
+    /// The agents the Agents tab lists: every player, NPC, Storyteller and Questioner, with its game role. A game
+    /// master is not listed, because a world has one for every chat of its graph; the graph shows those. Read from
+    /// the chats that belong to no interaction group, so the cost does not grow with the GM chats.
     pub async fn world_agents(&self, viewer_id: i64, world_id: i64) -> Result<Vec<AgentInfo>> {
         self.inspecting(viewer_id, world_id).await?;
-        sqlx::query_as!(
-            AgentInfo,
-            "SELECT agent.id, \
-                    CASE \
-                      WHEN player_character.agent_id IS NOT NULL THEN 'player' \
-                      WHEN npc_agent.agent_id IS NOT NULL THEN 'npc' \
-                      WHEN gm_chat.interaction_group_id IS NOT NULL THEN 'gm' \
-                      WHEN world_role_agent.agent_id IS NOT NULL THEN world_role_agent.role \
-                      ELSE 'unknown' END AS \"role!: String\", \
-                    COALESCE(pc.name, npc.name) AS character_name, \
-                    COALESCE(gm_chat.interaction_group_name, gm_interaction_group.name) AS \"interaction_group_name?: String\" \
-             FROM agent \
-             LEFT JOIN player_character ON player_character.agent_id = agent.id \
-             LEFT JOIN character AS pc ON pc.id = player_character.character_id \
-             LEFT JOIN npc_agent ON npc_agent.agent_id = agent.id \
-             LEFT JOIN character AS npc ON npc.id = npc_agent.character_id \
-             LEFT JOIN chat AS gm_chat ON gm_chat.agent_id = agent.id \
-             LEFT JOIN interaction_group AS gm_interaction_group ON gm_interaction_group.id = gm_chat.interaction_group_id \
-             LEFT JOIN world_role_agent ON world_role_agent.agent_id = agent.id \
-             WHERE agent.world_id = ? ORDER BY agent.id",
+        let chat_ids = sqlx::query_file_scalar!("src/store/agent_list_chats.sql", world_id)
+            .fetch_all(&self.pool)
+            .await
+            .with_context(|| format!("listing the agents of world {world_id}"))?;
+        self.agents_of_chats(world_id, &chat_ids).await
+    }
+
+    /// Every agent in a world, game masters too, for tests that read all of their histories.
+    #[cfg(test)]
+    pub async fn every_agent_in_world(&self, world_id: i64) -> Result<Vec<AgentInfo>> {
+        let chat_ids = sqlx::query_scalar!(
+            "SELECT chat.id FROM chat JOIN agent ON agent.id = chat.agent_id WHERE agent.world_id = ?",
             world_id,
         )
         .fetch_all(&self.pool)
         .await
-        .with_context(|| format!("loading agents for world {world_id}"))
+        .context("listing every chat of a world")?;
+        self.agents_of_chats(world_id, &chat_ids).await
     }
 
-    /// One raw history page for an agent, in true recorded order: every
-    /// history_entry kind - message, summary activation and failed
-    /// inference - resolved and paged directly from the shared traversal, so
-    /// a failure at a page boundary is neither skipped nor
-    /// duplicated (design.md: "summary coverage never determines the
-    /// activation marker's position"; "Message-free histories can therefore
-    /// contain failed inferences"). This is the raw record, not context
-    /// assembly - no summary folding.
-    ///
-    /// Resolve the first page's chat at the browser boundary. The optional
-    /// query parameter exists only because an ordinary agent has one chat
-    /// while a GM history must name one of its interaction group heads; the returned value
-    /// removes that choice from every page reader.
-    pub async fn first_raw_history_cursor(
-        &self,
-        viewer_id: i64,
-        world_id: i64,
-        agent_id: i64,
-        requested_chat_id: Option<i64>,
-    ) -> Result<RawCursor> {
-        let chat = match requested_chat_id {
-            Some(chat_id) => {
-                self.chat_for_viewer(viewer_id, world_id, agent_id, chat_id)
-                    .await?
-            }
-            None => {
-                self.inspecting(viewer_id, world_id).await?;
-                let chat = self.agent_chat(agent_id).await?;
-                ensure!(
-                    chat.world_id() == world_id,
-                    "agent {agent_id} is not in world {world_id}"
-                );
-                chat
-            }
-        };
-        self.first_raw_cursor(chat).await
-    }
-
-    pub async fn raw_history_cursor_at(
-        &self,
-        viewer_id: i64,
-        world_id: i64,
-        agent_id: i64,
-        chat_id: i64,
-        entry_id: i64,
-    ) -> Result<RawCursor> {
-        let chat = self
-            .chat_for_viewer(viewer_id, world_id, agent_id, chat_id)
-            .await?;
-        self.raw_cursor_at(chat, entry_id).await
-    }
-
-    /// Validate a browser-returned raw cursor before it can select a page.
-    pub async fn resume_raw_history_cursor(
-        &self,
-        viewer_id: i64,
-        world_id: i64,
-        agent_id: i64,
-        cursor: RawHistoryCursor,
-    ) -> Result<RawCursor> {
-        let chat = self
-            .chat_for_viewer(viewer_id, world_id, agent_id, cursor.chat_id)
-            .await?;
-        self.resume_raw_cursor(
-            chat,
-            cursor.cut,
-            cursor.next_chat_id,
-            cursor.next_position,
-            cursor.backward,
+    /// The agents with `agent_ids` in the world, as the inspection navigation names them: each agent's one chat is
+    /// found by key.
+    async fn agents_named(&self, world_id: i64, agent_ids: &[i64]) -> Result<Vec<AgentInfo>> {
+        let agent_ids = serde_json::to_string(agent_ids).context("encoding agent ids")?;
+        let chat_ids = sqlx::query_scalar!(
+            "SELECT chat.id FROM json_each(?) AS wanted CROSS JOIN chat ON chat.agent_id = wanted.value",
+            agent_ids,
         )
+        .fetch_all(&self.pool)
         .await
+        .context("finding the chats of agents")?;
+        self.agents_of_chats(world_id, &chat_ids).await
     }
 
-    /// Page a raw history from a cursor whose ownership, immutable cut and
-    /// next key have already been validated.
-    #[cfg(test)]
-    pub async fn agent_raw_history(
+    /// The agents of `chat_ids` in the world, as the inspection navigation names them. Found from the chat ids,
+    /// by key, so the cost depends on how many are asked for and not on the size of the world.
+    pub(super) async fn agents_of_chats(
         &self,
-        viewer_id: i64,
-        cursor: RawCursor,
-        limit: i64,
-    ) -> Result<(Vec<RawHistoryEntry>, Option<RawHistoryCursor>)> {
-        let page = self.raw_history_window(viewer_id, cursor, limit).await?;
-        Ok((page.entries, page.cursor))
-    }
-
-    /// One page of raw history with the cursors to keep scrolling in either
-    /// direction: `cursor` for the entries after it and `earlier` for those
-    /// before it, so a page opened at an entry can still reach the start.
-    pub async fn raw_history_window(
-        &self,
-        viewer_id: i64,
-        cursor: RawCursor,
-        limit: i64,
-    ) -> Result<RawHistoryPageResponse> {
-        self.inspecting(viewer_id, cursor.chat().world_id()).await?;
-        let (page, next) = self.raw_page(cursor, limit).await?;
-        let cursor_at = |next_chat_id, next_position, backward| RawHistoryCursor {
-            chat_id: cursor.chat().chat_id(),
-            cut: cursor.cut(),
-            next_chat_id,
-            next_position,
-            backward,
-        };
-        let earlier = match page.first() {
-            Some(first) if !self.starts_history(cursor, *first).await? => {
-                Some(cursor_at(first.chat_id, first.position, true))
-            }
-            _ => None,
-        };
-        let mut entries = Vec::with_capacity(page.len());
-        for entry in page {
-            entries.push(self.resolve_raw_history_entry(entry).await?);
+        world_id: i64,
+        chat_ids: &[i64],
+    ) -> Result<Vec<AgentInfo>> {
+        if chat_ids.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(RawHistoryPageResponse {
-            entries,
-            cursor: next.map(|(chat_id, position)| cursor_at(chat_id, position, false)),
-            earlier,
-        })
+        let chat_ids = serde_json::to_string(chat_ids).context("encoding chat ids")?;
+        // CROSS JOIN keeps the order written: the ids, then each chat and its agent by key.
+        sqlx::query_as!(
+            AgentInfo,
+            "SELECT agent.id, agent_chat.id AS chat_id, \
+                    CASE \
+                      WHEN player_character.agent_id IS NOT NULL THEN 'player' \
+                      WHEN npc_agent.agent_id IS NOT NULL THEN 'npc' \
+                      WHEN agent_chat.interaction_group_id IS NOT NULL THEN 'gm' \
+                      WHEN world_role_agent.agent_id IS NOT NULL THEN world_role_agent.role \
+                      ELSE 'unknown' END AS \"role!: String\", \
+                    COALESCE(pc.name, npc.name) AS character_name, \
+                    COALESCE(agent_chat.interaction_group_name, chat_group.name) AS \"interaction_group_name?: String\" \
+             FROM json_each(?2) AS wanted \
+             CROSS JOIN chat AS agent_chat ON agent_chat.id = wanted.value \
+             CROSS JOIN agent ON agent.id = agent_chat.agent_id AND agent.world_id = ?1 \
+             LEFT JOIN player_character ON player_character.agent_id = agent.id \
+             LEFT JOIN character AS pc ON pc.id = player_character.character_id \
+             LEFT JOIN npc_agent ON npc_agent.agent_id = agent.id \
+             LEFT JOIN character AS npc ON npc.id = npc_agent.character_id \
+             LEFT JOIN interaction_group AS chat_group ON chat_group.id = agent_chat.interaction_group_id \
+             LEFT JOIN world_role_agent ON world_role_agent.agent_id = agent.id \
+             ORDER BY agent.id",
+            world_id,
+            chat_ids,
+        )
+        .fetch_all(&self.pool)
+        .await
+        .with_context(|| format!("loading agents for world {world_id}"))
     }
 
     async fn resolve_raw_history_entry(
@@ -6352,7 +6406,7 @@ impl Store {
     async fn raw_summary_entry(&self, entry: history::HistoryEntry) -> Result<RawHistoryEntry> {
         let row: RawSummaryRow = sqlx::query_as!(
             RawSummaryRow,
-            "SELECT summary.id, summary.covered_ranges, summary.inference_id, summary.reason, summary.retained_messages, \
+            "SELECT summary.covered_ranges, summary.inference_id, summary.reason, summary.retained_messages, \
                     (SELECT agent_turn.cause_inference_id FROM inference \
                      JOIN agent_turn ON agent_turn.id = inference.agent_turn_id \
                      WHERE inference.id = summary.inference_id) AS cause_inference_id, \
@@ -6364,13 +6418,13 @@ impl Store {
         .await
         .with_context(|| format!("loading raw history summary {}", entry.id))?;
         Ok(RawHistoryEntry::Summary {
-            id: row.id,
+            id: entry.id,
             covered_ranges: serde_json::from_str(&row.covered_ranges)
                 .context("decoding raw history summary covered ranges")?,
             inference_id: row.inference_id,
             text: row
                 .content
-                .with_context(|| format!("summary {} has no text content", row.id))?,
+                .with_context(|| format!("summary entry {} has no text content", entry.id))?,
             reason: row.reason,
             retained_messages: row.retained_messages,
             cause_inference_id: row.cause_inference_id,
@@ -6777,8 +6831,8 @@ pub(crate) async fn record_tool_batch_for_test(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::interaction_group::WorldInteractionGroup;
+pub(crate) mod tests {
+    use super::interaction_group::{Continuations, WorldInteractionGroup};
     use super::*;
     use crate::llm::{Content, ToolCall};
     use crate::tools;
@@ -6815,7 +6869,7 @@ mod tests {
         Ok(inference_id)
     }
 
-    async fn complete_summary(
+    pub(crate) async fn complete_summary(
         store: &Store,
         agent_id: i64,
         prompt_parts: &[PromptPart],
@@ -7832,16 +7886,31 @@ mod tests {
         let first = call(outside, inside, everyone_outside).await;
         let second = call(inside, outside, vec![toma]).await;
         let mut transaction = store.pool.begin().await.unwrap();
+        let mut continuations = Continuations::default();
         // Everyone outside goes in, which empties the interaction group outside; then Toma comes out to it.
         let (interaction_group, target, split) = first;
-        Store::apply_split(&mut transaction, interaction_group, target, split, 60)
-            .await
-            .unwrap();
+        Store::apply_split(
+            &mut transaction,
+            interaction_group,
+            target,
+            split,
+            60,
+            &mut continuations,
+        )
+        .await
+        .unwrap();
         let (interaction_group, target, split) = second;
-        Store::apply_split(&mut transaction, interaction_group, target, split, 60)
-            .await
-            .unwrap();
-        Store::retire_empty_interaction_groups(&mut transaction, installed.world_id)
+        Store::apply_split(
+            &mut transaction,
+            interaction_group,
+            target,
+            split,
+            60,
+            &mut continuations,
+        )
+        .await
+        .unwrap();
+        Store::finish_membership_changes(&mut transaction, installed.world_id, continuations)
             .await
             .unwrap();
         transaction.commit().await.unwrap();
@@ -7903,6 +7972,7 @@ mod tests {
                 continue_with_character_id: None,
             },
             60,
+            &mut Continuations::default(),
         )
         .await
         .unwrap();
@@ -7971,6 +8041,117 @@ mod tests {
         assert_eq!(
             store.export_scenario(installed.world_id).await.unwrap(),
             scenario
+        );
+    }
+
+    /// Open pages read what is new when this changes, so it must change for every commit of game data, once
+    /// for a transaction, and for nothing else.
+    #[tokio::test]
+    async fn the_database_reports_each_commit_of_game_data_and_nothing_else() {
+        let db = TestDatabase::new("changes");
+        let store = Store::open(db.path()).await.unwrap();
+        let changes = store.changes();
+        let commits = || *changes.borrow();
+        let start = commits();
+
+        store.create_world("alone").await.unwrap();
+        assert_eq!(commits(), start + 1, "a write on its own is a commit");
+
+        let mut transaction = store.pool().begin().await.unwrap();
+        for name in ["one", "two"] {
+            sqlx::query("INSERT INTO world (name) VALUES (?)")
+                .bind(name)
+                .execute(&mut *transaction)
+                .await
+                .unwrap();
+        }
+        transaction.commit().await.unwrap();
+        assert_eq!(commits(), start + 2, "a transaction is one commit");
+
+        let mut transaction = store.pool().begin().await.unwrap();
+        sqlx::query("INSERT INTO world (name) VALUES ('undone')")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        transaction.rollback().await.unwrap();
+        assert_eq!(
+            commits(),
+            start + 2,
+            "a write that is rolled back is not reported"
+        );
+
+        // The session library's table is not game data, and what a rollback undid leaves nothing behind
+        // that makes the next, unrelated commit report.
+        sqlx::query("CREATE TABLE tower_sessions (id TEXT PRIMARY KEY, data BLOB)")
+            .execute(&store.pool())
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO tower_sessions (id, data) VALUES ('s', x'00')")
+            .execute(&store.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE tower_sessions SET data = x'01'")
+            .execute(&store.pool())
+            .await
+            .unwrap();
+        assert_eq!(commits(), start + 2, "a session write is not a change");
+    }
+
+    #[tokio::test]
+    async fn an_invitation_page_is_told_whether_its_link_still_works_for_the_viewer() {
+        let db = database();
+        let store = Store::open(db.path()).await.unwrap();
+        let owner = store
+            .find_or_create_user("owner@example.test", "Owner")
+            .await
+            .unwrap();
+        let invited = store
+            .find_or_create_user("invited@example.test", "Invited")
+            .await
+            .unwrap();
+        let outsider = store
+            .find_or_create_user("outsider@example.test", "Outsider")
+            .await
+            .unwrap();
+        let world = store
+            .install_scenario(&owner, &test_scenario("invited world"))
+            .await
+            .unwrap();
+        let invite = store
+            .create_invitation(owner.id, world.world_id, Some(1))
+            .await
+            .unwrap();
+        let status = |user: Option<i64>| store.invitation_status(&invite.token, user);
+        assert_eq!(status(None).await.unwrap(), InvitationStatus::Open);
+        assert_eq!(
+            status(Some(outsider.id)).await.unwrap(),
+            InvitationStatus::Open
+        );
+        store
+            .accept_invitation(&invited, &invite.token)
+            .await
+            .unwrap();
+        assert_eq!(status(None).await.unwrap(), InvitationStatus::UsedUp);
+        assert_eq!(
+            status(Some(outsider.id)).await.unwrap(),
+            InvitationStatus::UsedUp
+        );
+        assert_eq!(
+            status(Some(invited.id)).await.unwrap(),
+            InvitationStatus::Open,
+            "a player of the world can come back through a link with no uses left"
+        );
+        store
+            .revoke_invitation(owner.id, world.world_id, &invite.token)
+            .await
+            .unwrap();
+        assert_eq!(
+            status(Some(invited.id)).await.unwrap(),
+            InvitationStatus::Gone
+        );
+        assert_eq!(
+            store.invitation_status("never-made", None).await.unwrap(),
+            InvitationStatus::Gone
         );
     }
 
@@ -10129,53 +10310,11 @@ mod tests {
         );
     }
 
-    /// A plain player agent's chat graph is its one chat, no sources, no
-    /// interaction group head - the trivial case every non-GM agent must keep rendering
-    /// as today's single linear view.
-    #[tokio::test]
-    async fn gm_chat_graph_is_one_parentless_headless_chat_for_a_plain_agent() {
-        let db = database();
-        let store = Store::open(db.path()).await.unwrap();
-        let owner = store
-            .find_or_create_user("warden@example.test", "Warden")
-            .await
-            .unwrap();
-        let installed = store
-            .install_scenario(&owner, &test_scenario("plain agent chat graph"))
-            .await
-            .unwrap();
-        let world_id = installed.world_id;
-        let player_agent_id = installed.member.agent_id;
-        store
-            .set_developer_mode(owner.id, world_id, true)
-            .await
-            .unwrap();
-
-        let nodes = store
-            .gm_chat_graph(owner.id, world_id, player_agent_id)
-            .await
-            .unwrap();
-
-        assert_eq!(
-            nodes.len(),
-            1,
-            "a plain agent has exactly one chat: {nodes:?}"
-        );
-        assert!(
-            nodes[0].sources.is_empty(),
-            "a plain agent's chat has no parents: {nodes:?}"
-        );
-        assert!(
-            nodes[0].head.is_none(),
-            "a plain agent's head is its own agent_history row, not a group: {nodes:?}"
-        );
-    }
-
     /// After a split, each resulting interaction group has a new GM agent whose one chat continues the
     /// closed source chat from its exact cut (an interaction group's chats form its history, one per GM
     /// agent), while the source GM's chat is closed: no current interaction group, no parents.
     #[tokio::test]
-    async fn gm_chat_graph_shows_a_split_as_a_closed_source_and_two_new_gms() {
+    async fn chat_graph_shows_a_split_as_a_closed_source_and_two_new_gms() {
         let TestWorld {
             db: _db,
             store,
@@ -10275,18 +10414,36 @@ mod tests {
         .unwrap();
         assert_eq!(answered, Some(executions[0]));
 
-        let source_nodes = store
-            .gm_chat_graph(owner.id, installed.world_id, gm_history.agent_id())
+        let graph = store
+            .chat_graph_window(
+                owner.id,
+                installed.world_id,
+                crate::inspection::ChatGraphWindowRequest::Latest,
+                50,
+            )
             .await
             .unwrap();
-        assert_eq!(
-            source_nodes.len(),
-            1,
-            "one chat per GM agent: {source_nodes:?}"
-        );
+        let chat = |chat_id: i64| {
+            graph
+                .chats
+                .iter()
+                .find(|chat| chat.chat_id == chat_id)
+                .unwrap_or_else(|| panic!("chat {chat_id} is in the graph: {graph:?}"))
+        };
+        let continues = |chat_id: i64, source_chat_id: i64| {
+            graph
+                .edges
+                .iter()
+                .any(|edge| edge.chat_id == chat_id && edge.source_chat_id == source_chat_id)
+        };
+        let source = chat(gm_history.chat_id());
         assert!(
-            source_nodes[0].sources.is_empty() && source_nodes[0].head.is_none(),
-            "the closed source chat continues nothing and is no group's current chat: {source_nodes:?}"
+            !source.current
+                && graph
+                    .edges
+                    .iter()
+                    .all(|edge| edge.chat_id != source.chat_id),
+            "the closed source chat continues nothing and is no group's current chat: {source:?}"
         );
 
         for character_id in [installed.member.character_id, toma_id] {
@@ -10303,23 +10460,26 @@ mod tests {
                 gm_history.agent_id(),
                 "an group whose characters changed has a new GM agent"
             );
-            let nodes = store
-                .gm_chat_graph(owner.id, installed.world_id, gm.agent_id())
-                .await
-                .unwrap();
-            assert_eq!(nodes.len(), 1, "one chat per GM agent: {nodes:?}");
+            let new_chat = chat(gm.chat_id());
+            assert!(
+                continues(gm.chat_id(), gm_history.chat_id()),
+                "each resulting chat has an edge from the source"
+            );
+            let cut: i64 = sqlx::query_scalar(
+                "SELECT through_position FROM chat_source WHERE chat_id = ? AND source_chat_id = ?",
+            )
+            .bind(gm.chat_id())
+            .bind(gm_history.chat_id())
+            .fetch_one(&store.pool())
+            .await
+            .unwrap();
             assert_eq!(
-                nodes[0].sources,
-                vec![ChatSource {
-                    chat_id: gm_history.chat_id(),
-                    through_position: source_through_position
-                }],
+                cut, source_through_position,
                 "each resulting chat continues the exact source cut"
             );
-            assert_eq!(
-                nodes[0].head.as_ref().map(|head| head.interaction_group_id),
-                Some(interaction_group_id),
-                "the new chat is its group's current chat"
+            assert!(
+                new_chat.current && new_chat.interaction_group_id == interaction_group_id,
+                "the new chat is its group's current chat: {new_chat:?}"
             );
         }
     }
@@ -10441,13 +10601,19 @@ mod tests {
             .unwrap_err();
         assert!(format!("{error:#}").contains("references summary"));
 
-        let chat = store.agent_chat(agent).await.unwrap();
-        let cursor = store.first_raw_cursor(chat).await.unwrap();
-        let (entries, _) = store.raw_page(cursor, 100).await.unwrap();
-        let summary_entry = entries
-            .into_iter()
-            .find(|entry| entry.kind == EntryKind::Summary)
-            .unwrap();
+        let (summary_entry_id, summary_position): (i64, i64) = sqlx::query_as(
+            "SELECT id, position FROM history_entry WHERE chat_id = ? AND kind = 'summary'",
+        )
+        .bind(chat_id)
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+        let summary_entry = history::HistoryEntry {
+            id: summary_entry_id,
+            chat_id,
+            position: summary_position,
+            kind: EntryKind::Summary,
+        };
         // A missing JSON field is SQL NULL, not an empty conversation summary.
         sqlx::query(
             "UPDATE recorded_content SET body = json_remove(body, '$.content.value') \
@@ -10684,21 +10850,14 @@ mod tests {
             .await
             .unwrap_err();
         assert!(format!("{inference_error:#}").contains("is not in world"));
-        let agent_error = store
-            .first_raw_history_cursor(owner.id, world_id, other_agent, None)
-            .await
-            .unwrap_err();
-        assert!(format!("{agent_error:#}").contains("is not in world"));
-
-        let local_agent = store.create_agent(world_id).await.unwrap();
         let foreign_chat = store.agent_chat(other_agent).await.unwrap().chat_id();
         let chat_error = store
-            .chat_for_viewer(owner.id, world_id, local_agent, foreign_chat)
+            .open_history(owner.id, world_id, foreign_chat, None, 10)
             .await
             .unwrap_err();
         assert!(
-            format!("{chat_error:#}").contains("does not belong to agent"),
-            "a browser cannot select another agent's chat: {chat_error:#}"
+            format!("{chat_error:#}").contains("is not in world"),
+            "a browser cannot open a chat of another world: {chat_error:#}"
         );
     }
 
@@ -10921,18 +11080,10 @@ mod tests {
             .await
             .unwrap();
 
-        let (page, cursor) = store
-            .agent_raw_history(
-                owner.id,
-                store
-                    .first_raw_history_cursor(owner.id, world_id, agent, None)
-                    .await
-                    .unwrap(),
-                50,
-            )
+        let page = store
+            .chat_entries(owner.id, world_id, chat_id, 50)
             .await
             .unwrap();
-        assert_eq!(cursor, None, "a full page has nothing left to fetch");
         // Every raw message is present - compaction does not remove them.
         let messages: Vec<i64> = page
             .iter()
@@ -10942,6 +11093,23 @@ mod tests {
             })
             .collect();
         assert_eq!(messages.len(), 4, "raw history keeps every message");
+        // A summary's id names its place in the chat, as a message's does, so a history can open at it.
+        let summary_id = page
+            .iter()
+            .find_map(|entry| match entry {
+                RawHistoryEntry::Summary { id, .. } => Some(*id),
+                _ => None,
+            })
+            .expect("the chat has a summary");
+        let at_summary = store
+            .linear_window(owner.id, world_id, chat_id, Some(summary_id), 50)
+            .await
+            .unwrap();
+        assert!(
+            matches!(at_summary.rows[0], RawHistoryEntry::Summary { .. }),
+            "a history opened at a summary's id starts at the summary: {:?}",
+            at_summary.rows[0]
+        );
         assert!(
             page.iter().any(|entry| matches!(
                 entry,
@@ -10954,98 +11122,49 @@ mod tests {
             page.iter().any(|entry| matches!(entry, RawHistoryEntry::Inference { error: Some(error), .. } if error == "model exploded")),
             "the failed inference appears inline"
         );
-        // Cursor paging returns the same total set in slices, with nothing
-        // skipped or duplicated across a boundary that lands exactly on a
-        // failure/summary entry, and the cursor round-trips.
-        let (first_two, mid_cursor) = store
-            .agent_raw_history(
-                owner.id,
+        // Small pages return the same entries in the same order, with nothing skipped or duplicated
+        // across a boundary that lands exactly on a failure or summary entry.
+        for size in [1, 2] {
+            assert_eq!(
                 store
-                    .first_raw_history_cursor(owner.id, world_id, agent, None)
+                    .chat_entries(owner.id, world_id, chat_id, size)
                     .await
                     .unwrap(),
-                2,
-            )
-            .await
-            .unwrap();
-        assert_eq!(first_two.len(), 2);
-        let mid_cursor = mid_cursor.expect("more entries remain after the first two");
-        let mut paged = first_two;
-        let mut cursor = Some(mid_cursor);
-        loop {
-            let (page, next) = store
-                .agent_raw_history(
-                    owner.id,
-                    store
-                        .resume_raw_history_cursor(owner.id, world_id, agent, cursor.unwrap())
-                        .await
-                        .unwrap(),
-                    2,
-                )
-                .await
-                .unwrap();
-            if page.is_empty() {
-                break;
-            }
-            paged.extend(page);
-            cursor = next;
-            if cursor.is_none() {
-                break;
-            }
+                page,
+                "pages of {size} entries see exactly the entries of one page, in the same order"
+            );
         }
-        let (whole, _) = store
-            .agent_raw_history(
-                owner.id,
-                store
-                    .first_raw_history_cursor(owner.id, world_id, agent, None)
-                    .await
-                    .unwrap(),
-                50,
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            paged, whole,
-            "paging through the cursor must see the exact same entries, in the same order, as one page"
-        );
 
-        // A page opened at an entry still reaches everything before it.
+        // A window opened at an entry still reaches everything before it.
         let window = store
-            .raw_history_window(
-                owner.id,
-                store
-                    .raw_history_cursor_at(owner.id, world_id, agent, chat_id, messages[2])
-                    .await
-                    .unwrap(),
-                2,
-            )
+            .linear_window(owner.id, world_id, chat_id, Some(messages[2]), 2)
             .await
             .unwrap();
         assert!(
-            matches!(window.entries[0], RawHistoryEntry::Message { id, .. } if id == messages[2]),
+            window.later.is_some(),
+            "the window has entries after its page"
+        );
+        let mut scrolled = window.rows;
+        assert!(
+            matches!(scrolled[0], RawHistoryEntry::Message { id, .. } if id == messages[2]),
             "the page starts at the requested entry"
         );
-        let mut scrolled = window.entries;
         let mut earlier = window.earlier;
         while let Some(cursor) = earlier {
-            let page = store
-                .raw_history_window(
-                    owner.id,
-                    store
-                        .resume_raw_history_cursor(owner.id, world_id, agent, cursor)
-                        .await
-                        .unwrap(),
-                    2,
-                )
+            let before = store
+                .linear_continue(owner.id, world_id, cursor, 2)
                 .await
                 .unwrap();
-            assert_eq!(page.cursor, None, "an earlier page has no later cursor");
-            scrolled.splice(0..0, page.entries);
-            earlier = page.earlier;
+            assert!(
+                before.later.is_none(),
+                "an earlier page has no later cursor"
+            );
+            scrolled.splice(0..0, before.rows);
+            earlier = before.earlier;
         }
         assert_eq!(
             scrolled,
-            whole[..scrolled.len()],
+            page[..scrolled.len()],
             "scrolling up from an entry reaches the start with nothing missing"
         );
     }
@@ -11073,89 +11192,37 @@ mod tests {
                 .unwrap();
         }
 
-        let (quiet_page, quiet_cursor) = store
-            .agent_raw_history(
+        let quiet_page = store
+            .chat_entries(
                 owner.id,
-                store
-                    .first_raw_history_cursor(owner.id, world_id, quiet, None)
-                    .await
-                    .unwrap(),
+                world_id,
+                store.agent_chat(quiet).await.unwrap().chat_id(),
                 50,
             )
             .await
             .unwrap();
         assert_eq!(quiet_page.len(), 1, "the quiet agent has exactly one entry");
-        assert_eq!(quiet_cursor, None);
 
-        let (busy_first, busy_cursor) = store
-            .agent_raw_history(
+        let busy_page = store
+            .chat_entries(
                 owner.id,
-                store
-                    .first_raw_history_cursor(owner.id, world_id, busy, None)
-                    .await
-                    .unwrap(),
+                world_id,
+                store.agent_chat(busy).await.unwrap().chat_id(),
                 4,
             )
             .await
             .unwrap();
-        assert_eq!(busy_first.len(), 4);
-        let busy_cursor = busy_cursor.expect("more of the busy agent's history remains");
-        let (busy_rest, busy_cursor) = store
-            .agent_raw_history(
-                owner.id,
-                store
-                    .resume_raw_history_cursor(owner.id, world_id, busy, busy_cursor)
-                    .await
-                    .unwrap(),
-                50,
-            )
-            .await
-            .unwrap();
-        assert_eq!(busy_first.len() + busy_rest.len(), 9);
         assert_eq!(
-            busy_cursor, None,
-            "the busy agent's page must end on its own count, unaffected by the quiet agent"
+            busy_page.len(),
+            9,
+            "the busy agent's pages must end on its own count, unaffected by the quiet agent"
         );
         assert!(
-            busy_first.iter().chain(busy_rest.iter()).all(
+            busy_page.iter().all(
                 |entry| matches!(entry, RawHistoryEntry::Message { content, .. }
                     if matches!(content, MessageContent::Text(text) if text != "only message"))
             ),
-            "the busy agent's page must never contain the quiet agent's entry"
-        );
-    }
-
-    /// design.md's paging contract: an unknown cursor position is an error,
-    /// never silently treated as end-of-history (the previous
-    /// `unwrap_or(all_entries.len())` behavior this replaced).
-    #[tokio::test]
-    async fn agent_raw_history_rejects_a_cursor_position_outside_the_reach() {
-        let (store, _db, world_id, owner, _player) = inspectable_world().await;
-        store
-            .set_developer_mode(owner.id, world_id, true)
-            .await
-            .unwrap();
-        let agent = store.create_agent(world_id).await.unwrap();
-        store
-            .append_message(agent, &Message::text(Role::User, "only message"))
-            .await
-            .unwrap();
-        let chat_id = store.agent_chat(agent).await.unwrap().chat_id();
-        // A position well past this agent's one real entry, on its real chat.
-        let bogus_cursor = RawHistoryCursor {
-            chat_id,
-            cut: 0,
-            next_chat_id: chat_id,
-            next_position: 999,
-            backward: false,
-        };
-        let error = store
-            .resume_raw_history_cursor(owner.id, world_id, agent, bogus_cursor)
-            .await
-            .unwrap_err();
-        assert!(
-            format!("{error:#}").contains("outside this history"),
-            "{error:#}"
+            "the busy agent's pages must never contain the quiet agent's entry"
         );
     }
 
@@ -11290,7 +11357,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn world_agents_lists_every_chat_agent_with_its_role() {
+    async fn world_agents_lists_the_agents_that_are_not_game_masters_with_their_role() {
         let (store, _db, world_id, owner, _player) = inspectable_world().await;
         store
             .set_developer_mode(owner.id, world_id, true)
@@ -11302,14 +11369,28 @@ mod tests {
             "the owner's player agent is listed"
         );
         assert!(
-            agents
-                .iter()
-                .any(|agent| agent.role == "gm" && agent.interaction_group_name.is_some()),
-            "the group's GM agent is listed with its group's name"
+            agents.iter().all(|agent| agent.role != "gm"),
+            "a game master is shown by the graph, not listed"
         );
         assert!(
             agents.iter().all(|agent| agent.role != "unknown"),
             "every agent resolves to a known game role"
+        );
+        // The graph's chats have agents that are looked up by chat, and named as game masters.
+        let gm_chats: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM chat WHERE interaction_group_id IS NOT NULL ORDER BY id",
+        )
+        .fetch_all(&store.pool)
+        .await
+        .unwrap();
+        assert!(!gm_chats.is_empty(), "the world has a group's GM chat");
+        let named = store.agents_of_chats(world_id, &gm_chats).await.unwrap();
+        assert_eq!(named.len(), gm_chats.len());
+        assert!(
+            named
+                .iter()
+                .all(|agent| agent.role == "gm" && agent.interaction_group_name.is_some()),
+            "a GM chat's agent is named with its group"
         );
     }
 

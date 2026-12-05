@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO graph_edge (chat_id, ordinal, rail) SELECT value ->> 0, value ->> 1, value ->> 2 FROM json_each(?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "c8bd834eab79b78d16edb4de3cb4bb9177752443ad3f8c74f1eab44e36ef5ef7"
+}

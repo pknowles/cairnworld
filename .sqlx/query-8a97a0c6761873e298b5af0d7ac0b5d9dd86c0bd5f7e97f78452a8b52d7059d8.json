@@ -1,10 +1,10 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id FROM chat WHERE agent_id = ? ORDER BY id",
+  "query": "SELECT COALESCE(MAX(row_no) + 1, 0) AS \"row_no!: i64\" FROM graph_node WHERE world_id = ?",
   "describe": {
     "columns": [
       {
-        "name": "id",
+        "name": "row_no!: i64",
         "ordinal": 0,
         "type_info": "Integer"
       }
@@ -16,5 +16,5 @@
       false
     ]
   },
-  "hash": "8191477f04688d825d48cdd899bd30f9b30d289a05c1dda6c15376a6a248e0b2"
+  "hash": "8a97a0c6761873e298b5af0d7ac0b5d9dd86c0bd5f7e97f78452a8b52d7059d8"
 }

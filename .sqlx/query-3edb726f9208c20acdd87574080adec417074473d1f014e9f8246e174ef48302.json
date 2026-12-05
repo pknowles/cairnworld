@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT (SELECT COALESCE(MAX(id), 0) FROM chat) AS \"upper_chat_id!: i64\", (SELECT COALESCE(MAX(id), 0) FROM history_entry) AS \"upper_entry_id!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "upper_chat_id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "upper_entry_id!: i64",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "3edb726f9208c20acdd87574080adec417074473d1f014e9f8246e174ef48302"
+}
