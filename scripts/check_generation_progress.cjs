@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { createServer } = require("node:http");
-const { fixture, forward, forwardWebSocket, checkBrowser } = require("./browser_check.cjs");
+const { fixture, forward, forwardWebSockets, checkBrowser } = require("./browser_check.cjs");
 
 // A world that is being made shows its phase, inferences and objects to a
 // member who has Developer Mode off, and the page keeps that element current
@@ -8,7 +8,7 @@ const { fixture, forward, forwardWebSocket, checkBrowser } = require("./browser_
 const server = createServer((request, response) => {
   forward(request, response).catch(error => server.emit("error", error));
 });
-server.on("upgrade", forwardWebSocket(server, `/world/${fixture.making_world_id}/progress/ws`));
+server.on("upgrade", forwardWebSockets(server, `/world/${fixture.making_world_id}/progress/ws`, `/world/${fixture.making_world_id}/changes/ws`, `/world/${fixture.making_world_id}/inspect/events`));
 
 checkBrowser(server, async (tab, port) => {
   await tab.goto(`http://127.0.0.1:${port}/world/${fixture.making_world_id}`);

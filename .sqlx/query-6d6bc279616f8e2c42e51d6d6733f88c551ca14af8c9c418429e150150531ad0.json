@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT position FROM history_entry WHERE id = ? AND chat_id = ? AND position <= ?",
+  "query": "SELECT position FROM history_entry WHERE id = ? AND chat_id = ? AND id <= ?",
   "describe": {
     "columns": [
       {
@@ -16,5 +16,5 @@
       false
     ]
   },
-  "hash": "bfff5b1a05458a7ab907d649a690d76c23308b6f698b1133c8991629752a8a9b"
+  "hash": "6d6bc279616f8e2c42e51d6d6733f88c551ca14af8c9c418429e150150531ad0"
 }

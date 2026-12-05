@@ -9,6 +9,9 @@ const entries = Array.from({ length: 24 }, (_, index) => ({
 }));
 let messages = 0;
 let connections = 0;
+// Settles when the page opens its second connection, which the server announces; the page failing is reported by checkBrowser.
+let secondConnectionOpened;
+const secondConnection = new Promise((resolve) => (secondConnectionOpened = resolve));
 let disconnections = 0;
 let releaseOpening;
 let releaseReply;
@@ -55,6 +58,7 @@ server.on("upgrade", (request, socket, head) => {
 
 sockets.on("connection", (socket) => {
   connections += 1;
+  if (connections === 2) secondConnectionOpened();
   if (connections === 1) {
     socket.send(JSON.stringify({ type: "activity", activity: "preparing_opening" }));
     openingReady.then(() => {
@@ -149,15 +153,7 @@ checkBrowser(server, async (tab, port) => {
     // The reloaded page's SSR history can satisfy ready()'s text/enabled
     // check before the new WebSocket finishes connecting; wait for the
     // connection itself so this assertion is not a timing race.
-    await new Promise((resolve, reject) => {
-      const deadline = Date.now() + 5000;
-      const poll = () => {
-        if (connections === 2) return resolve();
-        if (Date.now() > deadline) return reject(new Error(`expected a second WebSocket connection, saw ${connections}`));
-        setTimeout(poll, 20);
-      };
-      poll();
-    });
+    await secondConnection;
     await ready(tab, "I listen.");
     assert.equal(connections, 2);
     assert.ok(disconnections >= 1, "page reload did not close the prior WebSocket");

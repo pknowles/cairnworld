@@ -1,15 +1,15 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT source_chat_id AS chat_id, through_position FROM chat_source WHERE chat_id = ? ORDER BY ordinal",
+  "query": "SELECT column_no AS \"column_no!: i64\", last_row AS \"last_row!: i64\" FROM graph_column WHERE world_id = ?",
   "describe": {
     "columns": [
       {
-        "name": "chat_id",
+        "name": "column_no!: i64",
         "ordinal": 0,
         "type_info": "Integer"
       },
       {
-        "name": "through_position",
+        "name": "last_row!: i64",
         "ordinal": 1,
         "type_info": "Integer"
       }
@@ -22,5 +22,5 @@
       false
     ]
   },
-  "hash": "1aef571b2fd17fc978251ce3ac011319bbf3c8bdbad552fbb46fd3ebf0f6ee41"
+  "hash": "c405dbff6615bdcd0f3c93cd4b6475bfcc636e4b18224c73d8cf356c6da83ed1"
 }

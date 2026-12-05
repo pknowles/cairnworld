@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT chat.id FROM chat JOIN agent ON agent.id = chat.agent_id WHERE agent.world_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f45ee2b84056344a6104cf5baf875c1a020c2af50048aa7f99d90438c77d0478"
+}

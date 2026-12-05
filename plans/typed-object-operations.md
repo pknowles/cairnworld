@@ -47,7 +47,7 @@ Follow [AGENTS.md's checklist](../AGENTS.md#post-feature-and-pre-commit-checklis
 - `insert` (shared by scenario installation and the Storyteller's tools), `create` (the stage, name
   and reference checks, then `insert`), `update`, `delete`, `describe` and `export`, as one `impl`.
 
-Interaction interaction groups have describe, review, existence and name operations, and no create, update
+Interaction groups have describe, review, existence and name operations, and no create, update
 or delete through these tools (design.md's Storyteller tools: no DeleteGroup tool; a set goes with
 its last character).
 

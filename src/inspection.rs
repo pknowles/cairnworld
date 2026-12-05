@@ -280,6 +280,8 @@ pub enum DevEvent {
         chat_turn_id: Option<i64>,
         inference_id: Option<i64>,
     },
+    /// Game data changed somewhere: a view asks for what it shows that is new. It names no world, chat or table.
+    DataChanged,
     ResyncRequired {
         skipped: u64,
     },
@@ -380,6 +382,15 @@ pub struct ChatTurnInspection {
     pub trigger: String,
     pub caused_by: Vec<i64>,
     pub nodes: Vec<ChatTurnNode>,
+    /// The agents of the chats the nodes' inferences ran in, for naming them.
+    pub agents: Vec<AgentInfo>,
+}
+
+/// One inference as Developer Mode shows it: the stored record, and the agent that ran it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct InferenceInspection {
+    pub inference: RecordedInference,
+    pub agents: Vec<AgentInfo>,
 }
 
 /// One inference in a chat turn tree, with the entries it produced. The tree
@@ -396,6 +407,8 @@ pub struct ChatTurnNode {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct AgentInfo {
     pub id: i64,
+    /// The agent's one chat, which opens its history.
+    pub chat_id: i64,
     pub role: String,
     pub character_name: Option<String>,
     /// The interaction group a GM agent is or was the GM of, as named when its chat closed.
@@ -421,6 +434,7 @@ pub enum RawHistoryEntry {
         output_rejected: bool,
     },
     Summary {
+        /// The history entry, as a message's `id` is.
         id: i64,
         covered_ranges: Vec<PositionRange>,
         inference_id: i64,
@@ -444,56 +458,191 @@ pub enum RawHistoryEntry {
     },
 }
 
-/// One cursor-paged raw history response shared by the inspection route and
-/// the browser that resumes it.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct RawHistoryPageResponse {
-    pub entries: Vec<RawHistoryEntry>,
-    /// The next page after these entries, if any.
-    pub cursor: Option<RawHistoryCursor>,
-    /// The page just before these entries, if any.
-    pub earlier: Option<RawHistoryCursor>,
+/// What the browser asks for of the chat graph: the newest chats, the chats around one, or the chats from a row.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum ChatGraphWindowRequest {
+    Latest,
+    Around { chat_id: i64 },
+    From { row: i64 },
 }
 
-/// An opaque paging cursor over one agent's raw history: the head it is
-/// paging (so a page never silently starts describing a different agent) and
-/// the chat/position to resume after.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-pub struct RawHistoryCursor {
-    pub chat_id: i64,
-    pub cut: i64,
-    pub next_chat_id: i64,
-    pub next_position: i64,
-    /// Pages the entries just before the key rather than from it onwards.
-    #[serde(default)]
-    pub backward: bool,
-}
-
-/// A chat: its ordered bounded sources (design.md's split/merge), and, when a non-retired
-/// interaction group currently uses it as its chat, that interaction group's id/name. A chat its interaction group has replaced
-/// has no interaction group.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct ChatNode {
-    pub chat_id: i64,
-    /// Ordered bounded sources (`chat_source`'s own ordinal order): this
-    /// chat's history is each source's own entries up to `through_position`,
-    /// in this order, followed by this chat's own entries.
-    pub sources: Vec<ChatSource>,
-    pub head: Option<InteractionGroupLabel>,
-}
-
+/// A window of the world's GM chat graph: consecutive rows, oldest first, with where each chat is drawn and every
+/// edge that crosses the window, including edges with neither end in it. Positions are fixed when a chat is made,
+/// so the same chat is in the same row and column in every window.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-pub struct ChatSource {
-    pub chat_id: i64,
-    pub through_position: i64,
+pub struct ChatGraphWindow {
+    /// The first row of the window and the row after its last.
+    pub first_row: i64,
+    pub end_row: i64,
+    /// The world's newest row, or none while it has no GM chat.
+    pub latest_row: Option<i64>,
+    /// How many columns the world's graph uses, which is the width of the drawing.
+    pub width: i64,
+    /// The chat a request around a chat named, which is not in the graph; the window is the newest rows instead.
+    pub missing_chat: Option<i64>,
+    pub chats: Vec<WindowChat>,
+    pub edges: Vec<WindowEdge>,
 }
 
-/// An interaction group's id and name, shown by Developer Mode on a chat it uses or used. The name is
-/// for developers; models read which characters were in the group instead.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct InteractionGroupLabel {
+/// A chat in a window: where it is drawn and what its label says.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct WindowChat {
+    pub chat_id: i64,
+    pub row: i64,
+    pub column: i64,
     pub interaction_group_id: i64,
+    /// The group's name when this chat ended, or its name now while the chat is current.
     pub interaction_group_name: String,
+    /// True while the group still uses this chat.
+    pub current: bool,
+    /// Who was in the chat: recorded when it closed, or the group's characters while it is current.
+    pub participants: Participants,
+}
+
+/// The line from a chat to one of the older chats it continues: it leaves the source, runs down `rail` and
+/// arrives at the chat. `group_id` is the group the line is drawn in.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct WindowEdge {
+    pub chat_id: i64,
+    pub ordinal: i64,
+    pub source_chat_id: i64,
+    pub source_row: i64,
+    pub source_column: i64,
+    pub chat_row: i64,
+    pub chat_column: i64,
+    pub rail: i64,
+    pub group_id: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Participants {
+    /// Characters whose role is player character (PC); the rest of `total` are NPCs. A player, like an NPC's
+    /// agent, controls a character; it is not another kind of participant.
+    pub players: i64,
+    /// Every character: player characters and NPCs.
+    pub total: i64,
+}
+
+/// How far a history path may read: the newest chat and history entry when its window opened. Every
+/// later request carries them back, so chats and entries made since do not move the pages.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct PathBounds {
+    pub upper_chat_id: i64,
+    pub upper_entry_id: i64,
+}
+
+/// Which way a continuation reads along a history path, and what it has already decided.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathWay {
+    /// Towards newer entries. The chat the path leaves into was chosen when the path entered this chat
+    /// and is kept so the path does not change between requests; a path with none reads to the end of
+    /// the chat.
+    Later { exit_chat_id: Option<i64> },
+    /// Towards older entries; the chat it continues into is chosen on reaching the start of this one.
+    Earlier,
+}
+
+/// Where one end of a history window resumes: the chat, and the position to read next in `Later`
+/// (or the highest position still to read in `Earlier`; -1 once this chat's entries are used up).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct HistoryCursor {
+    pub chat_id: i64,
+    pub position: i64,
+    pub bounds: PathBounds,
+    pub way: PathWay,
+}
+
+/// How a chat next to a crossing relates to the path.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatRelation {
+    /// An older chat the later chat of the crossing also continues (a merge).
+    Source,
+    /// Another chat that continues the earlier chat of the crossing (a split).
+    Successor,
+}
+
+/// A chat as a junction shows it: the group that used it, and the names of the characters who were in it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ChatSide {
+    pub chat_id: i64,
+    pub interaction_group_id: Option<i64>,
+    pub members: Vec<String>,
+}
+
+/// A chat the path did not follow, which a developer can open instead, at the end or start of it that
+/// meets the crossing (`boundary_entry_id`; none when that chat has no entry there).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ChatLink {
+    pub chat: ChatSide,
+    pub relation: ChatRelation,
+    /// The characters who travel between the crossing and `chat`: who left for it after a split, who came
+    /// from it into a merge. Empty when the chat is a group's continuation with other characters.
+    pub characters: Vec<String>,
+    pub boundary_entry_id: Option<i64>,
+}
+
+/// The place in a history where it passes from one chat to the next: the path's own two chats and the
+/// other chats around them.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Crossing {
+    pub earlier: ChatSide,
+    pub later: ChatSide,
+    pub alternatives: Vec<ChatLink>,
+}
+
+/// One row of a continuous history: an entry of a chat, a crossing between two chats, or the start of the
+/// first chat, which says who was in it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub enum HistoryRow {
+    Entry {
+        chat_id: i64,
+        entry: RawHistoryEntry,
+    },
+    Crossing(Crossing),
+    Start(ChatSide),
+}
+
+/// Rows of a history in reading order, oldest first, with where each end continues. Opening a window
+/// returns both ends; a continuation returns the end it was asked for. `agents` are the agents of the
+/// chats the rows name, so a page can be shown whatever the browser knew before it, including chats made
+/// since it opened.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Page<Row, Cursor> {
+    pub rows: Vec<Row>,
+    pub earlier: Option<Cursor>,
+    pub later: Option<Cursor>,
+    pub agents: Vec<AgentInfo>,
+}
+
+/// A GM chat's history: a path across chats, with crossings between them.
+pub type HistoryPage = Page<HistoryRow, HistoryCursor>;
+
+/// A player, NPC or role agent's chat history: the entries of the one chat.
+pub type LinearPage = Page<RawHistoryEntry, LinearCursor>;
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    Earlier,
+    Later,
+}
+
+/// Where one end of a linear chat's window resumes: the position to read next in `Later`, or the highest
+/// position still to read in `Earlier`.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct LinearCursor {
+    pub chat_id: i64,
+    pub position: i64,
+    pub direction: Direction,
+}
+
+/// What opening a chat's history gives, by the kind of chat it is.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub enum HistoryWindow {
+    Linear(LinearPage),
+    Path(HistoryPage),
 }
 
 /// A stable object kind. Together with the database id this identifies one

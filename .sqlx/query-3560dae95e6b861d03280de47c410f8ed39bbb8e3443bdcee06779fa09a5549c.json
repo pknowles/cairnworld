@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO graph_node (chat_id, world_id, row_no, column_no) SELECT value ->> 0, value ->> 1, value ->> 2, value ->> 3 FROM json_each(?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "3560dae95e6b861d03280de47c410f8ed39bbb8e3443bdcee06779fa09a5549c"
+}

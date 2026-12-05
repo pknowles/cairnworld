@@ -21,8 +21,8 @@ download archives, or environment bootstrap scripts under it.
   the `wasm32-unknown-unknown` target and `cargo-leptos` in the normal Cargo tools
   directory.
 - A C++ toolchain with Clang and CMake. The current HTTPS dependencies compile
-  native cryptographic code. On Windows ARM64 that is the Visual Studio C++
-  ARM64 build tools and Windows SDK.
+  native cryptographic code. On Windows that is the Visual Studio C++ build
+  tools for the machine's architecture and the Windows SDK.
 - The NVIDIA driver and a CUDA toolkit that supports your GPU and platform;
   Windows ARM64 needs CUDA 13.4 or newer. The vendored inference dependency
   combines upstream CUDA 13.4 support with Windows paged-attention compatibility.
@@ -34,9 +34,9 @@ The `wasm-bindgen-cli` version must match `wasm-bindgen` in `Cargo.lock` so
 `cargo-leptos` can use it from `PATH`.
 JavaScript packages use the ordinary project-local `npm ci` installation.
 
-On Windows ARM64, build in an ARM64 Visual Studio Developer PowerShell with
-`clang-cl` and `nvcc` on `PATH` (`nvcc` needs `cl.exe` there). The CUDA compiler
-flags are set in `.cargo/config.toml`.
+On Windows, build in a Visual Studio Developer PowerShell for the machine's
+architecture, with `clang-cl` and `nvcc` on `PATH` (`nvcc` needs `cl.exe` there). The
+CUDA compiler flags, which are MSVC's, are set in `.cargo/config.toml`.
 
 ```powershell
 $env:CUDAFORGE_HOME = "$env:USERPROFILE\.cudaforge" # PowerShell has no HOME; reuses the CUTLASS cache
@@ -50,7 +50,7 @@ kernel finishes in under a minute). Cargo reuses those artifacts on subsequent b
 but each worktree has its own `target`, so a new worktree pays the hour again.
 
 `HF_HOME` above reuses the downloaded model metadata. CUDA headers, compiler,
-ARM64 import libraries, and runtime DLLs must come from the same toolkit.
+import libraries, and runtime DLLs must come from the same toolkit.
 On Windows ARM64, `build.rs` uses `CUDA_PATH` to put ARM64 libraries first for
 the final application link; the binding crate's automatic search still includes
 x64 directories.

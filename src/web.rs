@@ -12,8 +12,8 @@ use axum::{
     routing::{get, post},
 };
 use cairnworld::ui::{
-    ChatActivity, ChatEntry, ChatRole, ChatTranscript, ClientEvent, DeveloperModeEnableButton,
-    GameLoading, GenerationProgressPanel, PlayerChat, ServerEvent, WorldInspector,
+    ChatActivity, ChatEntry, ChatRole, ChatTranscript, ClientEvent, GenerationProgressPanel,
+    InvitationLive, LandingWorlds, PlayerChat, ServerEvent, WorldInspector, WorldPageLive,
 };
 use hydration_context::SsrSharedContext;
 use leptos::prelude::*;
@@ -33,20 +33,18 @@ use tower_sessions_sqlx_store::{SqliteStore, sqlx::SqlitePool};
 
 use crate::{
     game::Game,
-    inspection::{ObjectType, WorldObjectCursor},
+    inspection::{ChatGraphWindowRequest, ObjectType, WorldObjectCursor},
     llm::Backend,
     mistralrs_backend::MistralRsBackend,
     scenario::Scenario,
     settings,
-    store::{PlayerAgent, PlayerChatEntry, Store, World, WorldMember, WorldObjectsQuery},
+    store::{PlayerAgent, PlayerChatEntry, Store, World, WorldObjectsQuery},
 };
 
 const USER_ID: &str = "user_id";
 const OAUTH_STATE: &str = "oauth_state";
 const OAUTH_NONCE: &str = "oauth_nonce";
 const OAUTH_VERIFIER: &str = "oauth_verifier";
-const WORLD_DETAIL_ROW_CLASSES: &str =
-    "flex flex-wrap items-center justify-between gap-3 rounded-box bg-base-200 p-3";
 type GoogleClient = CoreClient<
     EndpointSet,
     EndpointNotSet,
@@ -251,12 +249,15 @@ fn router(app: App, sessions: SqliteStore, secure_cookies: bool) -> Router {
         .route("/", get(landing))
         .route("/auth/google", get(begin_login))
         .route("/auth/google/callback", get(finish_login))
-        .route("/game-status", get(game_status))
         .route("/logout", post(logout))
         .route("/profile", post(update_display_name))
         .route("/worlds", post(create_bread_thief_world))
         .route("/worlds/generate", post(create_generated_world))
+        .route("/worlds/list", get(user_worlds_json))
+        .route("/changes/ws", get(user_changes_socket))
         .route("/world/{world_id}", get(world_detail))
+        .route("/world/{world_id}/page", get(world_page_json))
+        .route("/world/{world_id}/changes/ws", get(world_changes_socket))
         .route("/world/{world_id}/progress/ws", get(progress_socket))
         .route("/world/{world_id}/developer-mode", post(set_developer_mode))
         .route(
@@ -273,12 +274,17 @@ fn router(app: App, sessions: SqliteStore, secure_cookies: bool) -> Router {
         )
         .route("/world/{world_id}/inspect/agents", get(inspect_agents))
         .route(
-            "/world/{world_id}/inspect/agents/{agent_id}/history",
-            get(inspect_agent_history),
+            "/world/{world_id}/inspect/chats",
+            get(inspect_chat_graph_window),
+        )
+        .route("/world/{world_id}/inspect/history", get(inspect_history))
+        .route(
+            "/world/{world_id}/inspect/history/linear",
+            get(inspect_linear_history),
         )
         .route(
-            "/world/{world_id}/inspect/agents/{agent_id}/chats",
-            get(inspect_agent_chats),
+            "/world/{world_id}/inspect/history/path",
+            get(inspect_path_history),
         )
         .route("/world/{world_id}/inspect/objects", get(inspect_objects))
         .route("/world/{world_id}/inspect/events", get(inspect_events))
@@ -296,6 +302,8 @@ fn router(app: App, sessions: SqliteStore, secure_cookies: bool) -> Router {
             "/invite/{token}",
             get(invitation_page).post(accept_invitation),
         )
+        .route("/invite/{token}/status", get(invitation_status_json))
+        .route("/invite/{token}/changes/ws", get(invitation_changes_socket))
         .route(
             "/world/{world_id}/characters/{character_id}/play",
             get(game_page),
@@ -429,7 +437,7 @@ async fn landing(State(app): State<App>, session: Session) -> Result<Html<String
     };
     Ok(Html(render_page(
         "Cairnworld",
-        false,
+        true,
         move || view! { <Landing user=user worlds=worlds/> },
     )))
 }
@@ -628,16 +636,16 @@ async fn create_generated_world(
     Ok(Redirect::to(&format!("/world/{}", member.world_id)))
 }
 
-async fn world_detail(
-    State(app): State<App>,
-    session: Session,
-    Path(world_id): Path<i64>,
-) -> Result<Html<String>, WebError> {
-    let viewer = session_user(&app.store, &session).await?;
-    if !app.store.has_active_membership(viewer.id, world_id).await? {
+/// What the viewer's page of the world shows, for a member only.
+async fn world_page(
+    app: &App,
+    viewer_id: i64,
+    world_id: i64,
+) -> Result<cairnworld::world_page::WorldPage, WebError> {
+    use cairnworld::world_page::{PageCharacter, PageInvitation, PageMember, WorldPage};
+    if !app.store.has_active_membership(viewer_id, world_id).await? {
         return Err(WebError::forbidden(format!(
-            "user {} has no active access to world {world_id}",
-            viewer.id
+            "user {viewer_id} has no active access to world {world_id}"
         )));
     }
     let world = app
@@ -646,18 +654,162 @@ async fn world_detail(
         .await?
         .with_context(|| format!("active membership references missing world {world_id}"))?;
     let members = app.store.world_members(world_id).await?;
-    let invitations = if world.owner_id == viewer.id {
-        app.store.invitations(viewer.id, world_id).await?
+    let is_owner = world.owner_id == viewer_id;
+    let invitations = if is_owner {
+        app.store.invitations(viewer_id, world_id).await?
     } else {
         vec![]
     };
+    Ok(WorldPage {
+        id: world.id,
+        name: world.name,
+        viewer_id,
+        is_owner,
+        create_character: app.create_character_button,
+        ready: world.ready,
+        failure: world.failure,
+        seed: world.seed,
+        developer_mode: world.developer_mode,
+        members: members
+            .into_iter()
+            .map(|member| PageMember {
+                user_id: member.user_id,
+                display_name: member.display_name,
+                access: member.access,
+                away: member.away,
+                characters: member
+                    .characters
+                    .into_iter()
+                    .map(|character| PageCharacter {
+                        id: character.id,
+                        name: character.name,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        invitations: invitations
+            .into_iter()
+            .map(|invitation| PageInvitation {
+                token: invitation.token,
+                max_uses: invitation.max_uses,
+                uses: invitation.uses,
+            })
+            .collect(),
+    })
+}
+
+async fn world_detail(
+    State(app): State<App>,
+    session: Session,
+    Path(world_id): Path<i64>,
+) -> Result<Html<String>, WebError> {
+    let viewer = session_user(&app.store, &session).await?;
+    let page = world_page(&app, viewer.id, world_id).await?;
     let progress = app.store.generation_progress(world_id).await?;
-    let create_character = app.create_character_button;
     Ok(Html(render_page(
         "Cairnworld",
         true,
-        move || view! { <WorldDetail world=world members=members invitations=invitations viewer_id=viewer.id progress=progress create_character/> },
+        move || view! { <WorldDetail page progress/> },
     )))
+}
+
+/// The world's page as data, which an open page reads again when game data changes.
+async fn world_page_json(
+    State(app): State<App>,
+    session: Session,
+    Path(world_id): Path<i64>,
+) -> Result<impl IntoResponse, WebError> {
+    let viewer = session_user(&app.store, &session).await?;
+    Ok(Json(world_page(&app, viewer.id, world_id).await?))
+}
+
+/// The worlds the signed-in user owns, which the landing page reads again when game data changes.
+async fn user_worlds_json(
+    State(app): State<App>,
+    session: Session,
+) -> Result<impl IntoResponse, WebError> {
+    let user = session_user(&app.store, &session).await?;
+    Ok(Json(world_links(app.store.owned_worlds(user.id).await?)))
+}
+
+fn world_links(worlds: Vec<World>) -> Vec<cairnworld::world_page::WorldLink> {
+    worlds
+        .into_iter()
+        .map(|world| cairnworld::world_page::WorldLink {
+            id: world.id,
+            name: world.name,
+        })
+        .collect()
+}
+
+/// A member's page of the world hears when game data changes, and reads what it shows again.
+async fn world_changes_socket(
+    State(app): State<App>,
+    session: Session,
+    Path(world_id): Path<i64>,
+    websocket: WebSocketUpgrade,
+) -> Result<axum::response::Response, WebError> {
+    let viewer = session_user(&app.store, &session).await?;
+    if !app.store.has_active_membership(viewer.id, world_id).await? {
+        return Err(WebError::forbidden(format!(
+            "user {} has no active access to world {world_id}",
+            viewer.id
+        )));
+    }
+    let stream = app.game.open_stream();
+    Ok(websocket.on_upgrade(move |socket| {
+        changes_connection(socket, stream, app.store, Some((viewer.id, world_id)))
+    }))
+}
+
+/// The landing page of a signed-in user hears when game data changes.
+async fn user_changes_socket(
+    State(app): State<App>,
+    session: Session,
+    websocket: WebSocketUpgrade,
+) -> Result<axum::response::Response, WebError> {
+    session_user(&app.store, &session).await?;
+    let stream = app.game.open_stream();
+    Ok(websocket.on_upgrade(move |socket| changes_connection(socket, stream, app.store, None)))
+}
+
+/// Says "changed" each time game data changes, and nothing else: the page reads what it shows itself, through
+/// routes that check who is asking. A member of a world stops hearing once they are no longer one.
+async fn changes_connection(
+    mut socket: WebSocket,
+    mut stream: OpenStream,
+    store: Store,
+    member: Option<(i64, i64)>,
+) {
+    let mut changes = store.changes();
+    loop {
+        tokio::select! {
+            changed = changes.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+            // The page reconnects when the server is back.
+            _ = stream.stopped() => return,
+        }
+        if let Some((user_id, world_id)) = member {
+            match store.has_active_membership(user_id, world_id).await {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(error) => {
+                    tracing::error!(user_id, world_id, error = %format!("{error:#}"), "ending a page's change socket: membership check failed");
+                    return;
+                }
+            }
+        }
+        if socket
+            .send(WebSocketMessage::Text("changed".into()))
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
 }
 
 /// The world page's live progress: the same kind of websocket event stream
@@ -775,24 +927,59 @@ struct InspectPage {
     limit: Option<i64>,
 }
 
-impl InspectPage {
-    fn limit(&self) -> i64 {
-        self.limit.unwrap_or(50).clamp(1, 200)
+/// How many rows an inspection page returns: the caller's `limit`, within 1 to 200, else 50.
+fn page_limit(limit: Option<i64>) -> i64 {
+    limit.unwrap_or(50).clamp(1, 200)
+}
+
+/// A window of the chat graph: the newest rows, the rows around the chat `around`, or the rows from `from`; never
+/// both of those. `limit` is how many rows, 50 if absent.
+#[derive(Deserialize)]
+struct ChatGraphWindowQuery {
+    around: Option<i64>,
+    from: Option<i64>,
+    limit: Option<i64>,
+}
+
+/// A window on the history of a chat: `chat` (and optionally one of its `entry` IDs) opens it; `after`
+/// is the JSON cursor a previous page returned for the end being scrolled.
+#[derive(Deserialize)]
+struct HistoryQuery {
+    chat: Option<i64>,
+    entry: Option<i64>,
+    after: Option<String>,
+    limit: Option<i64>,
+}
+
+/// What a history request asks for.
+enum HistoryRequest<Cursor> {
+    Open { chat_id: i64, entry_id: Option<i64> },
+    Continue(Cursor),
+}
+
+impl HistoryQuery {
+    fn request<Cursor: serde::de::DeserializeOwned>(
+        &self,
+    ) -> Result<HistoryRequest<Cursor>, WebError> {
+        match (&self.after, self.chat) {
+            (Some(after), None) => serde_json::from_str(after)
+                .map(HistoryRequest::Continue)
+                .map_err(|error| WebError::bad_request(format!("invalid history cursor: {error}"))),
+            (None, Some(chat_id)) => Ok(HistoryRequest::Open {
+                chat_id,
+                entry_id: self.entry,
+            }),
+            _ => Err(WebError::bad_request(
+                "a history request names a chat or a cursor to continue, not both or neither",
+            )),
+        }
     }
 }
 
-/// Raw history paging uses an opaque cursor (`store::RawHistoryCursor`), not
-/// a bare id, since a page boundary must name the exact chat/position to
-/// resume from rather than a single history-entry id.
-#[derive(Deserialize)]
-struct RawHistoryPage {
-    /// The agent's chat, which the first page pages; ignored once `after` names a page to
-    /// resume, which already carries its own chat.
-    chat: Option<i64>,
-    entry: Option<i64>,
-    /// JSON-encoded `RawHistoryCursor`, as returned by a previous page.
-    after: Option<String>,
-    limit: Option<i64>,
+impl InspectPage {
+    fn limit(&self) -> i64 {
+        page_limit(self.limit)
+    }
 }
 
 /// Stable filtering and paging for the current-world object index. `type` and
@@ -833,24 +1020,7 @@ impl WorldObjectsPage {
     }
 
     fn limit(&self) -> i64 {
-        self.limit.unwrap_or(50).clamp(1, 200)
-    }
-}
-
-impl RawHistoryPage {
-    fn limit(&self) -> i64 {
-        self.limit.unwrap_or(50).clamp(1, 200)
-    }
-
-    fn after(&self) -> Result<Option<crate::store::RawHistoryCursor>, WebError> {
-        self.after
-            .as_deref()
-            .map(|cursor| {
-                serde_json::from_str(cursor).map_err(|error| {
-                    WebError::bad_request(format!("invalid raw history cursor: {error}"))
-                })
-            })
-            .transpose()
+        page_limit(self.limit)
     }
 }
 
@@ -905,55 +1075,109 @@ async fn inspect_agents(
     Ok(Json(app.store.world_agents(viewer.id, world_id).await?))
 }
 
-async fn inspect_agent_history(
+/// A window of the world's GM chat graph with every edge that crosses it, read directly wherever it is.
+async fn inspect_chat_graph_window(
     State(app): State<App>,
     session: Session,
-    Path((world_id, agent_id)): Path<(i64, i64)>,
-    Query(page): Query<RawHistoryPage>,
+    Path(world_id): Path<i64>,
+    Query(query): Query<ChatGraphWindowQuery>,
 ) -> Result<impl IntoResponse, WebError> {
     let viewer = session_user(&app.store, &session).await?;
-    let cursor = match page.after()? {
-        Some(cursor) => {
-            app.store
-                .resume_raw_history_cursor(viewer.id, world_id, agent_id, cursor)
-                .await?
+    let request = match (query.around, query.from) {
+        (Some(_), Some(_)) => {
+            return Err(WebError::bad_request(
+                "a graph window is around a chat or from a row, not both",
+            ));
         }
-        None => match (page.chat, page.entry) {
-            (Some(chat_id), Some(entry_id)) => {
-                app.store
-                    .raw_history_cursor_at(viewer.id, world_id, agent_id, chat_id, entry_id)
-                    .await?
-            }
-            (_, Some(_)) => {
-                return Err(WebError::bad_request("a raw history entry needs its chat"));
-            }
-            (chat_id, None) => {
-                app.store
-                    .first_raw_history_cursor(viewer.id, world_id, agent_id, chat_id)
-                    .await?
-            }
-        },
+        (Some(chat_id), None) => ChatGraphWindowRequest::Around { chat_id },
+        (None, Some(row)) => ChatGraphWindowRequest::From { row },
+        (None, None) => ChatGraphWindowRequest::Latest,
     };
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=crate::store::MAX_WINDOW_ROWS).contains(&limit) {
+        return Err(WebError::bad_request(format!(
+            "a graph window holds 1 to {} rows, not {limit}",
+            crate::store::MAX_WINDOW_ROWS
+        )));
+    }
     Ok(Json(
         app.store
-            .raw_history_window(viewer.id, cursor, page.limit())
+            .chat_graph_window(viewer.id, world_id, request, limit)
             .await?,
     ))
 }
 
-/// An agent's chat with the chats it continues and its interaction group, fetched once, separate from
-/// the chat's own paged entries.
-async fn inspect_agent_chats(
+/// A chat's history in the form its kind of chat has, opened where `entry` is or at its start. Later
+/// requests for more go to the route of that form.
+async fn inspect_history(
     State(app): State<App>,
     session: Session,
-    Path((world_id, agent_id)): Path<(i64, i64)>,
+    Path(world_id): Path<i64>,
+    Query(query): Query<HistoryQuery>,
 ) -> Result<impl IntoResponse, WebError> {
     let viewer = session_user(&app.store, &session).await?;
+    let HistoryRequest::Open { chat_id, entry_id } = query.request::<()>()? else {
+        return Err(WebError::bad_request(
+            "a history is opened at a chat, not continued",
+        ));
+    };
     Ok(Json(
         app.store
-            .gm_chat_graph(viewer.id, world_id, agent_id)
+            .open_history(
+                viewer.id,
+                world_id,
+                chat_id,
+                entry_id,
+                page_limit(query.limit),
+            )
             .await?,
     ))
+}
+
+/// A player, NPC or role agent's history: one chat's entries.
+async fn inspect_linear_history(
+    State(app): State<App>,
+    session: Session,
+    Path(world_id): Path<i64>,
+    Query(query): Query<HistoryQuery>,
+) -> Result<impl IntoResponse, WebError> {
+    let viewer = session_user(&app.store, &session).await?;
+    let limit = page_limit(query.limit);
+    Ok(Json(match query.request()? {
+        HistoryRequest::Open { chat_id, entry_id } => {
+            app.store
+                .linear_window(viewer.id, world_id, chat_id, entry_id, limit)
+                .await?
+        }
+        HistoryRequest::Continue(cursor) => {
+            app.store
+                .linear_continue(viewer.id, world_id, cursor, limit)
+                .await?
+        }
+    }))
+}
+
+/// A GM's history: the path across the chats its group split and merged through.
+async fn inspect_path_history(
+    State(app): State<App>,
+    session: Session,
+    Path(world_id): Path<i64>,
+    Query(query): Query<HistoryQuery>,
+) -> Result<impl IntoResponse, WebError> {
+    let viewer = session_user(&app.store, &session).await?;
+    let limit = page_limit(query.limit);
+    Ok(Json(match query.request()? {
+        HistoryRequest::Open { chat_id, entry_id } => {
+            app.store
+                .history_window(viewer.id, world_id, chat_id, entry_id, limit)
+                .await?
+        }
+        HistoryRequest::Continue(cursor) => {
+            app.store
+                .history_continue(viewer.id, world_id, cursor, limit)
+                .await?
+        }
+    }))
 }
 
 async fn inspect_objects(
@@ -1000,14 +1224,32 @@ async fn inspect_events(
     websocket: WebSocketUpgrade,
 ) -> Result<axum::response::Response, WebError> {
     let viewer = session_user(&app.store, &session).await?;
-    let events = app.game.world(world_id)?.events.subscribe();
+    let subscriptions = DevSubscriptions {
+        events: app.game.world(world_id)?.events.subscribe(),
+        // Before the access query, like the events: a commit after this is reported, and one before it is
+        // read by whatever the page reads next.
+        changes: app.store.changes(),
+        stream: app.game.open_stream(),
+    };
     let access = app.store.access_for(viewer.id, world_id).await?;
-    let stream = app.game.open_stream();
     Ok(websocket.on_upgrade(move |socket| {
         dev_events_connection(
-            socket, events, stream, app.store, viewer.id, world_id, access,
+            socket,
+            subscriptions,
+            app.store,
+            viewer.id,
+            world_id,
+            access,
         )
     }))
+}
+
+/// What a live inspection connection listens to, subscribed before its access snapshot.
+struct DevSubscriptions {
+    events: tokio::sync::broadcast::Receiver<crate::inspection::DevEvent>,
+    /// Changes of game data, in any world.
+    changes: tokio::sync::watch::Receiver<u64>,
+    stream: OpenStream,
 }
 
 /// Re-runs `Store::access_for` before every private outbound frame - the one
@@ -1018,17 +1260,25 @@ async fn inspect_events(
 /// plain `socket.send` - never a transaction or lock held across the send.
 async fn dev_events_connection(
     mut socket: WebSocket,
-    mut events: tokio::sync::broadcast::Receiver<crate::inspection::DevEvent>,
-    mut stream: OpenStream,
+    subscriptions: DevSubscriptions,
     store: Store,
     viewer_id: i64,
     world_id: i64,
     initial_access: crate::store::Access,
 ) {
+    let DevSubscriptions {
+        mut events,
+        mut changes,
+        mut stream,
+    } = subscriptions;
     let mut developer_mode = initial_access.developer_mode;
     if !initial_access.active_member {
         return;
     }
+    // One change on activation, after the same fresh access check as any other event: whatever the view read
+    // before it was listening may be behind, so it reads again, and one that reads after this sees the world
+    // as it is. The event is the existing content-free one.
+    let mut pending = Some(crate::inspection::DevEvent::DataChanged);
     loop {
         // `recheck` is `None` once the connection must close (removed
         // membership or a failed access query - the latter terminates
@@ -1071,11 +1321,21 @@ async fn dev_events_connection(
             }
             Ok(true)
         };
-        let result = match tokio::select! {
-            received = events.recv() => received,
-            // The viewer reconnects when the server is back.
-            _ = stream.stopped() => return,
-        } {
+        let received = if let Some(first) = pending.take() {
+            Ok(first)
+        } else {
+            tokio::select! {
+                received = events.recv() => received,
+                // Any commit of game data, in any world: the view asks for what is new, which may be nothing.
+                changed = changes.changed() => match changed {
+                    Ok(()) => Ok(crate::inspection::DevEvent::DataChanged),
+                    Err(_) => return,
+                },
+                // The viewer reconnects when the server is back.
+                _ = stream.stopped() => return,
+            }
+        };
+        let result = match received {
             Ok(event) => {
                 // A dropped AccessChanged cannot authorize later private
                 // frames: this recheck, not the received event, is what
@@ -1156,20 +1416,68 @@ async fn create_player_character(
     Ok(Redirect::to(&format!("/world/{world_id}")))
 }
 
+/// Whoever opened an invitation link, who need not be signed in.
+async fn viewer_of_invitation(
+    app: &App,
+    session: &Session,
+) -> Result<Option<crate::store::User>, WebError> {
+    Ok(match session.get::<i64>(USER_ID).await? {
+        Some(id) => app.store.user(id).await?,
+        None => None,
+    })
+}
+
 async fn invitation_page(
     State(app): State<App>,
     session: Session,
     Path(token): Path<String>,
 ) -> Result<Html<String>, WebError> {
-    let user = match session.get::<i64>(USER_ID).await? {
-        Some(id) => app.store.user(id).await?,
-        None => None,
-    };
+    let user = viewer_of_invitation(&app, &session).await?;
+    let status = app
+        .store
+        .invitation_status(&token, user.as_ref().map(|user| user.id))
+        .await?;
     Ok(Html(render_page(
         "Cairnworld invitation",
-        false,
-        move || view! { <InvitationPage token=token user=user/> },
+        true,
+        move || view! { <InvitationPage token status user/> },
     )))
+}
+
+/// Whether the invitation works for the viewer, which an open invitation page reads again when game data changes.
+async fn invitation_status_json(
+    State(app): State<App>,
+    session: Session,
+    Path(token): Path<String>,
+) -> Result<impl IntoResponse, WebError> {
+    let user = viewer_of_invitation(&app, &session).await?;
+    Ok(Json(
+        app.store
+            .invitation_status(&token, user.map(|user| user.id))
+            .await?,
+    ))
+}
+
+/// An invitation page that is showing a working invitation hears when game data changes. Holding the link is the
+/// access, as for the page itself. A page opened just before its link was revoked still connects, to read that the
+/// link is gone as every page does when its socket opens; a link that is gone has nothing to follow, so the
+/// socket ends at once.
+async fn invitation_changes_socket(
+    State(app): State<App>,
+    session: Session,
+    Path(token): Path<String>,
+    websocket: WebSocketUpgrade,
+) -> Result<axum::response::Response, WebError> {
+    let user = viewer_of_invitation(&app, &session).await?;
+    let status = app
+        .store
+        .invitation_status(&token, user.map(|user| user.id))
+        .await?;
+    if status == cairnworld::world_page::InvitationStatus::Gone {
+        return Ok(websocket.on_upgrade(|_| async {}));
+    }
+    let stream = app.game.open_stream();
+    Ok(websocket.on_upgrade(move |socket| changes_connection(socket, stream, app.store, None)))
 }
 
 async fn accept_invitation(
@@ -1182,41 +1490,26 @@ async fn accept_invitation(
     Ok(Redirect::to(&format!("/world/{}", member.world_id)))
 }
 
+/// The game page is the real page at once, whether or not the model has loaded: the chat says the game is starting
+/// until the socket reports it can act.
 async fn game_page(
     State(app): State<App>,
     session: Session,
     Path((world_id, character_id)): Path<(i64, i64)>,
-) -> Result<axum::response::Response, WebError> {
+) -> Result<Html<String>, WebError> {
     let member = active_player_character(&app.store, &session, world_id, character_id).await?;
-    Ok(Html(match app.game.availability().await {
-        GameAvailability::Loading => {
-            render_page("Cairnworld", true, || view! { <GameLoadingPage/> })
-        }
-        GameAvailability::Ready(_) => {
-            let history = app.store.player_chat(&member).await?;
-            let developer_mode = app
-                .store
-                .world(world_id)
-                .await?
-                .with_context(|| format!("active membership references missing world {world_id}"))?
-                .developer_mode;
-            render_page(
-                "Cairnworld",
-                true,
-                move || view! { <GamePage world_id=member.world_id character_id=member.character_id history=history developer_mode/> },
-            )
-        }
-        GameAvailability::Failed(error) => return Err(WebError::unavailable(error)),
-    })
-    .into_response())
-}
-
-async fn game_status(State(app): State<App>) -> Result<StatusCode, WebError> {
-    match app.game.wait_until_ready().await {
-        GameAvailability::Ready(_) => Ok(StatusCode::NO_CONTENT),
-        GameAvailability::Failed(error) => Err(WebError::unavailable(error)),
-        GameAvailability::Loading => unreachable!("GameLoad waits until it leaves Loading"),
-    }
+    let history = app.store.player_chat(&member).await?;
+    let developer_mode = app
+        .store
+        .world(world_id)
+        .await?
+        .with_context(|| format!("active membership references missing world {world_id}"))?
+        .developer_mode;
+    Ok(Html(render_page(
+        "Cairnworld",
+        true,
+        move || view! { <GamePage world_id=member.world_id character_id=member.character_id history=history developer_mode/> },
+    )))
 }
 
 async fn game_socket(
@@ -1232,16 +1525,55 @@ async fn game_socket(
         user_id = member.user_id,
         "player chat websocket requested"
     );
-    let game = match app.game.availability().await {
-        GameAvailability::Loading => {
-            return Err(WebError::unavailable("game model is still loading"));
-        }
-        GameAvailability::Ready(game) => game,
-        GameAvailability::Failed(error) => return Err(WebError::unavailable(error)),
-    };
     let stream = app.game.open_stream();
-    Ok(websocket
-        .on_upgrade(move |socket| play(socket, game, stream, member, cursor.after_message_id)))
+    let game_load = app.game.clone();
+    Ok(websocket.on_upgrade(move |mut socket| async move {
+        let mut stream = stream;
+        let Some(game) = game_when_ready(&mut socket, &game_load, &mut stream).await else {
+            return;
+        };
+        play(socket, game, stream, member, cursor.after_message_id).await
+    }))
+}
+
+/// The game once its model is loaded. While it loads the page is already open: it is told the game is starting
+/// and the connection waits. `None` ends the connection, after telling the player why: the model failed to load,
+/// or the server is stopping.
+async fn game_when_ready(
+    socket: &mut WebSocket,
+    game_load: &GameLoad,
+    stream: &mut OpenStream,
+) -> Option<Arc<Game<MistralRsBackend>>> {
+    let mut starting = false;
+    let availability = loop {
+        match game_load.availability().await {
+            GameAvailability::Loading if !starting => {
+                starting = true;
+                let event = ServerEvent::Activity {
+                    activity: ChatActivity::StartingGame,
+                };
+                send_event(socket, &event).await.ok()?;
+            }
+            GameAvailability::Loading => {
+                tokio::select! {
+                    _ = game_load.wait_until_ready() => {}
+                    _ = stream.stopped() => {
+                        let _ = send_event(socket, &ServerEvent::Stopping).await;
+                        return None;
+                    }
+                }
+            }
+            ready_or_failed => break ready_or_failed,
+        }
+    };
+    match availability {
+        GameAvailability::Ready(game) => Some(game),
+        GameAvailability::Failed(message) => {
+            let _ = send_event(socket, &ServerEvent::Error { message }).await;
+            None
+        }
+        GameAvailability::Loading => unreachable!("the loop above only leaves once not loading"),
+    }
 }
 
 #[derive(Deserialize)]
@@ -1286,9 +1618,9 @@ async fn session_user(
         })
 }
 
-async fn play(
+async fn play<B: Backend + Send + Sync + 'static>(
     socket: WebSocket,
-    game: Arc<Game<MistralRsBackend>>,
+    game: Arc<Game<B>>,
     stream: OpenStream,
     member: PlayerAgent,
     after_message_id: Option<i64>,
@@ -1857,9 +2189,7 @@ fn Landing(user: Option<crate::store::User>, worlds: Vec<World>) -> impl IntoVie
                         <button class="btn btn-primary mt-2" type="submit">"Create world"</button>
                     </form>
                     <form class="mb-5" action="/worlds" method="post"><button class="btn" type="submit">"Create Bread Thief world"</button></form>
-                    <ul class="menu mb-5 rounded-box bg-base-200">{worlds.into_iter().map(|world| view! {
-                        <li><a href=format!("/world/{}", world.id)>{world.name}</a></li>
-                    }).collect_view()}</ul>
+                    <LandingWorlds worlds=world_links(worlds)/>
                     <form action="/logout" method="post"><button class="btn btn-ghost btn-sm" type="submit">"Log out"</button></form>
                 }.into_any(),
                 None => view! { <a class="btn btn-primary" href="/auth/google">"Log in with Google"</a> }.into_any(),
@@ -1871,143 +2201,40 @@ fn Landing(user: Option<crate::store::User>, worlds: Vec<World>) -> impl IntoVie
     }
 }
 
+/// A world's page: the frame around what `WorldPageLive` keeps up to date, the generation progress while the world is
+/// being made, and the developer pane when the world has Developer Mode on.
 #[component]
 fn WorldDetail(
-    world: World,
-    members: Vec<WorldMember>,
-    invitations: Vec<crate::store::Invitation>,
-    viewer_id: i64,
+    page: cairnworld::world_page::WorldPage,
     /// Where the world has got; shown to every member while it is being made.
     progress: crate::inspection::GenerationProgress,
-    #[prop(default = false)] create_character: bool,
 ) -> impl IntoView {
-    let is_owner = world.owner_id == viewer_id;
-    let making = !world.ready && world.failure.is_none();
-    let world_id = world.id;
-    let ready = world.ready;
-    let developer_mode = world.developer_mode;
-    let world_path = format!("/world/{world_id}");
-    let invitation_path = format!("{world_path}/invitations");
-    let developer_mode_path = format!("{world_path}/developer-mode");
+    let world_id = page.id;
+    let making = !page.ready && page.failure.is_none();
+    let developer_mode = page.developer_mode;
     view! {
         <main class="flex min-h-dvh flex-wrap items-start justify-center gap-4 bg-base-200 p-4 sm:p-8 lg:flex-nowrap">
             <section class="card w-full min-w-0 max-w-5xl bg-base-100 shadow-xl"><div class="card-body gap-6">
-            <div class="flex flex-wrap items-center justify-between gap-4">
-                <h1 class="card-title text-3xl">{world.name}</h1>
-                <span class="badge badge-lg">{if world.ready { "Complete" } else if world.failure.is_some() { "Failed" } else { "In progress" }}</span>
-            </div>
-            {world.failure.map(|failure| view! { <div class="alert alert-error whitespace-pre-wrap">{failure}</div> })}
-            {making.then(|| view! { <GenerationProgressPanel world_id progress=library_progress(progress)/> })}
-            {(!world.seed.is_empty()).then(|| view! {
-                <details><summary class="cursor-pointer">"Seed prompt"</summary><p class="whitespace-pre-wrap">{world.seed}</p></details>
-            })}
-            {world.developer_mode.then(|| view! {
-                <div class="alert alert-error">"Developer Mode is on: every player can see complete internal game state."</div>
-            })}
-            {is_owner.then(|| view! { <DeveloperModeControl world_id enabled=developer_mode path=developer_mode_path/> })}
-            <section><h2 class="mb-3 text-xl font-semibold">"Players"</h2>
-            <ul class="space-y-2">{members.into_iter().map(|member| view! {
-                <PlayerRow member world_path=world_path.clone() viewer_id is_owner create_character ready/>
-            }).collect_view()}</ul></section>
-            {is_owner.then(|| view! { <InvitationLinks invitations invitation_path/> })}
+                <WorldPageLive page>
+                    {making.then(|| view! { <GenerationProgressPanel world_id progress=library_progress(progress)/> })}
+                </WorldPageLive>
             </div></section>
-            // Beside the page on wide screens, below it on narrow ones; the
-            // island element itself takes no box so the panel is the flex item.
-            {developer_mode.then(|| view! {
-                <div class="w-full lg:sticky lg:top-8 lg:flex lg:h-[calc(100dvh-4rem)] lg:w-auto lg:shrink-0 [&>leptos-island]:contents">
-                    <WorldInspector world_id developer_mode/>
-                </div>
-            })}
+            // The island element itself takes no box, so the panel it shows is the flex item.
+            <div class="contents [&>leptos-island]:contents"><WorldInspector world_id developer_mode/></div>
         </main>
     }
 }
 
-/// The owner's switch for Developer Mode: off when it is on, and the other way.
 #[component]
-fn DeveloperModeControl(world_id: i64, enabled: bool, path: String) -> impl IntoView {
-    view! {
-        <div>{if enabled {
-            view! {
-                <form action=path method="post">
-                    <input type="hidden" name="enabled" value="false"/>
-                    <button class="btn btn-sm" type="submit">"Disable Developer Mode"</button>
-                </form>
-            }.into_any()
-        } else {
-            view! { <DeveloperModeEnableButton world_id/> }.into_any()
-        }}</div>
-    }
-}
-
-/// One player of the world: who they are, what the viewer may do about them,
-/// and their characters.
-#[component]
-fn PlayerRow(
-    member: WorldMember,
-    world_path: String,
-    viewer_id: i64,
-    is_owner: bool,
-    create_character: bool,
-    ready: bool,
+fn InvitationPage(
+    token: String,
+    status: cairnworld::world_page::InvitationStatus,
+    user: Option<crate::store::User>,
 ) -> impl IntoView {
-    let is_active = member.access == "active";
-    let remove = is_owner && member.user_id != viewer_id && is_active;
-    let enter = member.user_id == viewer_id && is_active;
-    let create = create_character && member.user_id == viewer_id && is_active && ready;
-    let player = format!("{} ({})", member.display_name, member.access);
-    let away = enter && member.away;
-    let remove_path = format!("{world_path}/members/{}", member.user_id);
-    view! { <li class=WORLD_DETAIL_ROW_CLASSES>
-        <div class="w-full flex flex-wrap items-center justify-between gap-3">
-            <span>{player}</span>
-            {away.then(|| view! { <span class="alert alert-warning">"You were disconnected for being AFK: you did not respond in time. Enter the world to continue."</span> })}
-            {create.then(|| view! { <form action=format!("{world_path}/characters") method="post"><button class="btn btn-sm" type="submit">"Create character"</button></form> })}
-            {remove.then(|| view! { <form action=remove_path method="post"><button class="btn btn-error btn-sm" type="submit">"Remove"</button></form> })}
-        </div>
-        <ul class="w-full space-y-2 pl-6">{member.characters.into_iter().map(move |character| {
-            let enter_path = format!("{world_path}/characters/{}/play", character.id);
-            view! { <li class="flex flex-wrap items-center justify-between gap-3">
-                <span>{character.name}</span>
-                {enter.then(|| view! { <a class="btn btn-primary btn-sm" href=enter_path>"Enter world"</a> })}
-            </li> }
-        }).collect_view()}</ul>
-    </li> }
-}
-
-/// The owner's invitation links to the world, and the form to make another.
-#[component]
-fn InvitationLinks(
-    invitations: Vec<crate::store::Invitation>,
-    invitation_path: String,
-) -> impl IntoView {
-    view! {
-        <section class="border-t border-base-300 pt-6">
-            <h2 class="mb-3 text-xl font-semibold">"Invitation links"</h2>
-            <form class="join mb-4" action=invitation_path.clone() method="post">
-                <input class="input join-item w-full" name="max_uses" type="number" min="1" placeholder="Maximum uses (optional)"/>
-                <button class="btn join-item" type="submit">"Create link"</button>
-            </form>
-            <ul class="space-y-2">{invitations.into_iter().map(move |invitation| {
-                let public_invitation_path = format!("/invite/{}", invitation.token);
-                let public_invitation_href = public_invitation_path.clone();
-                let revoke_path = format!("{invitation_path}/{}/revoke", invitation.token);
-                view! {
-                <li class=WORLD_DETAIL_ROW_CLASSES><a class="link link-primary break-all" href=public_invitation_href>{public_invitation_path}</a>
-                <span class="badge badge-ghost">{invitation.max_uses.map(|max| (max - invitation.uses).to_string()).unwrap_or_else(|| "unlimited".to_string())}</span>
-                <form action=revoke_path method="post"><button class="btn btn-error btn-sm" type="submit">"Revoke"</button></form></li>
-            }}).collect_view()}</ul>
-        </section>
-    }
-}
-
-#[component]
-fn InvitationPage(token: String, user: Option<crate::store::User>) -> impl IntoView {
+    let user_name = user.map(|user| user.display_name);
     view! { <main class="min-h-dvh bg-base-200 p-4 sm:p-8"><section class="card mx-auto max-w-xl bg-base-100 shadow-xl"><div class="card-body">
         <h1 class="card-title text-3xl">"Cairnworld invitation"</h1>
-        {match user {
-            Some(user) => view! { <p>{format!("Signed in as {}.", user.display_name)}</p><form action=format!("/invite/{token}") method="post"><button class="btn btn-primary" type="submit">"Join world"</button></form> }.into_any(),
-            None => view! { <a class="btn btn-primary" href="/auth/google">"Log in with Google to join"</a> }.into_any(),
-        }}
+        <InvitationLive token status user_name/>
     </div></section></main> }
 }
 
@@ -2051,11 +2278,6 @@ fn player_chat_entries(history: Vec<PlayerChatEntry>) -> Vec<ChatEntry> {
         .collect()
 }
 
-#[component]
-fn GameLoadingPage() -> impl IntoView {
-    view! { <GameLoading/> }
-}
-
 struct WebError {
     status: StatusCode,
     error: anyhow::Error,
@@ -2079,13 +2301,6 @@ impl WebError {
     fn forbidden(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::FORBIDDEN,
-            error: anyhow::anyhow!(message.into()),
-        }
-    }
-
-    fn unavailable(message: impl Into<String>) -> Self {
-        Self {
-            status: StatusCode::SERVICE_UNAVAILABLE,
             error: anyhow::anyhow!(message.into()),
         }
     }
@@ -2129,6 +2344,211 @@ mod tests {
         command
     }
 
+    /// A world whose graph is wider than the inspector pane: one chat with `children` made one after another, so the
+    /// lines to them are all open at once. For check_chat_graph_wide.cjs. Returns the world and its chats, root first.
+    async fn wide_graph_world(
+        store: &Store,
+        owner: &crate::store::User,
+        scenario: &Scenario,
+        game_load: &GameLoad,
+        children: usize,
+    ) -> (i64, Vec<i64>) {
+        let world_id = store
+            .install_scenario(owner, scenario)
+            .await
+            .unwrap()
+            .world_id;
+        crate::world::World::install(&game_load.worlds, world_id);
+        store
+            .set_developer_mode(owner.id, world_id, true)
+            .await
+            .unwrap();
+        let root = crate::store::add_test_chat(store, world_id, "wide root", &[]).await;
+        let mut chats = vec![root];
+        for number in 0..children {
+            chats.push(
+                crate::store::add_test_chat(
+                    store,
+                    world_id,
+                    &format!("wide child {number}"),
+                    &[(root, 0)],
+                )
+                .await,
+            );
+        }
+        (world_id, chats)
+    }
+
+    /// Starts the Chrome the browser checks share (scripts/browser_server.cjs), which closes when the returned
+    /// process's input is closed. Returns it with the address checks connect to.
+    async fn shared_browser() -> (tokio::process::Child, String) {
+        use tokio::io::AsyncBufReadExt;
+        let mut server = node_command("scripts/browser_server.cjs")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = tokio::io::BufReader::new(server.stdout.take().unwrap());
+        let address = output
+            .lines()
+            .next_line()
+            .await
+            .unwrap()
+            .expect("the shared browser printed no address");
+        (server, address)
+    }
+
+    /// Runs the browser checks of `scripts` in order; the first that fails ends the list with its output. Naming
+    /// scripts in CAIRNWORLD_BROWSER_ONLY (comma separated) runs just those.
+    async fn run_browser_scripts(scripts: &[&str], fixture: &str) -> Result<(), String> {
+        let only = std::env::var("CAIRNWORLD_BROWSER_ONLY").ok();
+        for &script in scripts.iter().filter(|script| {
+            only.as_ref()
+                .is_none_or(|only| only.split(',').any(|name| name == **script))
+        }) {
+            let started = std::time::Instant::now();
+            let output = node_command(&format!("scripts/{script}"))
+                .env("CAIRNWORLD_BROWSER_FIXTURE", fixture)
+                .output()
+                .await
+                .unwrap();
+            println!(
+                "{script}: {} in {:.1}s",
+                output.status,
+                started.elapsed().as_secs_f32()
+            );
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            if ["check_presence_chat.cjs", "check_chat_graph_scale.cjs"].contains(&script) {
+                println!("{stdout}");
+            }
+            if !output.status.success() {
+                return Err(format!(
+                    "{script}: {stdout}\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The hydration check once for each way a page can fail, with that failure injected.
+    async fn injected_browser_errors(fixture: &str) -> Vec<(&'static str, std::process::Output)> {
+        let run = |kind: &'static str| async move {
+            let output = node_command("scripts/check_hydration.cjs")
+                .env("CAIRNWORLD_BROWSER_FIXTURE", fixture)
+                .env("CAIRNWORLD_INJECT_BROWSER_ERROR", kind)
+                .output()
+                .await
+                .unwrap();
+            (kind, output)
+        };
+        let (exception, console, resource) =
+            tokio::join!(run("exception"), run("console"), run("resource"));
+        vec![exception, console, resource]
+    }
+
+    /// Very long histories, only when CAIRNWORLD_GRAPH_SCALE_CHATS says how long, with a baseline to compare it with:
+    /// for check_chat_graph_scale.cjs, which scrolls, jumps and makes chats in a browser at both sizes.
+    async fn scale_histories(
+        store: &Store,
+        owner: &crate::store::User,
+        scenario: &Scenario,
+        game_load: &GameLoad,
+    ) -> serde_json::Value {
+        let Some(chats) = std::env::var("CAIRNWORLD_GRAPH_SCALE_CHATS")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+        else {
+            return serde_json::Value::Null;
+        };
+        let mut histories = Vec::new();
+        for size in [10_000, chats] {
+            histories.push(scale_history(store, owner, scenario, game_load, size).await);
+        }
+        histories.into()
+    }
+
+    /// A world with a history of `chats` GM chats, interleaved with as many of another world, for
+    /// check_chat_graph_scale.cjs.
+    async fn scale_history(
+        store: &Store,
+        owner: &crate::store::User,
+        scenario: &Scenario,
+        game_load: &GameLoad,
+        chats: usize,
+    ) -> serde_json::Value {
+        let mut worlds = Vec::new();
+        for _ in 0..2 {
+            let installed = store.install_scenario(owner, scenario).await.unwrap();
+            crate::world::World::install(&game_load.worlds, installed.world_id);
+            worlds.push(installed);
+        }
+        let world = &worlds[0];
+        let world_id = world.world_id;
+        store
+            .set_developer_mode(owner.id, world_id, true)
+            .await
+            .unwrap();
+        let camp = store
+            .character_interaction_group_id(world.member.character_id)
+            .await
+            .unwrap();
+        let [stays, moves]: [i64; 2] = store
+            .interaction_group_npc_ids(camp)
+            .await
+            .unwrap()
+            .try_into()
+            .expect("the hut has two NPCs");
+        store
+            .split_interaction_group_for_test(camp, None, vec![stays], ("Camp", "Trail"))
+            .await
+            .unwrap();
+        let trail = store.character_interaction_group_id(stays).await.unwrap();
+        let mut history = crate::store::graph_acceptance::History::new();
+        history
+            .grow(store, world_id, worlds[1].world_id, chats)
+            .await;
+        // The generated chats supply the old graph. Only the two groups with characters are still active.
+        sqlx::query("UPDATE interaction_group SET retired_at = CURRENT_TIMESTAMP WHERE world_id = ? AND id NOT IN (?, ?)")
+            .bind(world_id)
+            .bind(camp)
+            .bind(trail)
+            .execute(&store.pool())
+            .await
+            .unwrap();
+        serde_json::json!({
+            "world_id": world_id,
+            "count": history.chats.len(),
+            "oldest": history.chats[0],
+            "middle": history.chats[history.chats.len() / 2],
+            "character": moves,
+            "groups": [camp, trail],
+        })
+    }
+
+    async fn move_scale_character(
+        store: Store,
+        Json((character, [camp, trail])): Json<(i64, [i64; 2])>,
+    ) -> Json<i64> {
+        let source = store
+            .character_interaction_group_id(character)
+            .await
+            .unwrap();
+        let (target, names) = if source == camp {
+            (trail, ("Camp", "Trail"))
+        } else {
+            assert_eq!(source, trail);
+            (camp, ("Trail", "Camp"))
+        };
+        store
+            .split_interaction_group_for_test(source, Some(target), vec![character], names)
+            .await
+            .unwrap();
+        let from = store.interaction_group_chat(source).await.unwrap();
+        let to = store.interaction_group_chat(target).await.unwrap();
+        Json(from.chat_id().max(to.chat_id()))
+    }
+
     /// Browser fixtures use the production page shell, GamePage, generated
     /// island loader, assets, and authorized inspection routes. Only model/chat
     /// events are scripted in Node, so these UI checks need neither GPU nor OAuth.
@@ -2140,15 +2560,6 @@ mod tests {
         use std::{collections::VecDeque, sync::Mutex};
 
         std::fs::create_dir_all("target/browser-tests").unwrap();
-        tracing_subscriber::fmt()
-            .with_env_filter("sqlx::query=debug")
-            .with_ansi(false)
-            .with_writer(Mutex::new(
-                std::fs::File::create("target/browser-tests/presence-sql.log").unwrap(),
-            ))
-            .try_init()
-            .unwrap();
-
         struct ScriptedBackend {
             responses: Arc<Mutex<VecDeque<Response>>>,
             /// The answer to the compaction summary request, given to that
@@ -2253,6 +2664,60 @@ mod tests {
             .unwrap()
             .world_id;
         crate::world::World::install(&game_load.worlds, modal_world_id);
+        // A world with a chain of GM chats longer than the graph's window, for check_chat_graph_window.cjs.
+        let long_graph_world_id = store
+            .install_scenario(&owner, &scenario)
+            .await
+            .unwrap()
+            .world_id;
+        crate::world::World::install(&game_load.worlds, long_graph_world_id);
+        store
+            .set_developer_mode(owner.id, long_graph_world_id, true)
+            .await
+            .unwrap();
+        let mut long_graph_chats: Vec<i64> = Vec::new();
+        for number in 0..400 {
+            let sources: Vec<(i64, i64)> = long_graph_chats
+                .last()
+                .map(|&chat| (chat, 0))
+                .into_iter()
+                .collect();
+            long_graph_chats.push(
+                crate::store::add_test_chat(
+                    &store,
+                    long_graph_world_id,
+                    &format!("long chain {number}"),
+                    &sources,
+                )
+                .await,
+            );
+        }
+        let mut wide_graphs = Vec::new();
+        for lanes in [29, 300] {
+            let (world_id, chats) =
+                wide_graph_world(&store, &owner, &scenario, &game_load, lanes).await;
+            wide_graphs.push(serde_json::json!({ "world_id": world_id, "chats": chats }));
+        }
+        let scale_graph = scale_histories(&store, &owner, &scenario, &game_load).await;
+        // Logged from here: the presence check counts the queries it causes, and building long histories logs
+        // hundreds of megabytes that nothing reads.
+        tracing_subscriber::fmt()
+            .with_env_filter("sqlx::query=debug")
+            .with_ansi(false)
+            .with_writer(Mutex::new(
+                std::fs::File::create("target/browser-tests/presence-sql.log").unwrap(),
+            ))
+            .try_init()
+            .unwrap();
+        // A late child of the oldest chat: its edge runs the whole length of the chain, for the check that a long edge
+        // shows through a window with neither end in it.
+        let long_graph_late = crate::store::add_test_chat(
+            &store,
+            long_graph_world_id,
+            "long late",
+            &[(long_graph_chats[0], 0)],
+        )
+        .await;
         // A second, non-owner active member of the shared world: real
         // membership/access revocation (a live ban) has an owner and a
         // removable target, and only the owner may call set_developer_mode
@@ -2268,6 +2733,11 @@ mod tests {
             .unwrap();
         store
             .accept_invitation(&viewer, &invitation.token)
+            .await
+            .unwrap();
+        // Belongs to no world, so using up an invitation is possible: check_invitation_page.cjs.
+        let joiner = store
+            .find_or_create_user("browser-joiner@example.test", "Browser joiner")
             .await
             .unwrap();
 
@@ -2316,6 +2786,30 @@ mod tests {
                 },
                 model: "browser-test",
             })
+            .await
+            .unwrap();
+        // The inference finishes, so it does not show as running in every chat that continues this one.
+        store
+            .finish_chat_inference(
+                split_inference,
+                gm_history.agent_id(),
+                crate::store::InferenceOutcome::Response(crate::llm::Response {
+                    content: crate::llm::Content::Text("The group splits.".to_string()),
+                    reasoning: String::new(),
+                    usage: crate::llm::Usage {
+                        input_tokens: 1,
+                        output_tokens: 1,
+                    },
+                }),
+                1,
+                crate::store::CompactionPolicy {
+                    chat_turn_id: Some(split_trigger.id),
+                    compact_before_next_input_tokens: usize::MAX,
+                    sampling: &Sampling::default(),
+                    model: "browser-test",
+                    ending_tools: &[],
+                },
+            )
             .await
             .unwrap();
         let split_executions = store
@@ -2469,9 +2963,7 @@ mod tests {
             let stream = chat_stream_source.open_stream();
             async move {
                 socket.on_upgrade(move |socket| async move {
-                    play_connection(socket, game, stream, member, cursor.after_message_id)
-                        .await
-                        .unwrap();
+                    play(socket, game, stream, member, cursor.after_message_id).await;
                 })
             }
         };
@@ -2662,6 +3154,20 @@ mod tests {
             )
             .await
             .unwrap();
+        // A chat longer than the pages Developer Mode loads, for the history scroll check.
+        let long_agent_id = store.create_agent(world_id).await.unwrap();
+        let mut long_message_ids = Vec::new();
+        for line in 1..=130 {
+            long_message_ids.push(
+                store
+                    .append_message(
+                        long_agent_id,
+                        &Message::text(Role::User, format!("history line {line}")),
+                    )
+                    .await
+                    .unwrap(),
+            );
+        }
         // Drives one live inference's real store writes step by step so a
         // browser check can observe the actual /inspect/events broadcast at
         // each stage (started, mid-stream tokens, completed) without a real
@@ -2683,6 +3189,9 @@ mod tests {
             offset: Option<usize>,
             #[serde(default)]
             content: Option<String>,
+            /// Finish with this failure instead of a reply.
+            #[serde(default)]
+            error: Option<String>,
         }
         let live_inferences = Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
         let started_inferences = Arc::clone(&live_inferences);
@@ -2751,23 +3260,20 @@ mod tests {
                     .await
                     .remove(&step.inference_id.unwrap())
                     .unwrap();
-                inference
-                    .finish(
-                        &store,
-                        InferenceOutcome::Response(Response {
-                            content: Content::Text(
-                                step.content.unwrap_or_else(|| "Live reply.".to_string()),
-                            ),
-                            reasoning: String::new(),
-                            usage: Usage {
-                                input_tokens: 1,
-                                output_tokens: 2,
-                            },
-                        }),
-                        5,
-                    )
-                    .await
-                    .unwrap();
+                let outcome = match step.error {
+                    Some(error) => InferenceOutcome::Error(error),
+                    None => InferenceOutcome::Response(Response {
+                        content: Content::Text(
+                            step.content.unwrap_or_else(|| "Live reply.".to_string()),
+                        ),
+                        reasoning: String::new(),
+                        usage: Usage {
+                            input_tokens: 1,
+                            output_tokens: 2,
+                        },
+                    }),
+                };
+                inference.finish(&store, outcome, 5).await.unwrap();
             }
         };
 
@@ -2813,9 +3319,114 @@ mod tests {
             .unwrap()
             .world_id;
         let making_world = crate::world::World::install(&game_load.worlds, making_world_id);
+        // A chat made while a browser is already open, for the check that its identity reaches the page.
+        let new_agent_store = store.clone();
+        let create_agent = move || {
+            let store = new_agent_store.clone();
+            async move {
+                let agent_id = store.create_agent(world_id).await.unwrap();
+                store
+                    .append_message(
+                        agent_id,
+                        &Message::text(Role::User, "A chat made after the inspector opened."),
+                    )
+                    .await
+                    .unwrap();
+                Json(store.agent_chat(agent_id).await.unwrap().chat_id())
+            }
+        };
+        // A GM chat made while a browser is already open, for the check that the graph adds it as it is made.
+        let new_gm_chat_store = store.clone();
+        let created_gm_chats = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let create_gm_chat = move || {
+            let store = new_gm_chat_store.clone();
+            let number = created_gm_chats.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            async move {
+                Json(
+                    crate::store::add_test_chat(
+                        &store,
+                        world_id,
+                        &format!("made live {number}"),
+                        &[],
+                    )
+                    .await,
+                )
+            }
+        };
+        // A GM chat made in a given world with given sources, for the checks of how the graph shows a continuation.
+        let new_gm_chat_in_store = store.clone();
+        let created_chats_in = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let create_gm_chat_in = move |Json(request): Json<serde_json::Value>| {
+            let store = new_gm_chat_in_store.clone();
+            let number = created_chats_in.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            async move {
+                let world_id = request["world_id"].as_i64().unwrap();
+                let sources: Vec<(i64, i64)> = request["sources"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|source| (source.as_i64().unwrap(), 0))
+                    .collect();
+                Json(
+                    crate::store::add_test_chat(
+                        &store,
+                        world_id,
+                        &format!("made in a world {number}"),
+                        &sources,
+                    )
+                    .await,
+                )
+            }
+        };
+        // An item made, and one renamed, while a browser is already open, for the check that the object list
+        // takes both in place.
+        let new_item_store = store.clone();
+        let create_item = move || {
+            let store = new_item_store.clone();
+            async move {
+                let item_id: i64 = sqlx::query_scalar(
+                    "INSERT INTO item (world_id, item_type_id, name, description) \
+                     VALUES (?, ?, 'made while open', '') RETURNING id",
+                )
+                .bind(world_id)
+                .bind(fixture_item_type)
+                .fetch_one(&store.pool())
+                .await
+                .unwrap();
+                sqlx::query("INSERT INTO item_location (item_id, location_id) VALUES (?, ?)")
+                    .bind(item_id)
+                    .bind(fixture_location)
+                    .execute(&store.pool())
+                    .await
+                    .unwrap();
+                Json(item_id)
+            }
+        };
+        let renamed_item_store = store.clone();
+        let rename_item = move |Path(item_id): Path<i64>, name: String| {
+            let store = renamed_item_store.clone();
+            async move {
+                sqlx::query("UPDATE item SET name = ? WHERE id = ?")
+                    .bind(name)
+                    .bind(item_id)
+                    .execute(&store.pool())
+                    .await
+                    .unwrap();
+                StatusCode::NO_CONTENT
+            }
+        };
         let making_store = store.clone();
         let lag_notifications = game_load.world(world_id).unwrap().broadcasts.clone();
         let app = app
+            .route("/browser/agent", post(create_agent))
+            .route("/browser/gm_chat", post(create_gm_chat))
+            .route("/browser/gm_chat_in", post(create_gm_chat_in))
+            .route("/browser/move_scale_character", post({
+                let store = store.clone();
+                move |request| move_scale_character(store.clone(), request)
+            }))
+            .route("/browser/item", post(create_item))
+            .route("/browser/item/{id}/name", post(rename_item))
             .route("/browser/chat/{index}", get(chat_page))
             .route("/browser/chat/{index}/ws", get(chat_socket))
             .route("/browser/chat/action/{stage}", post(chat_action))
@@ -2847,12 +3458,6 @@ mod tests {
                 }),
             )
             .route("/browser/render", post(render_browser_page))
-            .route(
-                "/browser/loading",
-                get(|| async {
-                    Html(render_page("Cairnworld", true, || view! { <GameLoading/> }))
-                }),
-            )
             // Moves the world being made on one step and announces it, as its worker would.
             .route(
                 "/browser/generation/advance",
@@ -2882,16 +3487,28 @@ mod tests {
             .route("/favicon.ico", get(|| async { StatusCode::NO_CONTENT }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
+        let (mut chrome, chrome_address) = shared_browser().await;
         let fixture = serde_json::json!({
-            "base": base, "cookie": session_cookie(&store, owner.id).await,
+            "base": base, "cookie": session_cookie(&store, owner.id).await, "browser_endpoint": chrome_address,
             "viewer_id": viewer.id, "viewer_cookie": session_cookie(&store, viewer.id).await,
+            "joiner_cookie": session_cookie(&store, joiner.id).await,
             "world_id": world_id, "chat_turn_id": chat_turn.id,
             "inference_id": inference_id,
             "request": recorded_request,
             "tool_call_id": "call-d95cbfac-d6c0-4d92-a5ab-58498440d128",
-            "agent_id": agent_id, "modal_world_id": modal_world_id,
+            "agent_id": agent_id, "chat_id": store.agent_chat(agent_id).await.unwrap().chat_id(),
+            "modal_world_id": modal_world_id,
+            "long_graph_world_id": long_graph_world_id,
+            "long_graph_chats": long_graph_chats,
+            "long_graph_late": long_graph_late,
+            "wide_graphs": wide_graphs,
+            "scale_graph": scale_graph,
             "making_world_id": making_world_id,
             "live_agent_id": live_agent_id, "live_chat_turn_id": live_chat_turn.id,
+            "live_chat_id": store.agent_chat(live_agent_id).await.unwrap().chat_id(),
+            "long_agent_id": long_agent_id,
+            "long_chat_id": store.agent_chat(long_agent_id).await.unwrap().chat_id(),
+            "long_message_ids": long_message_ids,
             "live_message_id": live_message_id,
             "chat_characters": chat_viewers.iter().map(|member| member.character_id).collect::<Vec<_>>(),
         })
@@ -2905,54 +3522,60 @@ mod tests {
                 .await
                 .unwrap();
         });
-        let mut outputs = Vec::new();
-        for script in [
-            "check_hydration.cjs",
-            "check_player_chat.cjs",
-            "check_developer_mode.cjs",
-            "check_world_detail.cjs",
-            "check_generation_progress.cjs",
-            "check_presence_chat.cjs",
-            "check_failed_turn_chat.cjs",
-            "check_interrupt_chat.cjs",
-            "check_interrupt_server.cjs",
-            // Last: it stops the fixture's chat sockets for good.
-            "check_shutdown_chat.cjs",
-        ] {
-            let output = node_command(&format!("scripts/{script}"))
-                .env("CAIRNWORLD_BROWSER_FIXTURE", &fixture)
-                .output()
+        // Alone and first: only when CAIRNWORLD_GRAPH_SCALE_CHATS builds the long histories, whose times it measures.
+        if std::env::var("CAIRNWORLD_GRAPH_SCALE_CHATS").is_ok() {
+            run_browser_scripts(&["check_chat_graph_scale.cjs"], &fixture)
                 .await
                 .unwrap();
-            println!("{script}: {}", output.status);
-            if script == "check_presence_chat.cjs" {
-                println!("{}", String::from_utf8_lossy(&output.stdout));
-            }
-            if !output.status.success() {
-                eprintln!("{}", String::from_utf8_lossy(&output.stderr));
-            }
-            outputs.push((script, output));
         }
-        let mut negatives = Vec::new();
-        for kind in ["exception", "console", "resource"] {
-            let output = node_command("scripts/check_hydration.cjs")
-                .env("CAIRNWORLD_BROWSER_FIXTURE", &fixture)
-                .env("CAIRNWORLD_INJECT_BROWSER_ERROR", kind)
-                .output()
-                .await
-                .unwrap();
-            negatives.push((kind, output));
-        }
+        // Any write anywhere makes every open graph and inspector read again, and checks count those reads, so only
+        // the checks that write nothing run beside the others.
+        let (in_turn, writing_nothing, negatives) = tokio::join!(
+            run_browser_scripts(
+                &[
+                    "check_developer_mode.cjs",
+                    "check_chat_graph.cjs",
+                    "check_chat_graph_window.cjs",
+                    "check_chat_graph_live.cjs",
+                    "check_inspector_races.cjs",
+                    "check_history_scroll.cjs",
+                    "check_world_detail.cjs",
+                    "check_invitation_page.cjs",
+                    "check_landing.cjs",
+                    "check_generation_progress.cjs",
+                ],
+                &fixture,
+            ),
+            run_browser_scripts(
+                &[
+                    "check_hydration.cjs",
+                    "check_player_chat.cjs",
+                    "check_interrupt_chat.cjs",
+                    // It counts no reads, so a read another check's write causes does not matter to it.
+                    "check_chat_graph_wide.cjs",
+                ],
+                &fixture,
+            ),
+            injected_browser_errors(&fixture),
+        );
+        in_turn.unwrap();
+        writing_nothing.unwrap();
+        // Alone: the presence check counts the queries the server makes, and the last stops its chat sockets.
+        run_browser_scripts(
+            &[
+                "check_presence_chat.cjs",
+                "check_failed_turn_chat.cjs",
+                "check_interrupt_server.cjs",
+                "check_shutdown_chat.cjs",
+            ],
+            &fixture,
+        )
+        .await
+        .unwrap();
+        drop(chrome.stdin.take());
+        assert!(chrome.wait().await.unwrap().success());
         shutdown.send(()).unwrap();
         server.await.unwrap();
-        for (script, output) in outputs {
-            assert!(
-                output.status.success(),
-                "{script}: {}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
         for (kind, output) in negatives {
             assert!(
                 !output.status.success(),
@@ -3258,6 +3881,124 @@ mod tests {
         test_app_with_options(false).await
     }
 
+    /// A world owned by a new user with its one player character, and that user's cookie.
+    async fn owner_with_character(app: &Router, store: &Store) -> (i64, i64, String) {
+        let owner = store
+            .find_or_create_user("owner@example.test", "Owner")
+            .await
+            .unwrap();
+        let cookie = session_cookie(store, owner.id).await;
+        assert_eq!(
+            request(app, "POST", "/worlds", Some(&cookie)).await,
+            StatusCode::SEE_OTHER
+        );
+        let world_id = store.owned_worlds(owner.id).await.unwrap()[0].id;
+        let character_id = store.world_members(world_id).await.unwrap()[0].characters[0].id;
+        (world_id, character_id, cookie)
+    }
+
+    /// The page opens whether or not the model has loaded: it is never a separate loading page.
+    #[tokio::test]
+    async fn the_game_page_is_the_real_page_while_the_model_is_still_loading() {
+        let (app, store, _db, game) = test_app_with_game().await;
+        assert!(matches!(
+            game.availability().await,
+            GameAvailability::Loading
+        ));
+        let (world_id, character_id, cookie) = owner_with_character(&app, &store).await;
+        let (status, html) = page(
+            &app,
+            &format!("/world/{world_id}/characters/{character_id}/play"),
+            &cookie,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            html.contains("id=\"chat\"") && html.contains("id=\"message\""),
+            "{html}"
+        );
+    }
+
+    /// One server frame of a websocket, unmasked as a server sends them; `None` once the server closes it.
+    async fn websocket_text(stream: &mut tokio::net::TcpStream) -> Option<String> {
+        use tokio::io::AsyncReadExt;
+        let mut header = [0u8; 2];
+        stream.read_exact(&mut header).await.ok()?;
+        if header[0] & 0x0f == 0x8 {
+            return None;
+        }
+        assert_eq!(header[0] & 0x0f, 0x1, "a text frame");
+        let length = match header[1] & 0x7f {
+            126 => {
+                let mut extended = [0u8; 2];
+                stream.read_exact(&mut extended).await.ok()?;
+                usize::from(u16::from_be_bytes(extended))
+            }
+            127 => panic!("a frame this large is not expected"),
+            short => usize::from(short),
+        };
+        let mut payload = vec![0u8; length];
+        stream.read_exact(&mut payload).await.ok()?;
+        Some(String::from_utf8(payload).unwrap())
+    }
+
+    /// The chat opens while the model loads: the player is told the game is starting, and told why if it never does.
+    #[tokio::test]
+    async fn the_game_socket_says_the_game_is_starting_then_reports_a_model_that_failed_to_load() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (app, store, _db, game) = test_app_with_game().await;
+        let (world_id, character_id, cookie) = owner_with_character(&app, &store).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let handshake = [
+            format!("GET /world/{world_id}/characters/{character_id}/ws HTTP/1.1"),
+            format!("Host: {address}"),
+            "Upgrade: websocket".to_string(),
+            "Connection: Upgrade".to_string(),
+            "Sec-WebSocket-Version: 13".to_string(),
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==".to_string(),
+            format!("Cookie: {cookie}"),
+            String::new(),
+            String::new(),
+        ]
+        .join("\r\n");
+        stream.write_all(handshake.as_bytes()).await.unwrap();
+        let mut response = Vec::new();
+        while !response.ends_with(b"\r\n\r\n") {
+            response.push(stream.read_u8().await.unwrap());
+        }
+        assert!(
+            String::from_utf8_lossy(&response).starts_with("HTTP/1.1 101"),
+            "the socket opens while the model loads: {}",
+            String::from_utf8_lossy(&response)
+        );
+
+        let starting = websocket_text(&mut stream).await.expect("the first frame");
+        assert!(
+            matches!(
+                serde_json::from_str::<ServerEvent>(&starting).unwrap(),
+                ServerEvent::Activity {
+                    activity: ChatActivity::StartingGame
+                }
+            ),
+            "{starting}"
+        );
+        game.finish(|| Err(anyhow::anyhow!("model startup failed")))
+            .await;
+        let failure = websocket_text(&mut stream).await.expect("the failure");
+        match serde_json::from_str::<ServerEvent>(&failure).unwrap() {
+            ServerEvent::Error { message } => assert!(message.contains("model startup failed")),
+            other => panic!("expected the model's failure, got {other:?}"),
+        }
+        assert!(
+            websocket_text(&mut stream).await.is_none(),
+            "the connection ends after saying why"
+        );
+    }
+
     #[tokio::test]
     async fn model_failure_leaves_world_inspection_notifications_available() {
         let (app, store, _db, game) = test_app_with_game().await;
@@ -3340,7 +4081,7 @@ mod tests {
             "players can enter, but not make a character yet"
         );
         assert!(
-            !html.contains("WorldInspector"),
+            !html.contains("<aside"),
             "inspection is Developer Mode only"
         );
 
@@ -3354,7 +4095,7 @@ mod tests {
         .await;
         let (_, html) = page(&app, &path, &cookie).await;
         assert!(
-            html.contains("WorldInspector"),
+            html.contains("<aside"),
             "Developer Mode puts the inspection panel on the world's own page"
         );
 
@@ -3441,6 +4182,110 @@ mod tests {
     /// A `Cookie` header selecting a real, saved session for `user_id`, so
     /// route tests exercise the same session middleware and store-backed
     /// lookup a browser request would.
+    /// The world page and the landing page read what they show again through these routes whenever game data
+    /// changes, so they must show a world's data to its members only, and a user's own worlds to that user.
+    #[tokio::test]
+    async fn a_worlds_page_data_is_for_its_members_and_the_world_list_for_its_owner() {
+        let (app, store, _db, _game) = test_app_with_game().await;
+        let owner = store
+            .find_or_create_user("owner@example.test", "Owner")
+            .await
+            .unwrap();
+        let stranger = store
+            .find_or_create_user("stranger@example.test", "Stranger")
+            .await
+            .unwrap();
+        let cookie = session_cookie(&store, owner.id).await;
+        let stranger_cookie = session_cookie(&store, stranger.id).await;
+        assert_eq!(
+            request(&app, "POST", "/worlds", Some(&cookie)).await,
+            StatusCode::SEE_OTHER
+        );
+        let world_id = store.owned_worlds(owner.id).await.unwrap()[0].id;
+        let uri = format!("/world/{world_id}/page");
+
+        let (status, body) = page(&app, &uri, &cookie).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let data: cairnworld::world_page::WorldPage = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            (data.id, data.viewer_id, data.is_owner),
+            (world_id, owner.id, true)
+        );
+        assert!(data.members.iter().any(|member| member.user_id == owner.id));
+        assert_eq!(
+            page(&app, &uri, &stranger_cookie).await.0,
+            StatusCode::FORBIDDEN,
+            "a user who is not a member"
+        );
+        assert_eq!(
+            request(&app, "GET", &uri, None).await,
+            StatusCode::UNAUTHORIZED
+        );
+
+        let worlds = |cookie: String| {
+            let app = app.clone();
+            async move {
+                let (status, body) = page(&app, "/worlds/list", &cookie).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                serde_json::from_str::<Vec<cairnworld::world_page::WorldLink>>(&body).unwrap()
+            }
+        };
+        assert_eq!(
+            worlds(cookie)
+                .await
+                .iter()
+                .map(|world| world.id)
+                .collect::<Vec<_>>(),
+            [world_id]
+        );
+        assert!(
+            worlds(stranger_cookie).await.is_empty(),
+            "only the owner's own worlds"
+        );
+        assert_eq!(
+            request(&app, "GET", "/worlds/list", None).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
+    /// An open page asks for what is new whenever game data changes, so reading a page, or the inspection routes it
+    /// asks, must not itself change game data, or open pages would ask each other forever.
+    #[tokio::test]
+    async fn reading_pages_and_inspection_routes_changes_no_game_data() {
+        let (app, store, _db, _game) = test_app_with_game().await;
+        let owner = store
+            .find_or_create_user("owner@example.test", "Owner")
+            .await
+            .unwrap();
+        let cookie = session_cookie(&store, owner.id).await;
+        assert_eq!(
+            request(&app, "POST", "/worlds", Some(&cookie)).await,
+            StatusCode::SEE_OTHER
+        );
+        let world_id = store.owned_worlds(owner.id).await.unwrap()[0].id;
+        store
+            .set_developer_mode(owner.id, world_id, true)
+            .await
+            .unwrap();
+
+        let changes = store.changes();
+        let reported = *changes.borrow();
+        for path in [
+            "/".to_string(),
+            format!("/world/{world_id}"),
+            format!("/world/{world_id}/inspect/agents"),
+            format!("/world/{world_id}/inspect/chats"),
+            format!("/world/{world_id}/inspect/objects"),
+        ] {
+            assert_eq!(
+                request(&app, "GET", &path, Some(&cookie)).await,
+                StatusCode::OK,
+                "{path}"
+            );
+        }
+        assert_eq!(*changes.borrow(), reported, "reading changed game data");
+    }
+
     async fn session_cookie(store: &Store, user_id: i64) -> String {
         let sessions = session_store(store.pool()).await.unwrap();
         let session = Session::new(None, Arc::new(sessions), None);
@@ -3559,10 +4404,19 @@ mod tests {
         let (app, store, _db) = test_app().await;
         let (world_id, owner, active_player, removed_player, other_world) =
             authorization_fixture(&app, &store).await;
+        let own_chat = store
+            .agent_chat(store.create_agent(world_id).await.unwrap())
+            .await
+            .unwrap()
+            .chat_id();
 
         let inspect_paths = [
             format!("/world/{world_id}/inspect/chat_turns"),
             format!("/world/{world_id}/inspect/agents"),
+            format!("/world/{world_id}/inspect/chats"),
+            format!("/world/{world_id}/inspect/history?chat={own_chat}"),
+            format!("/world/{world_id}/inspect/history/linear?chat={own_chat}"),
+            format!("/world/{world_id}/inspect/history/path?chat={own_chat}"),
             format!("/world/{world_id}/inspect/objects"),
         ];
 
@@ -3630,28 +4484,38 @@ mod tests {
         // this world's own owner and even with developer mode on.
         let owner_session = session_cookie(&store, owner.id).await;
         let other_agent = store.create_agent(other_world).await.unwrap();
-        assert_eq!(
-            request(
-                &app,
-                "GET",
-                &format!("/world/{world_id}/inspect/agents/{other_agent}/history"),
-                Some(&owner_session),
-            )
-            .await,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "an agent from another world must be rejected"
-        );
-        assert_eq!(
-            request(
-                &app,
-                "GET",
-                &format!("/world/{world_id}/inspect/agents/{other_agent}/chats"),
-                Some(&owner_session),
-            )
-            .await,
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "an agent from another world must be rejected for its chat graph too"
-        );
+        let other_chat = store.agent_chat(other_agent).await.unwrap().chat_id();
+        for form in ["", "/linear", "/path"] {
+            let history = format!("/world/{world_id}/inspect/history{form}");
+            assert_eq!(
+                request(
+                    &app,
+                    "GET",
+                    &format!("{history}?chat={other_chat}"),
+                    Some(&owner_session),
+                )
+                .await,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "a chat from another world must be rejected for its history{form}"
+            );
+            for (query, what) in [
+                ("", "neither a chat nor a cursor"),
+                ("?chat=1&after=%7B%7D", "both a chat and a cursor"),
+                ("?after=not-json", "a cursor that is not a cursor"),
+            ] {
+                assert_eq!(
+                    request(
+                        &app,
+                        "GET",
+                        &format!("{history}{query}"),
+                        Some(&owner_session)
+                    )
+                    .await,
+                    StatusCode::BAD_REQUEST,
+                    "{what} must be a bad request for history{form}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -3736,27 +4600,90 @@ mod tests {
         );
     }
 
+    /// The page as it displays: without the data an island carries in its attributes to start itself from, which
+    /// holds every name and link once more, before the page does.
+    fn displayed(mut html: String) -> String {
+        const START: &str = "data-props=\"";
+        while let Some(start) = html.find(START) {
+            let from = start + START.len();
+            let end = html[from..]
+                .find('"')
+                .map_or(html.len(), |end| from + end + 1);
+            html.replace_range(start..end, "");
+        }
+        html
+    }
+
+    fn page_member(
+        user_id: i64,
+        name: &str,
+        access: &str,
+        characters: &[(i64, &str)],
+    ) -> cairnworld::world_page::PageMember {
+        cairnworld::world_page::PageMember {
+            user_id,
+            display_name: name.into(),
+            access: access.into(),
+            away: false,
+            characters: characters
+                .iter()
+                .map(|(id, name)| cairnworld::world_page::PageCharacter {
+                    id: *id,
+                    name: (*name).into(),
+                })
+                .collect(),
+        }
+    }
+
+    /// World 7, owned by user 1, as user `viewer_id` sees it.
+    fn world_page(
+        viewer_id: i64,
+        developer_mode: bool,
+        ready: bool,
+        members: Vec<cairnworld::world_page::PageMember>,
+        invitations: Vec<cairnworld::world_page::PageInvitation>,
+    ) -> cairnworld::world_page::WorldPage {
+        cairnworld::world_page::WorldPage {
+            id: 7,
+            name: "Bread Thief".into(),
+            viewer_id,
+            is_owner: viewer_id == 1,
+            create_character: false,
+            ready,
+            failure: None,
+            seed: String::new(),
+            developer_mode,
+            members,
+            invitations,
+        }
+    }
+
     #[test]
     fn world_detail_gives_each_active_viewer_their_own_entry_link() {
         fn detail(viewer_id: i64) -> String {
             render_page("Cairnworld", false, move || {
-                view! { <WorldDetail
-                    world=World { id: 7, name: "Bread Thief".into(), owner_id: 1, developer_mode: false, seed: String::new(), ready: true, failure: None }
-                    members=vec![
-                        WorldMember { user_id: 1, display_name: "Owner".into(), access: "active".into(), away: false, characters: vec![crate::store::WorldCharacter { id: 8, name: "Rook".into() }, crate::store::WorldCharacter { id: 11, name: "Lark".into() }] },
-                        WorldMember { user_id: 2, display_name: "Invitee".into(), access: "active".into(), away: false, characters: vec![crate::store::WorldCharacter { id: 9, name: "Moth".into() }] },
-                        WorldMember { user_id: 3, display_name: "Removed".into(), access: "removed".into(), away: false, characters: vec![crate::store::WorldCharacter { id: 10, name: "Ash".into() }] },
-                    ]
-                    invitations=vec![crate::store::Invitation { token: "invite".into(), world_id: 7, max_uses: Some(2), uses: 1 }]
-                    viewer_id
-                    progress=crate::inspection::GenerationProgress { phase: "Complete".into(), inferences: 0, objects: String::new(), finished: true }
-                    create_character=true
-                /> }
+                let mut page = world_page(
+                    viewer_id,
+                    false,
+                    true,
+                    vec![
+                        page_member(1, "Owner", "active", &[(8, "Rook"), (11, "Lark")]),
+                        page_member(2, "Invitee", "active", &[(9, "Moth")]),
+                        page_member(3, "Removed", "removed", &[(10, "Ash")]),
+                    ],
+                    vec![cairnworld::world_page::PageInvitation {
+                        token: "invite".into(),
+                        max_uses: Some(2),
+                        uses: 1,
+                    }],
+                );
+                page.create_character = true;
+                view! { <WorldDetail page progress=crate::inspection::GenerationProgress { phase: "Complete".into(), inferences: 0, objects: String::new(), finished: true }/> }
             })
         }
 
-        let owner = detail(1);
-        let invitee = detail(2);
+        let owner = displayed(detail(1));
+        let invitee = displayed(detail(2));
         for html in [&owner, &invitee] {
             assert!(html.contains("Owner (active)"));
             assert!(html.contains("Invitee (active)"));
@@ -3783,11 +4710,9 @@ mod tests {
     fn a_world_being_made_shows_its_phase_inferences_and_objects_to_every_member() {
         fn detail(ready: bool, developer_mode: bool) -> String {
             render_page("Cairnworld", true, move || {
+                let page = world_page(2, developer_mode, ready, vec![], vec![]);
                 view! { <WorldDetail
-                    world=World { id: 7, name: "Salvage Bay".into(), owner_id: 1, developer_mode, seed: String::new(), ready, failure: None }
-                    members=vec![]
-                    invitations=vec![]
-                    viewer_id=2
+                    page
                     progress=crate::inspection::GenerationProgress {
                         phase: "Reviewing the objects".into(),
                         inferences: 41,
@@ -3813,13 +4738,14 @@ mod tests {
     #[test]
     fn world_detail_hides_the_create_character_button_unless_enabled() {
         let detail = render_page("Cairnworld", false, move || {
-            view! { <WorldDetail
-                world=World { id: 7, name: "Bread Thief".into(), owner_id: 1, developer_mode: false, seed: String::new(), ready: true, failure: None }
-                members=vec![WorldMember { user_id: 1, display_name: "Owner".into(), access: "active".into(), away: false, characters: vec![] }]
-                invitations=vec![]
-                viewer_id=1
-                progress=crate::inspection::GenerationProgress { phase: "Complete".into(), inferences: 0, objects: String::new(), finished: true }
-            /> }
+            let page = world_page(
+                1,
+                false,
+                true,
+                vec![page_member(1, "Owner", "active", &[])],
+                vec![],
+            );
+            view! { <WorldDetail page progress=crate::inspection::GenerationProgress { phase: "Complete".into(), inferences: 0, objects: String::new(), finished: true }/> }
         });
         assert!(!detail.contains("Create character"));
         assert!(!detail.contains("action=\"/world/7/characters\""));
@@ -3867,13 +4793,8 @@ mod tests {
     fn developer_mode_indicator_and_toggle_reflect_state_and_ownership() {
         fn detail(developer_mode: bool, viewer_id: i64) -> String {
             render_page("Cairnworld", true, move || {
-                view! { <WorldDetail
-                    world=World { id: 7, name: "Bread Thief".into(), owner_id: 1, developer_mode, seed: String::new(), ready: true, failure: None }
-                    members=vec![]
-                    invitations=vec![]
-                    viewer_id
-                    progress=crate::inspection::GenerationProgress { phase: "Complete".into(), inferences: 0, objects: String::new(), finished: true }
-                /> }
+                let page = world_page(viewer_id, developer_mode, true, vec![], vec![]);
+                view! { <WorldDetail page progress=crate::inspection::GenerationProgress { phase: "Complete".into(), inferences: 0, objects: String::new(), finished: true }/> }
             })
         }
 
@@ -3912,14 +4833,14 @@ mod tests {
 
     #[test]
     fn hydrated_pages_load_the_wasm_file_emitted_by_cargo_leptos() {
-        let html = render_page("Cairnworld", true, || view! { <GameLoadingPage/> });
+        let html = render_page("Cairnworld", true, || view! { <main></main> });
         assert!(html.contains("/pkg/cairnworld.wasm"));
         assert!(!html.contains("/pkg/cairnworld_bg.wasm"));
     }
 
     #[test]
     fn hydrated_page_explains_when_the_live_chat_cannot_start_without_javascript() {
-        let html = render_page("Cairnworld", true, || view! { <GameLoadingPage/> });
+        let html = render_page("Cairnworld", true, || view! { <main></main> });
         assert!(html.contains("Cairnworld's live chat requires JavaScript"));
     }
 

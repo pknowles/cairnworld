@@ -555,6 +555,13 @@ characters join. The interaction group keeps its identity and points at its newe
 one chat, so an interaction group that changes often has a chain of GM agents, each taking no further turns once
 replaced.
 
+An interaction group with no characters is invalid, and no object stands for one (user_exerpts.md, 2026-11-23). The
+new chat of a changed interaction group is made once all of the GM's calls in a reply are applied, and only for an
+interaction group that still has characters; one left with none is retired and its closed chat, which recorded who
+was in it, is its last, so the inspector still shows who was there and no chat exists that no request will reach.
+A group emptied by one call of a reply and refilled by a later one continues with other characters, so an arrow
+in a junction can have no character travelling along it; it says the chat continues the group with whoever is in it.
+
 **Merge.** There is no separate merge tool. When `move_to_group` names every character of the GM's
 interaction group, that interaction group is emptied and retired and the destination interaction group gains its history. With a
 merge tool beside `move_to_group` the GM chose to merge the whole interaction group when one character joined
@@ -627,33 +634,94 @@ compaction markers and inference links. Additional prompt/context belongs in the
 inference view. Use the same recorded source edges and cuts as context assembly,
 not another canonical graph or copied transcript.
 
-Page the world's GM nodes by descending chat ID under a fixed snapshot; sources
-precede children in storage, so no full-graph sort is required. Layout consumes
-one node and its sources at a time, retaining a serializable frontier of open
-lanes. Inspection-derived checkpoints resume that state across HTTP requests
-without open database cursors, full-prefix replay or a cursor per drawn chat.
-They are disposable rendering data, not gameplay state. The
-[implementation plan](plans/gm-per-group.md#inspector-implementation-decision-api-review-2026-11-17)
-records why the reviewed libraries do not expose the required continuation API,
-the selected application-owned state and its source references. Keep a bounded
-rendered window; reloading a saved page reproduces its geometry and scroll anchor.
-Cache eviction must not strand scrolling: continuations retain the snapshot
-and position keys, and a missing checkpoint is regenerated in bounded chunks
-with progress under the same snapshot. It does not force a new graph or lose
-the selected row. Reuse `chat.id` for chat IDs and filter worlds through
-the existing `chat.agent_id` to `agent.world_id` relationship. The
-inspector does not require another world column or composite agent/world foreign
-key. Measure SQL work separately from layout work and returned page size.
+Keep an indexed, derived layout of the world's GM chats in SQLite. The operation
+that creates a chat and its complete source links also appends its position and
+routed connections in the same transaction. World-local row ordinals increase
+from oldest to newest. Existing positions and routes never move: greedy column
+allocation checks each column's latest occupied row to route new edges without
+crossing unrelated dots. Canonical chats and source edges remain authoritative;
+the layout stores no transcript or copied name and reuses `chat.id`. Index nodes
+by world/row and chat ID, and use SQLite's R*Tree to find edges overlapping a
+world's visible row interval, including edges with both endpoints outside it.
+No new world column on canonical `chat` is required.
+
+The browser reads and renders only its visible window plus bounded overscan,
+recycling pages as the developer scrolls. A chat lookup opens the corresponding
+indexed page directly, without loading or laying out intervening history.
+Each response reads rows and intersecting routes in one consistent snapshot.
+The existing store notification updates the bounded window around its visible
+anchor. Read only after the chat-writing transaction completes; the current
+single-connection pool enforces that ordering for commit-hook wake-ups. No
+explicit refresh operation is needed.
+Preserve selection and pixel offset, and follow new chats only if already at the
+bottom. An edge newly drawn from an old chat may cross a historical window;
+read intersecting edges on updates even if that new chat is off-screen. Ordinary
+chat additions never rebuild the world's layout or renumber old rows. Only
+initial migration/backfill processes existing history in bulk. Message-only
+changes do no layout work. Measure loading, scrolling, jumps and sustained
+additions at hundreds of thousands of chats; width and visible output still
+affect cost, so this is not a claim of literal constant time for every operation.
+The design takes from gitk its separation of incremental topology changes from
+visible drawing; the reference alone does not establish our performance.
+
+The graph is presented like a chat, because that is the convention the user has set (user_exerpts.md,
+2026-11-22): the oldest chat at the top and the newest at the bottom, opening scrolled to the bottom, older
+chats loading as the top is reached, new chats added at the bottom (followed only by a pane already at its
+bottom). It is named "GM chats", since only game master chats and their groups are in it. There is no
+separate list of groups and no strip of group bars: each chat's label names its group, every chat's dot is the
+same grey, and the lines are in the colour of their group, so a group can be followed down the drawing
+(user_exerpts.md, 2026-11-23). A line between two chats is in the colour of the group the characters travelling along it
+end up in after a split (the newer chat's group) and of the group they come from into a merge (the older chat's
+group); between two chats of one group it is that group's colour (user_exerpts.md, 2026-11-23). A label cut short by the width has its whole text as hover text. Game Masters are not in the agent
+list: they are reached only through this graph, because a group's chat is not one agent's history.
+
+Anything that can be clicked reacts to the pointer in one way everywhere, and a history with nothing in it says
+so. Every view that follows new data follows it only while its pane is near the bottom; a pane scrolled up
+stays where it is.
+
+A GM's history shows where its path passes from one chat into the next as a barrier (user_exerpts.md,
+2026-11-23): above it a section naming the chat before and who was in it, below it a section naming the chat
+after and who is in it, and across the middle an arrow for each other chat, to the right where a group left
+(a split) and from the right where a group arrived (a merge), listing the characters who go or come. Clicking
+an arrow opens that other chat at its own side of the barrier. Above the very first message of a history, the
+chat's starting members are listed.
+A player, NPC or role agent's history and a GM's history are two separate objects,
+each complete for its own case: a linear chat has no crossings and a GM's has them. Neither
+is bent to serve the other and neither is built on the other (no inheritance). Both are
+composed from the same small shared components: reading one chat's entries, scrolling and
+paging a list of rows, rendering an entry, watching for the end of a list, and the identity of
+the agent a chat belongs to.
+
+Everything in the web UI updates when there is new data, with no reload and no button to press.
+Each view adds what changed to what it already shows and leaves everything else, including the
+scroll position and anything the developer has expanded or typed, alone. It does not replace a
+view the developer has scrolled through. This holds for every view: the Developer Mode history,
+chat graph, agent list, object browser, turn and inference views, and the pages outside Developer
+Mode.
+
+A page is never swapped for a separate "loading" page. The real page loads at once and becomes ready in place
+when what it waits for arrives: the chat page opens while the model is still loading, says so, and takes input
+when the game is ready (the user, 2026-11-22).
+
+How views learn of new data: the database itself reports every committed change, once the change is
+visible to readers, as one "something changed" signal with no content; no code that writes announces
+anything, so no write can be forgotten. An open view then asks for only what is new since what it holds.
+The signal names no world, chat or table, so it reveals nothing but that something changed somewhere; a
+view in another world asks, finds nothing new and shows nothing.
 
 Message history scrolls continuously across chats along a path, independently
 of graph paging. At a fork choose by recorded PC participants, then total
 participants; either path is valid after a final tie. Preserve that chosen edge
 for reverse paging. Split/merge markers name and link alternatives but require
 no click to continue. Respect source cuts and message identity; do not flatten
-the ancestry union into the selected chat. Deep-linked messages open directly;
-a cold graph seek may need paged metadata traversal to establish its lanes and
-must show progress without fetching all preceding transcripts. Refreshing the
-network starts a new snapshot instead of changing a partially paged layout.
+the ancestry union into the selected chat. A chat's history opened from a URL or link
+opens directly at that chat or message. The graph shows where that chat is by
+looking up its indexed layout row and opening the surrounding window. It does
+not traverse earlier pages or fetch their transcripts. If a new chat's layout is
+still being prepared, show that state in the existing pane. New chats appear
+when their complete layout is published, without replacing the view or losing
+the reader's position. Refactor the foundations rather than accepting a linear
+walk to a distant chat (the user, 2026-11-21 and 2026-11-24).
 
 **Context order.** Like a git history with merges: every chat reachable from
 the head appears once, with the longest prefix any path reaches, in chat
@@ -958,6 +1026,9 @@ must preserve copied text. HTTP JSON is the transport representation for these
 views and developer clients, not a pane rendered for humans.
 
 ### Browser selection and raw fields
+
+On a wide screen the developer resizes the inspection pane by dragging its edge
+(user_exerpts.md, 2026-11-30): a wide chat graph needs more room than other views.
 
 Keep the character game URL and encode inspection in its query string:
 `?inspect=turn&id=42&entry=97`, `?inspect=inference&id=9`,

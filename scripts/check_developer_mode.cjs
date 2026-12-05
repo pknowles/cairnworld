@@ -68,10 +68,10 @@ async function sendLiveToken(inferenceId, offset, token) {
   });
   assert.equal(response.status, 200);
 }
-async function finishLiveInference(inferenceId, content) {
+async function finishLiveInference(inferenceId, content, error) {
   const response = await fetch(`${fixture.base}/browser/inference/finish`, {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ agent_id: fixture.agent_id, chat_turn_id: fixture.chat_turn_id, inference_id: inferenceId, content }),
+    body: JSON.stringify({ agent_id: fixture.agent_id, chat_turn_id: fixture.chat_turn_id, inference_id: inferenceId, content, error }),
   });
   assert.equal(response.status, 200);
 }
@@ -165,6 +165,45 @@ checkBrowser(server, async (tab, port) => {
   assert.equal((await objectPage).status(), 200);
   await tab.locator("aside").getByText("pagination fixture item 59", { exact: false }).first().waitFor();
   assert.equal(await input.inputValue(), "draft survives pagination and narrow Inspect");
+  // The list takes in objects made and renamed while it is open, with no reload, and keeps what the developer has
+  // done: the pages loaded, a search typed and not yet sent, and every row already shown (the same element, not
+  // one built again).
+  const objectSearchBox = tab.locator('aside input[placeholder="Search name, type, or ID"]');
+  await objectSearchBox.fill("typed, not sent");
+  await tab.locator("aside ul li").first().evaluate(row => { row.dataset.kept = "yes"; });
+  const rowsShown = await tab.locator("aside ul li").count();
+  const madeItem = await (await fetch(`${fixture.base}/browser/item`, { method: "POST" })).json();
+  await tab.locator("aside").getByText(`item made while open (${madeItem})`, { exact: true }).first().waitFor();
+  assert.equal(await tab.locator("aside ul li").count(), rowsShown + 1, "one object more, and the pages already loaded stay");
+  assert.equal(await tab.locator('aside li[data-kept="yes"]').count(), 1, "the rows already shown are not built again");
+  assert.equal(await objectSearchBox.inputValue(), "typed, not sent", "the search the developer typed is still there");
+  const renamed = await fetch(`${fixture.base}/browser/item/${madeItem}/name`, { method: "POST", body: "renamed while open" });
+  assert.equal(renamed.status, 204);
+  await tab.locator("aside").getByText(`item renamed while open (${madeItem})`, { exact: true }).first().waitFor();
+  assert.equal(await tab.locator("aside ul li").count(), rowsShown + 1, "a renamed object is not a second one");
+  assert.equal(await tab.locator('aside li[data-kept="yes"]').count(), 1, "and only its own row was drawn again");
+
+  // A scroll after a rename stands when any animation frames queued by the update run.
+  await tab.evaluate(() => {
+    document.querySelector("aside").scrollTop = 400;
+    const original = window.requestAnimationFrame.bind(window);
+    window.__frames = [];
+    window.requestAnimationFrame = callback => { window.__frames.push(callback); return 0; };
+    window.__releaseFrames = () => { window.requestAnimationFrame = original; for (const callback of window.__frames.splice(0)) original(callback); };
+  });
+  assert.equal((await fetch(`${fixture.base}/browser/item/${madeItem}/name`, { method: "POST", body: "renamed again" })).status, 204);
+  await tab.waitForFunction(name => document.querySelector("aside").innerText.includes(name), `item renamed again (${madeItem})`);
+  const scrolledTo = await tab.evaluate(() => {
+    const pane = document.querySelector("aside");
+    pane.scrollTop -= 150;
+    const at = pane.scrollTop;
+    window.__releaseFrames();
+    return at;
+  });
+  await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const nowAt = await tab.evaluate(() => document.querySelector("aside").scrollTop);
+  assert.ok(Math.abs(nowAt - scrolledTo) <= 2, `the developer's scroll to ${scrolledTo}px was undone: the list is at ${nowAt}px`);
+
   // F.2's server-side object index must search real state before rendering,
   // then a returned typed relationship must navigate to its exact durable
   // target rather than trying to infer it from a repeated display name.
@@ -196,11 +235,11 @@ checkBrowser(server, async (tab, port) => {
   const agentsResponse = tab.waitForResponse(r => r.url().endsWith("/inspect/agents"));
   await tab.locator("aside").getByText("Agents", { exact: true }).click();
   assert.equal((await agentsResponse).status(), 200);
-  const historyResponse = tab.waitForResponse(r => r.url().includes(`/inspect/agents/${fixture.agent_id}/history`));
+  const historyResponse = tab.waitForResponse(r => r.url().includes(`/inspect/history?chat=${fixture.chat_id}`));
   await tab.locator("aside button").filter({ hasText: "player" }).first().click();
   assert.equal((await historyResponse).status(), 200);
   await tab.locator("aside").getByText("The required rolls are complete. Begin play now.", { exact: true }).first().waitFor();
-  assert.equal(tab.url(), `http://127.0.0.1:${port}/?inspect=history&agent=${fixture.agent_id}`, "browsing the navigator updates the stable inspect URL");
+  assert.equal(tab.url(), `http://127.0.0.1:${port}/?inspect=history&chat=${fixture.chat_id}`, "browsing the navigator updates the stable inspect URL");
   // Back and Forward must restore the previous inspection selection without
   // writing replacement entries. The pane stays mounted throughout.
   await tab.goBack();
@@ -208,30 +247,56 @@ checkBrowser(server, async (tab, port) => {
   assert.equal(tab.url(), `http://127.0.0.1:${port}/?inspect=agents`, "Back restores the prior inspect view");
   await tab.goForward();
   await tab.locator("aside").getByText("The required rolls are complete. Begin play now.", { exact: true }).first().waitFor();
-  assert.equal(tab.url(), `http://127.0.0.1:${port}/?inspect=history&agent=${fixture.agent_id}`, "Forward restores the history view without a replacement entry");
+  assert.equal(tab.url(), `http://127.0.0.1:${port}/?inspect=history&chat=${fixture.chat_id}`, "Forward restores the history view without a replacement entry");
 
   // An open raw history is a live view too: the fixture's otherwise-untyped
   // agent receives a real inference through Store's browser-only driver.
-  // Its Changed event must refetch the currently open history without a
-  // manual close/reopen.
+  // Its Changed event must add what changed to the currently open history,
+  // without a manual close/reopen and without losing what was already shown.
   await tab.locator("aside").getByText("Agents", { exact: true }).click();
-  const liveHistoryResponse = tab.waitForResponse(r => r.url().includes(`/inspect/agents/${fixture.live_agent_id}/history`));
-  await tab.locator("aside button").filter({ hasText: "Unknown agent role (unknown)" }).click();
+  const liveHistoryResponse = tab.waitForResponse(r => r.url().includes(`/inspect/history?chat=${fixture.live_chat_id}`));
+  // The agents are listed in the order they were made, and the live one was made first.
+  await tab.locator("aside button").filter({ hasText: "Unknown agent role (unknown)" }).first().click();
   assert.equal((await liveHistoryResponse).status(), 200);
   await tab.locator("aside").getByText("I am ready for a live inspection test.", { exact: true }).waitFor();
   const historyInferenceId = await startLiveInference();
-  const liveHistoryRefresh = tab.waitForResponse(r => r.url().includes(`/inspect/agents/${fixture.live_agent_id}/history`));
+  await tab.locator('aside li[id^="history-entry-"] [role="status"]').waitFor();
+  const liveHistoryRefresh = tab.waitForResponse(r => r.url().includes(`/inspect/history/linear?chat=${fixture.live_chat_id}`));
   await finishLiveInference(historyInferenceId);
   assert.equal((await liveHistoryRefresh).status(), 200, "a Changed event refreshes an already-open agent history");
+  await tab.locator("aside").getByText("Live reply.", { exact: true }).waitFor();
+  assert.equal(await tab.locator("aside").getByText("I am ready for a live inspection test.", { exact: true }).count(), 1, "the message already shown is shown once");
 
-  // The fixture split its starting group in two: the GM the split closed and one new GM per
-  // resulting group each have their own chat, listed under the group they are the GM of.
+  // An inference that failed is an entry of its own in the history, addressable like any other.
+  const failedInferenceId = await startLiveInference();
+  await tab.locator('aside li[id^="history-entry-"] [role="status"]').waitFor();
+  await finishLiveInference(failedInferenceId, undefined, "model exploded");
+  await tab.locator('aside li[id^="history-entry-"]').filter({ hasText: "model exploded" }).waitFor();
+
+  // The agent list grows by itself when an agent is made: no reload, no click. Its chat is then named by its own
+  // page, not by a list loaded before it existed: the heading says whose chat it is.
   await tab.locator("aside").getByText("Agents", { exact: true }).click();
-  await tab.locator("aside button").getByText("Game Master — player side", { exact: true }).first().waitFor();
-  const chatsResponse = tab.waitForResponse(r => /\/inspect\/agents\/\d+\/chats$/.test(r.url()));
-  await tab.locator("aside button").getByText("Game Master — Toma side", { exact: true }).click();
+  const unknownAgents = tab.locator("aside button").filter({ hasText: "Unknown agent role (unknown)" });
+  await unknownAgents.first().waitFor();
+  const agentsShown = await unknownAgents.count();
+  const madeLater = await fetch(`${fixture.base}/browser/agent`, { method: "POST" });
+  assert.equal(madeLater.status, 200);
+  await tab.waitForFunction(({ text, count }) => [...document.querySelectorAll("aside button")].filter(button => button.textContent.includes(text)).length > count, { text: "Unknown agent role (unknown)", count: agentsShown });
+  await unknownAgents.last().click();
+  await tab.locator("aside").getByText("A chat made after the inspector opened.", { exact: true }).waitFor();
+  await tab.locator("aside h3").getByText("Unknown agent role (unknown) chat history", { exact: true }).waitFor();
+
+  // The fixture split its starting group in two. Game Masters are not in the agent list: their chats belong
+  // to groups that split and merge, so they are reached through the chat graph.
+  await tab.locator("aside").getByText("Agents", { exact: true }).click();
+  await tab.locator("aside button").getByText("Player agent", { exact: false }).first().waitFor();
+  assert.equal(await tab.locator("aside button").getByText(/^Game Master/).count(), 0, "the agent list has no Game Masters");
+  await tab.locator("aside").getByText("GM chats", { exact: true }).click();
+  const chatsResponse = tab.waitForResponse(r => r.url().includes("/inspect/history?chat="));
+  await tab.locator("aside [data-chat]").filter({ hasText: "Toma side" }).first().click();
   assert.equal((await chatsResponse).status(), 200);
   await tab.locator("aside").getByText("Game Master — Toma side chat history", { exact: true }).waitFor();
+  assert.equal(await tab.locator('aside li[id^="history-entry-"] [role="status"]').count(), 0, "no inference in the split group's history is shown as still running");
 
   // Rapid selection changes: switching Agents -> Objects -> Agents faster
   // than any one fetch can land must still end on Agents' own data, not a
@@ -267,11 +332,21 @@ checkBrowser(server, async (tab, port) => {
   await tab.locator("aside").getByText("Model: browser-test", { exact: true }).waitFor();
   assert.equal(await tab.locator("aside").getByText("Rendered model prompt", { exact: true }).count(), 0, "the final backend prompt is concealed in the technical popover rather than duplicated in input");
   assert.ok(await tab.locator("aside").getByText(/^Player agent/).count(), "the actor is named by game role rather than agent ID");
-  const inferenceHistory = tab.waitForResponse(r => r.url().includes(`/inspect/agents/${fixture.agent_id}/history?chat=`) && r.url().includes("&entry="));
+  const inferenceHistory = tab.waitForResponse(r => r.url().includes(`/inspect/history?chat=${fixture.chat_id}&entry=`));
   await tab.locator("aside button").getByText(/^Player agent/).click();
   assert.equal((await inferenceHistory).status(), 200);
   await tab.locator("aside").getByText(/^Player agent.*chat history$/).waitFor();
-  assert.match(tab.url(), new RegExp(`\\?inspect=history&agent=${fixture.agent_id}&chat=\\d+&entry=\\d+$`), "an inference history link keeps its exact durable chat and entry");
+  assert.match(tab.url(), new RegExp(`\\?inspect=history&chat=${fixture.chat_id}&entry=\\d+$`), "an inference history link keeps its exact durable chat and entry");
+  // The inference shows nothing of its own in the history (its reply message does), yet the link opens the
+  // history at its place: every entry is addressable and the pane is scrolled to it.
+  const linkedEntry = new URL(tab.url()).searchParams.get("entry");
+  const anchor = tab.locator(`#history-entry-${linkedEntry}`);
+  await anchor.waitFor({ state: "attached" });
+  assert.ok(await anchor.evaluate(element => {
+    const row = element.getBoundingClientRect();
+    const pane = element.closest("aside").getBoundingClientRect();
+    return row.top >= pane.top - 1 && row.top <= pane.bottom;
+  }), "an inference's history link scrolls to its entry");
   // Opening at an entry must not hide what came before it: scrolling up
   // loads the earlier entries, down to the very first message.
   await tab.locator("aside").getByText("The required rolls are complete. Begin play now.", { exact: true }).first().waitFor();

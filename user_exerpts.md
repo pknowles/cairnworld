@@ -2138,3 +2138,160 @@ for attempting:
 > lol really? this is needed or NPCs screw up?
 >
 > I remember saying "attempt" isn't a thing; it's a generic placeholder for a class of tools. then you go on to say this is to "attempt" something!? can it defer to the kind tools and not try to be its own thing?
+
+## 2026-11-21: share components, do not inherit; the page updates incrementally
+
+On how linear and GM chat histories share code:
+
+> a common mistake is trying to build a tree of objects and use inheritance; inheritance is rarely the answer
+
+> I don't actually care if a GM's history is composed on that, more that they share components and code that can be neatly shared. don't bend one object to satisfy two solutions. compose two objects out of appropriate common factored components. layer appropriately
+
+On how the Developer Mode page changes while it is open:
+
+> I want the webpage to behave dynamically, updating incrementally. no nonsense full refresh
+
+On a design item an agent had added, which the user did not recognise:
+
+> I have no idea what a cold deep link is; this is not a requirement I wrote.
+
+On the page shown while the model loads (an agent had made a separate loading page):
+
+> I never asked for a loading page. i expected to load the actual page and then have that page become ready when data arrives. a separate loading page at a different url is daft/idiotic. no website does that
+
+On the Chats graph not updating itself (an agent said it did not):
+
+> that is unacceptable. make sure the plan cannot end without this. how is this not implied?? everything in the web ui must update when there is new data
+
+On the history view showing where its chat is in the graph (an agent had called it a "cold deep link"; the user's
+wording for it, and the wish):
+
+> "opening a chat's history from a URL, then making the graph scroll to where that chat is" this is a beautiful name. please communicate more like this from now on. "cold deep link" doesn't mean anything to me.
+
+On the graph as first shown to the user (2026-11-22), after looking at it live:
+
+> groups are all at the top. chats are at the bottom. how are there groups without chats? cant click on the groups. clicking on chats works but there's ZERO indication you can (no hover effects). it goes to a chat page but it's empty; makes no sense. there are colors but I don't see a connection.
+
+> the split is backwards though (higher/newest index is on the top but bottom is obviously newest because that's the convention set by the main chat box
+
+> why is it called "chats" when groups are shown there which are only GM related??
+
+> the idea sounds useful and easy to add provided the underlying foundations are implemented well. if it's difficult to implement, it probably means the underlying features are implemented badly and need a refactor
+
+On the GM history's junctions, the graph's colours and the agent list (2026-11-23), after looking at the graph and history live:
+
+> this is a junction in the chat graph. it should be shown as such, clearly marking the boundary and the other paths. maybe with arrows and using the same theme/colors as the gm graph
+
+> treat the barrier between chats as a barrier. give it an above section naming the chat, a below section naming the chat and an exiting or entering arrow in the middle: to the right or from the right, depending on split or merge and listing characters coming or going (clicking it takes you to the relevant split/merge boundary in the other chat. above the very first message of a chat you need to list the starting group members.
+
+> how can I find which characters are in the chat? I'd expect to see who comes and goes in the actual chat view at the boundaries
+
+> don't auto-scroll if the scroll isn't near the bottom. it's super frustrating
+
+> it was the gm chat and the graph view that was auto scrolling; I expect everything does it
+
+> hovering the arrow does nothing. why are you not applying visual hover rules to everything?
+
+> you chop off the chat names with "..." but there's literally no way to see the rest, like hovering with title text
+
+> please color the lines based on their groups and give all chats a generic grey in the graph. then you could remove the group lines on the left, which are taking up a lot of space when many exist at once
+
+> how can "no characters" be an item???
+
+> please remove game masters from the agents tab. this is the whole reason we have the GM graph; because listing groups as separate GMs can't work in any useful way
+
+The 2026-11-22 remark above that a group's colour joins its dot and its container is superseded by the colour request of 2026-11-23.
+
+On groups left with no characters (2026-11-23):
+
+> groups without characters are invalid. they make no sense. a gm will never get requests; the groups is empty; I consider this state a bug. we must preserve history though. i.e. if a group has characters at some point we need to be able to see that in dev mode
+
+> don't hide invalid objects in my codebase. not displaying something is not the answer
+
+On the colour of the graph's lines (2026-11-23):
+
+> use the color of the destination group after a split and the source group going into a merge. does this handle it consistently and intuitively?
+
+On deleting groups and group notes (2026-11-24, replying to a check of what reads a retired group's row):
+
+> groups shouldn't hold GM or storyteller notes
+
+> so the group name is all that's really needed
+
+> lets delay this idea of deleting groups until after I decide to drop group names. I expect that'll happen eventually. please update the plan
+
+Agent note, not said by the user: this defers, and does not replace, the 2026-11-09 declaration that a replaced group is deleted; the code still retires the row (plans/gm-per-group.md, Open items).
+
+## 2026-11-24: bounded GM graph scrolling and navigation
+
+On discovering that later pages still rebuild accumulated history:
+
+> continuous scrolling isn't constant time still
+
+The user rejected a proposal that retained growing work and let columns shift
+when more existing history was loaded, and instructed the reviewing agent to
+correct the design. Agent interpretation: work per visible page must not grow
+with the history already traversed, and showing a distant chat must not replay
+intervening pages. `plans/gm-chat-graph-bounded-scrolling.md` records the derived
+layout index and bounded browser window selected to meet those requirements.
+Agent note, updated 2026-11-24: the earlier complete-layout rebuild on each
+topology revision was superseded by the incremental-write recipe below; moving
+growing work to a background task did not solve continuous additions.
+
+On practical scale and selecting an established implementation as a reference:
+
+> so one place to get architecture ideas. find something that can run in reasonable time. if it can display git it's presumably good. i.e. repositories can have hundreds of thousands of patches. if a tool freezes when loading or displaying that, then it's garbage and nobody would use it. do you need to keep looking?
+
+> one difference to git is we are continuously adding nodes to our graph as chats
+
+On adapting gitk's incremental mechanisms to an application that owns the data:
+
+> please verify these are in fact incremental. we don't need an F5 and maybe not even an explicit refresh. the code that does the incremental updating may simply just happen. remember we control both writing and reading whereas gitk is a reader only. make sense?
+
+> please work on updating the plan to correctly handle the DAG without scalability issues using the implementation handed to you as a reference
+
+Agent design decision, not a user quote: use gitk's separation of incremental
+topology changes and visible drawing, but do not copy its suffix invalidation
+or shortened long edges. The plan specifies append-only positioned nodes and
+routed edges in the chat's own transaction, plus indexed visible-edge reads.
+This adaptation has a retained SQLite feasibility probe; the Rust/browser
+implementation and its sustained-load verification remain pending.
+
+## Chat graph: speed, width and testing (2026-11-27 to 2026-11-29)
+
+> the main point is as always continuous scrolling and gm chat display needs to work and be fast, i.e. no scaling
+> issues.
+
+> testing must finish in 5 minutes
+
+> like all of testing
+
+> I prefer both average and maximum time thresholds. don't forget this runs on many machines and you can't have tests
+> fail on absolute values. either you write benchmarks, not perf "tests", or you find some logic that holds true on
+> any machine by being relative
+
+> you might want some way to calculate relative perf outliers to stop future agents assuming all is good when numbers
+> are bad because they don't know any better
+
+> please try to make this happen without a pile of machinery/code. KISS. no bloat
+
+Agent interpretation: timings are benchmarks that compare the average and the maximum with the smallest history of
+the same run and flag large ratios; nothing fails on a time (coding_standards.md).
+
+On being told that in a graph more than about 12 lanes wide, dots sat under the labels until scrolled to:
+
+> the UI then needs to support quite a wide graph it sounds like
+
+Agent design decision, not a user quote: while the graph shows, the side pane takes 60% of a wide screen, the labels
+keep a fixed readable width, and opening or linking to a chat scrolls sideways until its dot is in view. Considered:
+a divider the user drags (another control and its state), and narrower lanes (lines run together). The user has not
+reviewed the 60%.
+
+Updated 2026-11-30, replacing the 60% above. Asked whether they were happy with the side pane taking 60% of a wide
+screen while the graph shows:
+
+> not really; can we make it so the user can trivially drag to resize it?
+
+Agent design decision, not a user quote: a handle on the pane's left edge, for every view, dragged by mouse or touch
+(pointer events). Considered: CSS `resize` (its grip is only at a corner, and grows the pane the wrong way for one on
+the right) and a splitter library (a dependency for about forty lines). The width lasts until the page is reloaded.
