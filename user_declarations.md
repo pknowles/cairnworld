@@ -1377,7 +1377,8 @@ the case may be.
   action, given as an argument to the tool call. The result applies immediately.
   The GM gets to see the result of whatever they approve, including failures or
   errors, as it may affect future decisions. If rejecting, the GM must give a
-  reason so that the caller may try something else.
+  reason so that the caller may try something else. Approval may be conditional
+  on a Save, which may be implemented as a modifier to Approve (see below).
 - InterventionCheck/TravelRequest - called with an action ID and character(s) as
   arguments, who are then each requested if they wish to intervene before the
   character makes this action. Regardless of whether the action is committed
@@ -1393,7 +1394,8 @@ the case may be.
   something etc. For example when the player wants to look for something, the GM
   may make them save to find it. The save roll should take a very short string
   saying what the save is for. The GM may apply difficulty modifiers. Not to be
-  used for persuasion (see BePersuaded)
+  used for persuasion (see BePersuaded). Actually, this might fit better as an
+  optional modifier to the Approve call(s). Needs testing.
 - SpawnItem - the GM may create items and loot on-the-fly. As an example, the
   act of looking for loot may remind the GM that some loot should exist, but
   only if the players succeed a check. Creating an item after-the-fact is fine

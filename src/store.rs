@@ -18,7 +18,9 @@ pub use authoring::{Fields, ObjectKind};
 pub use character_effect::Effect;
 pub use character_sheet::{Attribute, CharacterSheet, Stat};
 use character_time::Successor;
-pub use character_time::{Activity, DueWork, Replacement, SHORT_TURN_SECONDS, game_clock};
+pub use character_time::{
+    Activity, DescribedArguments, DueWork, Replacement, SHORT_TURN_SECONDS, game_clock,
+};
 pub use editing::ObjectChange;
 pub use generation::{FinishedStep, Generation, GenerationStage};
 use history::EntryKind;
@@ -44,6 +46,7 @@ use std::{collections::HashMap, path::Path};
 
 use anyhow::{Context, Result, ensure};
 use rand::{Rng, distr::Alphanumeric};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sqlx::{
     FromRow, Sqlite, SqliteConnection, SqlitePool, Transaction,
@@ -150,6 +153,48 @@ impl Drop for ScratchDir {
     }
 }
 
+/// An empty database with every migration applied, named by the migrations it holds so a changed
+/// migration makes a new one. Running 33 migrations took a quarter of a second per test and slowed
+/// down further when tests ran at once, so tests copy this instead. Built once, by whichever test
+/// needs it first, in a file other test processes can reuse.
+#[cfg(test)]
+fn migrated_template(directory: &std::path::Path) -> &'static std::path::Path {
+    use std::hash::{Hash, Hasher};
+    static TEMPLATE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    TEMPLATE.get_or_init(|| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for migration in sqlx::migrate!("./migrations").iter() {
+            (migration.version, &*migration.checksum).hash(&mut hasher);
+        }
+        let template = directory.join(format!("template-{:016x}.sqlite", hasher.finish()));
+        if template.exists() {
+            return template;
+        }
+        let scratch = ScratchDir::new("migrating-test-database");
+        let building = scratch.path().join("template.sqlite");
+        let built = building.clone();
+        // Its own thread and runtime: the test that needs this is already inside one.
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("building the template's runtime")
+                .block_on(async {
+                    let store = Store::open(&built).await.expect("migrating the template");
+                    store.pool.close().await;
+                })
+        })
+        .join()
+        .expect("migrating the template");
+        match std::fs::hard_link(&building, &template) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("publishing the migrated template: {error}"),
+        }
+        template
+    })
+}
+
 /// A database for one test, kept apart from production's (`cairnworld.sqlite`) by its directory
 /// and its `.test.sqlite` name, which carries the test's own name. A failing test's stays, marked
 /// by a `.failed` file beside it, with every recorded inference, until that test runs again. A
@@ -161,7 +206,20 @@ pub(crate) struct TestDatabase {
 
 #[cfg(test)]
 impl TestDatabase {
+    /// A database with every migration applied.
     pub(crate) fn new(prefix: &str) -> Self {
+        let database = Self::unmigrated(prefix);
+        let directory = database
+            .path
+            .parent()
+            .expect("a test database has a directory");
+        std::fs::copy(migrated_template(directory), &database.path)
+            .expect("copying the migrated template");
+        database
+    }
+
+    /// A path where no database exists yet, for tests that apply migrations themselves.
+    pub(crate) fn unmigrated(prefix: &str) -> Self {
         use std::{cell::Cell, sync::Once};
         thread_local! {
             static OPENED_BY_THIS_TEST: Cell<u64> = const { Cell::new(0) };
@@ -569,6 +627,23 @@ pub struct PendingAction {
     pub args: String,
 }
 
+/// The action a submitted call asks for. `attempt` is not an action: it is the tool that carries
+/// several, and its `kind` names which, so everything after this sees that action and its other
+/// arguments (design.md).
+fn carried_action(tool: &str, args: &str) -> Result<(String, String)> {
+    if tool != "attempt" {
+        return Ok((tool.to_string(), args.to_string()));
+    }
+    let mut arguments: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(args).context("parsing the arguments of an attempt call")?;
+    let kind = match arguments.remove("kind") {
+        Some(serde_json::Value::String(kind)) => kind,
+        other => anyhow::bail!("an attempt call names its action in `kind`, got {other:?}"),
+    };
+    let rest = serde_json::to_string(&arguments).context("encoding an action's arguments")?;
+    Ok((kind, rest))
+}
+
 /// What the GM decides in approving an action besides approving it. An action over a short turn
 /// makes its character busy for its `seconds`. The default is an ordinary short action.
 pub enum Approval {
@@ -578,6 +653,8 @@ pub enum Approval {
         seconds: i64,
         /// When the GM is asked about it before it ends, in seconds after it begins.
         check_after: Option<i64>,
+        /// The save the approval is conditional on.
+        required_save: Option<SaveRequest>,
     },
     /// A move that leaves the character at `position` once it is over: at once when it is a
     /// short turn, otherwise when its activity ends.
@@ -585,6 +662,8 @@ pub enum Approval {
         seconds: i64,
         position: String,
         check_after: Option<i64>,
+        /// The save the approval is conditional on.
+        required_save: Option<SaveRequest>,
     },
 }
 
@@ -593,6 +672,7 @@ impl Default for Approval {
         Self::Action {
             seconds: SHORT_TURN_SECONDS,
             check_after: None,
+            required_save: None,
         }
     }
 }
@@ -619,7 +699,52 @@ impl Approval {
             Self::Action { seconds, .. } | Self::Move { seconds, .. } => *seconds,
         }
     }
+
+    pub fn required_save(&self) -> Option<&SaveRequest> {
+        match self {
+            Self::Speech(_) => None,
+            Self::Action { required_save, .. } | Self::Move { required_save, .. } => {
+                required_save.as_ref()
+            }
+        }
+    }
 }
+
+/// A save as the GM asks for it: what an approval is conditional on, or the `save` tool's.
+// No doc comments on its fields: they would be sent to the GM as part of its schema.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(inline)]
+pub struct SaveRequest {
+    pub attribute: Attribute,
+    // Added to the attribute for this save: positive eases it.
+    pub modifier: i64,
+    // What the save is for.
+    pub reason: String,
+}
+
+/// What carrying out an approved action came to.
+struct CarriedOut {
+    /// What it changed, for the GM, and how its required save came out.
+    effects: Vec<String>,
+    /// What the character is doing while it takes its time.
+    doing: String,
+    /// The character failed the required save: tried, and not done.
+    save_failed: bool,
+}
+
+/// An approval requiring a save of an attribute the character does not have. Nothing was
+/// resolved, so the GM may decide again.
+#[derive(Debug)]
+pub struct NoAttribute(pub Attribute);
+
+impl std::fmt::Display for NoAttribute {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "the character has no {}", self.0.key().to_uppercase())
+    }
+}
+
+impl std::error::Error for NoAttribute {}
 
 /// The persisted, authoritative outcome of resolving one pending action -
 /// `resolve_pending_action`'s sole return shape whether this call newly
@@ -636,6 +761,9 @@ pub struct ResolvedAction {
     /// Who heard it, when this call committed an utterance (not when it
     /// returns an earlier resolution).
     pub heard_by: Vec<String>,
+    /// The character failed the save the approval required: the action was tried, taking its
+    /// time, and not done.
+    pub save_failed: bool,
 }
 
 /// How a resolved action ended. Stored as `action.approved` plus its result
@@ -1156,6 +1284,8 @@ impl Store {
             .create_if_missing(true)
             .foreign_keys(true)
             .journal_mode(SqliteJournalMode::Wal);
+        #[cfg(test)]
+        let options = options.synchronous(sqlx::sqlite::SqliteSynchronous::Off);
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(options)
@@ -3313,6 +3443,8 @@ impl Store {
         requesting_tool_execution_id: i64,
         (tool, args): (&str, &str),
     ) -> Result<PendingAction> {
+        let (tool, args) = carried_action(tool, args)?;
+        let (tool, args) = (tool.as_str(), args.as_str());
         let (character_id, gm_agent_id, gm_chat_id): (i64, i64, i64) = sqlx::query!(
             "SELECT character.id, chat.agent_id, interaction_group.chat_id \
              FROM character \
@@ -3426,9 +3558,14 @@ impl Store {
             return Self::already_resolved_action(transaction, world_id, gm_agent_id, action_id)
                 .await;
         };
-        let (outcome, speech) =
-            Self::decide_outcome(transaction, &action, result, approval).await?;
-        if action.tool == "take" && matches!(outcome, ActionOutcome::Applied(_)) {
+        let (outcome, speech, save_failed) = Self::decide_outcome(
+            transaction,
+            &action,
+            result,
+            (approval, approving_tool_execution_id),
+        )
+        .await?;
+        if action.tool == "take" && matches!(outcome, ActionOutcome::Applied(_)) && !save_failed {
             let interaction_group_id =
                 Self::character_interaction_group_in(transaction, action.character_id).await?;
             Self::advance_scene_revision(transaction, interaction_group_id).await?;
@@ -3460,6 +3597,7 @@ impl Store {
             outcome,
             result_content_id,
             heard_by,
+            save_failed,
         };
         owned
             .commit()
@@ -3479,8 +3617,12 @@ impl Store {
         gm_agent_id: i64,
         action_id: i64,
     ) -> Result<ResolvedAction> {
-        let resolved: Option<(bool, i64)> = sqlx::query!(
-            "SELECT action.approved AS \"approved: bool\", action.result_content_id \
+        // A save the approval rolled is recorded under the approving call.
+        let resolved: Option<(bool, i64, bool)> = sqlx::query!(
+            "SELECT action.approved AS \"approved: bool\", action.result_content_id, \
+                    EXISTS (SELECT 1 FROM save_roll \
+                            WHERE save_roll.source_tool_execution_id = action.approving_tool_execution_id \
+                              AND save_roll.passed = 0) AS \"save_failed!: bool\" \
              FROM action \
              JOIN chat_turn ON chat_turn.id = action.chat_turn_id \
              JOIN tool_execution AS approving_tool_execution \
@@ -3493,11 +3635,11 @@ impl Store {
             action_id,
             gm_agent_id,
         )
-        .map(|row| (row.approved, row.result_content_id))
+        .map(|row| (row.approved, row.result_content_id, row.save_failed))
         .fetch_optional(&mut **transaction)
         .await
         .context("checking for an already-resolved action")?;
-        let (approved, result_content_id) = resolved.with_context(|| {
+        let (approved, result_content_id, save_failed) = resolved.with_context(|| {
             format!(
                 "action {action_id} is not pending for group GM {gm_agent_id} in world {world_id}"
             )
@@ -3512,6 +3654,7 @@ impl Store {
             outcome: ActionOutcome::from_record(approved, text),
             result_content_id,
             heard_by: Vec::new(),
+            save_failed,
         })
     }
 
@@ -3521,15 +3664,16 @@ impl Store {
         transaction: &mut Transaction<'_, Sqlite>,
         action: &PendingAction,
         result: &str,
-        approval: &Approval,
-    ) -> Result<(ActionOutcome, Option<speech::SpeechPlan>)> {
+        (approval, source): (&Approval, i64),
+    ) -> Result<(ActionOutcome, Option<speech::SpeechPlan>, bool)> {
         if result != "approved" {
-            return Ok((ActionOutcome::Rejected(result.to_string()), None));
+            return Ok((ActionOutcome::Rejected(result.to_string()), None, false));
         }
         if !Self::character_may_act(transaction, action.character_id).await? {
             return Ok((
                 ActionOutcome::Failed("the character no longer has an active player".to_string()),
                 None,
+                false,
             ));
         }
         if action.tool == "speak" {
@@ -3540,15 +3684,19 @@ impl Store {
             };
             return Ok(
                 match Self::plan_speech(transaction, action, hearing).await? {
-                    Ok(plan) => (ActionOutcome::Applied(plan.words().to_string()), Some(plan)),
-                    Err(reason) => (ActionOutcome::Failed(reason), None),
+                    Ok(plan) => (
+                        ActionOutcome::Applied(plan.words().to_string()),
+                        Some(plan),
+                        false,
+                    ),
+                    Err(reason) => (ActionOutcome::Failed(reason), None, false),
                 },
             );
         }
         Ok(
-            match Self::execute_approved_action(transaction, action, approval).await? {
-                Ok(text) => (ActionOutcome::Applied(text), None),
-                Err(reason) => (ActionOutcome::Failed(reason), None),
+            match Self::execute_approved_action(transaction, action, (approval, source)).await? {
+                Ok((text, save_failed)) => (ActionOutcome::Applied(text), None, save_failed),
+                Err(reason) => (ActionOutcome::Failed(reason), None, false),
             },
         )
     }
@@ -3628,8 +3776,8 @@ impl Store {
     async fn execute_approved_action(
         transaction: &mut Transaction<'_, Sqlite>,
         action: &PendingAction,
-        approval: &Approval,
-    ) -> Result<std::result::Result<String, String>> {
+        (approval, source): (&Approval, i64),
+    ) -> Result<std::result::Result<(String, bool), String>> {
         let seconds = approval.seconds();
         let lasting = seconds > SHORT_TURN_SECONDS;
         let interrupting = Self::interruption_of(transaction, action).await?;
@@ -3640,27 +3788,95 @@ impl Store {
                 Ok(used) => used,
                 Err(reason) => return Ok(Err(reason)),
             };
-        let (mut effects, doing) = match Self::apply_action(transaction, action).await? {
-            Ok(applied) => applied,
+        let CarriedOut {
+            mut effects,
+            doing,
+            save_failed,
+        } = match Self::carry_out(transaction, action, (approval, source)).await? {
+            Ok(carried_out) => carried_out,
             Err(reason) => return Ok(Err(reason)),
         };
         let successor = lasting.then_some(Successor {
             description: &doing,
             seconds,
-            destination: approval.destination(),
-            check_after: approval.check_after(),
+            destination: approval.destination().filter(|_| !save_failed),
+            check_after: approval.check_after().filter(|_| !save_failed),
         });
         effects.extend(
             Self::begin_or_interrupt(transaction, action.character_id, interrupting, successor)
                 .await?,
         );
         if !lasting {
-            Self::finish_short_action(transaction, action, (approval, used)).await?;
+            Self::finish_short_action(
+                transaction,
+                action,
+                (approval.destination().filter(|_| !save_failed), used),
+            )
+            .await?;
         }
-        Ok(Ok(match effects.as_slice() {
+        let result = match effects.as_slice() {
             [] => "approved".to_string(),
             effects => format!("approved: {}", effects.join(", ")),
-        }))
+        };
+        Ok(Ok((result, save_failed)))
+    }
+
+    /// Do what an approved action does, first rolling the save the approval requires, if any:
+    /// once, in the transaction that resolves the action.
+    async fn carry_out(
+        transaction: &mut Transaction<'_, Sqlite>,
+        action: &PendingAction,
+        (approval, source): (&Approval, i64),
+    ) -> Result<std::result::Result<CarriedOut, String>> {
+        let Some(request) = approval.required_save() else {
+            return Ok(Self::apply_action(transaction, action)
+                .await?
+                .map(|(effects, doing)| CarriedOut {
+                    effects,
+                    doing,
+                    save_failed: false,
+                }));
+        };
+        let save = Self::save_in(transaction, action.character_id, request, source)
+            .await?
+            .ok_or(NoAttribute(request.attribute))?;
+        let attribute = request.attribute.key().to_uppercase();
+        if !save.passed {
+            // Tried and not done: nothing changes hands and a move arrives nowhere, but the
+            // time is spent. The activity says so, for whoever resolves its end.
+            let doing = Self::attempted(action)?;
+            return Ok(Ok(CarriedOut {
+                effects: vec![format!(
+                    "failed the {attribute} save, so it was tried and not done"
+                )],
+                doing: format!("{doing} (failed the {attribute} save)"),
+                save_failed: true,
+            }));
+        }
+        Ok(Self::apply_action(transaction, action)
+            .await?
+            .map(|(mut effects, doing)| {
+                effects.insert(0, format!("passed the {attribute} save"));
+                CarriedOut {
+                    effects,
+                    doing,
+                    save_failed: false,
+                }
+            }))
+    }
+
+    /// What the character was trying to do, for an action it did not manage.
+    fn attempted(action: &PendingAction) -> Result<String> {
+        let parsing = || format!("parsing stored {} action arguments", action.tool);
+        Ok(if action.tool == "take" {
+            let arguments: TakeItemArguments =
+                serde_json::from_str(&action.args).with_context(parsing)?;
+            format!("trying to take {}", arguments.item)
+        } else {
+            let described: character_time::DescribedArguments =
+                serde_json::from_str(&action.args).with_context(parsing)?;
+            described.description
+        })
     }
 
     /// When the acting character's activity is cut short by this action: anything but a question
@@ -3712,9 +3928,9 @@ impl Store {
     async fn finish_short_action(
         transaction: &mut Transaction<'_, Sqlite>,
         action: &PendingAction,
-        (approval, used): (&Approval, Option<(i64, i64)>),
+        (arriving, used): (Option<&str>, Option<(i64, i64)>),
     ) -> Result<()> {
-        if let Approval::Move { position, .. } = approval {
+        if let Some(position) = arriving {
             Self::set_position_in(transaction, action.character_id, position).await?;
         }
         if let Some(ready) = used {
@@ -3756,7 +3972,7 @@ impl Store {
             // The question is answered by the GM's narration, and takes no time.
             "ask_gm" => (Vec::new(), String::new()),
             // These carry the character's intent to the GM; the GM's narration is their result.
-            "attempt" | "move" | "wait" => {
+            "move" | "look" | "investigate" | "open" | "gesture" | "wait" => {
                 let described: character_time::DescribedArguments =
                     serde_json::from_str(&action.args).with_context(|| {
                         format!("parsing stored {} action arguments", action.tool)
@@ -6672,19 +6888,26 @@ mod tests {
         super::TestDatabase::new("store-test")
     }
 
-    #[tokio::test]
-    async fn compaction_consolidation_migration_replaces_legacy_notice_schema() {
-        let db = database();
+    /// For tests that apply migrations one at a time.
+    async fn unmigrated_database(foreign_keys: bool) -> (super::TestDatabase, SqlitePool) {
+        let db = super::TestDatabase::unmigrated("store-test");
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(
                 SqliteConnectOptions::new()
                     .filename(db.path())
                     .create_if_missing(true)
-                    .foreign_keys(true),
+                    .foreign_keys(foreign_keys)
+                    .synchronous(sqlx::sqlite::SqliteSynchronous::Off),
             )
             .await
             .unwrap();
+        (db, pool)
+    }
+
+    #[tokio::test]
+    async fn compaction_consolidation_migration_replaces_legacy_notice_schema() {
+        let (_db, pool) = unmigrated_database(true).await;
         sqlx::raw_sql(include_str!("../migrations/0001_recording.sql"))
             .execute(&pool)
             .await
@@ -6731,17 +6954,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_message_action_migration_keeps_which_action_each_speech_message_shows() {
-        let db = database();
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(
-                SqliteConnectOptions::new()
-                    .filename(db.path())
-                    .create_if_missing(true)
-                    .foreign_keys(false),
-            )
-            .await
-            .unwrap();
+        let (_db, pool) = unmigrated_database(false).await;
         for migration in [
             include_str!("../migrations/0001_recording.sql"),
             include_str!("../migrations/0002_consolidate_compaction.sql"),
@@ -6790,17 +7003,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_response_source_migration_turns_speech_calls_into_the_messages_npcs_received() {
-        let db = database();
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(
-                SqliteConnectOptions::new()
-                    .filename(db.path())
-                    .create_if_missing(true)
-                    .foreign_keys(false),
-            )
-            .await
-            .unwrap();
+        let (_db, pool) = unmigrated_database(false).await;
         for migration in [
             include_str!("../migrations/0001_recording.sql"),
             include_str!("../migrations/0002_consolidate_compaction.sql"),
@@ -6877,17 +7080,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_collection_rename_keeps_pending_npc_work() {
-        let db = database();
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(
-                SqliteConnectOptions::new()
-                    .filename(db.path())
-                    .create_if_missing(true)
-                    .foreign_keys(false),
-            )
-            .await
-            .unwrap();
+        let (_db, pool) = unmigrated_database(false).await;
         for migration in [
             include_str!("../migrations/0001_recording.sql"),
             include_str!("../migrations/0002_consolidate_compaction.sql"),
@@ -6934,17 +7127,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_speech_batch_migration_keeps_every_utterance() {
-        let db = database();
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(
-                SqliteConnectOptions::new()
-                    .filename(db.path())
-                    .create_if_missing(true)
-                    .foreign_keys(false),
-            )
-            .await
-            .unwrap();
+        let (_db, pool) = unmigrated_database(false).await;
         for migration in [
             include_str!("../migrations/0001_recording.sql"),
             include_str!("../migrations/0002_consolidate_compaction.sql"),
@@ -8101,7 +8284,7 @@ mod tests {
             .begin_chat_turn(installed.world_id, "player message")
             .await
             .unwrap();
-        let args = r#"{"description":"look through the rear window"}"#;
+        let args = r#"{"kind":"look","description":"look through the rear window"}"#;
         let requesting_tool_execution_id = record_tool_call_for_test(
             &store,
             store.agent_chat(installed.member.agent_id).await.unwrap(),
@@ -8122,8 +8305,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(action.id, 1);
-        assert_eq!(action.tool, "attempt");
-        assert_eq!(action.args, args);
+        // The saved action is the one the call's kind names.
+        assert_eq!(action.tool, "look");
+        assert_eq!(
+            action.args,
+            r#"{"description":"look through the rear window"}"#
+        );
         assert_eq!(action.chat_turn_id, chat_turn.id);
         let interaction_group_gm: i64 = sqlx::query_scalar(
             "SELECT chat.agent_id FROM player_character \

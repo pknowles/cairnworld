@@ -154,7 +154,7 @@ pub enum Replacement {
 /// What an approved attempt, move or wait is: the character's own words for what it does, which
 /// name the activity when the approval makes it last.
 #[derive(Deserialize)]
-pub(super) struct DescribedArguments {
+pub struct DescribedArguments {
     pub description: String,
 }
 

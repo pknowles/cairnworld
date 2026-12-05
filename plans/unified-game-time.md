@@ -218,6 +218,8 @@ something reads it.
    sheet, checked when a sheet is stored) and the GM's `save` tool, which rolls and records the
    d20 in `save_roll`. Not built: weapon and armor data on items, equipment, slot capacity,
    attack, damage. The real GM does not yet call `save` for a risky move (plans/agent-tuning.md).
+   Also not built: dice rolls and the GM's modifiers shown inline in the chat (declared under the
+   chat UI); rolls are only recorded.
 7. Real combat actions and consequences through those same timing/activity
    owners: CombatMove, Attack, Retreat, TakeDamage, RecoverDamage, morale and death.
    Apply and verify the recorded combat adaptations below, porting straightforward

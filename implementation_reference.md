@@ -471,11 +471,12 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   fidelity test drives a normal `Game` opening and compares its reconstructed
   request/prompt and retained token checksum with values observed at the model
   boundary. The ignored real-model browser check drives the normal creation
-  tool round trip, then opens that exact saved tool inference through the
-  production play page, chat socket and inspection route, comparing its raw
-  request, prompt and evidence with those independently observed values. It
-  then changes the current world notes and proves the saved inference still
-  reconstructs identically before reopening it in the browser. The
+  tool round trip, compares the saved inference with the request, prompt and
+  token evidence observed by the backend, and verifies that changing current
+  world notes leaves that reconstruction intact. It opens the saved tool and
+  the GM's entrance inference through the production play page. Chrome checks
+  that the configured player entry and GM entrance appear as game instructions
+  in inspection and that player chat hides the entry instruction. The
   regular browser fixture replays a reviewed response collection captured from the
   configured local model (the GM's opening converted to its scene and entrance
   narrate calls, the scene carrying the captured prose) through the same
@@ -536,7 +537,12 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   override the resolved model's configured sampling; the other knobs come only
   from configuration. `chat`, `replay`, and `serve` require the selected GGUF to
   fit entirely on the GPU; `--allow-cpu` explicitly permits a CPU/GPU split.
-  `serve [--model <name|path>]` shares the same selection path. `cairnworld
+  `serve [--model <name|path>]` shares the same selection path.
+  **To read what a model actually received** in any recorded run, including a real-model test's
+  database under `target/tmp/test-databases`, use `replay` on it (on a copy, since it records
+  the replay): it prints the verified "Actual model prompt" and the recorded output, then loads
+  the model and runs it again. Do not rebuild a prompt by hand or write code to capture one.
+  `cairnworld
   replay [--model <name|path>] [--database <path>]
   <inference-id>` reconstructs and validates the recorded prompt parts, displays its
   response or error and verified model prompt when available, and records the replay by calling the same context
@@ -614,7 +620,9 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `target/tmp/test-databases`, named `<test name>.<prefix>-<n>.test.sqlite`, apart from
   production's `cairnworld.sqlite`. A test's earlier file is replaced when that test runs again, a
   failing test's stays with a `.failed` marker beside it and every recorded inference in it, and
-  a passing test removes its own where the system allows. `scripts/run-tests.sh` keeps
+  a passing test removes its own where the system allows. Ordinary tests copy an empty database
+  keyed by its migration checksums, and migration tests start from an unmigrated path. Test
+  connections disable disk flushes. `scripts/run-tests.sh` keeps
   `target/tmp/build.log` and `target/tmp/test.log`.
 
 ## Web play (design.md: Web server and UI; Auth)
@@ -886,10 +894,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   it only when that turn succeeded, so a failed turn keeps it and does not ask again. Interruption,
   combat and initiative are the rest of plans/unified-game-time.md.
 - Request size guard: `templates/qwen35-lean-tools.jinja` (Qwen3.5's template with each tool as one
-  JSON line) is the dev model's `chat_template` in `default.toml`. The real-model suite's "gm request
-  size" scenario (`gm_request_tokens_by_part`) tokenizes the GM's first Bread Thief request by part and
-  fails above a budget, and `rejected_output` fails any scenario whose request did not fit the context
-  and had to be recovered by compaction.
+  JSON line) is the dev model's `chat_template` in `default.toml`. The GM tool JSON is limited to
+  8,500 bytes. The real-model suite's "gm request size" scenario (`gm_request_tokens_by_part`)
+  tokenizes the first Bread Thief GM request by part and limits it to 3,400 tokens. The suite also
+  fails if a scenario exceeds the context and recovers by compaction (`rejected_output`).
 - Character sheet stats and saves (migration 0040, `store/character_sheet.rs`). A character's `sheet`
   stays one JSON object; `hp`, `str`, `dex` and `wil` in it are `Stat` values written `current/max`
   (such as `5/12`), decoded by `CharacterSheet` and checked by `CharacterSheet::check` whenever a
@@ -898,6 +906,11 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   and `ready_to_begin` use the same type. `Store::save` rolls a d20 for an attribute plus the GM's
   modifier (`Save::new`: 1 always passes, 20 always fails) and records it in `save_roll` with the
   GM's tool call; the GM's `save` tool (`game/rules.rs`) tells the GM only passed or failed.
+  `approve_action` and `approve_move` take an optional `required_save` (`SaveRequest`, checked by
+  `rules::check` as for the `save` tool), which `Store::carry_out` rolls in the transaction that
+  resolves the action. A failed one leaves the action approved and its time spent, but applies no
+  effect or destination, and its activity says the save failed; a repeated approval reads the
+  failure back from `save_roll` (`ResolvedAction::save_failed`). Not exercised on the real model.
 - Prompts (`prompts.toml`, `src/prompts.rs`). All model-facing roles,
   per-event request templates, tool descriptions and tool-argument descriptions
   are in `prompts.toml`, grouped by agent (`[gm]`, `[player]`, `[npc]`,
@@ -1102,6 +1115,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `the_gm_regroups_characters_as_they_move`) puts three moves to the GM, each from its own known
   start, and reads who shares an interaction group afterwards; it is an open requirement (plans/agent-tuning.md).
   The creation scenario ends at the GM opening; committed-take cases share the player-routing scenario.
+- Set `CAIRNWORLD_GM_PROMPTS=1` in the standalone risky-save and long-move tests to print the exact
+  GM input from the recorded inference, verified against the hash recorded by the backend.
 - `game::tests::each_kind_of_agent_is_offered_its_tools` (scripted, `one_request_per_kind_of_agent`)
   checks the tools the GM, player, asked player and NPC are each offered. Tools are exercised only
   by the real requests of the other device scenarios, not by asking the model to call them by name.

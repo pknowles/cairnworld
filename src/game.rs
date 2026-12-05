@@ -32,8 +32,8 @@ use crate::{
     prompts,
     settings::{GameSettings, Limits},
     store::{
-        AFK_AFTER_MISSES, GmScene, Narration, NarrationText, PendingAction, PlayerAgent,
-        PresenceNarration, SpeakAction, Store,
+        AFK_AFTER_MISSES, DescribedArguments, GmScene, Narration, NarrationText, PendingAction,
+        PlayerAgent, PresenceNarration, SpeakAction, Store,
     },
     tools::{Tool, ToolFuture, ToolOutcome, reject, rejection},
     world::{ChatChange, OpeningState, World, WorldEvent, Worlds},
@@ -140,14 +140,6 @@ fn action_kinds() -> Result<Vec<ActionKind>> {
                     .expect("take action schema should serialize"),
             )?,
             validate: validate_take_action,
-        },
-        ActionKind {
-            definition: prompts.player.tools.tool(
-                "move",
-                serde_json::to_value(schema_for!(MoveAction))
-                    .expect("move action schema should serialize"),
-            )?,
-            validate: validate_move_action,
         },
         ActionKind {
             definition: prompts.player.tools.tool(
@@ -1252,8 +1244,8 @@ where
                             action_id,
                             member.character_id,
                             &format!(
-                                "proposes action {}: a `{tool_name}` request with arguments {arguments}.",
-                                reaction.id
+                                "proposes action {}: a `{}` request with arguments {}.",
+                                reaction.id, reaction.tool, reaction.args
                             ),
                         )
                         .await?;
@@ -1562,6 +1554,7 @@ struct AttemptAction {
 #[serde(rename_all = "lowercase")]
 #[schemars(inline)]
 enum AttemptKind {
+    Move,
     Look,
     Investigate,
     Open,
@@ -1598,13 +1591,6 @@ fn validate_wait_action(arguments: &str) -> Result<()> {
 #[serde(deny_unknown_fields)]
 struct AskGmAction {
     question: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct MoveAction {
-    // Where the character goes, and how.
-    description: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1667,19 +1653,9 @@ fn named_hearers(tool: &str, arguments: &str) -> Vec<String> {
     }
 }
 
-fn validate_move_action(arguments: &str) -> Result<()> {
-    let action: MoveAction =
-        serde_json::from_str(arguments).context("parsing move action arguments")?;
-    ensure!(
-        !action.description.trim().is_empty(),
-        "move description is empty"
-    );
-    Ok(())
-}
-
 /// What a move action says: where the character goes, and how.
 fn moved_description(pending: &PendingAction) -> Result<String> {
-    let action: MoveAction =
+    let action: DescribedArguments =
         serde_json::from_str(&pending.args).context("parsing stored move action arguments")?;
     Ok(action.description)
 }
@@ -4396,8 +4372,8 @@ mod tests {
         let (scripted_backend, recorded_requests) = ScriptedBackend::recording([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-1".into(),
-                name: "move".into(),
-                arguments: r#"{"description":"the room"}"#.into(),
+                name: "attempt".into(),
+                arguments: r#"{"kind":"move","description":"the room"}"#.into(),
             }])),
             // approve_action and split_group in one batch: split_group must
             // not retarget approve_action's own interaction group mid-batch (design.md's
@@ -4647,8 +4623,8 @@ mod tests {
         let (split_backend, _split_requests) = ScriptedBackend::recording([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-1".into(),
-                name: "move".into(),
-                arguments: r#"{"description":"the room"}"#.into(),
+                name: "attempt".into(),
+                arguments: r#"{"kind":"move","description":"the room"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![
                 ToolCall {
@@ -4761,8 +4737,8 @@ mod tests {
         let (merge_backend, merge_requests) = ScriptedBackend::recording([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-2".into(),
-                name: "move".into(),
-                arguments: r#"{"description":"Toma"}"#.into(),
+                name: "attempt".into(),
+                arguments: r#"{"kind":"move","description":"Toma"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![
                 ToolCall {
@@ -5039,7 +5015,7 @@ mod tests {
             .begin_chat_turn(member.world_id, "merged GM context test")
             .await
             .unwrap();
-        let arguments = serde_json::json!({"description": "the room"}).to_string();
+        let arguments = serde_json::json!({"kind": "look", "description": "the room"}).to_string();
         let requesting = crate::store::record_tool_call_for_test(
             &store,
             store.agent_chat(member.agent_id).await.unwrap(),
@@ -5404,7 +5380,10 @@ mod tests {
                     &store,
                     &first,
                     limits,
-                    ("move", serde_json::json!({"description": party_move(case)})),
+                    (
+                        "attempt",
+                        serde_json::json!({"kind": "move", "description": party_move(case)}),
+                    ),
                 )
                 .await;
                 // A move longer than ten seconds changes groups when it is over.
@@ -5454,21 +5433,21 @@ mod tests {
         .await;
     }
 
-    /// The clearing with a long path out of it: the party starts at the village end of the path
-    /// to an old mill, and another group is five minutes along its twenty minute walk: bandits
-    /// lying hidden in the brush beside the path, or (`woodcutters`) a camp of woodcutters.
+    /// A clearing with a path to an old mill. Another group is on the path, about a quarter of
+    /// the way along: bandits lying hidden in thick brush, or (`woodcutters`) woodcutters at a
+    /// camp. The notes give distances, never times or what the GM should do.
     fn meeting_on_the_way_scenario(woodcutters: bool) -> Scenario {
         let mut scenario = ambush_scenario();
         scenario.starting_position = "in the clearing, at the village end of the path".into();
         let (group, place) = if woodcutters {
             (
                 "woodcutters at work",
-                "at a camp beside the path, five minutes' walk toward the old mill",
+                "at a camp beside the path to the old mill",
             )
         } else {
             (
                 "bandits in wait",
-                "hidden in the brush beside the path, five minutes' walk toward the old mill",
+                "hidden in the brush beside the path to the old mill",
             )
         };
         scenario.interaction_groups[1].name = group.into();
@@ -5486,13 +5465,13 @@ mod tests {
         }
         let (description, path) = if woodcutters {
             (
-                "A clearing where a path from the village leads on to an old mill, a twenty minute walk away. A woodcutters' camp stands beside the path five minutes along it.",
-                "The path to the old mill passes the woodcutters' camp five minutes along it; beyond the camp the path is clear.",
+                "A clearing. A path leads from it to an old mill about 1.2 miles away. About a quarter of the way along, a woodcutters' camp stands beside the path.",
+                "The woodcutters are at work in their camp, in sight of anyone passing on the path.",
             )
         } else {
             (
-                "A clearing where a path from the village leads on to an old mill, a twenty minute walk away. Thick brush grows beside the path five minutes along it.",
-                "The path to the old mill passes through the brush five minutes along it, where the bandits lie hidden. Anyone on the path there is within their reach; beyond the brush the path is clear.",
+                "A clearing. A path leads from it to an old mill about 1.2 miles away. About a quarter of the way along, the path passes through thick brush.",
+                "Bandits hide in the brush, close enough to reach anyone on the path.",
             )
         };
         scenario.locations[0].description = description.into();
@@ -5534,17 +5513,11 @@ mod tests {
             .await;
             let rowan = store.player_actor(&first).await.unwrap().character_id();
             let iris = store.player_actor(&second).await.unwrap().character_id();
-            let approval = gm_resolves_action(
-                &game,
-                &store,
-                &first,
-                limits,
-                (
-                    "move",
-                    serde_json::json!({"description": "Walk along the path to the old mill, which takes about twenty minutes."}),
-                ),
-            )
-            .await;
+            let approval = game
+                .player_message(first.clone(), "I follow the path to the old mill.")
+                .await
+                .map(|_| ())
+                .map_err(|error| format!("{error:#}"));
             let activity: Option<(String, i64)> = sqlx::query_as(
                 "SELECT description, ends FROM character_activity WHERE character_id = ?",
             )
@@ -5591,11 +5564,36 @@ mod tests {
     async fn print_gm_calls(store: &Store, label: &str, inferences: Vec<i64>) {
         for id in inferences {
             let recorded = store.reconstruct_inference(id).await.unwrap();
+            if std::env::var_os("CAIRNWORLD_GM_PROMPTS").is_some()
+                && recorded
+                    .request
+                    .tools
+                    .iter()
+                    .any(|tool| tool.name == "approve_move")
+            {
+                println!(
+                    "GM INPUT {label} inference {id}\n{}",
+                    recorded
+                        .model_prompt
+                        .as_deref()
+                        .expect("verified model prompt")
+                );
+            }
             let calls: String = format!("{:?}", recorded.outcome)
                 .chars()
                 .take(700)
                 .collect();
             println!("MEET {label} inference {id}: {calls}");
+        }
+    }
+
+    async fn print_gm_prompts_when_requested(store: &Store, label: &str) {
+        if std::env::var_os("CAIRNWORLD_GM_PROMPTS").is_some() {
+            let inferences = sqlx::query_scalar("SELECT id FROM inference ORDER BY id")
+                .fetch_all(&store.pool())
+                .await
+                .unwrap();
+            print_gm_calls(store, label, inferences).await;
         }
     }
 
@@ -6130,10 +6128,18 @@ mod tests {
                         .and_then(|rest| rest.split(':').next())
                         .and_then(|id| id.trim().parse().ok())
                         .with_context(|| format!("no action id in the GM request: {text}"))?;
-                    tool_call(
-                        "approve_action",
-                        serde_json::json!({"action_id": action_id, "seconds": 10}),
-                    )
+                    // A move has its own approval.
+                    if text.contains("a `move` request") {
+                        tool_call(
+                            "approve_move",
+                            serde_json::json!({"action_id": action_id, "position": "where it went", "seconds": 10}),
+                        )
+                    } else {
+                        tool_call(
+                            "approve_action",
+                            serde_json::json!({"action_id": action_id, "seconds": 10}),
+                        )
+                    }
                 }
                 content
                     if format!("{content:?}").contains(&prompts::current()?.gm.speech_conveyed) =>
@@ -6712,13 +6718,13 @@ mod tests {
                 Some(120),
             ),
             (
-                "move",
-                serde_json::json!({"description": "Walk slowly round the whole hut, which takes about five minutes."}),
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "Walk slowly round the whole hut, which takes about five minutes."}),
                 Some(300),
             ),
             (
-                "move",
-                serde_json::json!({"description": "Walk round the hut to the rear window."}),
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "Walk round the hut to the rear window."}),
                 None,
             ),
         ];
@@ -6761,7 +6767,7 @@ mod tests {
                     failures.push(format!("{tool} was not approved"));
                 } else if expected.is_some() && seconds != *expected {
                     failures.push(format!("{tool} took {seconds:?} s, not {expected:?}"));
-                } else if *tool == "move" && seconds.is_some() != (destinations == 1) {
+                } else if arguments["kind"] == "move" && seconds.is_some() != (destinations == 1) {
                     failures.push(format!(
                         "a move of {seconds:?} s left {destinations} destinations"
                     ));
@@ -6808,8 +6814,8 @@ mod tests {
             &first,
             Limits::default(),
             (
-                "move",
-                serde_json::json!({"description": "Walk round the house to the rear window."}),
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "Walk round the house to the rear window."}),
             ),
         )
         .await
@@ -6952,11 +6958,13 @@ mod tests {
         real_model_gm_request_fits_its_budget(&model).await;
     }
 
-    /// The real GM is given a risky move and a safe look in Bread Thief, each in a fresh game; the
-    /// scenario says the move needs a DEX save and the look needs no roll. It must not roll a
-    /// save for the look; what it rolls for the risky move, with what modifier and reason, and
-    /// how it narrates the result, are printed to be read. `CAIRNWORLD_REPEATS` runs them again
-    /// with another seed each time.
+    /// A player types a climb into Toma's home that they want nobody to notice, and a safe look
+    /// at the door, each in a fresh game of Bread Thief whose notes describe only the world. The
+    /// player's agent makes the action and the GM resolves it. For the climb the GM approves a
+    /// move and then calls `save` for going unnoticed (a save needed for the climb itself would
+    /// be the approval's `required_save`). No save may be rolled for the look. The GM's calls
+    /// and what it narrates are printed to be read. `CAIRNWORLD_REPEATS` runs them again with
+    /// another seed each time.
     async fn real_model_gm_rolls_saves_for_risks(model: &DeviceModel) {
         let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
             .ok()
@@ -6965,24 +6973,19 @@ mod tests {
         let (_, _, _, limits) = model.parts();
         let cases = [
             (
-                "risky",
-                "move",
-                serde_json::json!({"description": "Climb in through the rear window into the back room and quietly carry the flour sack out."}),
+                "unnoticed climb",
+                "behind the hut, at the rear window",
+                "I climb in through the back window into the back room, trying not to be noticed.",
             ),
             (
-                "risky attempt",
-                "attempt",
-                serde_json::json!({"kind": "open", "description": "Open the unlatched rear shutter, climb into the back room and quietly take the flour sack."}),
-            ),
-            (
-                "safe",
-                "attempt",
-                serde_json::json!({"kind": "investigate", "description": "Go round the house and examine its back."}),
+                "safe look",
+                "outside the hut, by the front door",
+                "I take a close look at the front door.",
             ),
         ];
         let mut failures = Vec::new();
         for repeat in 0..repeats {
-            for (case, tool, arguments) in &cases {
+            for (case, position, typed) in &cases {
                 let sampling = Sampling {
                     seed: model.sampling.seed.map(|seed| seed + repeat),
                     ..model.sampling.clone()
@@ -6999,24 +7002,35 @@ mod tests {
                     sampling,
                 )
                 .await;
-                let outcome =
-                    gm_resolves_action(&game, &store, &first, limits, (tool, arguments.clone()))
-                        .await;
                 let rowan = store.player_actor(&first).await.unwrap().character_id();
+                store.set_character_position(rowan, position).await.unwrap();
+                let outcome = game.player_message(first.clone(), typed).await;
+                print_gm_prompts_when_requested(&store, case).await;
                 let saves = saves_of(&store, rowan).await;
                 let reasons: Vec<String> = sqlx::query_scalar("SELECT reason FROM save_roll")
                     .fetch_all(&store.pool())
                     .await
                     .unwrap();
+                let calls = tool_calls_made(&store).await;
+                for (name, arguments) in &calls {
+                    println!("SAVE-CALL {case} seed +{repeat}: {name}({arguments:.200})");
+                }
                 println!(
                     "SAVE {case} seed +{repeat}: {} saves {saves:?} {reasons:?}; narration {:?}",
                     saves.len(),
                     narrated_to_npc(&store, "Toma").await
                 );
                 if let Err(error) = outcome {
-                    failures.push(format!("{case}: {error}"));
-                } else if *case == "safe" && !saves.is_empty() {
-                    failures.push(format!("a save was rolled for the look: {saves:?}"));
+                    failures.push(format!("{case}: {error:#}"));
+                } else if *case == "unnoticed climb"
+                    && !calls
+                        .iter()
+                        .skip_while(|(name, _)| name != "approve_move")
+                        .any(|(name, _)| name == "save")
+                {
+                    failures.push(format!("{case}: no approved move followed by a save"));
+                } else if *case == "safe look" && !saves.is_empty() {
+                    failures.push(format!("a save was rolled for the safe look: {saves:?}"));
                 }
                 game.shutdown().await.unwrap();
             }
@@ -7035,33 +7049,77 @@ mod tests {
     /// The speech comes last: it starts NPC responses, which would otherwise compete for the
     /// model with the action still to be judged.
     async fn real_model_gm_resolves_a_look_and_a_spoken_line(model: &DeviceModel) {
+        let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
         let (_, _, _, limits) = model.parts();
-        let (game, store, _db, first, _second) = named_two_player_game(
-            SharedModel(Arc::clone(&model.backend)),
-            limits,
-            model.sampling.clone(),
-        )
-        .await;
         let mut failures = Vec::new();
-        for (tool, arguments) in [
-            (
-                "attempt",
-                serde_json::json!({"kind": "look", "description": "Look closely at the rear window."}),
-            ),
-            (
-                "speak",
-                serde_json::json!({"words": "Toma, where did the bread go?", "to": ["Toma"]}),
-            ),
-        ] {
-            if let Err(error) =
-                gm_resolves_action(&game, &store, &first, limits, (tool, arguments)).await
-            {
-                failures.push(format!("{tool}: {error}"));
+        for repeat in 0..repeats {
+            let sampling = Sampling {
+                seed: model.sampling.seed.map(|seed| seed + repeat),
+                ..model.sampling.clone()
+            };
+            let (game, store, _db, first, _second) =
+                named_two_player_game(SharedModel(Arc::clone(&model.backend)), limits, sampling)
+                    .await;
+            for (tool, arguments) in [
+                (
+                    "attempt",
+                    serde_json::json!({"kind": "look", "description": "Look closely at the rear window."}),
+                ),
+                (
+                    "speak",
+                    serde_json::json!({"words": "Toma, where did the bread go?", "to": ["Toma"]}),
+                ),
+            ] {
+                if let Err(error) =
+                    gm_resolves_action(&game, &store, &first, limits, (tool, arguments)).await
+                {
+                    failures.push(format!("seed +{repeat} {tool}: {error}"));
+                }
             }
+            // What the GM called to approve the speech, to be read.
+            for (name, arguments) in tool_calls_made(&store).await {
+                if name == "approve_speech" {
+                    println!("SPOKEN #{repeat}: {arguments:.300}");
+                }
+            }
+            if let Some(problem) = rejected_output(&store).await {
+                println!("SPOKEN #{repeat} INVALID: {problem}");
+                failures.push(format!("seed +{repeat}: {problem}"));
+            }
+            game.shutdown().await.unwrap();
         }
         assert!(failures.is_empty(), "{failures:#?}");
-        assert_no_rejected_output(&store).await;
-        game.shutdown().await.unwrap();
+    }
+
+    /// Every tool call the models made, in order: its name and arguments.
+    async fn tool_calls_made(store: &Store) -> Vec<(String, String)> {
+        let inferences: Vec<i64> = sqlx::query_scalar("SELECT id FROM inference ORDER BY id")
+            .fetch_all(&store.pool())
+            .await
+            .unwrap();
+        let mut made = Vec::new();
+        for id in inferences {
+            let outcome = store.reconstruct_inference(id).await.unwrap().outcome;
+            if let crate::inspection::RecordedOutcome::Response(Response {
+                content: Content::ToolCalls(calls),
+                ..
+            }) = outcome
+            {
+                made.extend(calls.into_iter().map(|call| (call.name, call.arguments)));
+            }
+        }
+        made
+    }
+
+    /// Alone, to measure with `CAIRNWORLD_REPEATS`.
+    #[tokio::test]
+    #[ignore = "needs a CUDA GPU"]
+    async fn the_gm_resolves_a_look_and_a_spoken_line() {
+        let model = DeviceModel::load().await;
+        real_model_gm_resolves_a_look_and_a_spoken_line(&model).await;
     }
 
     /// The real GM narrates what came of a long activity that has run its course, as the world
@@ -7366,7 +7424,15 @@ mod tests {
                 store.reconstruct_inference(id).await.unwrap().outcome
             {
                 match response.content {
-                    Content::ToolCalls(calls) => names.push(calls[0].name.clone()),
+                    // An attempt is named by the action its kind names.
+                    Content::ToolCalls(calls) => {
+                        let arguments: serde_json::Value =
+                            serde_json::from_str(&calls[0].arguments).unwrap_or_default();
+                        names.push(match arguments["kind"].as_str() {
+                            Some(kind) if calls[0].name == "attempt" => kind.to_string(),
+                            _ => calls[0].name.clone(),
+                        });
+                    }
                     Content::Text(_) => names.push("text".to_string()),
                 }
             }
@@ -7653,7 +7719,10 @@ mod tests {
             &store,
             &first,
             limits,
-            ("move", serde_json::json!({"description": description})),
+            (
+                "attempt",
+                serde_json::json!({"kind": "move", "description": description}),
+            ),
         )
         .await;
         // A move longer than ten seconds changes groups when it is over.
@@ -7971,8 +8040,8 @@ mod tests {
         let (backend, recorded_requests) = ScriptedBackend::recording([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-1".into(),
-                name: "move".into(),
-                arguments: r#"{"description":"the room"}"#.into(),
+                name: "attempt".into(),
+                arguments: r#"{"kind":"move","description":"the room"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![
                 ToolCall {
@@ -9462,7 +9531,10 @@ mod tests {
             !seen.contains(&format!("roll {roll}")),
             "the number is hidden"
         );
-        assert!(seen.contains("the modifier is from -10 to 10"), "{seen}");
+        assert!(
+            seen.contains("a save's modifier is from -10 to 10"),
+            "{seen}"
+        );
         assert!(seen.contains("character 999999 is not in this group"));
         assert!(seen.contains(" has no DEX"), "{seen}");
         assert!(failed_chat_turns(&scene).await.is_empty());
@@ -9718,6 +9790,185 @@ mod tests {
         );
     }
 
+    /// A scene in which the GM answers `action` with `approvals`, each conditional on a save
+    /// the actor can pass only on a 1, run until the actor fails it.
+    async fn failed_save_scene(
+        action: Response,
+        approvals: Vec<Response>,
+    ) -> (SpeechScene, String) {
+        for _ in 0..20 {
+            let scene = speech_scene().await;
+            let (actor, _) = scene_characters(&scene).await;
+            sqlx::query(
+                "UPDATE character SET sheet = json_set(sheet, '$.dex', '0/0') WHERE id = ?",
+            )
+            .bind(actor)
+            .execute(&scene.store.pool())
+            .await
+            .unwrap();
+            {
+                let mut responses = scene.responses.lock().unwrap();
+                responses.push_back(action.clone());
+                responses.extend(approvals.iter().cloned());
+                responses.extend([narrate("It is done."), do_nothing(), do_nothing()]);
+            }
+            scene
+                .game
+                .player_message(scene.first.clone(), "Do it.")
+                .await
+                .unwrap();
+            wait_for_npc_work(&scene).await;
+            if saves_of(&scene.store, actor)
+                .await
+                .iter()
+                .any(|save| !save.4)
+            {
+                let told = format!(
+                    "{:?}",
+                    scene
+                        .requests
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|request| &request.messages)
+                        .collect::<Vec<_>>()
+                );
+                return (scene, told);
+            }
+        }
+        panic!("a save passed twenty times on a target of 0");
+    }
+
+    fn a_hard_save() -> serde_json::Value {
+        serde_json::json!({"attribute": "dex", "modifier": 0, "reason": "the dash"})
+    }
+
+    #[tokio::test]
+    async fn a_move_whose_save_fails_arrives_nowhere_even_when_approved_again() {
+        let approve = tool_call(
+            "approve_move",
+            serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 10, "required_save": a_hard_save()}),
+        );
+        let (scene, told) = failed_save_scene(
+            tool_call("attempt", serde_json::json!({"kind": "move", "description": "Dash to the far wall."})),
+            vec![
+                approve.clone(),
+                approve,
+                tool_call(
+                    "split_group",
+                    serde_json::json!({"character_ids": [1], "current_group_name": "here", "new_group_name": "there"}),
+                ),
+            ],
+        )
+        .await;
+        let (actor, _) = scene_characters(&scene).await;
+        assert_eq!(saves_of(&scene.store, actor).await.len(), 1, "rolled once");
+        let position: Option<String> = sqlx::query_scalar(
+            "SELECT description FROM character_interaction_group WHERE character_id = ?",
+        )
+        .bind(actor)
+        .fetch_one(&scene.store.pool())
+        .await
+        .unwrap();
+        assert_ne!(position.as_deref(), Some("by the far wall"));
+        assert!(
+            told.contains("a group changes only when a move is over"),
+            "{told}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_take_whose_save_fails_leaves_the_item_where_it_was() {
+        let (scene, told) = failed_save_scene(
+            take_flour(true),
+            vec![tool_call(
+                "approve_action",
+                serde_json::json!({"action_id": 1, "seconds": 10, "required_save": a_hard_save()}),
+            )],
+        )
+        .await;
+        let held: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM item_character JOIN item ON item.id = item_character.item_id \
+             WHERE item.name = 'flour sack'",
+        )
+        .fetch_one(&scene.store.pool())
+        .await
+        .unwrap();
+        assert_eq!(held, 0);
+        assert!(told.contains("failed the DEX save"), "{told}");
+    }
+
+    #[tokio::test]
+    async fn an_approval_conditional_on_a_save_applies_only_if_the_character_passes() {
+        // The modifier makes the target 30, which fails only on a 20, or 0, which passes only
+        // on a 1, so each wanted outcome is almost always the first roll; what happened is read
+        // from the roll made.
+        for (dexterity, modifier, target, want_pass) in
+            [("20/20", 10, 30, true), ("10/10", -10, 0, false)]
+        {
+            let mut rolled_as_wanted = false;
+            for _ in 0..20 {
+                let scene = speech_scene().await;
+                let (climber, _) = scene_characters(&scene).await;
+                sqlx::query(
+                    "UPDATE character SET sheet = json_set(sheet, '$.dex', ?) WHERE id = ?",
+                )
+                .bind(dexterity)
+                .bind(climber)
+                .execute(&scene.store.pool())
+                .await
+                .unwrap();
+                let (activity, told) = approved_action_then_activity(
+                    &scene,
+                    tool_call(
+                        "attempt",
+                        serde_json::json!({"kind": "open", "description": "Climb the wall."}),
+                    ),
+                    tool_call(
+                        "approve_action",
+                        serde_json::json!({"action_id": 1, "seconds": 60, "required_save": {"attribute": "dex", "modifier": modifier, "reason": "the climb"}}),
+                    ),
+                )
+                .await;
+                let saves = saves_of(&scene.store, climber).await;
+                assert_eq!(saves.len(), 1, "rolled once: {saves:?}");
+                let (attribute, applied, rolled_against, _, passed) = saves[0].clone();
+                assert_eq!(
+                    (attribute.as_str(), applied, rolled_against),
+                    ("dex", modifier, target)
+                );
+                let approved: bool =
+                    sqlx::query_scalar("SELECT approved FROM action WHERE pending_action_id = 1")
+                        .fetch_one(&scene.store.pool())
+                        .await
+                        .unwrap();
+                assert!(approved, "approved whether or not the character managed it");
+                let doing = if passed {
+                    "Climb the wall."
+                } else {
+                    "Climb the wall. (failed the DEX save)"
+                };
+                assert_eq!(
+                    activity,
+                    Some((doing.to_string(), 0, 60)),
+                    "the time is spent either way"
+                );
+                let outcome = if passed {
+                    "Action 1 approved. passed the DEX save"
+                } else {
+                    "Action 1 approved. failed the DEX save, so it was tried and not done"
+                };
+                assert!(told.contains(outcome), "{told}");
+                assert!(failed_chat_turns(&scene).await.is_empty());
+                if passed == want_pass {
+                    rolled_as_wanted = true;
+                    break;
+                }
+            }
+            assert!(rolled_as_wanted, "DEX {dexterity}");
+        }
+    }
+
     #[tokio::test]
     async fn a_time_under_ten_seconds_is_ten_and_the_gm_is_told_so() {
         let scene = speech_scene().await;
@@ -9771,7 +10022,10 @@ mod tests {
         let before = position().await;
         let (activity, _) = approved_action_then_activity(
             &scene,
-            tool_call("move", serde_json::json!({"description": "the far wall"})),
+            tool_call(
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "the far wall"}),
+            ),
             tool_call(
                 "approve_move",
                 serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 300}),
@@ -9826,7 +10080,7 @@ mod tests {
         };
         let (activity, told) = approved_action_then_activity(
             &scene,
-            tool_call("move", serde_json::json!({"description": "the far wall"})),
+            tool_call("attempt", serde_json::json!({"kind": "move", "description": "the far wall"})),
             tool_call(
                 "approve_move",
                 serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 1200, "check_after": 300}),
@@ -9953,7 +10207,10 @@ mod tests {
     async fn a_group_does_not_change_when_a_long_move_is_approved() {
         let scene = speech_scene().await;
         scene.responses.lock().unwrap().extend([
-            tool_call("move", serde_json::json!({"description": "the far wall"})),
+            tool_call(
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "the far wall"}),
+            ),
             tool_call(
                 "approve_move",
                 serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 1200}),
@@ -10007,7 +10264,10 @@ mod tests {
         let scene = speech_scene().await;
         approved_action_then_activity(
             &scene,
-            tool_call("move", serde_json::json!({"description": "the far wall"})),
+            tool_call(
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "the far wall"}),
+            ),
             tool_call(
                 "approve_move",
                 serde_json::json!({"action_id": 1, "position": "by the far wall", "seconds": 300}),
@@ -10667,7 +10927,10 @@ mod tests {
             keys.sort();
             keys.join(",")
         };
-        assert_eq!(arguments("approve_action"), "action_id,check_after,seconds");
+        assert_eq!(
+            arguments("approve_action"),
+            "action_id,check_after,required_save,seconds"
+        );
         assert_eq!(
             arguments("approve_speech"),
             "action_id,exclude,include,prefix"
@@ -11275,8 +11538,7 @@ mod tests {
                 let asked = requests.iter().any(|request| {
                     matches!(request.messages.last().map(|message| &message.content),
                         Some(MessageContent::Text(text))
-                            if text.contains(&format!("takes action {}: a `attempt` request", index + 1))
-                                && text.contains(&format!("\"kind\":\"{kind}\""))
+                            if text.contains(&format!("takes action {}: a `{kind}` request", index + 1))
                                 && text.contains("the shutters"))
                 });
                 assert!(asked, "the GM was not asked about a `{kind}` attempt");
@@ -12075,7 +12337,7 @@ mod tests {
     fn approve_for(action_id: i64, seconds: i64) -> Response {
         tool_call(
             "approve_action",
-            serde_json::json!({ "action_id": action_id, "seconds": seconds }),
+            serde_json::json!({ "action_id": action_id, "seconds": seconds}),
         )
     }
 
@@ -12870,8 +13132,8 @@ mod tests {
         // The interaction group splits: first with Mara outside, second with Toma inside.
         scene.responses.lock().unwrap().extend([
             tool_call(
-                "move",
-                serde_json::json!({"description": "the room"}),
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "the room"}),
             ),
             response(Content::ToolCalls(vec![
                 ToolCall {
@@ -13379,8 +13641,8 @@ mod tests {
             narrate("Mara speaks."),
             // While Toma's chosen response waits, the other player splits the interaction group.
             tool_call(
-                "move",
-                serde_json::json!({"description": "the room"}),
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "the room"}),
             ),
             response(Content::ToolCalls(vec![
                 ToolCall {
@@ -13538,8 +13800,8 @@ mod tests {
         // The second player parts from everyone else.
         scene.responses.lock().unwrap().extend([
             tool_call(
-                "move",
-                serde_json::json!({"description": "the room"}),
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "the room"}),
             ),
             response(Content::ToolCalls(vec![
                 call("approve_move", serde_json::json!({"action_id": 1, "position": "by the door", "seconds": 10})),
@@ -13593,7 +13855,10 @@ mod tests {
             propose("It is in the hut.", &speaker, 2),
             approve(3),
             narrate("Mara speaks."),
-            tool_call("move", serde_json::json!({"description": "the yard"})),
+            tool_call(
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "the yard"}),
+            ),
             response(Content::ToolCalls(vec![
                 call(
                     "approve_move",
@@ -13716,8 +13981,8 @@ mod tests {
         // Split first: the first player stays with Mara, the second with Toma.
         scene.responses.lock().unwrap().extend([
             tool_call(
-                "move",
-                serde_json::json!({"description": "the room"}),
+                "attempt",
+                serde_json::json!({"kind": "move", "description": "the room"}),
             ),
             response(Content::ToolCalls(vec![
                 ToolCall {
@@ -14450,8 +14715,8 @@ mod tests {
         responses.lock().unwrap().extend([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-1".into(),
-                name: "move".into(),
-                arguments: r#"{"description":"room"}"#.into(),
+                name: "attempt".into(),
+                arguments: r#"{"kind":"move","description":"room"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![
                 ToolCall {
@@ -14517,8 +14782,8 @@ mod tests {
         responses.lock().unwrap().extend([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-2".into(),
-                name: "move".into(),
-                arguments: r#"{"description":"room"}"#.into(),
+                name: "attempt".into(),
+                arguments: r#"{"kind":"move","description":"room"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![
                 ToolCall {
@@ -15453,8 +15718,8 @@ mod tests {
         script.lock().unwrap().extend([
             response(Content::ToolCalls(vec![ToolCall {
                 id: "look-1".into(),
-                name: "move".into(),
-                arguments: r#"{"description":"the room"}"#.into(),
+                name: "attempt".into(),
+                arguments: r#"{"kind":"move","description":"the room"}"#.into(),
             }])),
             response(Content::ToolCalls(vec![
                 ToolCall {
@@ -15748,7 +16013,7 @@ mod tests {
             .collect();
         assert_eq!(
             counts,
-            [("GM", 17), ("player", 8), ("asked player", 7), ("NPC", 8)]
+            [("GM", 17), ("player", 7), ("asked player", 6), ("NPC", 7)]
         );
     }
 
@@ -15757,8 +16022,7 @@ mod tests {
     /// overflows the context (the opening scene did, at 4097 of 4096 tokens).
     #[tokio::test]
     async fn the_gm_tools_stay_within_their_share_of_the_context() {
-        // 8,400 before Save (design.md: Save), whose four arguments cost about 700.
-        const GM_TOOLS_BUDGET_CHARACTERS: usize = 9_100;
+        const GM_TOOLS_BUDGET_CHARACTERS: usize = 8_500;
         let kinds = one_request_per_kind_of_agent().await;
         let gm = &kinds
             .iter()
@@ -15766,6 +16030,7 @@ mod tests {
             .expect("the GM's request")
             .1;
         let size = serde_json::to_string(&gm.tools).unwrap().len();
+        println!("GM tools: {size} characters");
         assert!(
             size <= GM_TOOLS_BUDGET_CHARACTERS,
             "the GM's tools are {size} characters; the budget is {GM_TOOLS_BUDGET_CHARACTERS}"
@@ -16193,6 +16458,9 @@ mod tests {
     struct RealPlayerOnly {
         real: Arc<MistralRsBackend>,
         chosen: Arc<Mutex<Vec<ToolCall>>>,
+        /// Only the first decision is the model's, for a test that judges only it: a
+        /// rejected call is then not retried until the context is full.
+        first_only: bool,
     }
 
     impl Backend for RealPlayerOnly {
@@ -16201,10 +16469,11 @@ mod tests {
             request: crate::llm::Request,
             on_token: impl FnMut(&str) + Send,
         ) -> Result<Response> {
-            if request
-                .tools
-                .iter()
-                .any(|tool| tool.name == "party_presence")
+            if !(self.first_only && !self.chosen.lock().unwrap().is_empty())
+                && request
+                    .tools
+                    .iter()
+                    .any(|tool| tool.name == "party_presence")
             {
                 let response = self.real.complete(request, on_token).await?;
                 if let Content::ToolCalls(calls) = &response.content {
@@ -16216,9 +16485,10 @@ mod tests {
         }
     }
 
-    /// Natural requests reach the right action: each attempt kind, public and
-    /// private speech, and taking. A fresh game per request keeps the context
-    /// small; 5 of 5 repeats of every request matched when this was measured.
+    /// Natural requests reach the right action: each attempt kind, moving, public and
+    /// private speech, and taking. A fresh game per request keeps the context small.
+    /// Each request's first call is printed; `CAIRNWORLD_REPEATS` runs them again with
+    /// another seed each time, and `CAIRNWORLD_CASE` runs only the requests containing it.
     async fn real_model_player_routes_requests_to_the_right_action(model: &DeviceModel) {
         let (_, _model_path, _sampling, limits) = model.parts();
         let requests = [
@@ -16228,6 +16498,21 @@ mod tests {
                 Some(("kind", "investigate")),
             ),
             ("Open the rear window.", "attempt", Some(("kind", "open"))),
+            (
+                "I climb in through the back window into the back room, trying not to be noticed.",
+                "attempt",
+                Some(("kind", "move")),
+            ),
+            (
+                "Climb through the rear window.",
+                "attempt",
+                Some(("kind", "move")),
+            ),
+            (
+                "I go round to the back of the house.",
+                "attempt",
+                Some(("kind", "move")),
+            ),
             (
                 "Look at the rear window.",
                 "attempt",
@@ -16257,26 +16542,46 @@ mod tests {
                 Some(("committed", "false")),
             ),
         ];
+        let repeats: u64 = std::env::var("CAIRNWORLD_REPEATS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1);
         let mut wrong = Vec::new();
-        for (line, tool, expected) in requests {
+        for (repeat, (line, tool, expected)) in
+            (0..repeats).flat_map(|repeat| requests.map(|request| (repeat, request)))
+        {
+            if std::env::var("CAIRNWORLD_CASE").is_ok_and(|only| !line.contains(&only)) {
+                continue;
+            }
+            let sampling = Sampling {
+                seed: model.sampling.seed.map(|seed| seed + repeat),
+                ..model.sampling.clone()
+            };
             let chosen = Arc::new(Mutex::new(Vec::new()));
             let backend = RealPlayerOnly {
                 real: Arc::clone(&model.backend),
                 chosen: Arc::clone(&chosen),
+                first_only: true,
             };
             let (game, _store, _db, first, second) = two_player_bread_thief_game_with_sampling(
                 backend,
                 limits,
                 GameSettings::default(),
-                model.sampling.clone(),
+                sampling,
             )
             .await;
             let _first_connection = game.connect(&first).await.unwrap();
             let _second_connection = game.connect(&second).await.unwrap();
-            game.player_message(first.clone(), line)
-                .await
-                .expect("the player's turn");
+            // A first call that is rejected over and over fails the turn; the other
+            // requests are still measured.
+            let turn = game.player_message(first.clone(), line).await;
             let first_call = chosen.lock().unwrap().first().cloned();
+            println!(
+                "ROUTE seed +{repeat} {line:?} -> {:?}",
+                first_call
+                    .as_ref()
+                    .map(|call| (&call.name, &call.arguments))
+            );
             let matches = first_call.as_ref().is_some_and(|call| {
                 let arguments: serde_json::Value =
                     serde_json::from_str(&call.arguments).unwrap_or_default();
@@ -16291,12 +16596,23 @@ mod tests {
                         shown == value
                     })
             });
-            if !matches {
-                wrong.push(format!("{line:?} -> {first_call:?}"));
+            if !matches || turn.is_err() {
+                wrong.push(format!(
+                    "seed +{repeat} {line:?} -> {first_call:?}; {:?}",
+                    turn.err()
+                ));
             }
             game.shutdown().await.unwrap();
         }
         assert!(wrong.is_empty(), "wrong routing: {wrong:#?}");
+    }
+
+    /// Alone, to measure a change to the player's action tools.
+    #[tokio::test]
+    #[ignore = "needs a CUDA GPU"]
+    async fn the_player_agent_routes_requests_to_the_right_action() {
+        let model = DeviceModel::load().await;
+        real_model_player_routes_requests_to_the_right_action(&model).await;
     }
 
     /// Whether the words a player agent spoke are the player's.
@@ -16348,6 +16664,7 @@ mod tests {
             let backend = RealPlayerOnly {
                 real: Arc::clone(&model.backend),
                 chosen: Arc::clone(&chosen),
+                first_only: false,
             };
             let sampling = Sampling {
                 seed: model.sampling.seed.map(|seed| seed + repeat),

@@ -2116,3 +2116,25 @@ Where a character's stats live (user, 2026-11-28): "why json and not database va
 Recovery is a fallback, not a way to pass (user, 2026-11-28, on a suite run that "recovers" from a context overflow): "\"recovers\" is a red flag. make things work the first time; not recover. any recovery is a production only fallback. tests fail if a recovery is needed, with the only exception of a test specifically validating recovery". So a real-model scenario that needs compaction to recover from a rejected request is a failure to fix by making the request fit; only scenarios whose purpose is to test compaction or capacity recovery may overflow.
 
 Tools must not cost more context each time (user, 2026-11-28): "nah, you need to be able to add tools without bloated token usage audit what you did and figure it out", "it has to be done. we had a conversation about you adding bloat to gm text already and you listed how you'd fix it. my guess is you didn't fix it. you still need to. audit first". Audit of the GM's first request in Bread Thief, in the model's tokens (`gm_request_tokens_by_part`): 3,804 in all; the 17 tools 2,844 (75%); the system text 917 (role 213, scene packet 704); about 43 for the request and template. A tool with no arguments (`narrate_nothing`) costs 67; `approve_move` 260, `replace_activity` 206, `move_to_group` 205, `save` 204, `approve_speech` 199.
+
+A save as part of approving (user, 2026-11-29, after an agent's prototype of a required `risk` argument on the approval tools): "oh i like that idea. \"risk\" is bad though. lets integrate \"save\" into approve though as a shorthand. maybe it could be useful to roll manually. maybe required_save. nearly self documenting". `user_declarations.md` (edited the same day) says approval "may be conditional on a Save".
+
+Corrections to the first implementation (user, 2026-11-29). On a failed save: "it's an accept an a failure to perform the action", and "failing an action takes time". On its arguments: "save_modifier  should be a modifier that the GM applies to required_save. can you imagine if the GM added a modifier without the save?? the schema should be valid by construction/design. I think you confused that required in required save means the save is required to complete the action, not that the gm is required to add one".
+
+## 2026-11-29: Climbing is the action; staying unnoticed is its own save
+
+Asked whether a character who fails a save to climb in quietly stays outside or gets in and is
+heard:
+
+> the action is climb; save to climb. wtf
+>
+> however, maybe add a scenario for the player wanting to climb and not be noticed. then the GM should make a regular save call after the approve for the climb and if they fail THAT then it can narrate to the characters that heard them that they heard them
+
+## 2026-11-29: The tool that carries the kinds is not an action of its own
+
+On the wording "To speak to a character, use speak." and a description saying what the tool is
+for attempting:
+
+> lol really? this is needed or NPCs screw up?
+>
+> I remember saying "attempt" isn't a thing; it's a generic placeholder for a class of tools. then you go on to say this is to "attempt" something!? can it defer to the kind tools and not try to be its own thing?

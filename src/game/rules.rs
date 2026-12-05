@@ -11,12 +11,25 @@ use super::Game;
 use crate::{
     llm::Backend,
     prompts,
-    store::Attribute,
+    store::{Attribute, SaveRequest},
     tools::{Tool, ToolOutcome, reject},
 };
 
 /// The most a modifier may move a save's target.
 const MAX_MODIFIER: i64 = 10;
+
+/// Reject a save the GM may not ask for, whichever tool asks.
+pub(super) fn check(request: &SaveRequest) -> Result<()> {
+    if !(-MAX_MODIFIER..=MAX_MODIFIER).contains(&request.modifier) {
+        return reject(format!(
+            "a save's modifier is from -{MAX_MODIFIER} to {MAX_MODIFIER}"
+        ));
+    }
+    if request.reason.trim().is_empty() {
+        return reject("say what the save is for");
+    }
+    Ok(())
+}
 
 pub(super) fn tools<B>(game: &Arc<Game<B>>, members: Vec<i64>) -> Result<Vec<Tool>>
 where
@@ -54,27 +67,21 @@ where
             if !members.contains(&id) {
                 return reject(format!("character {id} is not in this group"));
             }
-            if save.modifier.abs() > MAX_MODIFIER {
-                return reject(format!(
-                    "the modifier is from -{MAX_MODIFIER} to {MAX_MODIFIER}"
-                ));
-            }
-            if save.reason.trim().is_empty() {
-                return reject("say what the save is for");
-            }
+            let request = SaveRequest {
+                attribute: save.attribute,
+                modifier: save.modifier,
+                reason: save.reason,
+            };
+            check(&request)?;
             let name = game.store.character_name(id).await?;
-            let key = save.attribute.key().to_uppercase();
-            let Some(rolled) = game
-                .store
-                .save(id, save.attribute, save.modifier, &save.reason, source)
-                .await?
-            else {
+            let key = request.attribute.key().to_uppercase();
+            let Some(rolled) = game.store.save(id, &request, source).await? else {
                 return reject(format!("{name} has no {key}"));
             };
             let outcome = if rolled.passed { "passed" } else { "failed" };
             Ok(ToolOutcome::Completed(format!(
                 "Rolled: {name} {outcome} the {key} save ({})",
-                save.reason
+                request.reason
             )))
         }
     }))

@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sqlx::{Sqlite, Transaction};
 
-use super::Store;
+use super::{SaveRequest, Store};
 
 /// A value that damage reduces and recovery restores up to its maximum. It is written
 /// `current/max`, such as 5/12, everywhere: in the stored sheet, in what authors write and in
@@ -191,18 +191,33 @@ impl Store {
         Ok(())
     }
 
-    /// The GM's Save: roll a d20 against the character's attribute plus `modifier` and record it
-    /// once, with `source` the GM's tool call. None when the character has no such attribute.
+    /// The GM's Save: roll a d20 against the character's attribute plus the modifier and record
+    /// it once, with `source` the GM's tool call. None when the character has no such attribute.
     pub async fn save(
         &self,
         character_id: i64,
-        attribute: Attribute,
-        modifier: i64,
-        reason: &str,
+        request: &SaveRequest,
         source: i64,
     ) -> Result<Option<Save>> {
         let mut transaction = self.pool.begin().await.context("starting a save")?;
-        let Some(stat) = Self::sheet_in(&mut transaction, character_id)
+        let save = Self::save_in(&mut transaction, character_id, request, source).await?;
+        transaction.commit().await.context("committing a save")?;
+        Ok(save)
+    }
+
+    /// [`Self::save`] within a transaction.
+    pub(super) async fn save_in(
+        transaction: &mut Transaction<'_, Sqlite>,
+        character_id: i64,
+        request: &SaveRequest,
+        source: i64,
+    ) -> Result<Option<Save>> {
+        let &SaveRequest {
+            attribute,
+            modifier,
+            ref reason,
+        } = request;
+        let Some(stat) = Self::sheet_in(transaction, character_id)
             .await?
             .attribute(attribute)
         else {
@@ -225,10 +240,9 @@ impl Store {
             save.passed,
             source,
         )
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await
         .with_context(|| format!("recording a {key} save of character {character_id}"))?;
-        transaction.commit().await.context("committing a save")?;
         Ok(Some(save))
     }
 }
