@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT queued.character_id AS \"character_id!: i64\" FROM character_next_activity AS queued JOIN character ON character.id = queued.character_id JOIN character_interaction_group AS member ON member.character_id = queued.character_id JOIN interaction_group AS grp ON grp.id = member.interaction_group_id WHERE grp.world_id = ?1 AND grp.retired_at IS NULL AND character.deleted = 0 AND grp.id NOT IN (SELECT value FROM json_each(?2)) ORDER BY queued.character_id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "character_id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e0f2a3b0c3d0279d958144ec7245d3feca009b8c68b3cdad9297941ba447ffe2"
+}

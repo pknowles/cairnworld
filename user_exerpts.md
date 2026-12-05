@@ -1739,6 +1739,406 @@ Result: `chat_participant` holds the character IDs of a closed chat; the group n
 and written by the model for Developer Mode, and models are not shown it. On the privacy filter
 that cut a merged history by character name: "this is something for you to fix, not report".
 
+## 2026-11-17: There is no "now"; time belongs to the character
+
+Correcting the agent's use of an undefined "turn time" and a world "now" while reviewing
+plans/unified-game-time.md:
+
+> correct; there is no now or global time. read user declarations to see how it works. characters
+> have implicit time when they start actions
+
+> time - daylight etc. is based on character time
+
+> game time is happening in parallel with the other items
+
+Agent reading, not said by the user: a character's "now" is the time at which it starts the action
+(its own ready time); EndTurn's "ten seconds from now" is from that time; daylight, effect expiry and
+activity ends are compared against the character's own time. The todo order is not to be changed for
+game time.
+
+On the starting time of day:
+
+> zero is midnight I guess. characters don't haev to start at zero
+
+On initiative lifetime:
+
+> must re-roll. initiative can be null. it gets reset when you make a long non combat action. when
+> there is any ambiguity about who goes first, we must implicitly roll initiative for the character
+> (in code; not with a llm tool call)
+
+On a new character's starting time:
+
+> set by the storyteller
+
+Then corrected (2026-11-17), as a starting idea to revise after playtesting:
+
+> actually it should only be set by the storyteller if a character is the only one in a group. when
+> a character joins a group, times probably need to be synced to the group they join (e.g. set to
+> the earliest character time in the existing group). this is just an idea to get us started. we
+> might need to change it after play testing
+
+> yes, acceptable for now. actually in your example we probably don't want to change the duration so
+> we might adjust things so that they carry over their busy time. if currenty available it syncs;
+> otherwise add their remaining activity time before joining
+
+## 2026-11-18: NPCs take turns, and a response to something observed is not a "reply"
+
+Asked whether NPC responses to what they observe stay as they are with NPC turns added when an
+NPC is next in time order, or are replaced by turns:
+
+> 1. add turns
+
+> but make sure you (and the code) does not call responses to things happening a "reply";
+> characters have a chance to respond to things they observe in general. they may speak but they
+> may act. it is not a "reply"
+
+On NPCs and EndTurn, correcting the agent's claim that NPCs only decide in response to something
+they heard:
+
+> NPCs absolutely have an end_turn; how else would they end their turn in combat. "NPCs only decide
+> in response to something they heard" is something you are hallucinating - I am the designer of
+> this game; not you.
+
+Agent note, not said by the user: `reply` remains in the code for a model's output and for a
+player's answer to the GM's intervention question (`pending_reply`, `reply_deadline`); whether those
+are renamed is for the user to decide.
+
+## 2026-11-18: Keep immediate attacks while considering Cairn's combined damage later
+
+On whether two attackers rolling 4 and 6 against one unarmored target should
+apply damage separately or use Cairn's single highest result:
+
+> lets go with the user declarations for now. we may want to change it later. it would encourage different gameplay, spreading damage rather than trying to target down individuals. not sure which would be better
+>
+> the only difference is that we would have to wait and resolve the round after all characters have given a response. honestly this sounds quite possible too. I might try implementing this later. for now, stick to user declarations
+
+Agent reading, not said by the user: implement immediate, separate attacks as
+already declared. Combined damage and waiting for round-wide declarations are
+possible future experiments, not part of the current combat scope.
+
+## 2026-11-18: Environmental damage targets an attribute
+
+On Cairn's direct attribute damage outside combat:
+
+> then TakeDamage should be an attribute and not HP to match? Does the character sheet need to record the maximum so it can be healed or is it permanent?
+
+Agent reading, not said by the user: TakeDamage names an attribute, usually STR,
+and reduces its current value directly while retaining its maximum. As the
+project has no combat mode, this environmental-damage operation behaves the
+same during a fight and while exploring. Cairn's ordinary attribute loss is
+recoverable, usually with a week's rest and appropriate expertise; it is not
+an automatic permanent reduction.
+
+## 2026-11-18: Recovery is applied by the GM after rest or treatment
+
+After agreeing that environmental damage reduces a recoverable attribute:
+
+> sounds good. we need to add a recovery mechanism then, probably a RecoverDamage call that the GM can allow after the long action like resting or healing
+
+Agent design, not said by the user: use the existing activity resolution and a
+GM RecoverDamage tool to restore current HP or a named attribute up to its
+recorded maximum. The rest/treatment and its source action explain the recovery;
+starting the activity does not pre-apply its benefit. Existing interruption
+rules still let the GM determine full, partial or absent effects.
+
+## 2026-11-19: A GM duration under ten seconds is clamped, and AskGM takes no time
+
+The user moved Ask out of `attempt` into its own AskGM tool in `user_declarations.md`
+("it does not consume time"). Asked what a GM-given duration under ten seconds should do
+for attempt, move and take:
+
+> is invalid; clamp it. the result shown to the GM should say it was clamped. the gm should also be aware in its system prompt that all times for everything are at least 10 seconds
+
+Agent design, not said by the user: the clamp lives in the one place that turns an
+approval's duration into time, so every duration-taking tool shares it.
+
+## 2026-11-19: Replacing a running activity queues it, and two GM turns follow
+
+Asked how the GM should settle an interrupted activity before replacing it, without a
+second agent invocation inside one chat turn. The user rejected a required text argument
+holding the old activity's result ("the result is not text. it may be more tool calls. for
+example ... healing some attribute damage. or learning a spell"), and prefers wording
+"result" over "what it achieved" because "local models are very sensitive to word choice".
+Then, on the proposal of a single next-activity slot:
+
+> two replacements clobber the first since the first hasn't started yet
+>
+> what about delaying narration for activity replacement if there is a current activity. i.e. the tool result can explain that it is queued and the GM will then have two follow-up inferences: one to resolve the current activity and the next to narrate the start of the new activity (or narrate_nothing).
+
+Alternatives weighed: instructions only in the replacement tool; a required result text
+argument (rejected above); refusing the first replacement call and asking again (extra call
+every time, relies on retry); the queue (chosen: one job per GM turn). Agent decisions, not
+said by the user: the replacement begins where the interrupted activity did, since the GM has
+no clock to say when it was interrupted; the follow-up turn for a result is offered the GM's
+tools besides the narrate tools, as the user described ("it may be more tool calls"). Only
+`replace_activity` exists to offer today, since healing and effects arrive with AddEffect and
+combat recovery and join that turn when they exist. Measured on the real
+model over three seeds: telling the first turn what the character "is now" made it narrate the
+new activity too (twice in three); leaving that out gave the result only, three of three.
+
+## 2026-11-20: GM-assigned durations, and offering only the approval that fits the action
+
+Question: how does the GM give a duration when it approves a timed action? Today `approve_action`
+(id only), `approve_speech` and `approve_move` are all offered every turn. A separate approval
+for timed actions would add roughly 75 tokens (about 55 were measured for the speech split,
+experiments/0008-attempt-misuse.md). The user:
+
+> the approval tool is in the system prompt and not chat history, which means we can change it for every inference right? can we not provide ONLY the approval tool for the current action being requested?? this was my assumption
+
+> clearly it's broken/retarded to think an agent can approve a reaction with only one approve tool that is obviously for a previous action. oh I see; this is still the broken everything-"approve" that does not match what I wanted
+>
+> what about providing an explicit approve_reaction?
+
+> not until we have a need for it. context is VERY tight
+
+> test first. make sure to record the possibility of the per-action approval idea. I think it has promise but I don't know if it's better yet. we may not do this immediately but I don't want to forget about the idea
+
+The idea to keep, not to build yet: re-read the GM's tool list before every inference and offer
+only the approval that fits each presented action (the action itself, and any reactions
+presented to it), instead of every approval always. In the code the tool list is built once per
+agent turn (`AgentTurn::tools`, `definitions` computed in `agent.rs`), so this needs the list to
+be read per inference like `DynamicContext::Fresh`; nothing in mistral.rs fixes it
+(`request_builder` rebuilds it per request). Agent notes, not said by the user: a reaction is an
+ordinary action by another character, so an `approve_reaction` split by whose action it is
+would not remove the need for a duration on timed reactions; a split by kind of action would.
+Evidence needed first: whether the GM misuses a required duration on the shared approvals at
+all (the measured misuse was of optional speech options). Measured: experiments/0014-gm-durations-valid.md (0013 was invalid).
+
+## 2026-11-19: TakeDamage explicitly selects whether armor applies
+
+After checking Cairn's trap rule that armor reduces damage only when applicable:
+
+> yes - takedamage could have a flag for whether armor applies with the cairn rule instruction
+
+Agent design, not said by the user: make `armor_applies` an explicit required
+boolean on TakeDamage. Give the GM Cairn's applicability rule; Rust subtracts
+applicable armor once when true, flooring damage at zero, then reduces the named
+attribute. The supplied damage roll is before armor, so it is not subtracted twice.
+
+## 2026-11-20: Full inventory makes HP read as zero without changing stored HP
+
+On Cairn's full-inventory HP restriction and what happens after dropping items:
+
+> we do not need to change the database for this. instead, reading the hp returns zero so that when they drop items they are back. it would be stupid for it not to work this way
+
+Agent design, not said by the user: derive effective HP from occupied slots,
+including Fatigue. Stored current/max HP remain intact. Attack damage uses the
+zero effective HP while full and therefore goes to STR after armor; dropping
+items exposes stored HP without undoing any STR damage. Recovery still updates
+stored depleted values, with the same effective read applied afterward.
+
+## 2026-11-21: Equipment slots and independent two-handed and bulky flags
+
+After discussing carried, one-hand, both-hands and worn equipment states:
+
+> ok, we should have slots for these. weapons/spellbooks need a two-handed flag and we need code to enforce the constraint
+>
+> a flag for bulky too for the count, which then affects hp I guess
+
+Agent design, not said by the user: keep actual-item placement and two hand
+slots, with Rust enforcing occupancy and required grip. ItemType's `two_handed`
+and `bulky` flags are independent. Count each actual item once using its petty,
+ordinary or bulky inventory cost, then derive effective HP from total occupied
+slots. Equipment changes retain the GM's action-cost and situational judgment.
+
+## 2026-11-21: Generic character effects resolved by the GM
+
+On critical injuries, scars and consequences with game-time deadlines:
+
+> I think we need to store "effects" on characters, so dies within an hour can be a thing. handled much like the current long action, but you can have multiple. I'd like these to be gneric so the gm resolves what happens.  this handles what you say about judgement. this means we momight move the unconscious state there
+>
+> death is already somewhat handled - the player should be given a new character
+>
+> can scars go in my effects list idea?
+
+After discussing effects with deadlines or persistence until explicitly resolved,
+GM resolution at deadlines, scars in the same list and reuse of death handling,
+the user asked:
+
+> please record out decisions then
+
+Agent design, not said by the user: keep multiple generic effects independently
+of the current activity. A deadline requests ordinary recorded GM resolution,
+rather than silently deleting the effect. A scar may instead persist until the
+GM judges its recovery condition satisfied. Keep explicit identities, sources,
+active descriptions and history; consequences use normal tools and code-owned
+rolls/mutations, once per resolution. Reuse the existing death/replacement path.
+This updates the older AddEffect description that required a duration and
+automatically removed effects at expiry. Only the user may revise that declaration.
+Moving unconsciousness from the current activity to effects was proposed with
+'might'; it is recorded as a possibility, not a separately approved change.
+
+## 2026-11-21: A long move arrives when it ends
+
+Told that a long move put the character at its destination when the GM approved it:
+
+> please fix this. the action changes to moving and the GM should have the ability to update the player position on completion. maybe a new tool to update a character location description? try it first to make sure it works
+
+> make sure you have the right expectation of the GM. use prompt standards
+
+Agent design, not said by the user: a tool for the GM to set a position was tried on the real
+GM; offered alone it was used in 0 of 8 runs, and in 4 to 6 of 8 once the request was worded for
+it. The GM had already said where the character ends up when it approved the move, so code
+applies that when the activity ends (`activity_destination`) and the tool was dropped. A tool for
+how far an interrupted move got is not needed until an interruption knows how much time has
+passed. Group changes (`split_group`, `move_to_group`) still happen when the move is approved.
+
+## 2026-11-21: Every GM turn has every GM tool
+
+After the turns for an activity's result were given only `replace_activity` and the narrate tools:
+
+> the GM should not have its tool list filtered. not sure why you decided it should in the first place. it must be able to apply results appropriately. in fact the move may cause the character to encounter another gorup along the way
+
+Agent design, not said by the user: every GM turn that is not judging an action (an activity
+ending, being interrupted or beginning, characters arriving or leaving, the opening, an arrival in
+a new interaction group) now runs as the same GM turn as judging an action (`Game::event_turn`),
+with the same tools and nothing presented to decide. The turn for a move that has just ended may
+call `split_group` and `move_to_group`. The user then asked for the other narration turns too
+("yes!") and for the failing device-suite run to be debugged, not reported.
+
+## 2026-11-21: Ten usable slots, exploratory effects and simple Fatigue drops
+
+Updating the earlier full-inventory threshold decision from 2026-11-20, the user
+rejected a penalty at exactly ten occupied slots:
+
+> if you have 10 slots that means you have ten slots of usable inventry. to think you have 9 is retarded. just badly worded in the rules
+
+Agent reading, not said by the user: use the declaration's above-ten threshold.
+At ten or fewer slots expose stored HP; above ten expose zero. Stored HP remains
+unchanged. This replaces the earlier at-ten threshold; ordinary carrying is not
+rejected solely for exceeding ten.
+
+On the declaration's exploratory indefinite-effects wording:
+
+> i think'ts fine. wording allows exploration
+
+On choosing which items Fatigue drops:
+
+> have you thought that through or would you prefer my simpler random one to begin with?
+
+The agent recommended the user's simpler initial random selection: positive-cost
+unequipped items first, equipped fallback, enough space freed, character-position
+placement and returned facts for narration. GM-selected drops are not required.
+The user then requested updating the plan. Agent design, not said by the user:
+if no droppable positive-cost items remain, retain Fatigue and expose the
+above-ten HP penalty rather than discarding Fatigue or failing to record it.
+
+The user's updated Equip declaration also says its possible combat-action cost
+can be skipped for now. The plan uses no combat-action/time cost initially;
+TakeDamage remains attribute-only, with HP support an idea to add only if needed.
+
+## 2026-11-21: A long move that meets another group on the way
+
+> I'm concerned about how the GM will actually handle this since it will not run inference mid-move. It may need to know to split the move into a partial move at which point it will re-evaluate and check if the groups meet. if they do not move it could replace the move with the next segment of travel. does this make sense? for this to work the GM would nee to know to use the current activity text and duration as a sort of self-scheduling mechanism
+>
+> if it can't figure that out we may want to add an explicit next-wakeup-and-check-time to the current player activity; this way the gm can keep track of the final destination but check at key points along the way. it works for any activity such as checking for events during the night as a player sleeps. thoughts?
+
+Agent finding, not said by the user: in 12 of 12 real-GM runs it approved the whole walk as one
+move and noticed no encounter (plans/agent-tuning.md). The proposal is recorded in
+plans/unified-game-time.md step 5 as not decided.
+
+## 2026-11-22: Checks on a long move, and where they come from
+
+The user agreed to a check time on an activity ("sounds good") and declared it as
+UpdateActivityCheckTime in user_declarations.md. The declaration says the idea "may not fit for
+many actions" and that moving "is one activity that necessitates checks along the way"; it does
+not limit checks to moves. On the file's line endings: "the important thing is the content, its
+consistency and making it easy to read and maintain" (the user wants churn avoided for
+traceability).
+
+2026-11-29, on the check's arguments (an agent had added a note argument, minutes, and a limit to
+moves, none of them declared):
+
+> "seconds_into_move"?? can you stop fucking with arguments. this is not only for moving. what's wrong with you. tautological test scenarios. unnecessary arguments. where did "watch_for" come from?? did I have it in my user declarations?? NO!
+
+> check_after, in seconds.
+>
+> good. keep that. don't fucking regress shit that aint broke. if you think I need to change user declarations and you have evidence fucking ask first
+
+> nobodu is fucking using your broken code, we don't need nigrations. if you made clean git commits you could just git revert your broken stuff
+
+## 2026-11-23: Characters who cross paths are interacting, so their groups merge
+
+> seeing another character in another group is considered an interaction. the groups must be merged when characters cross paths. the GM should then decide who sees who first and narrate accordingly. characters that see other characters then get to choose if they want to respond, just like seeing any other event in the game
+
+This settles the open question from 2026-11-22 (whether a moving party reaching hidden bandits, or
+passing a neutral camp, merges): both merge, whoever sees whom. It is a rule for the GM, not a
+hostile-ambush case.
+
+## 2026-11-24: Time belongs to characters, so NPCs take turns of their own
+
+> I would hope you have modelled time on characters, not players, then NPCs which are inherently Cs simly get all the same mechanics  the difference is that NPCs need an ordered inference rather than waiting for players to type a message to their player agents.  make sure we aren't storing time redundantly. the earliest time can generally be computed implicitly based on the next action finished or check times, like the earliest next wake-up-time. this could be implemented like a member function on a character object. no database time storage needed. then run inference in order of earliest time.
+
+> that should be an action available in a response to an event. when the character needs to advance time it must use either wait or end_turn; do_nothing should continue the turn as a recovery in production but during testing would be a failure if it's their turn to advance time.
+
+> "turn" is more combat phrasing. the classic phrase is "what would you like to do?" and the character's background should dictate what happens
+
+> anything other than a move is an action. typically players move and attack. if a player really wants to pick something up mid combat then they trade their attack. same as every other RPG
+
+> the point is to only allow moving and an action simultaneously for combat length turns. anything more than that you must choose between moving and acting and is intended for characters operating more independently like exploring a city, shopping, investigating whatever
+
+> NPCs should themselves not blabber or speak too much. your testing environment should not necessarily invite speach either
+
+Speech counting against the action is shelved (user, 2026-11-24). Agent finding, not said by the user:
+the recovery for `do_nothing` when an NPC is asked what to do is built as the turn failing and the
+NPC's ten seconds passing, which production survives and tests see as a failed turn; whether
+"continue the turn" meant that or asking the NPC again is to be confirmed. An earlier agent's
+`attempt` tool merged Look, Investigate, Open and gesture under a name that is not in the declarations.
+User, 2026-11-26: "we need short tool text. if an enum-like switch between them is our only option then we
+go with that." Four separate tools measured +329 characters for players and +770 (+21%) for NPCs, so it stays
+one tool with kinds look, investigate, open and gesture. Renaming it `act` (user's suggestion) was measured on
+the real model: the NPC-answers-a-question scenario passed 8 of 8 as `attempt` and 3 of 8 as `act` with the
+same description text, the NPCs calling `act` with kind `speak`; the name stays `attempt`.
+
+The player's agent and typed text (user, 2026-11-27): "it needs to know who typed what message and to expect that
+occasionally the player can respond with unquoted text they intend to say and it's up to the player agent to interpret
+whether the player is chatting to them (the player agent) or to another character in the scene". The scene wording in
+`prompts.toml` now says this; measured in `plans/agent-tuning.md`. The user also said the scene should not describe what
+a character sees: perception is the GM's narration.
+
+Tool descriptions (user, 2026-11-27): "switch to using good descriptions that add to the tool call on a per-call basis,
+following the logic of what the GM actually sees. does it know what a character position is already? does it know that
+the position is not x/y/z but a text description? maybe 'replaces the text description that defines where a character
+is' - long but precise and maybe helps the GM understand the above. maybe this isn't needed if it's said elsewhere."
+This replaces an agent's rule of "keep only what the name and argument names do not say", which produced text such as
+"Set where a character now is" that repeats the name (the user: "as bad as: x++; // increments x by one"). The test for
+each description is what the model reading it already knows from the scene it is shown, and what the call needs that it
+does not: what kind of value an argument is, what the call replaces, when it applies. The same user message found the
+GM's tool text had grown with game time (about 4,100 characters on 11 November, about 6,600 on 27 November), which put
+the GM's opening request at 4097 of 4096 tokens in one real-model run.
+
+Progress of an interrupted activity (user, 2026-11-28): "the GM needs to be able to add a note to the location so this progress can be preserved. make sure this is commented in the code, or if it is not too hard we could add GM notes now". Note editing is the planned GM editing feature (plans/gm-editing.md), which is several checkpoints, so it is recorded there and in `Game::resolve_replaced_activity`, not built now.
+
+Interruption by a busy character's own action (user, 2026-11-28, from the declarations): "the character just makes a tool call to do something else and the gm approves it and that becomes the new activity." Built so, with no new tool. Agent decisions, not said by the user: the time of the cut is the earliest wake-up of the other characters in the group, from the user's 2026-11-15 "the current time is loosely considered to be the player with the oldest ready time"; a short action cuts the activity and has no replacement; asking the GM and speech cut nothing.
+
+Where a character's stats live (user, 2026-11-28): "why json and not database values, or is this not necessary? just saying you can change the code and refactor so it works smoothly and holistically things aren't set in stone, but do follow user declarations, the flow as given in AGENTS.md and our coding standards". Alternatives considered: database columns for the eight values; the typed `CharacterSheet` in the existing JSON `sheet` (what design.md says); a separate stats table. The sheet stayed JSON: the only writers are Rust code and the Storyteller's world-creation tools (the GM edits only GM notes, so nothing a model edits at play time can change a stat), nothing needs to query a stat relationally, `ready` is already read with `json_type`, and columns would split one sheet across two storage places and change scenario import and export, the Storyteller's NPC tool and the review pages. What changed is that each of HP, STR, DEX and WIL is a `current/max` text value, decoded and checked by `CharacterSheet`, so the declared "the current and maximum are recorded" holds and a malformed sheet fails when it is stored. The first form tried, an object with `current` and `max`, was about 190 characters (roughly 50 tokens, estimated from the characters) longer in the three-character Bread Thief scene than the text form, in a GM request that already has about 250 tokens to spare in Bread Thief.
+
+Recovery is a fallback, not a way to pass (user, 2026-11-28, on a suite run that "recovers" from a context overflow): "\"recovers\" is a red flag. make things work the first time; not recover. any recovery is a production only fallback. tests fail if a recovery is needed, with the only exception of a test specifically validating recovery". So a real-model scenario that needs compaction to recover from a rejected request is a failure to fix by making the request fit; only scenarios whose purpose is to test compaction or capacity recovery may overflow.
+
+Tools must not cost more context each time (user, 2026-11-28): "nah, you need to be able to add tools without bloated token usage audit what you did and figure it out", "it has to be done. we had a conversation about you adding bloat to gm text already and you listed how you'd fix it. my guess is you didn't fix it. you still need to. audit first". Audit of the GM's first request in Bread Thief, in the model's tokens (`gm_request_tokens_by_part`): 3,804 in all; the 17 tools 2,844 (75%); the system text 917 (role 213, scene packet 704); about 43 for the request and template. A tool with no arguments (`narrate_nothing`) costs 67; `approve_move` 260, `replace_activity` 206, `move_to_group` 205, `save` 204, `approve_speech` 199.
+
+A save as part of approving (user, 2026-11-29, after an agent's prototype of a required `risk` argument on the approval tools): "oh i like that idea. \"risk\" is bad though. lets integrate \"save\" into approve though as a shorthand. maybe it could be useful to roll manually. maybe required_save. nearly self documenting". `user_declarations.md` (edited the same day) says approval "may be conditional on a Save".
+
+Corrections to the first implementation (user, 2026-11-29). On a failed save: "it's an accept an a failure to perform the action", and "failing an action takes time". On its arguments: "save_modifier  should be a modifier that the GM applies to required_save. can you imagine if the GM added a modifier without the save?? the schema should be valid by construction/design. I think you confused that required in required save means the save is required to complete the action, not that the gm is required to add one".
+
+## 2026-11-29: Climbing is the action; staying unnoticed is its own save
+
+Asked whether a character who fails a save to climb in quietly stays outside or gets in and is
+heard:
+
+> the action is climb; save to climb. wtf
+>
+> however, maybe add a scenario for the player wanting to climb and not be noticed. then the GM should make a regular save call after the approve for the climb and if they fail THAT then it can narrate to the characters that heard them that they heard them
+
+## 2026-11-29: The tool that carries the kinds is not an action of its own
+
+On the wording "To speak to a character, use speak." and a description saying what the tool is
+for attempting:
+
+> lol really? this is needed or NPCs screw up?
+>
+> I remember saying "attempt" isn't a thing; it's a generic placeholder for a class of tools. then you go on to say this is to "attempt" something!? can it defer to the kind tools and not try to be its own thing?
+
 ## 2026-11-21: share components, do not inherit; the page updates incrementally
 
 On how linear and GM chat histories share code:

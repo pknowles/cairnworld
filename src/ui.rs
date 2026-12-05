@@ -37,7 +37,7 @@ pub enum ClientEvent {
     Message {
         text: String,
     },
-    /// Raise a hand: NPC replies in the character's interaction group wait for the player.
+    /// Raise a hand: NPC responses in the character's interaction group wait for the player.
     Interrupt,
     /// Lower this player's own hand; does nothing without one.
     NeverMind,
@@ -416,7 +416,7 @@ enum InspectData {
         caused_by: Vec<i64>,
         nodes: Vec<ChatTurnNode>,
     },
-    Inference(RecordedInference),
+    Inference(Box<RecordedInference>),
     History {
         chat_id: i64,
         window: HistoryWindow,
@@ -681,7 +681,7 @@ fn fetch_selection(
             "inference view",
             |inspection: InferenceInspection| {
                 (
-                    InspectData::Inference(inspection.inference),
+                    InspectData::Inference(Box::new(inspection.inference)),
                     inspection.agents,
                 )
             },
@@ -1361,7 +1361,7 @@ fn inspect_pane(
                             }
                         }.into_any(),
                         Some(InspectData::Inference(inference)) => view! {
-                            <InferenceCard inference selection agents live_tokens/>
+                            <InferenceCard inference=*inference selection agents live_tokens/>
                         }.into_any(),
                         Some(InspectData::History { chat_id, window: HistoryWindow::Linear(page) }) => view! {
                             <history::AgentHistoryView world_id chat_id page agents selection changed=data_changes/>
@@ -2177,7 +2177,7 @@ fn ObjectsView(
     view! {
         <div class="flex flex-col gap-3 text-sm">
             <div class="rounded bg-base-200 p-2">
-                <p class="font-semibold">{move || objects.with(|objects| format!("{} (time {})", objects.name, objects.time))}</p>
+                <p class="font-semibold">{move || objects.with(|objects| objects.name.clone())}</p>
                 <p class="whitespace-pre-wrap text-base-content/60">{move || objects.with(|objects| objects.storyteller_summary.clone())}</p>
                 {move || {
                     let initial_prompt = objects.with(|objects| objects.initial_prompt.clone());

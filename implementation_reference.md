@@ -205,7 +205,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   queued by a fixed-KV rejection halves that (down to none, with a warning
   logged) when the raw rows alone overflowed. The cut never leaves a tool
   result without its call: results at the start of the raw rows are summarised
-  with the call (`Store::raw_split_for_chat`). `pending_compaction.reason`
+  with the call (`Store::raw_split_for_chat`), and never covers the input of the inference
+  being made, which is not history (`Store::history_end_for_chat`). `pending_compaction.reason`
   marks a capacity recovery, whose `cause_inference_id` is the rejected inference
   (`context::RejectedInference`), shown as a link on the compaction entry. The compaction inference and summary carry the job's `chat_turn_id`, so
   a summary links back to the reply that queued it. The input
@@ -350,7 +351,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   The chat graph (design.md "Developer navigation"). Positions are fixed on the server when a chat is made:
   `attach_chat` calls `Store::position_chat` (`store/graph_layout.rs`) in the writer's transaction, which gives each GM
   chat the next row of its world and a column, and each source edge a rail, by `chat_graph_geometry::place` (the
-  rule), into `graph_node`, `graph_column`, `graph_edge` and the R*Tree `graph_edge_span` (migration 0034). Nothing
+  rule), into `graph_node`, `graph_column`, `graph_edge` and the R*Tree `graph_edge_span` (migration 0043). Nothing
   placed is ever moved. A chat whose every rail is its source's own column (nearly every chat) is placed by `place_in_own_columns`, which reads only those columns by key, so its cost does not grow with the columns an old fan left behind; any other chat reads every column and uses `place` (`a_straight_continuation_costs_the_same_after_a_wide_history_as_after_a_narrow_one`; a randomized test checks the two rules agree). `Store::open` runs `backfill_graph_layout` for chats made earlier: batches of 5,000 chats go through the same `place_chats` as a new chat (a batch of one), which keeps each world's columns in memory and writes one insert per table per batch.
   `Store::chat_graph_window(viewer_id, world_id, request, limit)` (`store/graph_window.rs`, route
   `GET /world/{id}/inspect/chats?around=|from=&limit=`) reads, in one transaction on one connection, consecutive rows
@@ -388,8 +389,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   each way, DOM and heap plateau, appends while following and while reading deep, links, one request per window, no
   agent-list reads, and a minute of up to five character moves a second while scrolling, reading and following links.
   Each move creates two GM chats through the store's group membership code. The fixture moves one character between
-  two groups and keeps the same cast throughout. The move transaction uses `interaction_group_active_by_world` to
-  find empty active groups. New-chat, character-move, window and link times are a benchmark of
+  two groups and keeps the same cast throughout. The move transaction uses `interaction_group_active_by_world`
+  (migration 0045) to find empty active groups. New-chat, character-move, window and link times are a benchmark of
   the large history against the baseline, with the same comparison and limits as the Store's. The report goes to
   stdout and `target/tmp/graph_scale_browser.txt`).
   The inspector's views find agent names in `ui.rs`'s `AgentNames`, by agent or by chat id, which each response adds to.
@@ -412,8 +413,8 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   the newest chat and entry when the window opened, so later requests neither change path nor reach newer
   data; a page holds at most its limit of rows plus the crossing that ends it, so a chain of empty chats
   still ends a page. Every request rechecks Developer Mode, membership and that the cursor's chat is in
-  the world, and an exit must be a real edge. `chat_source_by_source` (migration 0032) serves the forward
-  lookup. `character_interaction_group_by_group` and `interaction_group_by_chat` (migration 0033) serve the
+  the world, and an exit must be a real edge. `chat_source_by_source` (migration 0041) serves the forward
+  lookup. `character_interaction_group_by_group` and `interaction_group_by_chat` (migration 0042) serve the
   participant counts of a page of chats; without them a page scanned every group. `build.rs` reruns when `migrations/`
   changes, since the migrations are embedded at compile time. `Store::chat_entries` (tests) reads a chat's own entries the way
   the browser does.
@@ -424,7 +425,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   graph needs none (`WindowChat` has its group's name). The pane reads no agent list of its own. `world_agents` is the Agents
   tab's list only: the agents that are not game masters (a world has one GM agent per graph chat, and a GM chat is reached
   through the chat graph), read through the partial index `agent_list_chats` on chats with no interaction group (migration
-  0035, `store/agent_list_chats.sql`), so it does not grow with the GM chats. `reading_agents_costs_the_same_in_a_short_history_and_a_long_one`
+  0044, `store/agent_list_chats.sql`), so it does not grow with the GM chats. `reading_agents_costs_the_same_in_a_short_history_and_a_long_one`
   counts the three reads' instructions and `the_agent_reads_use_keys_and_the_partial_index` checks the plan.
 - `src/store/content.rs` - `recorded_content.body` serializes one event's
   whole `MessageContent` and reasoning together (`ContentBody`), written
@@ -590,7 +591,12 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   override the resolved model's configured sampling; the other knobs come only
   from configuration. `chat`, `replay`, and `serve` require the selected GGUF to
   fit entirely on the GPU; `--allow-cpu` explicitly permits a CPU/GPU split.
-  `serve [--model <name|path>]` shares the same selection path. `cairnworld
+  `serve [--model <name|path>]` shares the same selection path.
+  **To read what a model actually received** in any recorded run, including a real-model test's
+  database under `target/tmp/test-databases`, use `replay` on it (on a copy, since it records
+  the replay): it prints the verified "Actual model prompt" and the recorded output, then loads
+  the model and runs it again. Do not rebuild a prompt by hand or write code to capture one.
+  `cairnworld
   replay [--model <name|path>] [--database <path>]
   <inference-id>` reconstructs and validates the recorded prompt parts, displays its
   response or error and verified model prompt when available, and records the replay by calling the same context
@@ -668,10 +674,9 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `target/tmp/test-databases`, named `<test name>.<prefix>-<n>.test.sqlite`, apart from
   production's `cairnworld.sqlite`. A test's earlier file is replaced when that test runs again, a
   failing test's stays with a `.failed` marker beside it and every recorded inference in it, and
-  a passing test removes its own where the system allows. `TestDatabase::new` copies a template
-  with every migration applied (`template-<hash of the migrations>.sqlite`, built once and reused
-  across runs) instead of migrating per test, which took the unit suite from 252 s to 7 s;
-  `TestDatabase::unmigrated` gives migration tests an empty path. `scripts/run-tests.sh` keeps
+  a passing test removes its own where the system allows. Ordinary tests copy an empty database
+  keyed by its migration checksums, and migration tests start from an unmigrated path. Test
+  connections disable disk flushes. `scripts/run-tests.sh` keeps
   `target/tmp/build.log` and `target/tmp/test.log`.
 
 ## Web play (design.md: Web server and UI; Auth)
@@ -679,7 +684,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
 - `src/game.rs` - the membership-scoped game service used by browser events; its
   parts are `game/worker.rs` (a world's worker loop), `game/chat_turn.rs` (a
   foreground turn's lifecycle), `game/arbitration.rs` (the location GM's tools and
-  turn), `game/narration.rs` (narrate tools and `Game::narration_turn`),
+  turn, for an action or for an event through `Game::event_turn`), `game/narration.rs` (narrate tools),
   `game/npc.rs`, `game/object_tools.rs` and `game/generation.rs`.
   It serializes each world's events, opens a blank Adventurer's player agent
   proactively. Each GM opening, presence, or arbitration trigger is appended
@@ -712,9 +717,10 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   actor: they receive the scene, everyone else is told they arrive.
   Subsequent player messages expose creation or location-action tools
   according to durable character state. `attempt` (`kind` of
-  look, investigate, open or ask, plus a description) goes through the shared
+  look, investigate, open or gesture, plus a description) goes through the shared
   action path (`action_tools`); the GM reads the kind in the request and, once
-  approved, it changes no state: the GM's narration is the result. An `ask` is
+  approved, it changes no state: the GM's narration is the result. `ask_gm`
+  (`question`; takes no time, allowed while busy) is
   routed by `Game::arbitrate` (`asked_question`) to a request with `gm.ask_role` and
   only the `answer` tool (`NarrationTools::asking`) and `reject_action`; both end the
   turn and reach the asker alone. `take` and `speak` have their own arguments.
@@ -723,7 +729,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   against the speaker's interaction group when submitted. On approval
   `Store::resolve_pending_action` plans the hearers in `src/store/speech.rs`
   (everyone in the interaction group for public speech, the listeners for private, adjusted by the
-  GM's `approve_speech` include/exclude (`approve_action` takes only an action id), plus an optional short `prefix` shown to every hearer before the words; an
+  GM's `approve_speech` include/exclude (`approve_action` takes an action id and `seconds`), plus an optional short `prefix` shown to every hearer before the words; an
   unknown or contradictory name, or an overlong prefix, is refused as
   `InvalidHearing` without resolving) and, in the same transaction
   as the action row, records a `speech` row and a `Role::Speech`
@@ -850,7 +856,7 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   piece lets others act), Select (highest
   eagerness; a tie of speech all win, any other tie is picked at random), Execute (one selected utterance per step:
   a pending action for that NPC and an ordinary single-action GM turn through
-  `arbitrate`, so tied replies are approved one at a time and the round stays
+  `arbitrate`, so tied responses are approved one at a time and the round stays
   selected until all are done; the selected set's own speech does not
   supersede it, human input or other speech does, and the follow-up round
   waits for the set to finish). Discussions share the root turn's `Budget`
@@ -876,6 +882,97 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   say/whisper that was not delivered reaches only its speaker. Startup recovery
   (`fail_interrupted_discussions`) fails a discussion with an interrupted step
   instead of replaying it.
+- Character time (design.md: Unified game time and activities; migrations 0032 and 0033,
+  `src/store/character_time.rs`, `src/game/activity.rs`). There is no world clock:
+  `character.move_ready` and `action_ready` are a character's short-action ready times in whole
+  seconds (0 is midnight), and `character_activity` has a row only while the character is busy
+  with a long activity. No other time is stored: `CharacterClock` (read by `Store::character_clock`
+  from the ready times, activity and check) computes a character's own time (its activity end while
+  busy, otherwise the earlier ready time) and its wake time (a busy character's next check or end),
+  and `next_due_work` orders the clocks of a group in Rust: an ended activity is resolved, and an
+  idle NPC is asked what it would like to do (`Store::begin_npc_turn`, a response collection with no
+  message to answer and the NPC as its one candidate, so the response steps decide and execute it).
+  `DecisionClaim::unprompted` makes `npc.what_to_do` the last message the NPC reads. If the model
+  calls `do_nothing` its result is the error `npc.cannot_do_nothing` (`Store::reject_npc_decision`) and
+  it is asked again in the same turn; the third `do_nothing` fails the turn, which ends the NPC's turn
+  (`Store::end_failed_npc_turns`).
+  Idle NPCs hold time back only in a group with an active player. An approved short action uses the
+  character's move (a `move`) or its action (anything else but `ask_gm`), once each per ten seconds
+  (`CharacterClock::ready_after_using`); one already used is refused with the time it is ready. `end_turn` (`[shared_tools.end_turn]`, not a GM-judged action) calls
+  `Store::end_turn`, which moves both ready times to at least ten seconds after the character's time
+  and never earlier. A player agent calls it in `Game::action_tools`; an NPC offers it as one of its
+  decisions (`Decision::EndTurn`), applied once in `Game::ask_npc`. A busy character's actions other
+  than `speak` and `ask_gm` are refused in `create_pending_action_in` with the time it is busy until
+  (`refuse_while_busy`). The world worker's `Automatic::ActivityEnds` runs when
+  `Store::next_due_activity` finds an activity whose end is no later than every idle player's time
+  and every other activity end in its interaction group (idle NPCs do not hold time back yet);
+  `Game::resolve_activity` begins an "activity ends" chat turn, consumes the activity first
+  (`Store::finish_activity`, raising ready times to its end, so a failure cannot resolve it twice),
+  and has the group's GM narrate it (`gm.activity_request`). Two things start one, both through
+  `Store::start_activity` (from the character's own time): an approval whose `seconds` is over
+  ten (`approve_action` and `approve_move` both require `seconds`, which the GM gives for `attempt`,
+  `move`, `take` and `wait`; the `Approval` enum carries it to `execute_approved_action`, which
+  refuses if the character became busy meanwhile, and `Game::approve` raises a time under ten to
+  ten and tells the GM, `gm.time_raised`). `approve_move` also says where the character will be
+  once the move is over: a short move sets it at once, a longer one stores it in
+  `activity_destination` (migration 0035) and `Store::finish_activity` applies it when the
+  activity ends, while an interrupted move drops it (`begin_queued_activity`). Anything the GM
+  approves as long may also be checked before it ends: `approve_action` and `approve_move` take an
+  optional `check_after` (seconds after it begins, rejected in `Game::approve` unless it falls
+  inside the activity), which inserts an `activity_check` row (migration 0036), and the GM's
+  `update_activity_check_time` (`game/activity.rs`; `Store::set_activity_check`) sets the next;
+  its `update_position` (`Store::set_character_position`) says how far a move got. A group
+  changes only when a move is over, so the approval of a longer move starts no group change
+  (`Moved` in `game/arbitration.rs`, whose result says `gm.move_begun_next`). The
+  world worker's `Automatic::ActivityDue` fires at the earlier of a check and the end
+  (`Store::next_due_activity`); `Game::resolve_due_activity` runs a check as an "activity check"
+  GM turn (`Store::take_activity_check` consumes it first and moves `character_activity.checked`
+  up to it; `gm.activity_check_request`), in which the GM may regroup, replace the activity or
+  set the next check, or lets the activity run to its end. The GM's
+  `replace_activity` (`replace_activity_tool` in `game/activity.rs`, characters of its group only).
+  Every GM turn that is not judging an action (an activity ending, being interrupted or beginning,
+  characters arriving or leaving, the opening, an arrival in a new interaction group) is
+  `Game::event_turn` in `game/arbitration.rs`: the same turn as judging an action, so the GM has
+  every tool, with nothing presented to decide (a `GmEvent`; an action with id 0 matches none). A
+  move that has just ended (`Store::finish_activity` says so) lets the GM regroup characters
+  with `split_group` and `move_to_group` as when it approves a move. On a busy
+  character `Store::replace_activity` queues it in `character_next_activity` (migrations 0034, 0039,
+  one row per character: the time it was cut short, and the replacement if there is one);
+  `Automatic::ActivityReplaced` (`Store::next_queued_replacement`) then runs
+  `Game::resolve_replaced_activity`: `Store::begin_queued_activity` swaps the activity in one
+  transaction, then an "activity interrupted" turn narrates the result of the old one
+  (`gm.activity_interrupted_request`, with when it began, was planned to end and was cut) and, if
+  something replaced it, an "activity begins" turn the new one
+  (`gm.activity_start_request`); the tool result is `gm.activity_queued`. A busy character's own
+  approved action (anything but `ask_gm`) queues the same way in `execute_approved_action`
+  (`Store::queue_interruption`), at `Store::interruption_time`: the earliest wake-up of its other group
+  members within the activity's span since `checked`; the GM's scene lists each character's `activity`.
+  Busy characters and NPCs are offered every action. A character's effects are rows of `character_effect` (migration 0038,
+  `store/character_effect.rs`): the GM's `add_effect` (a group member, `seconds` or none for a
+  lasting one) and `remove_effect` (`game/activity.rs`), listed on each character in the GM's scene
+  with their ids. The earliest ended effect is a second wake time in `Store::next_due_work`
+  (`DueWork::Effect`, `Automatic::EffectDue`, ties after activities); `Game::resolve_ended_effect`
+  marks it `asked`, runs an "effect ends" GM turn (`gm.effect_request`, all GM tools), and removes
+  it only when that turn succeeded, so a failed turn keeps it and does not ask again. Interruption,
+  combat and initiative are the rest of plans/unified-game-time.md.
+- Request size guard: `templates/qwen35-lean-tools.jinja` (Qwen3.5's template with each tool as one
+  JSON line) is the dev model's `chat_template` in `default.toml`. The GM tool JSON is limited to
+  8,500 bytes. The real-model suite's "gm request size" scenario (`gm_request_tokens_by_part`)
+  tokenizes the first Bread Thief GM request by part and limits it to 3,400 tokens. The suite also
+  fails if a scenario exceeds the context and recovers by compaction (`rejected_output`).
+- Character sheet stats and saves (migration 0040, `store/character_sheet.rs`). A character's `sheet`
+  stays one JSON object; `hp`, `str`, `dex` and `wil` in it are `Stat` values written `current/max`
+  (such as `5/12`), decoded by `CharacterSheet` and checked by `CharacterSheet::check` whenever a
+  sheet is stored (scenario or Storyteller NPC, `update_npc`); everything else in the sheet is left
+  as written, and single values change in place with `set_sheet_value`. Character creation's rolls
+  and `ready_to_begin` use the same type. `Store::save` rolls a d20 for an attribute plus the GM's
+  modifier (`Save::new`: 1 always passes, 20 always fails) and records it in `save_roll` with the
+  GM's tool call; the GM's `save` tool (`game/rules.rs`) tells the GM only passed or failed.
+  `approve_action` and `approve_move` take an optional `required_save` (`SaveRequest`, checked by
+  `rules::check` as for the `save` tool), which `Store::carry_out` rolls in the transaction that
+  resolves the action. A failed one leaves the action approved and its time spent, but applies no
+  effect or destination, and its activity says the save failed; a repeated approval reads the
+  failure back from `save_roll` (`ResolvedAction::save_failed`). Not exercised on the real model.
 - Prompts (`prompts.toml`, `src/prompts.rs`). All model-facing roles,
   per-event request templates, tool descriptions and tool-argument descriptions
   are in `prompts.toml`, grouped by agent (`[gm]`, `[player]`, `[npc]`,
@@ -1082,13 +1179,11 @@ its sole WebSocket. Planned behavior beyond that is not implied to exist here.
   `the_gm_regroups_characters_as_they_move`) puts three moves to the GM, each from its own known
   start, and reads who shares an interaction group afterwards; it is an open requirement (plans/agent-tuning.md).
   The creation scenario ends at the GM opening; committed-take cases share the player-routing scenario.
-- `game::tests::real_model_every_tool_can_be_called` (the "other tools" device scenario, also `every_tool_can_be_called`
-  alone): a scripted game captures one real request per kind of agent (GM, player, asked player,
-  NPC; `one_request_per_kind_of_agent`), then the model is asked to call tools by name
-  with only that agent's system messages, and a player who says "I don't mind" must do nothing. With
-  the fixed seed it is the quick check for a change in how tools reach the model.
-  Tools with their own scenarios are omitted by default; `CAIRNWORLD_ALL_TOOLS`
-  includes every tool.
+- Set `CAIRNWORLD_GM_PROMPTS=1` in the standalone risky-save and long-move tests to print the exact
+  GM input from the recorded inference, verified against the hash recorded by the backend.
+- `game::tests::each_kind_of_agent_is_offered_its_tools` (scripted, `one_request_per_kind_of_agent`)
+  checks the tools the GM, player, asked player and NPC are each offered. Tools are exercised only
+  by the real requests of the other device scenarios, not by asking the model to call them by name.
 - `src/lib.rs` exports Leptos's required islands `hydrate()` entrypoint, which
   initializes the island hydrator before the generated loader invokes each
   island. `npm run test:hydration` builds the frontend and explicitly runs

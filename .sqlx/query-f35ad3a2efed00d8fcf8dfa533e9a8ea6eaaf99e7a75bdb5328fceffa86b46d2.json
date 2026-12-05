@@ -1,0 +1,32 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT action.approved AS \"approved: bool\", action.result_content_id, EXISTS (SELECT 1 FROM save_roll WHERE save_roll.source_tool_execution_id = action.approving_tool_execution_id AND save_roll.passed = 0) AS \"save_failed!: bool\" FROM action JOIN chat_turn ON chat_turn.id = action.chat_turn_id JOIN tool_execution AS approving_tool_execution ON approving_tool_execution.id = action.approving_tool_execution_id JOIN inference AS approving_inference ON approving_inference.id = approving_tool_execution.inference_id WHERE chat_turn.world_id = ? AND action.pending_action_id = ? AND approving_inference.agent_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "approved: bool",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "result_content_id",
+        "ordinal": 1,
+        "type_info": "Integer"
+      },
+      {
+        "name": "save_failed!: bool",
+        "ordinal": 2,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "f35ad3a2efed00d8fcf8dfa533e9a8ea6eaaf99e7a75bdb5328fceffa86b46d2"
+}

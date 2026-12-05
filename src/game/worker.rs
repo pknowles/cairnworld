@@ -16,17 +16,26 @@ use tokio::sync::{mpsc, watch};
 use super::Game;
 use crate::{
     llm::Backend,
-    store::{Generation, NpcResponseStep, ReplyDeadline, Store},
+    store::{DueWork, Generation, NpcResponseStep, ReplyDeadline, Store},
     world::{self, World, WorldEvent},
 };
 
 /// The finite step of automatic work a world takes when nothing else is due.
-/// NPC replies are finite steps that wait their turn: foreground input and
+/// NPC responses are finite steps that wait their turn: foreground input and
 /// presence handling take priority, and none start in an interaction group where a player
 /// has a hand raised. A world still being initialized takes its next finite
-/// step the same way, after any NPC reply.
+/// step the same way, after any NPC response.
 enum Automatic {
     Npc(NpcResponseStep),
+    /// The end of a character's long activity, or a check on its way, has come: this character's.
+    ActivityDue(i64),
+    /// One of this character's effects has ended.
+    EffectDue(i64),
+    /// An idle NPC takes a turn of its own.
+    NpcTurn(i64),
+    /// The GM replaced a running activity of this character: it is resolved and the
+    /// replacement begins.
+    ActivityReplaced(i64),
     Generation(Generation),
 }
 
@@ -64,6 +73,14 @@ impl NextWork {
             .next_npc_step(world_id, &world.held_interaction_groups())
             .await
             .context("looking for NPC work")?;
+        let activity_replaced = store
+            .next_queued_replacement(world_id, &world.held_interaction_groups())
+            .await
+            .context("looking for a replaced activity")?;
+        let due = store
+            .next_due_work(world_id, &world.held_interaction_groups())
+            .await
+            .context("looking for work that has come due")?;
         let generation = store
             .next_generation(world_id)
             .await
@@ -79,6 +96,12 @@ impl NextWork {
                 .context("reading the reply schedule")?,
             automatic: npc_step
                 .map(Automatic::Npc)
+                .or(activity_replaced.map(Automatic::ActivityReplaced))
+                .or(due.map(|due| match due {
+                    DueWork::Activity(character_id) => Automatic::ActivityDue(character_id),
+                    DueWork::Effect(character_id) => Automatic::EffectDue(character_id),
+                    DueWork::NpcTurn(character_id) => Automatic::NpcTurn(character_id),
+                }))
                 .or(generation.map(Automatic::Generation)),
         })
     }
@@ -222,6 +245,30 @@ where
             Work::PresenceChanged => self.handle_changed_presence(state).await,
             Work::Event(event) => self.handle_event(state.id, event).await,
             Work::Automatic(Automatic::Npc(step)) => self.run_npc_step_logged(state, step).await,
+            Work::Automatic(Automatic::NpcTurn(character_id)) => {
+                let result = self.store.begin_npc_turn(state.id, character_id).await;
+                log_failure(state.id, &result, || {
+                    format!("beginning the turn of NPC {character_id}")
+                });
+            }
+            Work::Automatic(Automatic::ActivityDue(character_id)) => {
+                let result = self.resolve_due_activity(state.id, character_id).await;
+                log_failure(state.id, &result, || {
+                    format!("resolving character {character_id}'s activity that came due")
+                });
+            }
+            Work::Automatic(Automatic::EffectDue(character_id)) => {
+                let result = self.resolve_ended_effect(state.id, character_id).await;
+                log_failure(state.id, &result, || {
+                    format!("resolving character {character_id}'s effect that ended")
+                });
+            }
+            Work::Automatic(Automatic::ActivityReplaced(character_id)) => {
+                let result = self.resolve_replaced_activity(state.id, character_id).await;
+                log_failure(state.id, &result, || {
+                    format!("resolving the replaced activity of character {character_id}")
+                });
+            }
             Work::Automatic(Automatic::Generation(generation)) => {
                 return self.run_generation_step(state, generation).await;
             }

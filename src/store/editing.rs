@@ -9,7 +9,7 @@ use crate::scenario::{InteractionGroup, Notes};
 use crate::tools::reject;
 
 use super::{
-    Store,
+    CharacterSheet, Store,
     authoring::{ChangedObject, Fields, Holder, ObjectKind},
 };
 
@@ -180,6 +180,9 @@ impl Store {
         id: i64,
         fields: &Fields,
     ) -> Result<()> {
+        if let Some(sheet) = &fields.sheet {
+            CharacterSheet::check(sheet).context("the NPC's new sheet")?;
+        }
         let sheet = fields
             .sheet
             .as_ref()

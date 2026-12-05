@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE character_activity SET checked = ? WHERE character_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "455681813baab87b24d39f51458d8d9bf9cc6f271a80103c515a7c0a83ff4229"
+}

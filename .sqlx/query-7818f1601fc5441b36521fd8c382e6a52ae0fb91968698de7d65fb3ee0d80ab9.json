@@ -1,0 +1,20 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT NOT EXISTS (SELECT 1 FROM npc_response_source WHERE collection_id = ?) AS \"unprompted!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "unprompted!: bool",
+        "ordinal": 0,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7818f1601fc5441b36521fd8c382e6a52ae0fb91968698de7d65fb3ee0d80ab9"
+}

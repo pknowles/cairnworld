@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE character SET sheet = json_set(sheet, ?, json(?)) WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "508c511fc59041709be0c91063cf99e3d3a9c5b355083b2c56463a07cb6749bc"
+}

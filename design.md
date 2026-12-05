@@ -518,11 +518,13 @@ does not grant another action allowance or reset the triggering inference budget
 **Moving.** A character changes interaction group only by a `move` action (one of the character actions all
 characters have, players and NPCs alike): where the character goes and how. The GM approves it with
 `approve_move`, which gives the mover's new position text (where in the location the character now
-is); a move can also leave the character in the same interaction group. A character always has a position: it
+is once it is over) and how long it takes; a move that takes longer than a short turn leaves
+the character where it was until its activity ends, and then at the position the GM gave; a move can also leave the character in the same interaction group. A character always has a position: it
 is part of creating the character, from the scenario, the Storyteller or the owner's position, and
 is never blank. `split_group` and `move_to_group` are
-accepted only in a turn in which a move was approved, so no other action (a look, speech, a take)
-changes an interaction group. The GM narrates only to its own interaction group, never to another. The departure is
+accepted only in a turn in which a move was approved or has just ended (the result of a longer
+move, which may meet another party on the way), so no other action (a look, speech, a take)
+changes an interaction group. Every GM turn has the same tools, whatever starts it. The GM narrates only to its own interaction group, never to another. The departure is
 narrated by the GM whose turn it is, to the characters who remain in its interaction group; the arrival is
 narrated by the GM of the interaction group arrived in (a new interaction group's own GM for a split), in a turn of its own
 to that interaction group: how a character enters or leaves follows from how they moved. Neither narrates the
@@ -583,7 +585,8 @@ GM why, and the other calls still apply.
 interaction group's id and name and its characters (id, name and each character's own position text), and
 nothing else of them. An interaction group has a name and a location and no description or position of its
 own; where a character is within the location is that character's position text. A merge is due when characters of different interaction groups could perceive
-each other; a split is due when characters move away from an interaction group. Other interaction groups' NPCs and
+each other, which includes one seeing another in passing on a move (user, 2026-11-23): the GM decides who sees whom first and narrates
+accordingly, and the characters who see others choose whether to respond, as to any event; a split is due when characters move away from an interaction group. Other interaction groups' NPCs and
 players are shown alike.
 
 TODO (needs unified game time, plans/unified-game-time.md): batch splits so that a party
@@ -681,7 +684,7 @@ A GM's history shows where its path passes from one chat into the next as a barr
 after and who is in it, and across the middle an arrow for each other chat, to the right where a group left
 (a split) and from the right where a group arrived (a merge), listing the characters who go or come. Clicking
 an arrow opens that other chat at its own side of the barrier. Above the very first message of a history, the
-chat's starting members are listed. 
+chat's starting members are listed.
 A player, NPC or role agent's history and a GM's history are two separate objects,
 each complete for its own case: a linear chat has no crossings and a GM's has them. Neither
 is bent to serve the other and neither is built on the other (no inheritance). Both are
@@ -1303,7 +1306,10 @@ same durable compaction job runs inline, with two separate fallbacks:
 
 - The agent's own request does not fit and nothing older than the raw messages
   can be summarised, so the raw messages alone overflowed. The job keeps half as
-  many raw messages as it tried (down to none) and summarises the rest. Each
+  many raw messages as it tried (down to none of the answered history) and summarises the rest.
+  A summary is of history, so the input of the inference being made (the instruction
+  the agent was given, or the tool results it is about to read with the call that made
+  them) is never summarised or shown to the summary; if only that is left, it is a hard error. Each
   rejection that follows halves again, so a configured count of 32 reaches none in
   at most six rejections. A message count is not a token size and measuring one
   would mean tokenizing, so the rejection itself is the measurement.
@@ -1528,7 +1534,11 @@ current interaction group/location notes. Existing look/say/take and HP/attribut
 extended in place. NPCs use the same character action implementations.
 
 `CharacterSheet` is a serde struct with current/max STR/DEX/WIL, current/max HP,
-background, traits, bonds, age and explicit creation progress. Keep creation
+background, traits, bonds, age and explicit creation progress. Ordinary damage
+reduces current values while retaining their maxima for recovery. Attribute
+loss is normally recoverable with a week's rest and appropriate expertise;
+deprivation prevents recovery. Explicit lasting changes are distinct from
+ordinary damage. Keep creation
 progress as a variant `Creating{completed_steps}|Ready`, not magic empty strings.
 Use checked-in typed tables for the declared background, traits, bonds and age
 rolls and starting equipment. Choosing or rolling a background populates its
@@ -1542,12 +1552,46 @@ a separate arrival narration.
 Consolidate item_location/item_character into `item_holder(item_id PRIMARY KEY,
 location_id, character_id, description)` with exactly one holder FK set.
 A transfer validates current holder and visibility, then changes that row with its
-recorded action in one transaction. Capacity (ten slots, bulky two, petty zero)
-and the Cairn HP restriction for a full inventory are later additions to the
-same validation. A drop or place gives the item a location description, which
+recorded action in one transaction. Count inventory using bulky two, petty zero,
+ordinary one and one per Fatigue. Ten slots are usable at normal HP; only a count
+above ten makes the effective HP read zero. Ordinary item transfers may leave a
+character over capacity, with that penalty; do not reject them just for exceeding
+ten. Stored current/max HP remain unchanged by inventory changes. Returning to
+ten slots or fewer exposes stored HP immediately. Combat uses effective HP, so
+while over capacity, attack damage after armor goes straight to STR without
+consuming stored HP. Attribute damage persists after dropping items.
+RecoverDamage updates stored HP normally; reads remain zero while over capacity.
+This derived rule requires no additional HP state, and encumbrance is not an
+attack or a scar. A drop
+or place gives the item a location description, which
 the GM supplies with its approval. Typed item
-stats hold damage dice, armor, slots and spell references; object notes hold
-fiction rather than substituting for mechanical state.
+stats hold damage dice, armor, `two_handed` and `bulky` flags, petty classification
+and spell references; object notes hold fiction rather than substituting for
+mechanical state. Derive inventory cost as petty zero, bulky two, otherwise one;
+reject contradictory petty/bulky data rather than storing a second slot count.
+
+Record each carried item's placement as carried, worn, either of two hand slots,
+or both hands. Keep one authoritative placement per actual item and derive hand
+occupancy from it: when held, a two-handed weapon or spellbook requires both
+slots, blocking any other held item. This does not duplicate the item in inventory. ItemType's
+`two_handed` flag is independent of `bulky`: spellbooks need both hands but occupy
+one inventory slot, while bulky worn armor occupies two inventory slots without
+using hands. Rust enforces holder identity, hand occupancy and required grip on
+equipment changes and again when an attack uses the item. Equip replaces items
+in the required slots and initially consumes no combat action or time, as the
+updated declaration specifies. Replaced items remain carried. The GM still
+judges situational feasibility. Transfer
+or dropping clears the previous equipment placement atomically. Derive armor
+from worn/used equipment and attack dice from the named held weapon(s).
+
+AddFatigue/RemoveFatigue changes the character's Fatigue count. Initially use
+random forced drops rather than asking the GM to select items: prefer unequipped
+items with positive slot cost, then equipped items if needed. Drop enough to
+make room under Cairn's Fatigue rule, updating holder and equipment placement
+atomically and reporting the actual items dropped. Use the character's current
+location/position as their initial dropped placement. If no eligible items remain,
+retain the Fatigue and report the remaining over-capacity count/zero effective
+HP; never discard Fatigue to make it fit. Random results and changes commit once.
 
 SplitItem takes an item ID and the character's description of the intended split;
 GM approval supplies two existing world-local ItemType IDs, which may be the same.
@@ -1568,35 +1612,48 @@ no fractional inventory system or general crafting/recipe framework.
 | Operation | Rust result and GM/NPC responsibility |
 | --- | --- |
 | Look/investigate/open/ask/gesture | GM can answer, request a save/time cost, or reject with a reason. Route timed work through the shared activity/resource rules below; the precise short/free/long cost policy remains a declaration question. No automatic repeated save. |
-| Move/CombatMove/wait | Move and Wait are duration-bearing activities. CombatMove has an immediate approved position change and consumes its short movement resource. Resolve a longer movement's completion or partial progress through the GM rather than moving to its destination at approval. |
+| Move/CombatMove/wait | Move and Wait are duration-bearing activities. CombatMove has an immediate approved position change and consumes its short movement resource. Resolve a longer movement's completion or partial progress through the GM rather than moving to its destination at approval, and give it checks along the way (UpdateActivityCheckTime). |
 | Speak/lie | A public speech (the default) is heard by all characters in the interaction group and names no addressee, since who it is for belongs in the words; a private one (`private`) names its hearers. GM approval may override the audience. Commit the speaker's actual words to recipient histories by source reference, then schedule NPC response opportunities. Lie additionally makes each declared WIL roll and sends the suspicion fact only to those who pass. |
 | DoNothing | Explicitly decline an opportunity to respond or intervene; consumes no implied waiting duration. |
 | InterventionCheck/Approve/Reject | GM consults selected characters, NPCs and players, about an unresolved action. Their intentions do not automatically block it. GM can approve a reaction, observe its result, then approve/reject the original action. Tentative actors may wait for an objection; committed actors proceed unless actually prevented. Open-ended dialogue follows after the original action resolves. |
 | BePersuaded | NPC initiates a WIL save for the named persuader with its modifier; Rust returns the textual success outcome. No GM round trip. |
 | Take/give/drop/place | One holder change after the GM approves; no duplicate item on repeated approval. No separate acceptance step: the receiver or a holder may intervene (say or gesture a clear no), and the GM then rejects. A drop or place is approved with the item's new location description. A committed drop is not necessarily rejected, since a character cannot be forced to keep an item, but it may lead to combat. |
 | SplitItem/CombineItems | GM judges the described operation and supplies the resulting ItemType IDs. Rust atomically consumes inputs and constructs outputs, retaining all records/history and returning the resulting item IDs. |
-| Save | Rust rolls d20; 1 succeeds and 20 fails; otherwise compare with the relevant modified attribute. Store numbers for player/developer display, textual outcome for agents. Initiative uses the declared individual DEX-based ordering, whose exact roll/ranking needs clarification below. |
-| Attack/retreat/damage | GM approval supplies Cairn weakness/advantage flags and applicable modifiers. Rust owns weapon/armor calculations, damage rolls, HP then STR changes, critical damage/scars and death, returning the actual result to the GM and damaged character. The GM narrates without exposing numbers to bystanders; it does not choose or apply attack damage through TakeDamage or field edits. Retreat needs DEX and a valid destination. Environmental harm remains the separate GM TakeDamage operation with its declared roll/save. |
+| Save | Rust rolls d20; 1 succeeds and 20 fails; otherwise compare with the relevant modified attribute. An approval (`approve_action`, `approve_move`) may carry an optional `required_save`: the save the character must pass to complete the action (`attribute`, `modifier` with the same range and sense as the `save` tool's, and a short `reason`). It is one object, so a modifier or reason cannot be given without a save; leaving it out means none. Rust rolls it as part of approving, in one transaction, so it is rolled once. The action is approved either way. On a pass it happens as approved. On a failure it is tried and not done: it takes the time given (a short action uses its turn; a long one keeps the character busy, its activity saying the save failed), but nothing changes hands and a move does not arrive; the GM is told and narrates what came of it. The separate `save` tool remains for rolling by hand before deciding. Store numbers for player/developer display, textual outcome for agents. Initiative uses the declared individual DEX-based ordering, whose exact roll/ranking needs clarification below. |
+| Attack/retreat/damage | GM approval supplies Cairn weakness/advantage flags and applicable modifiers. Rust owns weapon/armor calculations, damage rolls, HP then STR changes, critical damage/scars and death, returning the actual result to the GM and damaged character. Each approved attack resolves separately and immediately, including when several characters attack the same target; damage is not combined across attackers. The GM narrates without exposing numbers to bystanders; it does not choose or apply attack damage through TakeDamage or field edits. Retreat needs DEX and a valid destination. Environmental harm remains the separate GM TakeDamage operation with its declared roll/save and a named attribute, usually STR. It reduces the current attribute directly, bypassing HP, whether or not a fight is happening. A required `armor_applies` flag records the GM's judgment under Cairn's rule: armor protects only when applicable to the hazard (a shield does not protect against noxious gas). Rust subtracts applicable armor once from the unreduced roll, flooring at zero, before reducing the attribute. |
+| UpdateActivityCheckTime | An approval of anything that takes more than a short turn may give `check_after` (`approve_action` and `approve_move`, optional): the seconds after it begins at which the GM is asked about it, because the GM runs no inference while an activity runs; another group may lie on a move's path. A value that is not after the beginning and before the end is rejected with the reason. At that time the world worker runs a GM turn on the character's interaction group, as it does for an activity's end; the scene still shows the character as it was when the activity began, so the GM says how far a move got with `update_position`, may regroup characters (`split_group`, `move_to_group`: a group changes only when a move is over, so not when a long move is approved), replace the activity or narrate, and sets the next check with this tool (`check_after`, seconds from the activity's start, after the check just made and before its end), or lets the activity run to its end. A check is consumed before its turn, so a failure cannot replay it. |
+| RecoverDamage | During resolution of a rest or treatment activity, the GM names the beneficiary, HP or STR/DEX/WIL, recovery amount and source action. Rust restores the current value up to its recorded maximum, enforces deprivation and the applicable recovery restrictions, and records the actual change once. Starting rest grants no recovery in advance; interrupted treatment uses the same GM decision on full, partial or absent activity effects. Recovery does not by itself increase maxima, remove lasting injuries or revive a dead character. |
 | MoraleCheck | GM requests checks for characters under Cairn's morale rules. Rust rolls WIL for NPCs and records results in their histories and the GM's. Failed NPCs receive the declared flee instruction before their next turn, as an internal instruction rather than a perceived event. PCs receive no roll or effect. Keep NPC-only handling in code rather than adding a GM-facing instruction about the exception. |
 | EndTurn | At the timestamp of the character's short turn, raise every short resource's ready time to at least that timestamp plus ten seconds. Unused resources cannot grant another turn at the same time. This is a character tool, distinct from ending an LLM chat-turn or GM narration. |
-| ReplaceActivity | GM replaces the named character's long activity, including imposed activities such as unconsciousness. Resolve interruption of the previous activity through the same lifecycle; replacement is not completion. |
-| AddEffect/RemoveEffect | Store a GM-authored character effect with an expiry time, or end it early by explicit effect reference. Expired/removed effects leave active context but remain in recorded evidence. GM interprets their meaning; no new executable modifier language is implied. |
+| Wait | The character gives a description and a number of seconds over ten; once the GM approves it the character is busy for that long from its own time, and the GM narrates what happened when it ends. Ten seconds is EndTurn. |
+| ReplaceActivity | GM replaces the named character's long activity, including imposed activities such as unconsciousness. An idle character starts it at once. If the character has a current activity the replacement is queued in a single slot (a later replacement overwrites it) and the tool result says so. A busy character's own approved action does the same without the tool: a long one is the queued replacement and a short one (or one with none) only cuts the activity short; asking the GM costs nothing and cuts nothing. The cut is at the group's time, the earliest wake-up of the character's other group members within the span since the activity was last looked at (its end if none is earlier), so the GM is told when the activity began, was planned to end and was cut short, and judges how much was done; the replacement begins at the cut. Once the GM turn ends, two further GM turns run in the world worker: one asks for the result of the interrupted activity (fully, partially or not at all; replacement is not completion; a result may be tool calls such as healing, and the GM has every tool in every turn), then the replacement becomes current and another narrates it beginning. The GM never resolves the old activity and replaces it in one turn, so no agent runs twice inside one chat turn. |
+| AddEffect/RemoveEffect | Store multiple generic character effects alongside the current activity. Each has an explicit identity, source, GM-facing description and game-time deadline. An indefinite version remains open to exploration for effects requiring explicit treatment or removal. A deadline requests GM resolution with the effect and current situation; it does not silently delete the effect. The GM interprets the effect and applies consequences through tools, resolving/removing/replacing it by reference. Preserve recorded evidence and apply each resolution once through ordinary recorded GM execution. Scars and critical injuries use these same effects; no separate scar or critical-injury state machine or executable text language is implied. |
 | SpawnItem/SpawnNPC | GM submits a typed proposal to Storyteller; its approval creates the object through the same validated constructors and records the source. |
 | Edit notes | Whole-value and exact-text edits on authorized object fields/note values; Storyteller reads its own notes, GM reads authorized notes from both roles but edits only GM notes. |
 
-Expose `look`, `investigate`, `open`, `ask` and `gesture` as one `attempt` character tool: a
-`kind` selecting observe, examine/search, attempt to open, or ask the GM for
-information/clarification, or gesture, plus a description. One tool keeps
-the model-facing tool definitions small (four near-identical definitions were
-44% of a player agent's tool text). Preserve the chosen kind and description in
-the recorded request and GM context. Shared submission, authorization and
-arbitration do not imply identical fictional effects or separate executors. Ask
-addresses the GM; spoken questions to characters still use Speak. An ask is judged in a
-request of its own that offers the GM only `answer` (delivered to the asker alone, and it
-approves the ask) and `reject_action` (its reason is delivered to the asker alone); the GM's
-other decisions and narration are not offered, so an ask cannot be approved and narrated
-to the interaction group. Existing action rules and world-state operations determine what
-can actually happen; a new tool name does not itself implement missing mechanics.
+The `move`, `look`, `investigate`, `open` and `gesture` actions are offered through one
+`attempt` tool. `attempt` is not an action: it is a placeholder that carries them. Its
+`kind` names the action, `description` says what the character does, and the tool's own
+description only points to its kinds. Where the game saves a submitted action, a call of
+`attempt` becomes the action its `kind` names, with the remaining arguments, so the GM's
+request, approval, timing and everything after see `move`, `look` and so on, and never
+`attempt`. The model's recorded call stays as it made it. One tool keeps the model-facing
+definitions small (four near-identical definitions were 44% of a player agent's tool
+text), and `move` belongs in it because it takes the same arguments: offered as a
+separate tool, models often chose `attempt` for a climb and wrote `kind: "move"`. The
+alternatives were a separate `move` tool (that failure), one tool per action (more tool
+text), and keeping `attempt` as the saved action with every later step reading its `kind`
+(the same question asked in several places). Shared submission, authorization and
+arbitration do not imply identical fictional effects or separate executors.
+Asking the GM is its own `ask_gm(question)` tool
+(user_declarations.md: AskGM): it consumes no time, so it is never given a duration
+or an activity, and a busy character may still ask. Spoken questions to characters
+still use Speak. An ask is judged in a request of its own that offers the GM only
+`answer` (delivered to the asker alone, and it approves the ask) and `reject_action`
+(its reason is delivered to the asker alone); the GM's other decisions and narration
+are not offered, so an ask cannot be approved and narrated to the interaction group.
+Existing action rules and world-state operations determine what can actually happen;
+a new tool name does not itself implement missing mechanics.
 
 Likewise expose take, give, drop and place as one `transfer` tool: a `kind`, the
 `item`, `to` (the receiving character for give, where within the location for
@@ -1609,7 +1666,44 @@ The receiver's agreement is not a protocol: the request is intervenable like any
 tentative or committed action, and a clear refusal from the receiver makes the GM
 reject it.
 
+## Character effects
+
+A character's effects are independent of its one current activity and may coexist
+with one another. Timed effects use the same character-derived game time and due
+work as activities, then invoke the GM to resolve what happens. An indefinite
+version may be useful for effects that last until treatment or another explicit
+condition resolves them. Keep this exploratory as the user requested; determine
+its representation from the actual scar/treatment cases instead of treating it
+as another user decision blocking implementation. Supply active effects in current GM context;
+their descriptions guide GM judgment rather than being parsed as executable rules.
+Resolution uses ordinary authorized tools for consequences, including stat
+recovery and the existing death/replacement flow. A failed inference must not
+silently remove an effect or automatically replay uncertain consequences.
+
+For example, a critical injury can say the character dies in one hour without
+aid; treatment lets the GM remove or replace that effect before its deadline.
+A scar can record the injury and Cairn's condition for recovery or a later stat
+benefit, remaining until resolved. Rust owns the triggering combat calculations,
+scar-table selection and required rolls; these facts feed the generic effect
+and GM context. GM judgment of recovery or NPC survival does not reroll or
+manually reapply the original attack damage.
+
+TODO from the user's proposal: consider moving unconsciousness from the single
+activity into effects. The user said this might move, rather than selecting that
+change outright. Preserve interruption of any incompatible activity and the
+GM's judgment of capability whichever representation is selected.
+
+Authority: user_declarations.md's updated AddEffect/RemoveEffect and the user's
+[generic-effects clarification](user_exerpts.md#2026-11-21-generic-character-effects-resolved-by-the-gm).
+Timed effects now receive GM resolution before removal. Indefinite effects remain
+an exploratory extension in the declaration; that wording needs no further user
+clarification. Agents must not edit user_declarations.md.
+
 ## Unified game time and activities
+
+Dialogue initiation as a short resource is shelved until the user decides how an
+initiating speech differs from speech given in response to something observed;
+everything below about it waits for that.
 
 Authority: Game turns and time, Character game objects, Move/CombatMove, Wait,
 EndTurn, Attack, ReplaceActivity and AddEffect/RemoveEffect. These rules govern
@@ -1627,13 +1721,18 @@ its allowance; EndTurn also advances unused resources as specified above. Neithe
 a response opportunity, Interrupt/Never mind, nor starting/replacing a long
 activity resets those timestamps. The scheduler derives due work from character
 activity ends and resource availability, reusing existing world execution rather
-than adding a separate combat scheduler. Actions advance the character times;
+than adding a separate combat scheduler. There is no "now": a
+character's time when it starts an action is its own implicit time, and everything
+time-dependent (EndTurn's ten seconds, effect deadlines, activity ends, daylight) is
+compared with that character's time. Actions advance the character times;
 the GM assigns durations and resolves effects, not clock advances. Generally
 offer the oldest eligible ready time within each interaction group the next action
 opportunity, keeping characters together. Next idle time is the earliest ready
 time after current actions complete. An active long activity does not become idle
 merely because a short resource is unused. The calculation must still admit responses and
-voluntary stopping before completion.
+voluntary stopping before completion: a response or stop request to a perceived event
+is offered when the event is delivered, outside the ready-time ordering, and uses no
+resource. What the character then chooses, speech or an action, is admitted like any other.
 
 Long activities begin observably on approval, with GM-assigned duration greater
 than the short interval. They are intentions, not pre-applied completed outcomes.
@@ -1653,18 +1752,20 @@ action, voluntary abandonment or circumstances making continuation impossible
 interrupts it. GM can impose a replacement such
 as unconsciousness. Responses still obey resource readiness and character
 capability: being invited to respond is not permission for another attack.
-Dialogue initiation is an action with a short resource cost; a conversational
-reply is not itself another action. Discussing or promising an action does not
+Dialogue initiation is an action with a short resource cost; responding in
+conversation is not itself another action. Discussing or promising an action does not
 perform it or replace the current activity. Combat moves, combat actions and
 dialogue initiation interrupt the actor's long activity as declared; the
-recipient's reply does not itself interrupt theirs. Compatibility with an activity
+recipient's response does not itself interrupt theirs. Compatibility with an activity
 is the GM's case-by-case judgment, not a fixed speech/activity classification that
 must be designed first. This timing mechanism does not promise conversations
 terminate.
 
 On first entering short-action ordering, interaction group members receive individual
-DEX-based initiative rather than side initiative. Rust controls eligibility and
-publishes it to the UI; GM resolves fictional capability and action effects.
+DEX-based initiative rather than side initiative. Rust controls eligibility;
+GM resolves fictional capability and action effects. (The user declared only that a
+player's send button "could" be greyed out until they can take a turn; nothing else is
+published to the UI.)
 Human decisions blocking progress use the configured response deadline and AFK
 policy in Player replies and coordinated travel. Skipping a short turn applies
 EndTurn's resource update; it does not advance game time by the wall-clock wait.
@@ -1680,12 +1781,24 @@ delivery as other observable events, including NPC recipients.
   route before disabling ordinary action input while busy. Making that request
   does not itself reset resources or cancel work already executing. No independent
   maximum-character-time world clock is authorized. Confirm time granularity/rounding and deterministic
-  ordering when completion, effect expiry and an action share a timestamp.
-- Specify ranking/ties, when initiative order is retained/rerolled, and changes
-  in interaction group membership for the declared individual DEX initiative roll.
+  ordering when completion, effect resolution and an action share a timestamp.
+- Time is whole seconds. Time zero is midnight; characters need not start at zero
+  (the Storyteller sets a character's starting time only when the character is alone
+  in its group; a character joining a group is synced to the earliest character time in
+  that existing group, even if that moves it backwards. If the character is busy, it
+  carries its remaining activity time over: its activity ends at the group's earliest
+  time plus the time it had remaining before joining. A starting policy to revise after playtesting). Daylight is derived from
+  the character's own time of day.
+- Within a group the lowest ready time acts first. Equal ready times are ordered by
+  initiative, highest roll first, then by character ID. Activity ends and effect
+  expiries at that same time resolve before any action at it, so the GM sees the
+  resolved state first. Initiative is nullable. It is reset to null when the character
+  starts a long non-combat action. Whenever the order of characters is ambiguous
+  (equal ready times) and a character's initiative is null, the code rolls it
+  implicitly (DEX roll in Rust, never an LLM tool call) and keeps it until the next reset.
 - Implement GM-assigned duration/action costs for generic attempts through the
   shared activity/resource path; a fixed classification of every request is not
-  a prerequisite. Preserve response opportunities and the initiation/reply distinction.
+  a prerequisite. Preserve response opportunities and the initiation/response distinction.
 - Use explicit-duration Wait. Catch-up waiting is an optional future default.
 - Travel approval starts an activity; GroupTravel performs the transition after
   its end time. Reuse this lifecycle when implementing travel.
@@ -1825,7 +1938,7 @@ chat-turn completes successfully and its agent call stack unwinds. This follows
 in [NPC Interaction](user_declarations.md#npc-interaction). For narration inside a
 player action, the GM's terminal narration ends the child GM call; the player
 agent can still continue after that narration is delivered. It is completion of
-the enclosing player turn, not merely that GM call, that admits automatic replies.
+the enclosing player turn, not merely that GM call, that admits automatic NPC responses.
 Standalone presence work has its own originating turn. InterventionCheck's
 explicit child decisions are different: they run inside the turn to help resolve
 its action, not as automatic follow-up discussion.
@@ -1881,7 +1994,7 @@ overlap through each utterance's prefix, only to its actual hearers. Otherwise
 choose one tied proposal randomly and record the selection.
 Unselected proposals are superseded, not failed or executed tools. After a
 committed event, NPCs reconsider against the new history instead of executing
-stale replies. All-DoNothing consumes the pending sources; unchanged history does not trigger
+stale responses. All-DoNothing consumes the pending sources; unchanged history does not trigger
 another check. Recheck actor eligibility, hearers and interaction group membership before
 executing any selected action through the ordinary shared character action path.
 Collect each NPC decision with one recorded inference and exactly one terminal
@@ -1896,7 +2009,7 @@ After the originating stack unwinds, each selected utterance uses a fresh GM
 agent turn and ordinary approve_action/reject_action for its presented action ID.
 Each approval commits its own utterance and hearing adjustments independently;
 a later rejection or failure does not undo earlier speech. Yield to the world
-worker between utterances; NPC reply collection waits until the selected set
+worker between utterances; NPC response collection waits until the selected set
 finishes, but human input can supersede stale remaining intentions. There is no
 batch approval tool or all-or-nothing multi-utterance transaction. Repeated resolution
 returns that action's recorded outcome without another delivery. GM approval is

@@ -71,6 +71,10 @@ request as "Update world details on..." and dropped "reply with a short note"; i
 questions", which the Storyteller then answered in prose. Declared compaction (down to no raw
 messages in extreme cases) is working as declared; the summary is what lost the instruction.
 
+In two recorded Storyteller inputs, the summary listed two NPCs as missing while the live
+object list included both. The Questioner's summary also marked a location as reviewed while
+the live list marked it unreviewed. See [the captured inputs](../experiments/0012-storyteller-response-to-questioner-questions.md#wrong-world-facts-in-the-storytellers-and-questioners-summaries-2026-11-15).
+
 What the summariser is told is part of it: "open questions that still matter" collides with a request
 that is a list of the Questioner's questions, so they are kept as questions to answer; the summary
 request has no role, so it cannot tell a standing instruction from one in the request; and it often
@@ -188,8 +192,8 @@ Next to try, one at a time: those refused calls, one seed, and the summary's und
 
 Trims made: character creation ends at the GM opening (the GM-take coverage is in the GM and
 intervention scenarios), committed-take cases share the player-routing scenario, the compaction
-conversation has one plain turn, and tools that other scenarios call are left out of the
-tool-interface scenario unless `CAIRNWORLD_ALL_TOOLS` is set. Not yet timed on an idle GPU:
+conversation has one plain turn, and the scenario that asked the model to call each tool by name
+was removed (no real game asks that; tools are exercised by the real requests of the other scenarios). Not yet timed on an idle GPU:
 the untrimmed suite was about 270 seconds of device scenarios plus 25 seconds of scripted tests, and a
 run on a busy GPU took 467 seconds, so judge it from `nvidia-smi` showing the GPU idle.
 
@@ -241,6 +245,128 @@ time. Left open: the scenario stays an ignored requirement.
 Runnable check: `cargo test the_gm_answers_a_question_and_rejects_any_other_ask -- --ignored`
 (`CAIRNWORLD_REPEATS=N` for seeds).
 
+## The GM narrated a spoken line before approving it (fixed)
+
+2026-11-21: the device suite's listener scenario failed once, and repeated alone it failed 13 of 100
+seeds with the GM durations in place (and 0 of 40 with the old approval tools): the GM's first call
+was a narrate tool narrating the spoken line, which was refused ("action 1 is not yet approved or
+rejected"); it then approved and narrated nothing. Not caused by one argument: dropping `seconds`
+from `approve_action` alone failed 5 of 40, from `approve_move` alone 4 of 40, and shortening
+`approve_action`'s description 9 of 40. The role text never said how speech is approved, so it now
+says "approve it if it can happen (speech with approve_speech)": 0 of 80 seeds.
+
+## The GM does not plan for what a long move passes
+
+Measured 2026-11-21 with `the_gm_handles_a_long_move_that_meets_a_party` (ignored; `CAIRNWORLD_REPEATS`).
+Rowan is at a clearing where the twenty minute path to a mill passes, five minutes along, the brush
+where bandits (another group) lie hidden; the GM's notes say so. The GM runs only when the move is
+approved and when it ends. In 12 of 12 runs it approved the whole walk as one 1200 second move
+and, when it ended, narrated arriving at the mill with no encounter and no regrouping. Telling the
+GM in `approve_move`'s description that it is asked again when the move is over produced
+no split into stages in six runs. The `replace_activity` tool had no destination argument.
+The user proposed (2026-11-21) giving an activity a time at which the GM is asked to check
+it before it ends, which is built (plans/unified-game-time.md). The check is `check_after`, in
+seconds. The earlier fixture gave the time to reach the brush as "five minutes along". The
+revised fixture places the brush about a quarter of the way to the mill and leaves the timing
+to the GM. In one run on 2026-12-04, `approve_move` set a duration of 60 seconds and a
+destination a short distance from the hut, with no `check_after`. The GM narrated arrival
+at the mill when the activity ended. The two groups were still separate at the test's last
+membership check.
+
+Found in the same scenario by reading the GM's complete input (2026-11-22): the result of
+approving any move told the GM to "Apply the move's group changes with split_group or
+move_to_group", which is wrong for a move that has only begun; a long move now gets "The move
+has begun". At a check the request tells the GM to apply what has changed with its tools.
+`approve_move`'s `position` is described as "where the character is when the whole move is over".
+
+Merging when characters cross paths (user, 2026-11-23: seeing another group is an interaction, the
+groups merge, the GM decides who sees whom first, those who see choose whether to respond). The
+GM's output described Rowan as within reach of the bandits and said they could see him. It
+narrated without calling a group tool. The role said a group's members "can all perceive each
+other", and the end request asked the GM to "apply what has changed with your tools, such as ...".
+The revised role says members can interact with each other, the GM decides what each notices,
+and different groups that might notice or interact are joined with `move_to_group`. The end
+request names `move_to_group` and `split_group`. Passes by case: long move into hidden bandits
+6 of 6 (0 of 8 before); woodcutters 6 of 6 (1 of 6 before); `the_gm_regroups_a_party_that_meets_a_party`
+7 of 12 (the old wording 8 of 12, "who could now notice whom and who no longer could" 3 of 12);
+`the_gm_regroups_characters_as_they_move` 7 of 12 (old 7, latest-wording-without-role-change 3).
+Both regroup tests follow a long move to its end before checking, since it changes groups there.
+Still open: some runs of those tests join Rowan to nobody or split him into a new group instead of
+joining the bandits, and a few turns have a rejected model output; short (10 second) moves often get no
+group call; hidden notes leak into approval narration; about a quarter of end positions are wrong;
+whether those merged in then choose to respond is not examined.
+
+## The GM underestimates how long long actions take
+
+Measured 2026-11-21 (experiments/0014-gm-durations-valid.md). When the GM approves an action
+that does not state its length, it gives far too short a duration for long ones: reading a three
+hundred page ledger came out at 10 to 60 seconds, reading a four hundred page tome at 1 to 2
+minutes (2 to 6 hours and 4 to 12 hours were the expected ranges, estimated blind by a reviewer).
+Not a unit problem: it happened in all three forms of the argument, and one rejection said the
+tome "would take many hours". Not tried: wording that asks for a realistic estimate, and whether
+the lower bound of "at least 10" pulls answers to the floor. The user chose to record this and
+move on (2026-11-21), shipping seconds with the conversion description.
+
+## The GM does not call `save` for a risky move
+
+Measured 2026-11-28 with `the_gm_rolls_saves_for_risks` (Bread Thief, whose location note says the
+stealth move into the rear room "requires a DEX save"). With a scene note that named the tool,
+attribute and modifier, the GM called it for the safe look in 3 of 3 runs and for the risky
+move in 0 of 3. It narrated a failed save as Toma being alerted.
+With the original note, the risky move got a save in 0 of 3 runs: the GM approved the
+move with `approve_move` and narrated it as a success. Adding "to avoid the bad outcome of a
+risky choice" to the tool description (0 of 3) or "A risky action is decided by a save, rolled
+before you approve or reject it" to the GM's role (0 of 3; in one run the GM wrote that the move
+"requires a DEX save" and asked about it in plain text) yielded no save in those samples.
+In `the_gm_narrates_the_end_of_an_activity`, 3 of 24 seeds (0, 8 and 14) had a plain-text first
+reply with the tool offered and 0 of 24 without it. The suite uses seed 0 and reports a
+plain-text reply as invalid. In separate tests, neither the move nor the attempt to open the
+shutter and take the sack produced a save in four runs each. The GM narrated outcomes without
+a roll and set `check_for` to Toma for a move. A run that removed "Explain the consequence
+before the actual recorded roll" from the scene note was interrupted by the laptop sleeping.
+
+The revised Bread Thief fixture sends typed player requests and describes what Toma can hear.
+In the 2026-12-04 run with the current prompts, the GM rolled nothing for either the climb
+or the ordinary look. The test expects a standalone DEX save after approval of the climb.
+One prompt revision called `save` after approval in 3 of 3 climb samples and in 0 of 3 look
+samples. In a separate suite run with that revision, the player agent called `ask_gm` when
+asked to recall a name from its chat summary. The check expected a direct reply. A different
+revision with a risk rule in the action request rolled a save through `required_save` in
+1 of 3 climb samples. The GM's opening request measured 3,545 tokens in an early approval
+revision with `required_save` and about 3,312 in the earlier revision. The current prompts
+measured 2,994 tokens and passed the device suite's 3,400-token limit.
+
+## The player agent's first action for a climb
+
+The 2026-11-30 commit notes report 9 of 20 first calls choosing Move with the earlier prompt
+and 15 of 20 with the revision that renamed `attempt` to `look_investigate_open_gesture`.
+The notes report 20 of 20 with `move` offered as a kind of `attempt`. The reported counts are
+for those prompt revisions and cover the player's first tool choice.
+
+## The GM narrates nothing when a long activity ends
+
+Measured 2026-11-18 with `the_gm_narrates_the_end_of_an_activity` (`CAIRNWORLD_REPEATS=8`, an hour of
+resting inserted for a player in the Bread Thief standoff). The GM's request is "{character}'s
+activity ({activity}) ran from {from} until {until} and is over. Narrate what came of it, with a
+narrate tool." It called `narrate_nothing` in 3 of 8 runs and `narrate_group` in 5, which narrated
+the passing time and the scene. The declaration says the GM narrates a finished wait (for example
+what the character saw), so `narrate_nothing` is probably the wrong answer. The wording "Narrate how
+it went" gave 2 of 8: no measurable difference, so it was not adopted. 2026-11-20: the request now
+says "Narrate the result of the activity" (the user asked for "result", matching the interrupted
+activity's request): 1 of 8 narrated nothing; with the full GM tool list on the result turn
+(2026-11-21): 2 of 8. Still open until a larger sample. Next to try, one at a time,
+with more seeds: what the request says the GM may do (effects, partial results), and whether a
+real `wait` description from the character changes the rate.
+
+## An asked player who does not mind called `take` (fixed)
+
+Found 2026-11-19 when adding `wait` made the device suite's "asked player who does not mind" check
+fail. That check is one sample with a fixed seed, so it had been passing by luck: over 8 seeds
+("I don't mind. Let him take it.") the asked player called `take` 6 of 8 times even with neither
+`wait` nor `ask_gm` offered, and 8 of 8 with every tool. The model read "let him take it" as an
+instruction to take. `do_nothing` now says what it is for ("Use it when the player does not object or
+says to let it happen"): `do_nothing` 8 of 8 with every tool, and with `wait` and `ask_gm` removed.
+
 ## NPC chatter with three or more NPCs, and NPC reactions to the entrance narration
 
 Measured only for two NPCs in one scene (experiments/0005-npc-chatter.md): with the
@@ -266,6 +392,33 @@ an ask is shown only the groups the asker was in (`live_segments_for`, the `perc
 turn). The real-model check (`the_gm_keeps_each_side_private_after_a_merge`, in the suite as
 "merge privacy") passes, and a scripted test checks the cut. Narration to several characters
 still relies on the GM's recipients; only the answers to asks are cut this way.
+
+## The player's agent answers as the character it was asked about
+
+Measured 2026-11-27 (20 seeds of the 6 lines): 20 wrong of 120, all on the two questions to
+characters ("Mara, why did you hire me?" 9 of 20, "Toma, are you badly hurt?" 11 of 20). The
+scene's `npcs` list gives each character's description, so a model told only "you act for
+{character}" answers from it. "Whatever the player types is what {character} says or does": 14
+wrong, Toma's line still 14 of 20. A fresh subagent given the same input chose the right call, and
+named the missing facts: nothing said who typed the line or that an unquoted line may be meant for
+the agent or for a character. The scene wording in `prompts.toml` now states the roles (the agent
+is the player's agent playing {character}; typed text is a request to the agent or unquoted words
+the player means {character} to say; the agent decides which): 3 wrong of 120, Toma's line 3 of 20
+(the agent asks the GM about Toma's injury instead of speaking to him).
+
+Earlier record:
+
+The scenario "player speech" typed lines such as "Mara, why did you hire me?" and the agent
+called `speak` with `Mara says: "Because …"`, putting words in the NPC's mouth. The scenario's
+characters were rolled at random, so the failure looked like luck (1 run in 6 failing); with fixed
+characters it is repeatable. Cause, from the input the agent saw: its system message never said
+whose character it carries out (the name was only a JSON field of the scene), and the `words`
+argument's example, `Mara says in a low voice: ...`, named an NPC of the scene as the speaker.
+Naming the character alone (`You act for {character}`): 9 wrong of 48 (6 before). Also replacing
+the example with "your character's name and, when it matters, how it is said, then the words":
+1 wrong of 48 (an answer as Toma on one seed). The scenario now uses fixed characters and 6
+lines (two addressed to NPCs) over `CAIRNWORLD_REPEATS` seeds, and fails when the speech starts as
+another character, not when it lacks a prefix.
 
 ## Model-facing interaction group wording
 

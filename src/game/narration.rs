@@ -12,10 +12,9 @@ use serde::Deserialize;
 
 use super::Game;
 use crate::{
-    agent::{self, Budget, CallContext},
-    llm::{Backend, Message, Role, ToolDefinition},
+    llm::{Backend, ToolDefinition},
     prompts,
-    store::{ActionOutcome, Hearing, Narration, NarrationText, PendingAction},
+    store::{ActionOutcome, Approval, Narration, NarrationText, PendingAction},
     tools::{Tool, ToolFuture, ToolOutcome},
 };
 
@@ -223,7 +222,7 @@ impl NarrationTools {
         })
     }
 
-    /// The tools for judging an `ask`, a question to the GM: its one answer
+    /// The tools for judging an `ask_gm`, a question to the GM: its one answer
     /// approves the question and reaches only the asker.
     pub fn asking<B>(game: &Arc<Game<B>>, scope: NarrationScope) -> Result<Self>
     where
@@ -274,7 +273,7 @@ impl NarrationTools {
                         pending.id,
                         tool_execution_id,
                         "approved",
-                        &Hearing::default(),
+                        &Approval::default(),
                     )
                     .await
                     .with_context(|| format!("answering action {}", pending.id))?;
@@ -455,62 +454,6 @@ impl<B> Game<B>
 where
     B: Backend + Send + Sync + 'static,
 {
-    /// One GM turn on an interaction group, ended by a narrate tool: the GM is shown the
-    /// interaction group's scene, told `request`, and the narration its narrate call chose
-    /// comes back for the caller to deliver.
-    pub(super) async fn narration_turn(
-        self: &Arc<Self>,
-        interaction_group_id: i64,
-        scope: NarrationScope,
-        request: String,
-        chat_turn_id: i64,
-        budget: &Budget,
-        call: &CallContext,
-    ) -> Result<Narration> {
-        let world = self.world(scope.world_id)?;
-        let chat = self
-            .store
-            .interaction_group_chat(interaction_group_id)
-            .await?;
-        let scene = self
-            .store
-            .gm_scene(scope.world_id, chat.chat_id())
-            .await
-            .context("loading the interaction group GM's scene")?;
-        let scene_packet = Self::gm_packet(&scene)?;
-        let role = Message::text(Role::System, &prompts::current()?.gm.role);
-        let actor = scope.actor;
-        let narrate = NarrationTools::new(self, scope)?;
-        let reminder = narrate.reminder()?;
-        self.store
-            .append_instruction(chat, &Message::text(Role::User, request), chat_turn_id)
-            .await
-            .context("storing the GM's narration request")?;
-        let settled = self
-            .complete_turn(
-                budget,
-                call,
-                agent::AgentTurn {
-                    events: world.events.clone(),
-                    chat,
-                    static_messages: &[role],
-                    dynamic_context: agent::DynamicContext::Fixed(&[scene_packet.as_str()]),
-                    tools: &narrate.tools,
-                    terminal_reminder: Some(&reminder),
-                    sampling: self.sampling.clone(),
-                    model: &self.model,
-                    perceiver: None,
-                },
-            )
-            .await
-            .context("asking the interaction group GM to narrate")?;
-        narrate.finish(
-            (interaction_group_id, chat_turn_id),
-            settled.inference_id,
-            actor,
-        )
-    }
-
     pub(super) async fn deliver_narration(
         &self,
         world_id: i64,

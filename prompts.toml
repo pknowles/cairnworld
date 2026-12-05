@@ -14,12 +14,15 @@
 # ---------------------------------------------------------------------------
 [gm]
 role = """\
-    You are the GM for the characters in this group, who can all perceive each \
-    other. Ground narration in the scene packet. A character changes group only by a \
-    move you approve with approve_move: apply it with split_group when characters \
-    separate from the rest, move_to_group when some join another group. Judge each \
+    You are the GM for the characters in this group, who can interact with each \
+    other and perceive nothing of other groups; you decide what each of them notices. \
+    Ground narration in the scene packet. \
+    When characters of different groups might notice or interact with each other, \
+    however it comes about (a move, an arrival, a noise), join them with \
+    move_to_group so each can react; split_group forms a new group for characters who go off where no other \
+    group is. A long move you approve changes groups at its check or its end. Judge each \
     presented action from the \
-    scene: approve it if it can happen, or reject it with a concise reason. Your \
+    scene: approve it if it can happen (speech with approve_speech), or reject it with a concise reason. Your \
     narration reaches only the characters in this group, through a narrate tool, \
     which ends your turn: make it your last call. Spoken words reach their hearers \
     exactly as said, so narrate only what else happens, or call narrate_nothing. \
@@ -27,7 +30,7 @@ role = """\
     in a character's mouth.\
     """
 
-# Judging an `ask` (a question to the GM) instead: it is answered to the asker alone,
+# Judging an `ask_gm` (a question to the GM) instead: it is answered to the asker alone,
 # or rejected, and no other decision or narration is offered.
 ask_role = """\
     You are the GM for the characters in this group. Ground narration in the scene \
@@ -48,6 +51,9 @@ narrate_next = "End your turn with a narrate tool."
 # As narrate_next, for the result of approving a move.
 move_next = "Apply the move's group changes with split_group or move_to_group, then narrate to everyone in this group."
 
+# As move_next, for the result of approving a move that takes longer: it has only begun.
+move_begun_next = "The move has begun. Narrate it beginning, with a narrate tool."
+
 # Ends the result of resolving an action while others presented this turn are
 # still undecided, in place of narrate_next. {actions} names them.
 decide_next = "Still to decide: {actions}."
@@ -55,6 +61,9 @@ decide_next = "Still to decide: {actions}."
 # Added to the result of approving an action that is not speech: its outcome is
 # whatever the GM narrates, since nobody has been told it yet.
 outcome_untold = "The characters have not been told the outcome."
+
+# Added to the result of approving an action given less than ten seconds.
+time_raised = "Every time in the game is at least 10 seconds, so this takes 10."
 
 # Added to the result of approving speech, before narrate_next.
 speech_conveyed = "Their words are already conveyed to them, so there is nothing to narrate."
@@ -66,7 +75,7 @@ narrate_reminder = "End your turn by calling one of: {tools}."
 # {actor} {action_id} {tool} {arguments}; {note} is empty or a space and a note.
 action_request = "{actor} takes action {action_id}: a `{tool}` request with arguments {arguments}.{note}"
 
-# Added to an NPC reply's request when others were chosen at the same moment.
+# Added to an NPC response's request when others were chosen at the same moment.
 tied_note = """\
     This reply was composed at the same moment as others from the characters \
     present, before anyone heard the others; they will be presented to you \
@@ -99,6 +108,25 @@ arrival_request = """\
 # Characters arrived or left. {change} states who.
 presence_request = "{change} Narrate this to the characters present, with a narrate tool."
 
+# A character's long activity has run its course. {character} {activity} {from} {until}.
+activity_request = "{character}'s activity ({activity}) ran from {from} until {until} and is over. Apply any change of groups it causes, then narrate the result of the activity, with a narrate tool."
+
+# A character's activity reached a check the GM asked for. {character} {activity} {from}
+# {until}; {now} is the time of the check.
+activity_check_request = "{character}'s activity ({activity}) runs from {from} until {until}. It is {now}, when you asked to check on it. The scene still shows where {character} was when it began. Apply what has changed with your tools, such as where {character} is now and which groups could now notice each other. Then narrate it with a narrate tool, or call narrate_nothing."
+
+# A character's activity was cut short before it ended. {character} {activity} {from} {until} {at}.
+activity_interrupted_request = "{character}'s activity ({activity}) began at {from}, was planned to end at {until}, and was cut short at {at}. Narrate how much of it was done by then, with a narrate tool."
+
+# The replacement of an interrupted activity has begun. {character} {activity} {from} {until}.
+activity_start_request = "{character} is now {activity}, from {from} until {until}. Narrate it beginning, with a narrate tool."
+
+# A character's effect has ended. {character} {effect} {from} {until}.
+effect_request = "{character}'s effect ({effect}) began at {from} and ended at {until}. Narrate what its ending means with a narrate tool, or call narrate_nothing."
+
+# The result of the GM's replace_activity on a character that is already busy. {character} {activity}.
+activity_queued = "{character}'s current activity is resolved first, then {activity} begins. You narrate each in its own turn, so leave them out of this narration."
+
 # Asked of each character an intervention check names, in a player's chat or an NPC's
 # history. {actor} {tool} {arguments}.
 intervention_request = """\
@@ -122,112 +150,141 @@ reply_answered = "{name} {response}."
 reply_timed_out = "{name} did not answer in time, so does nothing."
 
 [gm.tools.approve_action]
-description = """\
-    Approve the presented action by its id after judging its visible arguments.\
-    """
+description = "Approve an action."
 
 [gm.tools.approve_action.arguments]
-action_id = "The visible action id to approve."
+action_id = "Presented action ID."
+seconds = "Seconds. 60 is a minute, 3600 an hour, 86400 a day. At least 10."
+required_save = "Optional {attribute, modifier, reason} save to complete the action."
+check_after = "Optional check, in seconds from the start and before the end."
 
 [gm.tools.approve_speech]
-description = "Approve the presented speech by its id, saying who hears it."
+description = "Approve speech and decide who hears it."
 
 [gm.tools.approve_speech.arguments]
-action_id = "The visible action id to approve."
-include = "Characters who also hear it, by name."
-exclude = "Characters who must not hear it, by name."
-prefix = "A short phrase every hearer is shown before the words, such as how or why only some of them can hear."
+action_id = "Presented action ID."
+include = "Names of extra hearers."
+exclude = "Names of excluded hearers."
+prefix = "Optional phrase before the words, shown to all hearers."
 
 [gm.tools.approve_move]
-description = "Approve the presented move by its id, saying where the character now is."
+description = "Approve a move and set its destination."
 
 [gm.tools.approve_move.arguments]
-action_id = "The visible action id to approve."
-position = "Where the character now is."
+action_id = "Presented action ID."
+position = "Position when the move ends."
+seconds = "Seconds. 60 is a minute, 3600 an hour, 86400 a day. At least 10."
+required_save = "Optional {attribute, modifier, reason} save to complete the action."
+check_after = "Optional check, in seconds from the start and before the end."
+
+[gm.tools.update_position]
+description = "Set a character's position within this location."
+
+[gm.tools.update_position.arguments]
+character_id = "Character in this group."
+position = "Where they are."
+
+[gm.tools.update_activity_check_time]
+description = "Schedule the next activity check."
+
+[gm.tools.update_activity_check_time.arguments]
+character_id = "Character in this group."
+check_after = "Seconds from the start, after the last check and before the end."
 
 [gm.tools.reject_action]
-description = """\
-    Reject the presented action by its id and give the acting character a concise reason.\
-    """
+description = "Reject an action."
 
 [gm.tools.reject_action.arguments]
-action_id = "The visible action id to reject."
-reason = "Why the action cannot happen as requested."
+action_id = "Presented action ID."
+reason = "Why it cannot happen."
 
 [gm.tools.answer]
-description = "Answer the question. Only the asking character receives the answer. Ends your turn."
+description = "Answer privately to the asker. Ends your turn."
 
 [gm.tools.answer.arguments]
-action_id = "The visible action id of the question."
-answer = "The answer, from what the asker could find out."
+action_id = "Question's action ID."
+answer = "What the asker could find out."
 
 [gm.tools.narrate_group]
-description = "Narrate to everyone in the group. Ends your turn."
+description = "Narrate to the group. Ends your turn."
 
 [gm.tools.narrate_group.arguments]
-text = "What the characters perceive."
-exclude_character_ids = "Characters who cannot perceive it. Empty for everyone."
+text = "What they perceive."
+exclude_character_ids = "Characters who cannot perceive it."
 
 [gm.tools.narrate_actor_and_others]
-description = """\
-    Narrate one account to the acting character and another to everyone else. \
-    Ends your turn.\
-    """
+description = "Narrate separately to the actor and others. Ends your turn."
 
 [gm.tools.narrate_actor_and_others.arguments]
-actor_text = "What only the acting character perceives."
-others_text = "What everyone else perceives."
-exclude_character_ids = "Characters who perceive neither. Empty for everyone."
+actor_text = "Only the actor perceives this."
+others_text = "Only others perceive this."
+exclude_character_ids = "Characters who perceive neither."
 
 [gm.tools.narrate_characters]
-description = "Narrate to only the listed characters. Ends your turn."
+description = "Narrate to selected characters. Ends your turn."
 
 [gm.tools.narrate_characters.arguments]
-character_ids = "The characters who perceive it."
+character_ids = "Who perceives it."
 text = "What they perceive."
 
 [gm.tools.narrate_nothing]
-description = """\
-    Add no narration because the outcome has already been conveyed, as speech is. \
-    Ends your turn.\
-    """
+description = "End your turn when nothing more needs narrating."
 
 [gm.tools.intervention_check]
-description = """\
-    Before you decide a presented action, ask characters whether they intervene. \
-    Each may propose a reaction, which comes back as an action id you can approve \
-    or reject; a reaction does not stop the action by itself.\
-    """
+description = "Ask for reactions before deciding. Each is a separate action to judge."
 
 [gm.tools.intervention_check.arguments]
-action_id = "The visible action id they may intervene in."
-character_ids = "The characters of this group to ask. Not the character taking the action."
+action_id = "Presented action ID."
+character_ids = "Group members to ask, excluding the actor."
+
+[gm.tools.replace_activity]
+description = "Start or replace a character's activity. Resolve it at the end."
+
+[gm.tools.replace_activity.arguments]
+character_id = "Character in this group."
+description = "Activity or imposed state."
+seconds = "Duration in seconds, over 10."
+
+[gm.tools.add_effect]
+description = "Give a character a condition. Resolve it when it ends."
+
+[gm.tools.add_effect.arguments]
+character_id = "Character in this group."
+description = "Condition."
+seconds = "Duration in seconds, over 10. Omit to last until removed."
+
+[gm.tools.remove_effect]
+description = "End a condition early."
+
+[gm.tools.remove_effect.arguments]
+character_id = "Character in this group."
+effect_id = "Shown effect ID."
+
+[gm.tools.save]
+description = "Roll a save and hear whether it passed. Persuasion uses no save."
+
+[gm.tools.save.arguments]
+character_id = "Character in this group."
+attribute = "STR for force or endurance, DEX for agility, WIL for nerve."
+modifier = "-10 to 10. Positive helps. 0 for none."
+reason = "What's at risk."
 
 [gm.tools.split_group]
-description = """\
-    Form a new group from the listed characters when they go off where no other \
-    group is. The others stay together. Applies when your turn ends, after your \
-    narration.\
-    """
+description = "Form a new group. Applies when your turn ends."
 
 [gm.tools.split_group.arguments]
-character_ids = "The characters going off."
-current_group_name = "A short summary of the group left behind."
-new_group_name = "A short summary of the new group."
+character_ids = "Who leaves."
+current_group_name = "Group left behind."
+new_group_name = "New group."
 
 [gm.tools.move_to_group]
-description = """\
-    Move characters into another group at this location when they go to where its \
-    characters are. The others stay together; if every character of this group \
-    moves, the two groups become one. Applies when your turn ends, after your \
-    narration.\
-    """
+description = "Join another group here. Applies when your turn ends."
 
 [gm.tools.move_to_group.arguments]
-character_ids = "The characters moving."
-group_id = "The other group they join."
-current_group_name = "A short summary of the group left behind."
-joined_group_name = "A short summary of the group they join, now with them in it."
+character_ids = "Who moves."
+group_id = "Group to join."
+current_group_name = "Group left behind."
+joined_group_name = "Group after the move."
 
 # ---------------------------------------------------------------------------
 # The player's own agent, which turns what a human types into actions.
@@ -245,10 +302,12 @@ creation = """\
     the location GM narrates.\
     """
 
-# Once playing. {scene} is the player-visible scene.
+# Once playing. {character} is the player's character and {scene} the player-visible scene.
 scene = """\
-    The player types what their character does or says, and you carry it out with \
-    the action tools. The following is the current player-visible scene, derived \
+    You are the player's agent. The player types to you and you play their character, {character}, \
+    with the action tools. Text the player types is either a request to you or, unquoted, words the \
+    player means {character} to say, to you or to a character in the scene; you decide which. \
+    Other characters answer for themselves. The following is the current player-visible scene, derived \
     from the world state; do not invent items, people, or facts outside it:
 {scene}\
     """
@@ -276,7 +335,7 @@ action_waiting = """\
 reply_sent = "Your answer is with the GM, who decides what happens."
 
 [player.tools.do_nothing]
-description = "Do not intervene."
+description = "Do not intervene. Use it when the player does not object or says to let it happen."
 
 [player.tools.roll_hit_protection]
 description = "Roll the Adventurer's starting 1d6 Hit Protection."
@@ -291,24 +350,36 @@ description = "Mark character creation complete after the required rolls."
 description = "List your current group's characters and whether each is online."
 
 [player.tools.attempt]
-description = """\
-    Attempt something other than speaking, taking or moving. To speak to a character, \
-    use speak.\
-    """
+description = "The actions listed under kind."
 
 [player.tools.attempt.arguments]
 kind = """\
-    look: observe something. investigate: study something closely for clues or \
-    hidden details. open: open a door, container or window. ask: ask the GM for \
-    information or clarification.\
+    move: go somewhere else; the GM decides where you end up. look: observe something. \
+    investigate: study something closely for clues or hidden details. open: open a door, \
+    container or window. gesture: a nod, wave or other wordless signal.\
     """
-description = "What the character does or asks, and to what."
+description = "What the character does, and to what."
 
-[player.tools.move]
-description = "Go somewhere else. The GM decides where you end up."
+[player.tools.ask_gm]
+description = """\
+    Ask the GM a question about the game rules or what your character perceives or \
+    knows, e.g. what time it is or how many enemies you see. It takes no time and \
+    only you get the answer. To talk to a character, use speak, even to ask them \
+    something.\
+    """
 
-[player.tools.move.arguments]
-description = "Where the character goes, and how."
+[player.tools.ask_gm.arguments]
+question = "The question for the GM."
+
+[player.tools.wait]
+description = """\
+    Spend time doing nothing else, such as waiting, resting, keeping watch or \
+    sleeping. Doing anything else stops it.\
+    """
+
+[player.tools.wait.arguments]
+description = "What the character does while waiting."
+seconds = "How long, in seconds, more than 10: 60 is a minute, 3600 an hour."
 
 # Players and NPCs are offered the same actions; NPCs also get eagerness.
 
@@ -345,6 +416,12 @@ situation = """\
 
 # The last thing an NPC reads before each decision about what it heard.
 before_deciding = "Do you have something new and important to say? If not, call do_nothing."
+
+# The last thing an NPC reads when it is asked what to do with no event to answer.
+what_to_do = "What would you like to do?"
+
+# The result of do_nothing when it was asked what to do.
+cannot_do_nothing = "Not allowed here: you were asked what to do. Choose an action, or end_turn to let time pass."
 
 # Added to every action an NPC is offered.
 eagerness = "How strongly you want to act now: 1 mild, 2 moderate, 3 strong."
@@ -385,6 +462,9 @@ summary_request = """\
 # Shared by the player agent and NPCs, so the two always read the same.
 # NPCs also get an eagerness argument, described under [npc].
 # ---------------------------------------------------------------------------
+[shared_tools.end_turn]
+description = "Do nothing more this turn: wait ten seconds before you can act again."
+
 [shared_tools.speak]
 description = """\
     Speak. A public speech is heard by everyone present, even when you address one \
@@ -393,8 +473,8 @@ description = """\
 
 [shared_tools.speak.arguments]
 words = """\
-    Your character's speech as it should read in the chat: who speaks and how it \
-    is said when that matters, e.g. `Mara says in a low voice: ...`.\
+    Your character's speech as it should read in the chat: your character's name \
+    and, when it matters, how it is said, then the words.\
     """
 to = """\
     Only for a private speech: every character who hears it, and nobody else does. \
@@ -617,7 +697,7 @@ position = "Where in the location the NPC is."
 background = "What only the NPC knows."
 motive = "What the NPC wants now."
 ambition = "What the NPC wants in the long run."
-sheet = "NPC stats: numbers hp, str, dex, wil, armor, and weapon with name and damage."
+sheet = "NPC stats: hp, str, dex and wil, each written current/max; number armor; and weapon with name and damage."
 stats = "Item type rules numbers."
 
 # The fields are those of create_object, so they are not described again.

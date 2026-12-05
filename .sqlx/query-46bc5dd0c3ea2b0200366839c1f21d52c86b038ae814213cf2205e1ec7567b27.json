@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO activity_destination (character_id, position) VALUES (?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "46bc5dd0c3ea2b0200366839c1f21d52c86b038ae814213cf2205e1ec7567b27"
+}

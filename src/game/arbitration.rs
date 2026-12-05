@@ -14,6 +14,7 @@ use serde::{Deserialize, de::DeserializeOwned};
 
 use super::{
     Game, NarrationScope, NarrationTools, PresentedActions, asked_question, moved_description, npc,
+    rules,
 };
 use crate::{
     agent::{self, Budget, CallContext},
@@ -21,14 +22,35 @@ use crate::{
     llm::{Backend, Message, Role, ToolDefinition},
     prompts::{self, Prompts},
     store::{
-        ActionOutcome, AgentChat, Decision, Hearing, InvalidHearing, MAX_PREFIX_CHARS, Narration,
-        PendingAction, ResolvedAction,
+        ActionOutcome, AgentChat, Approval, Decision, Hearing, InvalidHearing, MAX_PREFIX_CHARS,
+        Narration, NoAttribute, PendingAction, ResolvedAction, SHORT_TURN_SECONDS, SaveRequest,
+        Store,
     },
     tools::{self, MembershipChange, Tool, ToolOutcome, reject, rejection},
     world::ChatChange,
 };
 
-/// What starts the GM's turn on a presented action.
+/// What an approval did to the character's place: nothing, put it there now (a move of a short
+/// turn), or leave it for the move's end (a longer move, whose group changes wait with it).
+#[derive(Clone, Copy)]
+enum Moved {
+    No,
+    Now,
+    Later,
+}
+
+/// An event the GM is told about that is not an action to decide: characters arriving, an
+/// activity's result, an opening. `actor` is the character it is about, if any, and `moved` the
+/// move that has just ended, which is what lets the GM regroup characters.
+pub(super) struct GmEvent {
+    pub world_id: i64,
+    pub interaction_group_id: i64,
+    pub chat_turn_id: i64,
+    pub actor: Option<i64>,
+    pub moved: Option<PendingAction>,
+}
+
+/// What starts the GM's turn.
 #[derive(Clone, Copy)]
 pub(super) enum ArbitrationRequest<'a> {
     /// The action itself, as its actor submitted it.
@@ -36,6 +58,12 @@ pub(super) enum ArbitrationRequest<'a> {
     /// The answers of the players it asked whether they intervene, completing a
     /// turn that waited for them.
     Answers { answers: &'a str },
+    /// An event, with no action presented to decide: `text` is what the GM is told.
+    Event {
+        text: &'a str,
+        actor: Option<i64>,
+        interaction_group_id: i64,
+    },
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -52,6 +80,13 @@ struct InterventionCheck {
 struct ApproveAction {
     // The visible action id to approve.
     action_id: i64,
+    // The save the character must pass to complete the action, when there is one.
+    #[serde(default)]
+    required_save: Option<SaveRequest>,
+    // How long it takes, in seconds: 60 is a minute, 3600 an hour, 86400 a day. At least 10.
+    seconds: i64,
+    // When to be asked about it before it ends, in seconds after it begins.
+    check_after: Option<i64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -59,36 +94,71 @@ struct ApproveAction {
 struct ApproveMove {
     // The visible action id to approve.
     action_id: i64,
+    // The save the character must pass to complete the action, when there is one.
+    #[serde(default)]
+    required_save: Option<SaveRequest>,
     // Where in the location the character now is.
     position: String,
+    // How long it takes, in seconds: 60 is a minute, 3600 an hour, 86400 a day. At least 10.
+    seconds: i64,
+    // When to be asked about it before it ends, in seconds after it begins.
+    check_after: Option<i64>,
 }
 
-/// What an approval decides beyond approving: how speech is heard, where a move ends up.
-enum Approving {
-    Action,
-    Speech(Hearing),
-    Move(String),
-}
+impl Approval {
+    /// What the approval does to the character's place.
+    fn moved(&self) -> Moved {
+        match self {
+            Self::Move { .. } if self.seconds() > SHORT_TURN_SECONDS => Moved::Later,
+            Self::Move { .. } => Moved::Now,
+            Self::Speech(_) | Self::Action { .. } => Moved::No,
+        }
+    }
 
-impl Approving {
     /// Whether this kind of approval is for the presented action.
     fn fit(&self, action: &PendingAction) -> Result<()> {
         let id = action.id;
         match (self, action.tool.as_str()) {
-            (Self::Move(position), _) if position.trim().is_empty() => {
+            (Self::Move { position, .. }, _) if position.trim().is_empty() => {
                 reject("say where the character now is")
             }
             (Self::Speech(_), tool) if tool != "speak" => reject(format!(
                 "approve_speech is for speech, and action {id} is not speech"
             )),
-            (Self::Move(_), tool) if tool != "move" => reject(format!(
+            (Self::Move { .. }, tool) if tool != "move" => reject(format!(
                 "approve_move is for a move, and action {id} is not a move"
             )),
-            (Self::Action | Self::Speech(_), "move") => reject(format!(
+            (Self::Action { .. } | Self::Speech(_), "move") => reject(format!(
                 "action {id} is a move: approve it with approve_move, saying where the character now is"
             )),
             _ => Ok(()),
         }
+    }
+
+    /// Validate the decision and report whether its duration was raised to a short turn.
+    fn validate(&mut self, action: &PendingAction) -> Result<bool> {
+        self.fit(action)?;
+        if let Some(request) = self.required_save() {
+            rules::check(request)?;
+        }
+        let raised = match self {
+            Self::Action { seconds, .. } | Self::Move { seconds, .. }
+                if *seconds < SHORT_TURN_SECONDS =>
+            {
+                *seconds = SHORT_TURN_SECONDS;
+                true
+            }
+            _ => false,
+        };
+        let seconds = self.seconds();
+        if let Some(check_after) = self.check_after()
+            && !(seconds > SHORT_TURN_SECONDS && (1..seconds).contains(&check_after))
+        {
+            return reject(format!(
+                "only what takes more than {SHORT_TURN_SECONDS} seconds is checked, after it begins and before it ends, and this takes {seconds}: change check_after, or leave it out"
+            ));
+        }
+        Ok(raised)
     }
 }
 
@@ -174,10 +244,53 @@ where
         call: CallContext,
         request: ArbitrationRequest<'_>,
     ) -> Result<Option<Narration>> {
+        let turn_call = call.child(pending.requesting_tool_execution_id);
         Arbitration::begin(self, pending, budget, request)
             .await?
-            .run(request, &call)
+            .run(request, (&call, &turn_call))
             .await
+    }
+
+    /// The GM's turn on an event: the same turn, with the same tools, as judging an action, but
+    /// nothing is presented to decide. Returns what the GM narrated.
+    pub(super) async fn event_turn(
+        self: &Arc<Self>,
+        event: GmEvent,
+        request: &str,
+        (budget, call): (Budget, &CallContext),
+    ) -> Result<Narration> {
+        let chat = self
+            .store
+            .interaction_group_chat(event.interaction_group_id)
+            .await?;
+        // What the turn is about, in the shape of the action it would otherwise judge: id 0
+        // matches no action, and the call is the turn's own.
+        let about = PendingAction {
+            world_id: event.world_id,
+            id: 0,
+            chat_turn_id: event.chat_turn_id,
+            requesting_tool_execution_id: 0,
+            character_id: event.actor.unwrap_or_default(),
+            gm_agent_id: chat.agent_id(),
+            gm_chat_id: chat.chat_id(),
+            tool: String::new(),
+            args: String::new(),
+        };
+        let request = ArbitrationRequest::Event {
+            text: request,
+            actor: event.actor,
+            interaction_group_id: event.interaction_group_id,
+        };
+        let turn = Arbitration::begin(self, about, budget, request).await?;
+        if let Some(moved) = event.moved {
+            turn.moves
+                .lock()
+                .expect("approved moves lock poisoned")
+                .push(moved);
+        }
+        turn.run(request, (call, call))
+            .await?
+            .context("a turn with nothing presented waited for players")
     }
 }
 
@@ -190,14 +303,16 @@ struct Arbitration<B> {
     presented: PresentedActions,
     budget: Budget,
     chat: AgentChat,
-    /// The question, when the action is an `ask` of the GM: it is answered to
+    /// The question, when the action is an `ask_gm` of the GM: it is answered to
     /// the asker or rejected, nothing else.
     question: Option<String>,
     narrate: NarrationTools,
     /// Records a rejection's reason as the answer to an ask.
     rejection_notice: Option<super::narration::RejectionNotice>,
-    /// The acting character's name.
+    /// The acting character's name, empty when the turn is about no one.
     actor: String,
+    /// The character the turn is about, whose action it judges or whose event it narrates.
+    acting: Option<i64>,
     /// The acting character's interaction group when the turn began, whose GM this is. Its
     /// narration reaches the characters who remain in it.
     interaction_group_id: i64,
@@ -236,10 +351,7 @@ where
         request: ArbitrationRequest<'_>,
     ) -> Result<Arc<Self>> {
         let store = &game.store;
-        let interaction_group_id = store
-            .character_interaction_group_id(pending.character_id)
-            .await
-            .context("resolving acting character's interaction group for arbitration")?;
+        let (acting, interaction_group_id) = Self::acting_in(store, &pending, request).await?;
         let chat = store.interaction_group_chat(interaction_group_id).await?;
         ensure!(
             chat.chat_id() == pending.gm_chat_id && chat.agent_id() == pending.gm_agent_id,
@@ -250,19 +362,17 @@ where
             chat.chat_id(),
             chat.agent_id(),
         );
-        let mut first = vec![pending.clone()];
-        if matches!(request, ArbitrationRequest::Answers { .. }) {
-            first.extend(store.reactions_to(pending.world_id, pending.id).await?);
-        }
-        let presented: PresentedActions = Arc::new(Mutex::new(first));
+        let presented: PresentedActions = Arc::new(Mutex::new(
+            Self::first_presented(store, &pending, request).await?,
+        ));
         let question = match request {
             ArbitrationRequest::Action { .. } => asked_question(&pending),
-            ArbitrationRequest::Answers { .. } => None,
+            ArbitrationRequest::Answers { .. } | ArbitrationRequest::Event { .. } => None,
         };
         let scope = NarrationScope {
             world_id: pending.world_id,
             interaction_group_id,
-            actor: Some(pending.character_id),
+            actor: acting,
             presented: Arc::clone(&presented),
         };
         let narrate = if question.is_some() {
@@ -273,7 +383,10 @@ where
         let rejection_notice = question
             .is_some()
             .then(|| narrate.rejection_notice(pending.character_id));
-        let actor = store.character_name(pending.character_id).await?;
+        let actor = match acting {
+            Some(character_id) => store.character_name(character_id).await?,
+            None => String::new(),
+        };
         Ok(Arc::new(Self {
             game: Arc::clone(game),
             pending,
@@ -284,12 +397,52 @@ where
             narrate,
             rejection_notice,
             actor,
+            acting,
             interaction_group_id,
             members: store
                 .interaction_group_character_ids(interaction_group_id)
                 .await?,
             moves: Mutex::new(Vec::new()),
         }))
+    }
+
+    /// The character the turn is about, if any, and the interaction group whose GM it is.
+    async fn acting_in(
+        store: &Store,
+        pending: &PendingAction,
+        request: ArbitrationRequest<'_>,
+    ) -> Result<(Option<i64>, i64)> {
+        Ok(match request {
+            ArbitrationRequest::Event {
+                actor,
+                interaction_group_id,
+                ..
+            } => (actor, interaction_group_id),
+            ArbitrationRequest::Action { .. } | ArbitrationRequest::Answers { .. } => (
+                Some(pending.character_id),
+                store
+                    .character_interaction_group_id(pending.character_id)
+                    .await
+                    .context("resolving acting character's interaction group for arbitration")?,
+            ),
+        })
+    }
+
+    /// The actions the GM is presented when the turn begins.
+    async fn first_presented(
+        store: &Store,
+        pending: &PendingAction,
+        request: ArbitrationRequest<'_>,
+    ) -> Result<Vec<PendingAction>> {
+        let mut first = vec![pending.clone()];
+        match request {
+            ArbitrationRequest::Action { .. } => {}
+            ArbitrationRequest::Answers { .. } => {
+                first.extend(store.reactions_to(pending.world_id, pending.id).await?);
+            }
+            ArbitrationRequest::Event { .. } => first.clear(),
+        }
+        Ok(first)
     }
 
     fn asking(&self) -> bool {
@@ -301,7 +454,7 @@ where
     async fn run(
         self: &Arc<Self>,
         request: ArbitrationRequest<'_>,
-        call: &CallContext,
+        (call, turn_call): (&CallContext, &CallContext),
     ) -> Result<Option<Narration>> {
         let (pending, store) = (&self.pending, &self.game.store);
         let (tools, reminder) = self.tools()?;
@@ -331,7 +484,7 @@ where
             .game
             .complete_turn(
                 &self.budget,
-                &call.child(pending.requesting_tool_execution_id),
+                turn_call,
                 agent::AgentTurn {
                     events: self.game.world(pending.world_id)?.events.clone(),
                     chat: self.chat,
@@ -395,24 +548,23 @@ where
                     ("arrived", &names),
                 ],
             )?;
-            let narration = self
-                .game
-                .narration_turn(
-                    interaction_group_id,
-                    NarrationScope {
+            // The arrival's own turn has no moves, so it narrates no arrivals in turn.
+            let narration = Box::pin(
+                self.game.event_turn(
+                    GmEvent {
                         world_id: mover.world_id,
                         interaction_group_id,
+                        chat_turn_id: mover.chat_turn_id,
                         actor: arrived
                             .contains(&mover.character_id)
                             .then_some(mover.character_id),
-                        presented: PresentedActions::default(),
+                        moved: None,
                     },
-                    request,
-                    mover.chat_turn_id,
-                    &self.budget,
-                    call,
-                )
-                .await?;
+                    &request,
+                    (self.budget.clone(), call),
+                ),
+            )
+            .await?;
             self.game
                 .deliver_narration(mover.world_id, &narration)
                 .await?;
@@ -427,6 +579,7 @@ where
     ) -> Result<Message> {
         let action_id = self.pending.id.to_string();
         let text = match (&self.question, request) {
+            (_, ArbitrationRequest::Event { text, .. }) => text.to_string(),
             (_, ArbitrationRequest::Answers { answers }) => prompts::fill(
                 &prompts.gm.answers_request,
                 &[("action_id", &action_id), ("answers", answers)],
@@ -464,7 +617,7 @@ where
         let mut narration = self.narrate.finish(
             (self.interaction_group_id, pending.chat_turn_id),
             inference_id,
-            Some(pending.character_id),
+            self.acting,
         )?;
         // The GM saw what was said; only those who heard it are told how the
         // GM describes it. Speech that was not delivered was heard by no one,
@@ -500,60 +653,72 @@ where
         }
         // Approving speech is a tool of its own, so approving anything else offers no
         // speech options to fill in (experiments/0008-attempt-misuse.md).
-        let tools = [
-            self.tool(
-                &prompts,
-                "approve_action",
-                |this, approval: ApproveAction, id| async move {
-                    this.approve(approval.action_id, Approving::Action, id)
-                        .await
-                },
-            )?,
-            self.tool(
-                &prompts,
-                "approve_speech",
-                |this, approval: ApproveSpeech, id| async move {
-                    let hearing = Hearing {
-                        include: approval.include,
-                        exclude: approval.exclude,
-                        prefix: approval.prefix,
-                    };
-                    this.approve(approval.action_id, Approving::Speech(hearing), id)
-                        .await
-                },
-            )?,
-            self.tool(
-                &prompts,
-                "approve_move",
-                |this, approval: ApproveMove, id| async move {
-                    this.approve(approval.action_id, Approving::Move(approval.position), id)
-                        .await
-                },
-            )?,
-            reject,
-            self.tool(
-                &prompts,
-                "split_group",
-                |this, split: SplitInteractionGroup, _| async move { this.split(split).await },
-            )?,
-            self.tool(
-                &prompts,
-                "move_to_group",
-                |this, moving: MoveToInteractionGroup, _| async move {
-                    this.move_to_interaction_group(moving).await
-                },
-            )?,
-            self.tool(
+        let tools =
+            [
+                self.tool(
+                    &prompts,
+                    "approve_action",
+                    |this, approval: ApproveAction, id| async move {
+                        let approving = Approval::Action {
+                            seconds: approval.seconds,
+                            check_after: approval.check_after,
+                            required_save: approval.required_save,
+                        };
+                        this.approve(approval.action_id, approving, id).await
+                    },
+                )?,
+                self.tool(
+                    &prompts,
+                    "approve_speech",
+                    |this, approval: ApproveSpeech, id| async move {
+                        let hearing = Hearing {
+                            include: approval.include,
+                            exclude: approval.exclude,
+                            prefix: approval.prefix,
+                        };
+                        this.approve(approval.action_id, Approval::Speech(hearing), id)
+                            .await
+                    },
+                )?,
+                self.tool(
+                    &prompts,
+                    "approve_move",
+                    |this, approval: ApproveMove, id| async move {
+                        let approving = Approval::Move {
+                            position: approval.position,
+                            seconds: approval.seconds,
+                            check_after: approval.check_after,
+                            required_save: approval.required_save,
+                        };
+                        this.approve(approval.action_id, approving, id).await
+                    },
+                )?,
+                reject,
+                self.tool(
+                    &prompts,
+                    "split_group",
+                    |this, split: SplitInteractionGroup, _| async move { this.split(split).await },
+                )?,
+                self.tool(
+                    &prompts,
+                    "move_to_group",
+                    |this, moving: MoveToInteractionGroup, _| async move {
+                        this.move_to_interaction_group(moving).await
+                    },
+                )?,
+            ]
+            .into_iter()
+            .chain(super::activity::tools(&self.game, self.members.clone())?)
+            .chain(super::rules::tools(&self.game, self.members.clone())?)
+            .chain([self.tool(
                 &prompts,
                 "intervention_check",
                 |this, check: InterventionCheck, id| async move {
                     this.intervention_check(check, id).await
                 },
-            )?,
-        ]
-        .into_iter()
-        .chain(self.narrate.tools.iter().cloned())
-        .collect();
+            )?])
+            .chain(self.narrate.tools.iter().cloned())
+            .collect();
         Ok((tools, Some(self.narrate.reminder()?)))
     }
 
@@ -600,7 +765,7 @@ where
 
     /// What the GM reads last in a decision's result: the presented actions
     /// still waiting for its decision, or that it can narrate once none are.
-    async fn next_step(&self, moving: bool) -> Result<String> {
+    async fn next_step(&self, moved: Moved) -> Result<String> {
         let ids: Vec<i64> = self
             .presented
             .lock()
@@ -621,10 +786,10 @@ where
         }
         let prompts = prompts::current()?;
         if undecided.is_empty() {
-            Ok(if moving {
-                prompts.gm.move_next.clone()
-            } else {
-                prompts.gm.narrate_next.clone()
+            Ok(match moved {
+                Moved::Now => prompts.gm.move_next.clone(),
+                Moved::Later => prompts.gm.move_begun_next.clone(),
+                Moved::No => prompts.gm.narrate_next.clone(),
             })
         } else {
             prompts::fill(
@@ -646,16 +811,11 @@ where
     async fn approve(
         &self,
         action_id: i64,
-        approving: Approving,
+        mut approval: Approval,
         tool_execution_id: i64,
     ) -> Result<ToolOutcome> {
         let pending = self.presented_action(action_id, "approved")?;
-        approving.fit(&pending)?;
-        let unheard = Hearing::default();
-        let hearing = match &approving {
-            Approving::Speech(hearing) => hearing,
-            Approving::Action | Approving::Move(_) => &unheard,
-        };
+        let raised = approval.validate(&pending)?;
         let resolved = self
             .game
             .store
@@ -665,13 +825,17 @@ where
                 action_id,
                 tool_execution_id,
                 "approved",
-                hearing,
+                &approval,
             )
             .await
-            // Nothing was resolved for an invalid hearing, so the GM may try again.
+            // Nothing was resolved for an invalid hearing or a save the character cannot
+            // make, so the GM may try again.
             .map_err(|error| match error.downcast::<InvalidHearing>() {
                 Ok(invalid) => rejection(invalid.to_string()),
-                Err(error) => error.context(format!("approving action {action_id}")),
+                Err(error) => match error.downcast::<NoAttribute>() {
+                    Ok(missing) => rejection(missing.to_string()),
+                    Err(error) => error.context(format!("approving action {action_id}")),
+                },
             })?;
         let world = self.game.world(pending.world_id)?;
         if !resolved.heard_by.is_empty() {
@@ -681,14 +845,13 @@ where
             chat_turn_id: Some(pending.chat_turn_id),
             inference_id: None,
         });
-        let moving = matches!(approving, Approving::Move(_));
-        if let (Approving::Move(position), ActionOutcome::Applied(_)) =
-            (&approving, &resolved.outcome)
-        {
-            self.game
-                .store
-                .set_character_position(pending.character_id, position)
-                .await?;
+        // A move tried and not managed leaves the character where it was.
+        let moved = if resolved.save_failed {
+            Moved::No
+        } else {
+            approval.moved()
+        };
+        if matches!(moved, Moved::Now) && matches!(resolved.outcome, ActionOutcome::Applied(_)) {
             self.moves
                 .lock()
                 .expect("approved moves lock poisoned")
@@ -696,7 +859,13 @@ where
         }
         // The result is a report for the GM's later judgements; the acting
         // player's own call receives its own result.
-        approval_result(action_id, resolved, self.next_step(moving).await?)
+        let next = self.next_step(moved).await?;
+        let next = if raised {
+            format!("{} {next}", prompts::current()?.gm.time_raised)
+        } else {
+            next
+        };
+        approval_result(action_id, resolved, next)
     }
 
     async fn reject(&self, rejection: RejectAction, tool_execution_id: i64) -> Result<ToolOutcome> {
@@ -714,7 +883,7 @@ where
                 action_id,
                 tool_execution_id,
                 &format!("rejected: {}", rejection.reason),
-                &Hearing::default(),
+                &Approval::default(),
             )
             .await
             .with_context(|| format!("rejecting action {action_id}"))?;
@@ -732,7 +901,7 @@ where
                 let next = if self.asking() {
                     String::new()
                 } else {
-                    format!(" {}", self.next_step(false).await?)
+                    format!(" {}", self.next_step(Moved::No).await?)
                 };
                 Ok(ToolOutcome::Completed(format!(
                     "Action {action_id} rejected: {}{next}",
@@ -755,7 +924,7 @@ where
         {
             return Ok(());
         }
-        reject("a group changes only after you approve a move with approve_move")
+        reject("a group changes only when a move is over")
     }
 
     async fn split(&self, split: SplitInteractionGroup) -> Result<ToolOutcome> {
@@ -968,8 +1137,7 @@ where
                 .ask_npc(
                     &world,
                     chat,
-                    pending.chat_turn_id,
-                    agent_turn_id,
+                    (pending.chat_turn_id, agent_turn_id),
                     character_id,
                     &mut inference_id,
                 )

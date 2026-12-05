@@ -372,8 +372,8 @@ pub struct ChatTurnSummary {
 }
 
 /// One turn as Developer Mode shows it: its inference tree, and the earlier
-/// turns whose events caused it (an NPC reply is caused by the speech it
-/// answers).
+/// turns whose events caused it (an NPC response is caused by the speech it
+/// responds to).
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ChatTurnInspection {
     /// What began the turn, e.g. `player message`, or `npc response` for an
@@ -725,7 +725,6 @@ pub struct GameObject {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct WorldObjects {
     pub name: String,
-    pub time: i64,
     pub initial_prompt: String,
     pub storyteller_summary: String,
     pub gm_notes: String,

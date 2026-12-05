@@ -2862,7 +2862,7 @@ mod tests {
                 .unwrap();
         // The captured opening had both NPCs listening. This fixture split
         // Toma into another interaction group, so only Mara answers the opening here.
-        responses.pop().expect("the captured Toma reply");
+        responses.pop().expect("the captured Toma response");
         // The third recorded response answered the compaction summary request.
         let summary = responses.remove(2);
         let (backend, captured_requests) = ScriptedBackend::new(responses);
@@ -2988,12 +2988,12 @@ mod tests {
                 let approval = if regrouping {
                     (
                         "approve_move",
-                        serde_json::json!({"action_id": stage + 1, "position": "by the door"}),
+                        serde_json::json!({"action_id": stage + 1, "position": "by the door", "seconds": 10}),
                     )
                 } else {
                     (
                         "approve_action",
-                        serde_json::json!({"action_id": stage + 1}),
+                        serde_json::json!({"action_id": stage + 1, "seconds": 10}),
                     )
                 };
                 let mut calls = vec![ToolCall {
@@ -3068,8 +3068,8 @@ mod tests {
                     reply(Content::ToolCalls(vec![if regrouping {
                         ToolCall {
                             id: format!("move-{stage}"),
-                            name: "move".into(),
-                            arguments: r#"{"description":"the room"}"#.into(),
+                            name: "attempt".into(),
+                            arguments: r#"{"kind":"move","description":"the room"}"#.into(),
                         }
                     } else {
                         ToolCall {

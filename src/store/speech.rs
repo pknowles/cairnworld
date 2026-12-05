@@ -38,7 +38,7 @@ pub const MAX_PREFIX_CHARS: usize = 200;
 /// The GM's adjustment of how an approved utterance is heard: who hears it, by
 /// character name within the speaker's interaction group, and a short phrase every hearer
 /// is shown before the words.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Hearing {
     pub include: Vec<String>,
     pub exclude: Vec<String>,

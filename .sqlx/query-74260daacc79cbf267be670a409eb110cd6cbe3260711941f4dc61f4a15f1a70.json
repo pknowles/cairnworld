@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO character_next_activity (character_id, at, description, seconds, destination, check_after) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (character_id) DO UPDATE SET description = excluded.description, seconds = excluded.seconds, destination = excluded.destination, check_after = excluded.check_after",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "74260daacc79cbf267be670a409eb110cd6cbe3260711941f4dc61f4a15f1a70"
+}

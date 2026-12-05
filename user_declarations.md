@@ -960,7 +960,7 @@ Game objects
     - Includes a background/backstory that the storyteller typically writes.
       This is private and not visible to other characters. It should guide how
       NPCs behave.
-  - Current intent action and end time
+  - Current intent action, end time and check time
   - Next ready times for short combat-length actions (combat-moved and
     combat-action, etc.)
   - InteractionGroup - both a reference to the group object (implying the
@@ -971,6 +971,8 @@ Game objects
     This will be used by the GM to share GM-facing character context/chat
     history. E.g. when the party enter an ambush, all PCs and enemies merge into
     one group/chat that effectively has its own GM.
+  - Equipped/held and worn items matching Cairn rules - e.g. one one-handed, one
+    two-handed, two one-handed weapons, armor
 - Player characters
   - Character
   - Player-specific character sheet info
@@ -1009,6 +1011,8 @@ Game objects
 - ItemType
   - Description
   - Relevant stats, if weapons/armor etc. (type safe/structured)
+  - Bulky/Petty flag, used to consume zero or 2/10 inventory slots
+  - Two-handed flag, only applicable if it can be equipped
 - Item
   - ItemType
   - Location ID or Character ID and description - could be in a character's inventory or at a
@@ -1024,6 +1028,11 @@ fixed player inventory. Probably the former, since it'd be stored in the
 database, keeping the player inventory as an implicit query and making sure any
 modifications are implicitly validated to maintain inventory type/limit
 constraints appropriately.
+
+Per Cairn rules, players have 10 inventory slots (but some items consume
+different amounts). When above the limit their effective HP is zero (this
+doesn't update the current HP, but damage taken uses the effective number)
+making any damage taken risky.
 
 Rust union may be beneficial for handling/processing items.
 
@@ -1062,10 +1071,12 @@ forming a superset of rules but trying to keep things simple and intuitive.
   which implies an end time. They begin and are observable immediately but only
   complete once the end time is reached. They are also interruptable. When they
   end, or when interrupted, we run GM inference, asking it to apply the effects
-  (fully, partially or none at its descretion). We special case groups with all
-  characters having an identical activity with the same end time and have the GM
-  apply effects to them all - this is largely to handle whole-group travel
-  through Connections.
+  (fully, partially or none at its descretion, with whatever consequences made
+  using tools available to it). Note that when the GM changes the activity we
+  might need to queue inference for the results of the current activity and the
+  start of the next. We special case groups with all characters having an
+  identical activity with the same end time and have the GM apply effects to
+  them all - this is largely to handle whole-group travel through Connections.
 - Characters have combat action resources that may be done in parallel. These
   include the standard Cairn one combat move and one combat action per turn. It
   is 10 seconds, the shortest increment of time; the above intent action must be
@@ -1092,7 +1103,7 @@ unless the chosen response is incompatible with it, the character abandons it,
 or circumstances make continuing impossible. Being knocked unconscious, for
 example, interrupts an activity regardless of the character’s preference.
 
-Many actions, such as Look/Investigate/Open/Ask, require the GM to return how
+Many actions, such as Look/Investigate/Open, require the GM to return how
 much time until that action would end.
 
 There is no explicit global game time. The code instead keeps track of the next
@@ -1206,6 +1217,11 @@ indirectly explains why this happened to connect the character with the story.
   consistent with the described layout of places within the location in the
   location notes. The GM narrates how far the character gets if not all the way,
   anything they see along the way if applicable and the scene once they arrive.
+  To support possible interruption or interaction along the way I'd consider a
+  wake-up-and-check time set by the GM's approval that runs inference for the GM
+  before the final activity duration is reached. Maybe another group is between
+  the character and the destination and the GM needs to see if that group is
+  still there mid-way. 
 - Travel/Follow - like move, but takes the argument of a Connection. Note that
   Connection IDs are not always initially known to characters and may need to be
   discovered. The GM should disclose  First, other characters in the group are
@@ -1239,20 +1255,27 @@ indirectly explains why this happened to connect the character with the story.
   fits the game mechanics here better. Player agents must confirm with the
   player if they intend to be lying before making this tool call if there is
   possible ambiguity. NPC agents must use it appropriately/honestly.
-- Attack - using a particular weapon. Only available when ready (can't attack
-  twice per round) and updates the combat action next ready time. If approved,
-  the GM should add any weakness/advantage flags and modifies required by Cairn.
-  Damage rolls and effects are handled by the game code, not the GM. The result
-  is visible to the GM and the character receiving any damage. The GM then
-  narrates the result without giving away the numbers.
+- Attack - using a particular equipped weapon(s). Only available when ready
+  (can't attack twice per round) and updates the combat action next ready time.
+  If approved, the GM should add any weakness/advantage flags and modifies
+  required by Cairn. Damage rolls and effects are handled by the game code, not
+  the GM. We'll initially diverge from Cairn by having attacks apply damage
+  immediately and ignore group attack rules but we may change this later. Dual
+  weild uses the highest roll. The result is visible to the GM and the character
+  receiving any damage. The GM then narrates the result without giving away the
+  numbers.
 - Retreat - implies a DEX save; the GM should let the character Move/run without
   consequence only if successful.
+- Equip - equip an item from the character's inventory. We could require it to
+  consume the character's combat-action so it can't do both in a turn, but can
+  skip that for now. Replaces currently equipped items in its required slot(s).
 - Give/Drop/Place - initiates an item transfer. If placed/dropped at a location,
   the GM must approve and provide its new location description with the
   approval. If to a person it must be accepted. It may also be contested, e.g.
   when a character tries to leave something undesirable at a location. The GM
   may choose to not reject a committed drop as it's hard to force a character
-  not to drop something, but it may still lead to combat.
+  not to drop something, but it may still lead to combat. Dropping an item
+  clears its equipment slot if equipped.
 - Take/Request/Pickup - sends a request for an item; if from another character,
   the GM may forward that request to the character's agent for approval. If it's
   from a PC, the player's agent must ask for player approval. The triggering
@@ -1270,8 +1293,8 @@ indirectly explains why this happened to connect the character with the story.
 - Accept - a character's agent must approve an item being given to them or taken
   from them. If it's a player character, the agent would ask the player if they
   accept and make the returning call appropriately.
-- Look/Investigate/Open/Ask/Gesture - more of a catch-all chat-with-the-gm where
-  the GM may update world state as a result. The character agent may want more
+- Look/Investigate/Open/Gesture - more of a catch-all chat-with-the-gm where the
+  GM may update world state as a result. The character agent may want more
   information about their surroundings from the GM, to clarification something
   previously said or to actually spend time searching for something. The GM may
   additionally require a save or advance time. The GM may reject the request
@@ -1286,6 +1309,13 @@ indirectly explains why this happened to connect the character with the story.
   the player agent's prompt suggests to include the text "risk
   aside/nevertheless, spending the action to...". An alternative would be a
   separate confirmation dialog.
+- AskGM - a call to ask the GM a question about the game rules or the situation,
+  such as "what time is it?" or "how many enemies do we see?". Not used to
+  interact with other characters (that's Say, evnen when asking questions to
+  other characters). Generally the GM should reply only to the asking player.
+  However, the question may trigger the GM to make some declaration about the
+  situation which may need to be narrated to other characters. E.g. saying to
+  the player party how many enemies they see.
 - Wait - waits a given amount of time. EndTurn is the combat version. This could
   default to waiting to catch up to world time (e.g. waiting for another PC to
   finish doing something). Once complete, the GM should narrate the wait, e.g.
@@ -1351,7 +1381,8 @@ the case may be.
   action, given as an argument to the tool call. The result applies immediately.
   The GM gets to see the result of whatever they approve, including failures or
   errors, as it may affect future decisions. If rejecting, the GM must give a
-  reason so that the caller may try something else.
+  reason so that the caller may try something else. Approval may be conditional
+  on a Save, which may be implemented as a modifier to Approve (see below).
 - InterventionCheck/TravelRequest - called with an action ID and character(s) as
   arguments, who are then each requested if they wish to intervene before the
   character makes this action. Regardless of whether the action is committed
@@ -1367,7 +1398,8 @@ the case may be.
   something etc. For example when the player wants to look for something, the GM
   may make them save to find it. The save roll should take a very short string
   saying what the save is for. The GM may apply difficulty modifiers. Not to be
-  used for persuasion (see BePersuaded)
+  used for persuasion (see BePersuaded). Actually, this might fit better as an
+  optional modifier to the Approve call(s). Needs testing.
 - SpawnItem - the GM may create items and loot on-the-fly. As an example, the
   act of looking for loot may remind the GM that some loot should exist, but
   only if the players succeed a check. Creating an item after-the-fact is fine
@@ -1379,27 +1411,54 @@ the case may be.
   Like SpawnItem this must be approved by the Storyteller.
 - TakeDamage - characters may take environmental damage. For example from traps,
   falling, burning etc. This is strictly separate from damage from attacks and
-  allows the GM to create more interesting obstacles and situations. The damage
-  roll and possible save are programmable and decided by the GM. The GM should
-  be aware of how much damage would be lethal and know that they need to have
-  presented sufficient warning to players about consequences before applying
-  this.
+  allows the GM to create more interesting obstacles and situations. Affects
+  attributes, commonly STR, per out of combat Cairn rules; may add HP but only
+  if there is a need. Whichever, the current and maximum are recorded. The
+  damage roll and possible save are programmable and decided by the GM, also
+  whether armor applies. The GM should be aware of how much damage would be
+  lethal and know that they need to have presented sufficient warning to players
+  about consequences before applying this.
+- RecoverDamage - the GM may heal a player up to the character's maximum - HP or
+  attributes - after appropriate rest or treatment.
 - MoraleCheck - as per Cairn rules, the character(s) make a WIL save to avoid
   running away; handled by the code but visible in the characters' chat and the
   GM's. This is a rare case of a tool only affects NPCs. The GM does not know
   this. PCs do not see the roll and nothing happens. If any NPCs fail, their
   next turn is prefaced by an *instruction* in their chat "As per game rules you
   failed your WIL save and must flee combat."
-- ReplaceActivity - sets a character's intended long form action. This could be
-  used by the GM to mark a player as being knocked out or paralyzed for some
-  time. The GM can then reject attemts by the player to do other actions.
+- ReplaceActivity/UpdateActivityCheckTime - sets a character's intended long
+  form action. This could be used by the GM to mark a player as being knocked
+  out or paralyzed for some time. The GM can then reject attemts by the player
+  to do other actions. If there is already an activity running, its end may need
+  resolving first. To avoid agent invocation recursion I'm thinking we have the
+  tool queue the replacment and tell the GM that it is queued behind resolution
+  of the existing activity; that it will have two follow-up
+  instructions/inferences/turns to first resolve and then another to narrate
+  (unless NarrateNothing) the next action starting. The wake-up-and-check time
+  idea may not fit for many actions. In most cases interruption is handled by
+  the event that caused it. Characters moving is one activity that necessitates
+  checks along the way and is unique in that characters are doing the activity
+  that can initiate the interruption. Maybe there are others but I haven't
+  thought of them. Nevertheless the GM needs to be able to update the next check
+  time for long move actions.
 - AddEffect - appends a GM written effect to the player with a duration and
-  implied end time; this is the same as a GM note except it automatically gets
-  removed when time advances to the end time. Useful for example when a player
-  recieves a lasting injury that the GM needs to remember to apply modifiers for
-  later
+  implied end time; vaguely similar to a GM note and the current long activity.
+  The GM must resolve the effects when the duration ends, if any, and then it
+  gets removed. Useful for example when a player recieves a lasting injury that
+  the GM needs to remember to apply modifiers for later, scars etc. We probably
+  need a indefinite version too to handle lasting effects that require explicit
+  actions to remove. Action blocking effects such as unconscious may still use
+  the long term action slot instead of an effect.
 - RemoveEffect - prematurely removes an effect from a character, e.g. if they
-  heal, sleep or otherwise remove an effect.
+  heal, sleep, whatever the GM deems appropriate.
+- AddFatigue/RemoveFatigue - adds/removes fatigue points per Cairn rules,
+  immediately affecting inventry space and possibly causing the character to
+  drop items. Could be random (non-eqipped first). Ideally they would drop at
+  the feet of the character and we may be able to copy the character's location
+  description and prepend "dropped from character when they were at ..." or
+  something like that; otherwise the GM would need another inference to say
+  where the item falls. If we did then the GM could choose the item(s) which
+  might be better than random.
 - GroupTravel - Used by the GM to move a group of characters who have arrived at
   a Connection to the Location on the other side. Only valid if the group has a
   travel Connection ID set. Both the Connection and Location on the other side

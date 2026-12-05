@@ -1,4 +1,7 @@
 mod authoring;
+mod character_effect;
+mod character_sheet;
+mod character_time;
 mod chat_history;
 mod content;
 mod editing;
@@ -22,6 +25,12 @@ mod review;
 mod speech;
 use authoring::Holder;
 pub use authoring::{Fields, ObjectKind};
+pub use character_effect::Effect;
+pub use character_sheet::{Attribute, CharacterSheet, Stat};
+use character_time::Successor;
+pub use character_time::{
+    Activity, DescribedArguments, DueWork, Replacement, SHORT_TURN_SECONDS, game_clock,
+};
 pub use editing::ObjectChange;
 pub use generation::{FinishedStep, Generation, GenerationStage};
 use history::EntryKind;
@@ -54,6 +63,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use rand::{Rng, distr::Alphanumeric};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sqlx::{
     FromRow, Sqlite, SqliteConnection, SqlitePool, Transaction,
@@ -185,18 +195,8 @@ fn migrated_template(directory: &std::path::Path) -> &'static std::path::Path {
         if template.exists() {
             return template;
         }
-        for entry in std::fs::read_dir(directory).expect("listing test databases") {
-            let entry = entry.expect("reading a test database entry").path();
-            if entry
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("template-"))
-            {
-                // A template for older migrations, or another process's unfinished one.
-                let _ = std::fs::remove_file(entry);
-            }
-        }
-        let building = directory.join(format!("template-building-{}.sqlite", std::process::id()));
+        let scratch = ScratchDir::new("migrating-test-database");
+        let building = scratch.path().join("template.sqlite");
         let built = building.clone();
         // Its own thread and runtime: the test that needs this is already inside one.
         std::thread::spawn(move || {
@@ -211,7 +211,11 @@ fn migrated_template(directory: &std::path::Path) -> &'static std::path::Path {
         })
         .join()
         .expect("migrating the template");
-        std::fs::rename(&building, &template).expect("publishing the migrated template");
+        match std::fs::hard_link(&building, &template) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("publishing the migrated template: {error}"),
+        }
         template
     })
 }
@@ -334,6 +338,13 @@ impl TestWorld {
             .unwrap();
         let scenario = crate::scenario::Scenario::hut();
         let installed = store.install_scenario(&owner, &scenario).await.unwrap();
+        // An idle NPC is asked what to do when its time comes, so a test that is not about
+        // that parks its NPCs far in the future.
+        sqlx::query("UPDATE character SET move_ready = ?1, action_ready = ?1 WHERE role = 'npc'")
+            .bind(NPCS_PARKED)
+            .execute(&store.pool())
+            .await
+            .unwrap();
         Self {
             db,
             store,
@@ -343,6 +354,10 @@ impl TestWorld {
         }
     }
 }
+
+/// When parked NPCs next need the world: never, within a test.
+#[cfg(test)]
+pub(crate) const NPCS_PARKED: i64 = 1_000_000;
 
 /// A new interaction group in the world's first location, with its own chat continuing `sources`
 /// (each a chat and the last position of it that this chat continues). A group always has a character, so
@@ -702,6 +717,125 @@ pub struct PendingAction {
     pub args: String,
 }
 
+/// The action a submitted call asks for. `attempt` is not an action: it is the tool that carries
+/// several, and its `kind` names which, so everything after this sees that action and its other
+/// arguments (design.md).
+fn carried_action(tool: &str, args: &str) -> Result<(String, String)> {
+    if tool != "attempt" {
+        return Ok((tool.to_string(), args.to_string()));
+    }
+    let mut arguments: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(args).context("parsing the arguments of an attempt call")?;
+    let kind = match arguments.remove("kind") {
+        Some(serde_json::Value::String(kind)) => kind,
+        other => anyhow::bail!("an attempt call names its action in `kind`, got {other:?}"),
+    };
+    let rest = serde_json::to_string(&arguments).context("encoding an action's arguments")?;
+    Ok((kind, rest))
+}
+
+/// What the GM decides in approving an action besides approving it. An action over a short turn
+/// makes its character busy for its `seconds`. The default is an ordinary short action.
+pub enum Approval {
+    /// Speech, heard as the hearing says.
+    Speech(Hearing),
+    Action {
+        seconds: i64,
+        /// When the GM is asked about it before it ends, in seconds after it begins.
+        check_after: Option<i64>,
+        /// The save the approval is conditional on.
+        required_save: Option<SaveRequest>,
+    },
+    /// A move that leaves the character at `position` once it is over: at once when it is a
+    /// short turn, otherwise when its activity ends.
+    Move {
+        seconds: i64,
+        position: String,
+        check_after: Option<i64>,
+        /// The save the approval is conditional on.
+        required_save: Option<SaveRequest>,
+    },
+}
+
+impl Default for Approval {
+    fn default() -> Self {
+        Self::Action {
+            seconds: SHORT_TURN_SECONDS,
+            check_after: None,
+            required_save: None,
+        }
+    }
+}
+
+impl Approval {
+    /// Where an approved move ends.
+    fn destination(&self) -> Option<&str> {
+        match self {
+            Self::Move { position, .. } => Some(position),
+            Self::Speech(_) | Self::Action { .. } => None,
+        }
+    }
+
+    pub fn check_after(&self) -> Option<i64> {
+        match self {
+            Self::Speech(_) => None,
+            Self::Action { check_after, .. } | Self::Move { check_after, .. } => *check_after,
+        }
+    }
+
+    pub fn seconds(&self) -> i64 {
+        match self {
+            Self::Speech(_) => SHORT_TURN_SECONDS,
+            Self::Action { seconds, .. } | Self::Move { seconds, .. } => *seconds,
+        }
+    }
+
+    pub fn required_save(&self) -> Option<&SaveRequest> {
+        match self {
+            Self::Speech(_) => None,
+            Self::Action { required_save, .. } | Self::Move { required_save, .. } => {
+                required_save.as_ref()
+            }
+        }
+    }
+}
+
+/// A save as the GM asks for it: what an approval is conditional on, or the `save` tool's.
+// No doc comments on its fields: they would be sent to the GM as part of its schema.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(inline)]
+pub struct SaveRequest {
+    pub attribute: Attribute,
+    // Added to the attribute for this save: positive eases it.
+    pub modifier: i64,
+    // What the save is for.
+    pub reason: String,
+}
+
+/// What carrying out an approved action came to.
+struct CarriedOut {
+    /// What it changed, for the GM, and how its required save came out.
+    effects: Vec<String>,
+    /// What the character is doing while it takes its time.
+    doing: String,
+    /// The character failed the required save: tried, and not done.
+    save_failed: bool,
+}
+
+/// An approval requiring a save of an attribute the character does not have. Nothing was
+/// resolved, so the GM may decide again.
+#[derive(Debug)]
+pub struct NoAttribute(pub Attribute);
+
+impl std::fmt::Display for NoAttribute {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "the character has no {}", self.0.key().to_uppercase())
+    }
+}
+
+impl std::error::Error for NoAttribute {}
+
 /// The persisted, authoritative outcome of resolving one pending action -
 /// `resolve_pending_action`'s sole return shape whether this call newly
 /// applied the decision or the action was already resolved. The caller
@@ -717,6 +851,9 @@ pub struct ResolvedAction {
     /// Who heard it, when this call committed an utterance (not when it
     /// returns an earlier resolution).
     pub heard_by: Vec<String>,
+    /// The character failed the save the approval required: the action was tried, taking its
+    /// time, and not done.
+    pub save_failed: bool,
 }
 
 /// How a resolved action ended. Stored as `action.approved` plus its result
@@ -817,6 +954,14 @@ pub struct InteractionGroupMember {
     pub position: String,
 }
 
+/// A character's long activity as the GM sees it, on the character's own clock.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SceneActivity {
+    pub description: String,
+    pub from: String,
+    pub until: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 /// What the GM adjudicates with. A character's own agent plays its background,
 /// motive and ambition, so the GM is not sent them.
@@ -830,6 +975,10 @@ pub struct GmSceneCharacter {
     pub gm_notes: serde_json::Value,
     /// What the character carries, loaded the same way as a player's own scene.
     pub inventory: Vec<SceneItem>,
+    /// Conditions the GM gave the character, with the id `remove_effect` takes.
+    pub effects: Vec<Effect>,
+    /// What the character is busy with, which anything else it does now would cut short.
+    pub activity: Option<SceneActivity>,
 }
 
 #[derive(FromRow)]
@@ -1040,7 +1189,6 @@ struct RawSummaryRow {
 #[derive(Debug, FromRow)]
 struct WorldObjectRow {
     name: String,
-    time: i64,
     initial_prompt: String,
     storyteller_summary: String,
     gm_notes: String,
@@ -1225,9 +1373,6 @@ impl Store {
             .create_if_missing(true)
             .foreign_keys(true)
             .journal_mode(SqliteJournalMode::Wal);
-        // A test's database lives only as long as the test, so flushing every commit to disk
-        // buys nothing. Each test runs every migration, and those flushes, queued behind one
-        // another across parallel tests, made the suite twice as slow.
         #[cfg(test)]
         let options = options.synchronous(sqlx::sqlite::SqliteSynchronous::Off);
         let changes = Arc::new(watch::channel(0).0);
@@ -3153,6 +3298,14 @@ impl Store {
         for row in rows {
             characters.push(GmSceneCharacter {
                 inventory: Self::character_items(pool, row.id).await?,
+                effects: Self::character_effects(pool, row.id).await?,
+                activity: Self::current_activity(pool, row.id).await?.map(|activity| {
+                    SceneActivity {
+                        description: activity.description,
+                        from: game_clock(activity.started),
+                        until: game_clock(activity.ends),
+                    }
+                }),
                 id: row.id,
                 name: row.name,
                 description: row.description,
@@ -3175,21 +3328,24 @@ impl Store {
         call: Option<i64>,
     ) -> Result<i64> {
         let mut transaction = self.pool.begin().await.context("starting HP roll")?;
-        let (character_id, sheet): (i64, String) = Self::player_sheet(&mut transaction, member)
+        let character_id = Self::player_character_id(&mut transaction, member)
             .await
             .context("loading Adventurer for HP roll")?;
-        let mut sheet: serde_json::Value =
-            serde_json::from_str(&sheet).context("decoding Adventurer sheet")?;
-        if let Some(hp) = sheet.get("hp").and_then(serde_json::Value::as_i64) {
+        if let Some(hp) = Self::sheet_in(&mut transaction, character_id).await?.hp {
             transaction
                 .commit()
                 .await
                 .context("committing existing HP roll")?;
-            return Ok(hp);
+            return Ok(hp.max);
         }
         let hp = rand::rng().random_range(1..=6);
-        sheet["hp"] = serde_json::json!(hp);
-        Self::store_sheet(&mut transaction, character_id, &sheet).await?;
+        Self::set_sheet_value(
+            &mut transaction,
+            character_id,
+            "hp",
+            &serde_json::json!(Stat::full(hp)),
+        )
+        .await?;
         let result = Self::content_in(
             &mut transaction,
             &MessageContent::Text(format!(r#"{{"hp":{hp}}}"#)),
@@ -3213,19 +3369,17 @@ impl Store {
             .begin()
             .await
             .context("starting attribute rolls")?;
-        let (character_id, sheet): (i64, String) = Self::player_sheet(&mut transaction, member)
+        let character_id = Self::player_character_id(&mut transaction, member)
             .await
             .context("loading Adventurer for attribute rolls")?;
-        let mut sheet: serde_json::Value =
-            serde_json::from_str(&sheet).context("decoding Adventurer sheet")?;
-        let values = ["str", "dex", "wil"]
-            .map(|attribute| sheet.get(attribute).and_then(serde_json::Value::as_i64));
+        let sheet = Self::sheet_in(&mut transaction, character_id).await?;
+        let values = [sheet.strength, sheet.dexterity, sheet.willpower];
         if let [Some(strength), Some(dexterity), Some(will)] = values {
             transaction
                 .commit()
                 .await
                 .context("committing existing attribute rolls")?;
-            return Ok((strength, dexterity, will));
+            return Ok((strength.max, dexterity.max, will.max));
         }
         ensure!(
             values.iter().all(Option::is_none),
@@ -3236,10 +3390,15 @@ impl Store {
             let mut roll = || (0..3).map(|_| rng.random_range(1..=6)).sum::<i64>();
             (roll(), roll(), roll())
         };
-        sheet["str"] = serde_json::json!(strength);
-        sheet["dex"] = serde_json::json!(dexterity);
-        sheet["wil"] = serde_json::json!(will);
-        Self::store_sheet(&mut transaction, character_id, &sheet).await?;
+        for (key, value) in [("str", strength), ("dex", dexterity), ("wil", will)] {
+            Self::set_sheet_value(
+                &mut transaction,
+                character_id,
+                key,
+                &serde_json::json!(Stat::full(value)),
+            )
+            .await?;
+        }
         let result = Self::content_in(
             &mut transaction,
             &MessageContent::Text(format!(
@@ -3263,24 +3422,22 @@ impl Store {
         call: Option<i64>,
     ) -> Result<()> {
         let mut transaction = self.pool.begin().await.context("starting ready-to-begin")?;
-        let (character_id, sheet): (i64, String) = Self::player_sheet(&mut transaction, member)
+        let character_id = Self::player_character_id(&mut transaction, member)
             .await
             .context("loading Adventurer to mark ready")?;
-        let mut sheet: serde_json::Value =
-            serde_json::from_str(&sheet).context("decoding Adventurer sheet")?;
         ensure!(
-            sheet
-                .get("hp")
-                .and_then(serde_json::Value::as_i64)
-                .is_some()
-                && ["str", "dex", "wil"].iter().all(|attribute| sheet
-                    .get(*attribute)
-                    .and_then(serde_json::Value::as_i64)
-                    .is_some()),
+            Self::sheet_in(&mut transaction, character_id)
+                .await?
+                .is_rolled(),
             "Adventurer must roll Hit Protection and all attributes before beginning"
         );
-        sheet["ready"] = serde_json::json!(true);
-        Self::store_sheet(&mut transaction, character_id, &sheet).await?;
+        Self::set_sheet_value(
+            &mut transaction,
+            character_id,
+            "ready",
+            &serde_json::json!(true),
+        )
+        .await?;
         let result = Self::content_in(
             &mut transaction,
             &MessageContent::Text(r#"{"ready":true}"#.to_string()),
@@ -3300,16 +3457,13 @@ impl Store {
             .begin()
             .await
             .context("checking Adventurer readiness")?;
-        let (_, sheet) = Self::player_sheet(&mut transaction, member).await?;
+        let character_id = Self::player_character_id(&mut transaction, member).await?;
+        let ready = Self::sheet_in(&mut transaction, character_id).await?.ready;
         transaction
             .commit()
             .await
             .context("committing Adventurer readiness check")?;
-        Ok(serde_json::from_str::<serde_json::Value>(&sheet)
-            .context("decoding Adventurer sheet")?
-            .get("ready")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false))
+        Ok(ready)
     }
 
     /// The character a player may act as: their active membership's character,
@@ -3404,6 +3558,8 @@ impl Store {
         requesting_tool_execution_id: i64,
         (tool, args): (&str, &str),
     ) -> Result<PendingAction> {
+        let (tool, args) = carried_action(tool, args)?;
+        let (tool, args) = (tool.as_str(), args.as_str());
         let (character_id, gm_agent_id, gm_chat_id): (i64, i64, i64) = sqlx::query!(
             "SELECT character.id, chat.agent_id, interaction_group.chat_id \
              FROM character \
@@ -3494,7 +3650,7 @@ impl Store {
         action_id: i64,
         approving_tool_execution_id: i64,
         result: &str,
-        hearing: &Hearing,
+        approval: &Approval,
     ) -> Result<ResolvedAction> {
         let mut owned =
             self.pool.begin().await.with_context(|| {
@@ -3517,8 +3673,14 @@ impl Store {
             return Self::already_resolved_action(transaction, world_id, gm_agent_id, action_id)
                 .await;
         };
-        let (outcome, speech) = Self::decide_outcome(transaction, &action, result, hearing).await?;
-        if action.tool == "take" && matches!(outcome, ActionOutcome::Applied(_)) {
+        let (outcome, speech, save_failed) = Self::decide_outcome(
+            transaction,
+            &action,
+            result,
+            (approval, approving_tool_execution_id),
+        )
+        .await?;
+        if action.tool == "take" && matches!(outcome, ActionOutcome::Applied(_)) && !save_failed {
             let interaction_group_id =
                 Self::character_interaction_group_in(transaction, action.character_id).await?;
             Self::advance_scene_revision(transaction, interaction_group_id).await?;
@@ -3550,6 +3712,7 @@ impl Store {
             outcome,
             result_content_id,
             heard_by,
+            save_failed,
         };
         owned
             .commit()
@@ -3569,8 +3732,12 @@ impl Store {
         gm_agent_id: i64,
         action_id: i64,
     ) -> Result<ResolvedAction> {
-        let resolved: Option<(bool, i64)> = sqlx::query!(
-            "SELECT action.approved AS \"approved: bool\", action.result_content_id \
+        // A save the approval rolled is recorded under the approving call.
+        let resolved: Option<(bool, i64, bool)> = sqlx::query!(
+            "SELECT action.approved AS \"approved: bool\", action.result_content_id, \
+                    EXISTS (SELECT 1 FROM save_roll \
+                            WHERE save_roll.source_tool_execution_id = action.approving_tool_execution_id \
+                              AND save_roll.passed = 0) AS \"save_failed!: bool\" \
              FROM action \
              JOIN chat_turn ON chat_turn.id = action.chat_turn_id \
              JOIN tool_execution AS approving_tool_execution \
@@ -3583,11 +3750,11 @@ impl Store {
             action_id,
             gm_agent_id,
         )
-        .map(|row| (row.approved, row.result_content_id))
+        .map(|row| (row.approved, row.result_content_id, row.save_failed))
         .fetch_optional(&mut **transaction)
         .await
         .context("checking for an already-resolved action")?;
-        let (approved, result_content_id) = resolved.with_context(|| {
+        let (approved, result_content_id, save_failed) = resolved.with_context(|| {
             format!(
                 "action {action_id} is not pending for group GM {gm_agent_id} in world {world_id}"
             )
@@ -3602,6 +3769,7 @@ impl Store {
             outcome: ActionOutcome::from_record(approved, text),
             result_content_id,
             heard_by: Vec::new(),
+            save_failed,
         })
     }
 
@@ -3611,29 +3779,39 @@ impl Store {
         transaction: &mut Transaction<'_, Sqlite>,
         action: &PendingAction,
         result: &str,
-        hearing: &Hearing,
-    ) -> Result<(ActionOutcome, Option<speech::SpeechPlan>)> {
+        (approval, source): (&Approval, i64),
+    ) -> Result<(ActionOutcome, Option<speech::SpeechPlan>, bool)> {
         if result != "approved" {
-            return Ok((ActionOutcome::Rejected(result.to_string()), None));
+            return Ok((ActionOutcome::Rejected(result.to_string()), None, false));
         }
         if !Self::character_may_act(transaction, action.character_id).await? {
             return Ok((
                 ActionOutcome::Failed("the character no longer has an active player".to_string()),
                 None,
+                false,
             ));
         }
         if action.tool == "speak" {
+            let unheard = Hearing::default();
+            let hearing = match approval {
+                Approval::Speech(hearing) => hearing,
+                Approval::Action { .. } | Approval::Move { .. } => &unheard,
+            };
             return Ok(
                 match Self::plan_speech(transaction, action, hearing).await? {
-                    Ok(plan) => (ActionOutcome::Applied(plan.words().to_string()), Some(plan)),
-                    Err(reason) => (ActionOutcome::Failed(reason), None),
+                    Ok(plan) => (
+                        ActionOutcome::Applied(plan.words().to_string()),
+                        Some(plan),
+                        false,
+                    ),
+                    Err(reason) => (ActionOutcome::Failed(reason), None, false),
                 },
             );
         }
         Ok(
-            match Self::execute_approved_action(transaction, action).await? {
-                Ok(text) => (ActionOutcome::Applied(text), None),
-                Err(reason) => (ActionOutcome::Failed(reason), None),
+            match Self::execute_approved_action(transaction, action, (approval, source)).await? {
+                Ok((text, save_failed)) => (ActionOutcome::Applied(text), None, save_failed),
+                Err(reason) => (ActionOutcome::Failed(reason), None, false),
             },
         )
     }
@@ -3706,86 +3884,350 @@ impl Store {
     /// Apply the compact set of stateful actions from their stored pending
     /// rows. The GM never supplies an item or character id: the action's
     /// validated arguments and its membership-owned actor are the only input.
-    /// `Ok(Err(reason))` is an action that cannot happen in the current world
-    /// (a game-state outcome reported to the GM and the caller); `Err` is a
+    /// An action that takes longer than a short turn, by the GM's `seconds`, also makes its
+    /// character busy for that long. `Ok(Err(reason))` is an action that cannot happen in the
+    /// current world (a game-state outcome reported to the GM and the caller); `Err` is a
     /// system failure.
     async fn execute_approved_action(
         transaction: &mut Transaction<'_, Sqlite>,
         action: &PendingAction,
-    ) -> Result<std::result::Result<String, String>> {
-        match action.tool.as_str() {
-            // These requests only carry the character's intent to the GM; the
-            // GM's narration is their result.
-            "attempt" | "move" => Ok(Ok("approved".to_string())),
-            "take" => {
-                let arguments: TakeItemArguments = serde_json::from_str(&action.args)
-                    .context("parsing stored take action arguments")?;
-                ensure!(
-                    !arguments.item.trim().is_empty(),
-                    "stored take action has an empty item name"
-                );
-                let item_ids: Vec<i64> = sqlx::query_scalar!(
-                    "SELECT item.id FROM item \
-                     JOIN item_location ON item_location.item_id = item.id \
-                     JOIN character_interaction_group ON character_interaction_group.character_id = ? \
-                     JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id \
-                        AND interaction_group.location_id = item_location.location_id \
-                     WHERE item.world_id = ? AND item.name = ? AND item.deleted = 0",
-                    action.character_id,
-                    action.world_id,
-                    arguments.item,
-                )
-                .fetch_all(&mut **transaction)
-                .await
-                .context("finding requested item at acting character's location")?;
-                let [item_id] = item_ids[..] else {
-                    return Ok(Err(format!(
-                        "item `{}` is not uniquely available at the acting character's location",
-                        arguments.item
-                    )));
-                };
-                let removed = sqlx::query!("DELETE FROM item_location WHERE item_id = ?", item_id,)
-                    .execute(&mut **transaction)
-                    .await
-                    .context("removing item from its location")?
-                    .rows_affected();
-                ensure!(removed == 1, "item {item_id} changed before transfer");
-                sqlx::query!(
-                    "INSERT INTO item_character (item_id, character_id) VALUES (?, ?)",
-                    item_id,
-                    action.character_id,
-                )
-                .execute(&mut **transaction)
-                .await
-                .context("transferring item to acting character")?;
-                Ok(Ok(format!("approved: {} transferred", arguments.item)))
+        (approval, source): (&Approval, i64),
+    ) -> Result<std::result::Result<(String, bool), String>> {
+        let seconds = approval.seconds();
+        let lasting = seconds > SHORT_TURN_SECONDS;
+        let interrupting = Self::interruption_of(transaction, action).await?;
+        let used =
+            match Self::short_action_ready_times(transaction, action, (lasting, interrupting))
+                .await?
+            {
+                Ok(used) => used,
+                Err(reason) => return Ok(Err(reason)),
+            };
+        let CarriedOut {
+            mut effects,
+            doing,
+            save_failed,
+        } = match Self::carry_out(transaction, action, (approval, source)).await? {
+            Ok(carried_out) => carried_out,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let successor = lasting.then_some(Successor {
+            description: &doing,
+            seconds,
+            destination: approval.destination().filter(|_| !save_failed),
+            check_after: approval.check_after().filter(|_| !save_failed),
+        });
+        effects.extend(
+            Self::begin_or_interrupt(transaction, action.character_id, interrupting, successor)
+                .await?,
+        );
+        if !lasting {
+            Self::finish_short_action(
+                transaction,
+                action,
+                (approval.destination().filter(|_| !save_failed), used),
+            )
+            .await?;
+        }
+        let result = match effects.as_slice() {
+            [] => "approved".to_string(),
+            effects => format!("approved: {}", effects.join(", ")),
+        };
+        Ok(Ok((result, save_failed)))
+    }
+
+    /// Do what an approved action does, first rolling the save the approval requires, if any:
+    /// once, in the transaction that resolves the action.
+    async fn carry_out(
+        transaction: &mut Transaction<'_, Sqlite>,
+        action: &PendingAction,
+        (approval, source): (&Approval, i64),
+    ) -> Result<std::result::Result<CarriedOut, String>> {
+        let Some(request) = approval.required_save() else {
+            return Ok(Self::apply_action(transaction, action)
+                .await?
+                .map(|(effects, doing)| CarriedOut {
+                    effects,
+                    doing,
+                    save_failed: false,
+                }));
+        };
+        let save = Self::save_in(transaction, action.character_id, request, source)
+            .await?
+            .ok_or(NoAttribute(request.attribute))?;
+        let attribute = request.attribute.key().to_uppercase();
+        if !save.passed {
+            // Tried and not done: nothing changes hands and a move arrives nowhere, but the
+            // time is spent. The activity says so, for whoever resolves its end.
+            let doing = Self::attempted(action)?;
+            return Ok(Ok(CarriedOut {
+                effects: vec![format!(
+                    "failed the {attribute} save, so it was tried and not done"
+                )],
+                doing: format!("{doing} (failed the {attribute} save)"),
+                save_failed: true,
+            }));
+        }
+        Ok(Self::apply_action(transaction, action)
+            .await?
+            .map(|(mut effects, doing)| {
+                effects.insert(0, format!("passed the {attribute} save"));
+                CarriedOut {
+                    effects,
+                    doing,
+                    save_failed: false,
+                }
+            }))
+    }
+
+    /// What the character was trying to do, for an action it did not manage.
+    fn attempted(action: &PendingAction) -> Result<String> {
+        let parsing = || format!("parsing stored {} action arguments", action.tool);
+        Ok(if action.tool == "take" {
+            let arguments: TakeItemArguments =
+                serde_json::from_str(&action.args).with_context(parsing)?;
+            format!("trying to take {}", arguments.item)
+        } else {
+            let described: character_time::DescribedArguments =
+                serde_json::from_str(&action.args).with_context(parsing)?;
+            described.description
+        })
+    }
+
+    /// When the acting character's activity is cut short by this action: anything but a question
+    /// to the GM, done while busy, cuts it where the group's time has got to. The GM then
+    /// resolves what was done, and a long action begins from there.
+    async fn interruption_of(
+        transaction: &mut Transaction<'_, Sqlite>,
+        action: &PendingAction,
+    ) -> Result<Option<i64>> {
+        let character_id = action.character_id;
+        if action.tool == "ask_gm"
+            || Self::current_activity(&mut **transaction, character_id)
+                .await?
+                .is_none()
+        {
+            return Ok(None);
+        }
+        Self::interruption_time(transaction, character_id)
+            .await
+            .map(Some)
+    }
+
+    /// A long action begins at once, or is queued behind the activity it cuts short; a short one
+    /// only cuts the activity short. What to tell the GM.
+    async fn begin_or_interrupt(
+        transaction: &mut Transaction<'_, Sqlite>,
+        character_id: i64,
+        interrupting: Option<i64>,
+        successor: Option<Successor<'_>>,
+    ) -> Result<Vec<String>> {
+        match (interrupting, successor) {
+            (Some(at), successor) => {
+                Self::queue_interruption(transaction, character_id, at, successor).await?;
+                Ok(vec![format!(
+                    "interrupts its activity at {}, which is resolved first",
+                    game_clock(at)
+                )])
             }
-            tool => anyhow::bail!("approved action has unsupported tool `{tool}`"),
+            (None, Some(successor)) => {
+                Ok(Self::begin_activity(transaction, character_id, &successor)
+                    .await?
+                    .1)
+            }
+            (None, None) => Ok(Vec::new()),
         }
     }
 
-    /// Where the character now is within its location, as an approved move says.
+    /// A short move arrives at once, and the move or action it used is spent.
+    async fn finish_short_action(
+        transaction: &mut Transaction<'_, Sqlite>,
+        action: &PendingAction,
+        (arriving, used): (Option<&str>, Option<(i64, i64)>),
+    ) -> Result<()> {
+        if let Some(position) = arriving {
+            Self::set_position_in(transaction, action.character_id, position).await?;
+        }
+        if let Some(ready) = used {
+            Self::set_ready_times(transaction, action.character_id, ready).await?;
+        }
+        Ok(())
+    }
+
+    /// A short action other than a question to the GM uses the character's move (a move) or its
+    /// action (anything else), each once in a short turn: the ready times afterwards, or why it
+    /// cannot be used yet. A long action starts an activity instead.
+    async fn short_action_ready_times(
+        transaction: &mut Transaction<'_, Sqlite>,
+        action: &PendingAction,
+        (lasting, interrupting): (bool, Option<i64>),
+    ) -> Result<std::result::Result<Option<(i64, i64)>, String>> {
+        if lasting || action.tool == "ask_gm" {
+            return Ok(Ok(None));
+        }
+        let slot = if action.tool == "move" {
+            character_time::Slot::Move
+        } else {
+            character_time::Slot::Action
+        };
+        Ok(
+            Self::ready_times_after_using(transaction, action.character_id, (slot, interrupting))
+                .await?
+                .map(Some),
+        )
+    }
+
+    /// What a stored action does to the world, apart from taking time: what it changed, and what
+    /// the character is doing for as long as it takes. Or why it cannot happen.
+    async fn apply_action(
+        transaction: &mut Transaction<'_, Sqlite>,
+        action: &PendingAction,
+    ) -> Result<std::result::Result<(Vec<String>, String), String>> {
+        Ok(Ok(match action.tool.as_str() {
+            // The question is answered by the GM's narration, and takes no time.
+            "ask_gm" => (Vec::new(), String::new()),
+            // These carry the character's intent to the GM; the GM's narration is their result.
+            "move" | "look" | "investigate" | "open" | "gesture" | "wait" => {
+                let described: character_time::DescribedArguments =
+                    serde_json::from_str(&action.args).with_context(|| {
+                        format!("parsing stored {} action arguments", action.tool)
+                    })?;
+                (Vec::new(), described.description)
+            }
+            "take" => match Self::take_item(transaction, action).await? {
+                Ok(item) => (
+                    vec![format!("{item} transferred")],
+                    format!("taking {item}"),
+                ),
+                Err(reason) => return Ok(Err(reason)),
+            },
+            tool => anyhow::bail!("approved action has unsupported tool `{tool}`"),
+        }))
+    }
+
+    /// The acting character takes the item named in a stored take action from the location it is
+    /// in. Returns the item's name, or why the item cannot be taken.
+    async fn take_item(
+        transaction: &mut Transaction<'_, Sqlite>,
+        action: &PendingAction,
+    ) -> Result<std::result::Result<String, String>> {
+        let arguments: TakeItemArguments =
+            serde_json::from_str(&action.args).context("parsing stored take action arguments")?;
+        ensure!(
+            !arguments.item.trim().is_empty(),
+            "stored take action has an empty item name"
+        );
+        let item_ids: Vec<i64> = sqlx::query_scalar!(
+            "SELECT item.id FROM item \
+             JOIN item_location ON item_location.item_id = item.id \
+             JOIN character_interaction_group ON character_interaction_group.character_id = ? \
+             JOIN interaction_group ON interaction_group.id = character_interaction_group.interaction_group_id \
+                AND interaction_group.location_id = item_location.location_id \
+             WHERE item.world_id = ? AND item.name = ? AND item.deleted = 0",
+            action.character_id,
+            action.world_id,
+            arguments.item,
+        )
+        .fetch_all(&mut **transaction)
+        .await
+        .context("finding requested item at acting character's location")?;
+        let [item_id] = item_ids[..] else {
+            return Ok(Err(format!(
+                "item `{}` is not uniquely available at the acting character's location",
+                arguments.item
+            )));
+        };
+        let removed = sqlx::query!("DELETE FROM item_location WHERE item_id = ?", item_id,)
+            .execute(&mut **transaction)
+            .await
+            .context("removing item from its location")?
+            .rows_affected();
+        ensure!(removed == 1, "item {item_id} changed before transfer");
+        sqlx::query!(
+            "INSERT INTO item_character (item_id, character_id) VALUES (?, ?)",
+            item_id,
+            action.character_id,
+        )
+        .execute(&mut **transaction)
+        .await
+        .context("transferring item to acting character")?;
+        Ok(Ok(arguments.item))
+    }
+
+    /// The character becomes busy with the successor's activity for its seconds, from its own
+    /// time. A move also records where it ends, and an activity the GM asked to be asked about
+    /// records when. Returns the activity and what to tell the GM.
+    async fn begin_activity(
+        transaction: &mut Transaction<'_, Sqlite>,
+        character_id: i64,
+        successor: &Successor<'_>,
+    ) -> Result<(Activity, Vec<String>)> {
+        let seconds = successor.seconds;
+        let ends =
+            Self::start_activity(transaction, character_id, successor.description, seconds).await?;
+        let activity = Activity {
+            description: successor.description.to_string(),
+            started: ends - seconds,
+            ends,
+        };
+        let mut told = vec![format!("busy until {}", game_clock(ends))];
+        if let Some(position) = successor.destination {
+            sqlx::query!(
+                "INSERT INTO activity_destination (character_id, position) VALUES (?, ?)",
+                character_id,
+                position,
+            )
+            .execute(&mut **transaction)
+            .await
+            .context("recording where the move ends")?;
+        }
+        if let Some(check_after) = successor.check_after {
+            let at = activity.started + check_after;
+            sqlx::query!(
+                "INSERT INTO activity_check (character_id, at) VALUES (?, ?)",
+                character_id,
+                at,
+            )
+            .execute(&mut **transaction)
+            .await
+            .context("recording when the activity is checked")?;
+            told.push(format!("checked at {}", game_clock(at)));
+        }
+        Ok((activity, told))
+    }
+
+    /// Where the character now is within its location, as the GM says.
     pub async fn set_character_position(&self, character_id: i64, position: &str) -> Result<()> {
         let mut transaction = self
             .pool
             .begin()
             .await
             .with_context(|| format!("moving character {character_id}"))?;
+        Self::set_position_in(&mut transaction, character_id, position).await?;
+        transaction
+            .commit()
+            .await
+            .with_context(|| format!("committing character {character_id}'s position"))
+    }
+
+    /// Where the character now is within its location, as the GM said when it approved the move.
+    async fn set_position_in(
+        transaction: &mut Transaction<'_, Sqlite>,
+        character_id: i64,
+        position: &str,
+    ) -> Result<()> {
         sqlx::query!(
             "UPDATE character_interaction_group SET description = ? WHERE character_id = ?",
             position,
             character_id,
         )
-        .execute(&mut *transaction)
+        .execute(&mut **transaction)
         .await
         .with_context(|| format!("recording character {character_id}'s position"))?;
         let interaction_group_id =
-            Self::character_interaction_group_in(&mut transaction, character_id).await?;
-        Self::advance_scene_revision(&mut transaction, interaction_group_id).await?;
-        transaction
-            .commit()
-            .await
-            .with_context(|| format!("committing character {character_id}'s position"))
+            Self::character_interaction_group_in(transaction, character_id).await?;
+        Self::advance_scene_revision(transaction, interaction_group_id).await?;
+        Ok(())
     }
 
     pub async fn has_pending_action(&self, world_id: i64, action_id: i64) -> Result<bool> {
@@ -4054,12 +4496,12 @@ impl Store {
         Ok(())
     }
 
-    async fn player_sheet(
+    async fn player_character_id(
         transaction: &mut Transaction<'_, Sqlite>,
         member: &PlayerAgent,
-    ) -> Result<(i64, String)> {
-        sqlx::query!(
-            "SELECT character.id, character.sheet FROM world_member AS member \
+    ) -> Result<i64> {
+        sqlx::query_scalar!(
+            "SELECT character.id FROM world_member AS member \
              JOIN player_character ON player_character.member_id = member.id \
              JOIN character ON character.id = player_character.character_id \
              WHERE member.id = ? AND member.world_id = ? AND member.user_id = ? \
@@ -4069,10 +4511,10 @@ impl Store {
             member.user_id,
             member.character_id,
             member.agent_id,
-        ).map(|row| (row.id, row.sheet,))
+        )
         .fetch_optional(&mut **transaction)
         .await
-        .context("resolving active Adventurer sheet")?
+        .context("resolving active Adventurer")?
         .context("active membership has no Adventurer")
     }
 
@@ -4106,23 +4548,6 @@ impl Store {
         Ok(())
     }
 
-    async fn store_sheet(
-        transaction: &mut Transaction<'_, Sqlite>,
-        character_id: i64,
-        sheet: &serde_json::Value,
-    ) -> Result<()> {
-        let sheet_json = serde_json::to_string(sheet).context("encoding Adventurer sheet")?;
-        sqlx::query!(
-            "UPDATE character SET sheet = ? WHERE id = ?",
-            sheet_json,
-            character_id,
-        )
-        .execute(&mut **transaction)
-        .await
-        .with_context(|| format!("storing Adventurer sheet for character {character_id}"))?;
-        Ok(())
-    }
-
     async fn insert_character(
         transaction: &mut Transaction<'_, Sqlite>,
         world_id: i64,
@@ -4138,6 +4563,8 @@ impl Store {
         tool_id: i64,
         character: CharacterSeed<'_>,
     ) -> Result<i64> {
+        CharacterSheet::check(character.sheet)
+            .with_context(|| format!("the sheet of character {}", character.name))?;
         let sheet = Json(character.sheet);
         let gm_notes = Json(&character.notes.gm);
         let storyteller_notes = Json(&character.notes.storyteller);
@@ -4587,6 +5014,61 @@ impl Store {
         .fetch_one(&self.pool)
         .await
         .with_context(|| format!("counting uncovered messages for chat {chat_id}"))
+    }
+
+    /// The newest position of a chat that is history. What follows is the input of the inference
+    /// being made, which is not history yet: the instructions it was given, or, when the model
+    /// called tools and nothing has come since, the call with its results. A summary is of
+    /// history, so it never covers those. A call whose results were followed by a new instruction
+    /// is history: that turn ended without the model reading them. -1 when nothing is history.
+    pub async fn history_end_for_chat(&self, chat_id: i64) -> Result<i64> {
+        let assistant =
+            serde_json::to_string(&Role::Assistant).context("encoding the assistant role")?;
+        let tool = serde_json::to_string(&Role::Tool).context("encoding the tool role")?;
+        // The newest message that is not input: a model answer, or the results of its tool calls.
+        let Some(last) = sqlx::query!(
+            "SELECT history_entry.position AS \"position!: i64\", message.role AS \"role!: String\" \
+             FROM message JOIN history_entry ON history_entry.id = message.id \
+             WHERE history_entry.chat_id = ? AND message.role IN (?, ?) \
+             ORDER BY history_entry.position DESC LIMIT 1",
+            chat_id,
+            assistant,
+            tool,
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .with_context(|| format!("finding the last answer in chat {chat_id}"))?
+        else {
+            return Ok(-1);
+        };
+        if last.role != tool {
+            return Ok(last.position);
+        }
+        let read_since = sqlx::query_scalar!(
+            "SELECT EXISTS (SELECT 1 FROM message \
+                            JOIN history_entry ON history_entry.id = message.id \
+                            WHERE history_entry.chat_id = ? AND history_entry.position > ?) \
+             AS \"found!: bool\"",
+            chat_id,
+            last.position,
+        )
+        .fetch_one(&self.pool)
+        .await
+        .with_context(|| format!("checking for input after the tool results of chat {chat_id}"))?;
+        if read_since {
+            return Ok(last.position);
+        }
+        let call = sqlx::query_scalar!(
+            "SELECT MAX(history_entry.position) AS \"position: i64\" FROM message \
+             JOIN history_entry ON history_entry.id = message.id \
+             WHERE history_entry.chat_id = ? AND message.role = ?",
+            chat_id,
+            assistant,
+        )
+        .fetch_one(&self.pool)
+        .await
+        .with_context(|| format!("finding the call of the tool results in chat {chat_id}"))?;
+        Ok(call.map_or(-1, |call| call - 1))
     }
 
     /// Find the newest raw suffix containing exactly `keep_raw_messages`
@@ -5711,8 +6193,8 @@ impl Store {
         .fetch_all(&self.pool)
         .await
         .with_context(|| format!("loading what caused chat turn {chat_turn_id}"))?;
-        // An NPC's spoken reply is the GM's approval of what the NPC decided to
-        // say, so the turn a reader opens from the reply starts with that
+        // An NPC's spoken response is the GM's approval of what the NPC decided to
+        // say, so the turn a reader opens from the response starts with that
         // decision, where the words and the NPC's own input are.
         let mut nodes = Vec::new();
         if trigger == "npc speech" {
@@ -5991,7 +6473,7 @@ impl Store {
         self.inspecting(viewer_id, world_id).await?;
         let world: WorldObjectRow = sqlx::query_as!(
             WorldObjectRow,
-            "SELECT name, time, initial_prompt, storyteller_summary, gm_notes, storyteller_notes \
+            "SELECT name, initial_prompt, storyteller_summary, gm_notes, storyteller_notes \
              FROM world WHERE id = ?",
             world_id,
         )
@@ -6077,7 +6559,6 @@ impl Store {
         }
         Ok(WorldObjects {
             name: world.name,
-            time: world.time,
             initial_prompt: world.initial_prompt,
             storyteller_summary: world.storyteller_summary,
             gm_notes: world.gm_notes,
@@ -6462,23 +6943,25 @@ pub(crate) mod tests {
     }
 
     /// For tests that apply migrations one at a time.
-    fn unmigrated_database() -> super::TestDatabase {
-        super::TestDatabase::unmigrated("store-test")
-    }
-
-    #[tokio::test]
-    async fn compaction_consolidation_migration_replaces_legacy_notice_schema() {
-        let db = unmigrated_database();
+    async fn unmigrated_database(foreign_keys: bool) -> (super::TestDatabase, SqlitePool) {
+        let db = super::TestDatabase::unmigrated("store-test");
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(
                 SqliteConnectOptions::new()
                     .filename(db.path())
                     .create_if_missing(true)
-                    .foreign_keys(true),
+                    .foreign_keys(foreign_keys)
+                    .synchronous(sqlx::sqlite::SqliteSynchronous::Off),
             )
             .await
             .unwrap();
+        (db, pool)
+    }
+
+    #[tokio::test]
+    async fn compaction_consolidation_migration_replaces_legacy_notice_schema() {
+        let (_db, pool) = unmigrated_database(true).await;
         sqlx::raw_sql(include_str!("../migrations/0001_recording.sql"))
             .execute(&pool)
             .await
@@ -6525,17 +7008,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn the_message_action_migration_keeps_which_action_each_speech_message_shows() {
-        let db = unmigrated_database();
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(
-                SqliteConnectOptions::new()
-                    .filename(db.path())
-                    .create_if_missing(true)
-                    .foreign_keys(false),
-            )
-            .await
-            .unwrap();
+        let (_db, pool) = unmigrated_database(false).await;
         for migration in [
             include_str!("../migrations/0001_recording.sql"),
             include_str!("../migrations/0002_consolidate_compaction.sql"),
@@ -6584,17 +7057,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn the_response_source_migration_turns_speech_calls_into_the_messages_npcs_received() {
-        let db = unmigrated_database();
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(
-                SqliteConnectOptions::new()
-                    .filename(db.path())
-                    .create_if_missing(true)
-                    .foreign_keys(false),
-            )
-            .await
-            .unwrap();
+        let (_db, pool) = unmigrated_database(false).await;
         for migration in [
             include_str!("../migrations/0001_recording.sql"),
             include_str!("../migrations/0002_consolidate_compaction.sql"),
@@ -6671,17 +7134,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn the_collection_rename_keeps_pending_npc_work() {
-        let db = unmigrated_database();
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(
-                SqliteConnectOptions::new()
-                    .filename(db.path())
-                    .create_if_missing(true)
-                    .foreign_keys(false),
-            )
-            .await
-            .unwrap();
+        let (_db, pool) = unmigrated_database(false).await;
         for migration in [
             include_str!("../migrations/0001_recording.sql"),
             include_str!("../migrations/0002_consolidate_compaction.sql"),
@@ -6728,17 +7181,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn the_speech_batch_migration_keeps_every_utterance() {
-        let db = unmigrated_database();
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(
-                SqliteConnectOptions::new()
-                    .filename(db.path())
-                    .create_if_missing(true)
-                    .foreign_keys(false),
-            )
-            .await
-            .unwrap();
+        let (_db, pool) = unmigrated_database(false).await;
         for migration in [
             include_str!("../migrations/0001_recording.sql"),
             include_str!("../migrations/0002_consolidate_compaction.sql"),
@@ -8022,7 +8465,7 @@ pub(crate) mod tests {
             .begin_chat_turn(installed.world_id, "player message")
             .await
             .unwrap();
-        let args = r#"{"description":"look through the rear window"}"#;
+        let args = r#"{"kind":"look","description":"look through the rear window"}"#;
         let requesting_tool_execution_id = record_tool_call_for_test(
             &store,
             store.agent_chat(installed.member.agent_id).await.unwrap(),
@@ -8043,8 +8486,12 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(action.id, 1);
-        assert_eq!(action.tool, "attempt");
-        assert_eq!(action.args, args);
+        // The saved action is the one the call's kind names.
+        assert_eq!(action.tool, "look");
+        assert_eq!(
+            action.args,
+            r#"{"description":"look through the rear window"}"#
+        );
         assert_eq!(action.chat_turn_id, chat_turn.id);
         let interaction_group_gm: i64 = sqlx::query_scalar(
             "SELECT chat.agent_id FROM player_character \
@@ -8075,7 +8522,7 @@ pub(crate) mod tests {
                 action.id,
                 approving_tool_execution_id,
                 "approved",
-                &Hearing::default(),
+                &Approval::default(),
             )
             .await
             .expect_err("a player agent cannot resolve its own action");
@@ -8087,7 +8534,7 @@ pub(crate) mod tests {
                 action.id,
                 approving_tool_execution_id,
                 "approved",
-                &Hearing::default(),
+                &Approval::default(),
             )
             .await
             .unwrap();
@@ -8118,7 +8565,7 @@ pub(crate) mod tests {
                 action.id,
                 approving_tool_execution_id,
                 "approved",
-                &Hearing::default(),
+                &Approval::default(),
             )
             .await
             .unwrap();
@@ -8202,7 +8649,7 @@ pub(crate) mod tests {
         )
         .await;
 
-        let audience = Hearing::default();
+        let audience = Approval::default();
         let resolve = |decision: &'static str| {
             store.resolve_pending_action(
                 action.gm_agent_id,
@@ -8283,7 +8730,7 @@ pub(crate) mod tests {
                     action.id,
                     approving,
                     "approved",
-                    &Hearing::default(),
+                    &Approval::default(),
                 )
                 .await
                 .unwrap();
@@ -8364,7 +8811,7 @@ pub(crate) mod tests {
                 pending.id,
                 approving,
                 "approved",
-                &Hearing::default(),
+                &Approval::default(),
             )
             .await
             .unwrap();
@@ -8426,7 +8873,7 @@ pub(crate) mod tests {
                 action.id,
                 approving_tool_execution_id,
                 "approved",
-                &Hearing::default(),
+                &Approval::default(),
             )
             .await
             .unwrap();
@@ -8469,7 +8916,7 @@ pub(crate) mod tests {
                 action.id,
                 approving_tool_execution_id,
                 "approved",
-                &Hearing::default(),
+                &Approval::default(),
             )
             .await
             .expect("a repeated resolve must return the recorded outcome, not error");
@@ -8544,7 +8991,7 @@ pub(crate) mod tests {
                 action.id,
                 approving_tool_execution_id,
                 "approved",
-                &Hearing::default(),
+                &Approval::default(),
             )
             .await
             .unwrap();
@@ -8564,7 +9011,7 @@ pub(crate) mod tests {
                 action.id,
                 reject_tool_execution_id,
                 "rejected: changed my mind",
-                &Hearing::default(),
+                &Approval::default(),
             )
             .await
             .expect("a conflicting resolve returns the original decision, it does not error");
@@ -10907,10 +11354,6 @@ pub(crate) mod tests {
             (second.objects[0].object_type, second.objects[0].id),
             "the next cursor advances the stable type/id index"
         );
-        // The world's current time is present state, distinct from any turn's
-        // recorded prompt parts. `WorldObjects` is not a `PromptPart`, so the type
-        // system already prevents `request_for_prompt_parts` from consuming it.
-        assert_eq!(objects.time, 0, "a fresh world starts at time 0");
     }
 
     #[tokio::test]

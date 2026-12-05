@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT history_entry.position AS \"position!: i64\", message.role AS \"role!: String\" FROM message JOIN history_entry ON history_entry.id = message.id WHERE history_entry.chat_id = ? AND message.role IN (?, ?) ORDER BY history_entry.position DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "position!: i64",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "role!: String",
+        "ordinal": 1,
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "7c531aa861d76287db6a4a8b24d1b44653d78cf95401389e750e8a3f15c3c236"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE character SET move_ready = ?, action_ready = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "5afa2e1b6a4987bd4358d9af346e228249aae127ac9db88fdf6e9254746ba632"
+}

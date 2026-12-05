@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE character_effect SET asked = 1 WHERE id = (SELECT id FROM character_effect WHERE character_id = ? AND ends IS NOT NULL AND asked = 0 ORDER BY ends, id LIMIT 1) RETURNING id, description, started, ends AS ends_at",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "description",
+        "ordinal": 1,
+        "type_info": "Text"
+      },
+      {
+        "name": "started",
+        "ordinal": 2,
+        "type_info": "Integer"
+      },
+      {
+        "name": "ends_at",
+        "ordinal": 3,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "d709acc7a83ef7acc42839fc04d9e0873f90b6e2bd2e369b790992cd489f2f78"
+}

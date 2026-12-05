@@ -5,11 +5,11 @@ about it later after we have implemented the rest of the project". Done: schema 
 every tool (-10% of each request), `split_group` and `approve_action` slimmed, the repeatable
 measurement (`context_size_by_agent_and_part`), the chat template's rendering of the tools measured, and
 a merged real-model scenario that calls every tool. Kept but off: two optional chat templates in
-`templates/experimental/` (lean JSON, -8 to -13% of the tool block, passes everything tested; plain
-text, -31%, changed the player agent's choices). Results and costs are in
+`templates/experimental/` (plain text, -31%, changed the player agent's choices) and the lean JSON
+template, which `[models.dev-qwen35]` now uses (2026-11-28, below). Results and costs are in
 experiments/0006-context-size.md. To resume: find which change in the text rendering (type names,
 description position, parameter lines) altered the player agent's choices, one change at a time with no
-description edits, using `every_tool_can_be_called` and `CAIRNWORLD_CHAT_TEMPLATE`; then the scene
+description edits, using the real-request device scenarios and `CAIRNWORLD_CHAT_TEMPLATE`; then the scene
 packet. Every tool stays visible to the agent that can call it, so it can plan ahead (user, 2026-10-29);
 reduce definition overhead without restricting tool visibility.
 
@@ -59,6 +59,38 @@ Per tool, characters in total / of which description text: `split_group` 1,805 /
 
 GM requests late in a real-model run reached 3,500 to 3,700 input tokens against
 the 4,096 limit. The player agent's and NPCs' contexts have not been measured.
+
+2026-11-27: the GM has 16 tools, 8,398 characters of definitions (9,365 before the move-check
+fields were made optional and the repeated group rules removed). Its request in one real-model
+run needed 4,097 tokens after the GM's own first narration, so the opening scene overflowed and
+compaction summarised the pending request away (the declared halving keeps no raw messages as
+its last step); the largest request in the passing runs was 3,729 and 3,754 tokens. The unit
+test `the_gm_tools_stay_within_their_share_of_the_context` fails above 8,500 characters.
+
+2026-11-28: Save made it 17 GM tools and 9,090 characters (about 700 for Save; measured on the
+real model, the first GM request is 3,744 tokens with it and 3,540 without, so 204), the budget in
+the unit test is now 9,100. Stat text written `5/12` rather than
+as an object costs about 12 tokens more than plain numbers in the Bread Thief scene. The hut
+scene's first GM request was 3,808 tokens with stats as objects and the first Save text, and 3,721
+with the string form and the trimmed text. In Bread Thief the GM's first request is 3,836 to 3,842 tokens, after
+one tool round 3,931 to 3,993, and a second round or a rejected call goes over 4,096: in 3 of 6
+runs the turn hit "needs 4097 tokens" and compaction, which now never summarises the pending
+request, ended the turn with an error since nothing else could be dropped. The Bread Thief GM turn
+does not fit the context.
+
+2026-11-28 audit (user: "you need to be able to add tools without bloated token usage"), the GM's
+first request in Bread Thief in the model's tokens (`gm_request_tokens_by_part`, a real-model suite
+scenario that fails above 3,400): with Qwen's own template 3,804, with the lean template 3,316 (the
+template is now configured for the dev model, `templates/qwen35-lean-tools.jinja`; the whole suite
+passed with it, 324 s, and no scenario overflowed). Of the 3,316: the 17 tools 2,356, the role 213,
+the scene packet 704 (location notes 225 and characters 350 are scenario text), the request and
+template glue about 43. Of the tools, written text is 922 (argument text 539, descriptions 383) and
+structure is 1,434, about 84 per tool: a tool with no arguments is 43 and each argument costs about
+14 for its name, type and punctuation before any text. Trimming wording cannot make room for the
+roughly eleven more GM tools the declarations list (SpawnItem, SpawnNPC, TakeDamage, RecoverDamage,
+MoraleCheck, AddFatigue and RemoveFatigue, GroupTravel, UpdateStoryteller, note edits): at the
+current 130 tokens each they need about 1,400 tokens against 780 free. The 4,096 context is the
+8 GB test card's (settings `for_device_test`); the product default is 16,384.
 
 ## Problems to investigate
 

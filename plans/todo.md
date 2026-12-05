@@ -9,10 +9,13 @@ there yet". Remove and archive only verified completions.
 - [Character builder](character-builder.md): character creation works on a
   builder, and the character is created complete with its interacting set and
   position; the `character_interaction_group` table goes.
-- [Unified game time](unified-game-time.md): resolve the explicit timing design
-  questions, then implement character activities, short-resource ready-times,
-  EndTurn, individual initiative, player deadlines and timed effects. Supplies
-  timing/admission for the movement and world-creation features below.
+- [Unified game time and combat](unified-game-time.md): in progress; preserve the
+  ready-time/EndTurn work and finish the activity slice underway. Then integrate
+  NPC turns, effects, shared combat stats/saves, usable equipment,
+  CombatMove/Attack/Retreat, damage, inventory capacity, morale and recovery. Port
+  straightforward mechanics first and verify the recorded combat adaptations,
+  including ten usable slots, initial free Equip and random Fatigue drops. Also supplies batched splits
+  and daylight handling. Combat is moved here from Rules and travel, not copied.
 - [Typed object operations](typed-object-operations.md): one module per object
   type with typed operations; "kind" exists only in the tool layer, which
   translates the merged `*_object` tools by hand; reviewed becomes a flag on
@@ -38,9 +41,9 @@ there yet". Remove and archive only verified completions.
 - [Model evaluation](model-selection.md): recorded repeated Bread Thief cases,
   measured comparison and default selection for the implemented capabilities.
 - [Rules and travel](playable-rules.md): complete creation, player-call replies
-  and interventions, transfers and SplitItem/CombineItems, saves/persuasion,
-  Rust-owned attack damage, MoraleCheck and timed Travel/Follow using unified
-  timing, shared NPC interaction and the existing movement/action paths. Bread
+  and interventions, transfers and SplitItem/CombineItems, persuasion
+  and timed Travel/Follow, reusing Unified game time's combat,
+  shared saves, item stats/capacity, morale, recovery and movement/action paths. Bread
   Thief is the local acceptance scenario, including its prepared half-sack type.
 - [Storyteller gameplay](storyteller-gameplay.md): public/private backgrounds,
   creation approvals, entry placement, encounter guidance, event updates and

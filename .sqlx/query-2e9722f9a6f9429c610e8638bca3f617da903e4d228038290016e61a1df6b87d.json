@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT checked, ends FROM character_activity WHERE character_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "checked",
+        "ordinal": 0,
+        "type_info": "Integer"
+      },
+      {
+        "name": "ends",
+        "ordinal": 1,
+        "type_info": "Integer"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "2e9722f9a6f9429c610e8638bca3f617da903e4d228038290016e61a1df6b87d"
+}
